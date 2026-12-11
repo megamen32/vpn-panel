@@ -1,0 +1,27 @@
+[Unit]
+Description=VPN Panel Smart DNS DoH/DoT gateway (Go)
+After=network-online.target autovpnallowip.service
+Wants=network-online.target
+
+[Service]
+User=vpnuser
+Group=vpnuser
+WorkingDirectory=/opt/smart-dns
+Environment=SMART_DNS_CONFIG=/opt/smart-dns/config.json
+Environment=SMARTDNS_STATE_DIR=/var/lib/smart-dns
+StateDirectory=smart-dns
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/smartdns
+Restart=always
+RestartSec=3
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/smart-dns /var/lib/smart-dns
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

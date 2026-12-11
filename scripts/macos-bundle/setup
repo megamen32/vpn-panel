@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd -P)"
+PYTHON="${VPN_PYTHON:-python3}"
+TOOLS="${ROOT}/vpn_tools.py"
+VPN="${ROOT}/vpn"
+SINGBOX="${ROOT}/sing-box"
+CONFIGS="${ROOT}/configs"
+RUNTIME="${ROOT}/.runtime"
+INSTALLED_MARKER="${RUNTIME}/setup-installed-sing-box"
+
+die() {
+  printf 'Ошибка: %s\n' "$*" >&2
+  exit 1
+}
+
+require_file() {
+  [ -f "$1" ] || die "не найден файл $1"
+}
+
+stop_proxy() {
+  local state="${RUNTIME}/state.json"
+  local pid=""
+
+  if [ -f "$state" ]; then
+    pid="$(${PYTHON} - "$state" <<'PY'
+import json
+import sys
+
+try:
+    value = json.loads(open(sys.argv[1], encoding="utf-8")).get("pid")
+    if isinstance(value, int) and value > 1:
+        print(value)
+except Exception:
+    pass
+PY
+    )"
+  fi
+
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    printf 'Останавливаю локальный sing-box (PID %s)...\n' "$pid"
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.25
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      printf 'Процесс не завершился сам, отправляю принудительную остановку.\n'
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+  fi
+}
+
+check_platform() {
+  [ "$(uname -s)" = "Darwin" ] || die "этот комплект предназначен для macOS"
+  command -v "$PYTHON" >/dev/null 2>&1 || die "нужен Python 3; root не требуется, установите Python и повторите"
+  require_file "$TOOLS"
+  require_file "$VPN"
+  require_file "${ROOT}/env.sh"
+  require_file "${ROOT}/servers.txt"
+  [ -s "${ROOT}/servers.txt" ] || die "servers.txt пустой"
+}
+
+cmd_install() {
+  check_platform
+
+  printf '%s\n' \
+    'Установщик VPN для macOS' \
+    '' \
+    'Что будет сделано:' \
+    '  • sing-box скачается только в эту папку;' \
+    '  • servers.txt будет преобразован в локальные конфиги;' \
+    '  • конфиги будут проверены;' \
+    '  • локальный proxy запустится на 127.0.0.1:10808.' \
+    '' \
+    'Root-права не нужны. Системные настройки сети, DNS и прокси macOS не изменяются.'
+
+  if [ "${VPN_SETUP_ASSUME_YES:-0}" != "1" ]; then
+    printf 'Продолжить? [Y/Enter — да, N — отмена] '
+    read -r answer
+    case "${answer:-y}" in
+      n|N|no|NO) printf 'Установка отменена.\n'; return 0 ;;
+    esac
+  fi
+
+  if [ ! -x "$SINGBOX" ]; then
+    printf 'Скачиваю sing-box в локальную папку (без root)...\n'
+    "${PYTHON}" "${TOOLS}" install-sing-box
+    mkdir -p "$RUNTIME"
+    : > "$INSTALLED_MARKER"
+  else
+    printf 'Локальный sing-box уже найден: %s\n' "$SINGBOX"
+  fi
+
+  chmod +x "$VPN"
+  "${PYTHON}" "${TOOLS}" update "${ROOT}/servers.txt"
+  "${PYTHON}" "${TOOLS}" check
+
+  stop_proxy
+  mkdir -p "$RUNTIME"
+  nohup "$VPN" > "${RUNTIME}/vpn.log" 2>&1 < /dev/null &
+
+  for _ in $(seq 1 30); do
+    if "${PYTHON}" "${TOOLS}" status >/dev/null 2>&1; then
+      printf '\nГотово: VPN запущен на 127.0.0.1:%s\n' "$(${PYTHON} "${TOOLS}" port)"
+      printf 'Для текущего терминала включите переменные proxy:\n  source %q/env.sh\n' "$ROOT"
+      printf 'Проверка: %q status\n' "$VPN"
+      return 0
+    fi
+    sleep 1
+  done
+
+  printf 'sing-box не открыл локальный proxy. Последние строки лога:\n' >&2
+  tail -30 "${RUNTIME}/vpn.log" >&2 || true
+  exit 1
+}
+
+cmd_uninstall() {
+  check_platform
+  printf '%s\n' \
+    'Удаляю локальную установку VPN из этой папки.' \
+    'Будут удалены: запущенный локальный sing-box, configs/, .runtime/ и скачанный бинарник.' \
+    'Системные настройки macOS и файл servers.txt сохранятся.' \
+    'Root-права не нужны.'
+
+  local remove_singbox=0
+  [ -f "$INSTALLED_MARKER" ] && remove_singbox=1
+  stop_proxy
+  rm -rf "$CONFIGS" "$RUNTIME"
+  if [ "$remove_singbox" -eq 1 ] || [ ! -e "$SINGBOX" ]; then
+    rm -f "$SINGBOX"
+  else
+    printf 'Сохраняю существующий sing-box: он был в папке до setup install.\n'
+  fi
+  printf 'Готово: локальная установка удалена.\n'
+}
+
+case "${1:-}" in
+  install) cmd_install ;;
+  uninstall) cmd_uninstall ;;
+  status) check_platform; "${PYTHON}" "${TOOLS}" status ;;
+  *)
+    printf 'Использование:\n  ./setup install\n  ./setup uninstall\n  ./setup status\n' >&2
+    exit 2
+    ;;
+esac

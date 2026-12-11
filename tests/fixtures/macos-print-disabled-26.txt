@@ -1,0 +1,7 @@
+
+	disabled services = {
+		"com.bezrabotnyi.bez" => disabled
+		"com.bezrabotnyi.bez-web" => disabled
+		"com.bezrabotnyi.bez-tray" => disabled
+		"com.bezrabotnyi.bez-canary-watchdog" => enabled
+	}

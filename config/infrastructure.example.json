@@ -1,0 +1,467 @@
+{
+  "version": 1,
+  "app": {
+    "publicBaseUrl": "https://vpn.example.com",
+    "fixedClientLogin": "bootstrap",
+    "happProviderCode": "",
+    "bootstrapFallbackIp": "",
+    "bootstrapFallbackHosts": []
+  },
+  "catalog": {
+    "retiredEndpointIds": [
+      "us-xhttp",
+      "us-xhttp-h2-443",
+      "us-grpc"
+    ],
+    "endpointOrder": [
+      "smart-de-relay",
+      "full-de-relay",
+      "smart-us-relay",
+      "full-us-relay",
+      "fi-helsinki-relay"
+    ],
+    "mobileRelayEndpointOrder": [
+      "smart-de-relay-mobile",
+      "full-de-relay-mobile",
+      "smart-us-relay-mobile",
+      "full-us-relay-mobile"
+    ],
+    "diagnosticEndpointOrder": [
+      "de-direct",
+      "de-xhttp",
+      "de-xhttp-h2",
+      "de-direct-ws",
+      "de-cdn",
+      "de-cdn2",
+      "de-httpupgrade",
+      "de-grpc",
+      "us-reality",
+      "us-httpupgrade",
+      "us-direct-ws",
+      "us-grpc",
+      "us-cdn",
+      "us-cdn2",
+      "us-xhttp",
+      "us-xhttp-h2-443",
+      "us-xhttp-h2"
+    ],
+    "legacyFallbackEndpointOrder": [
+      "de-httpupgrade",
+      "de-direct-ws",
+      "de-xhttp",
+      "de-grpc",
+      "de-cdn",
+      "de-cdn2",
+      "de-xhttp-h2",
+      "us-reality",
+      "us-cdn",
+      "us-cdn2",
+      "us-xhttp-h2"
+    ],
+    "subscriptionEndpointOrder": [
+      "smart-de-relay",
+      "full-de-relay",
+      "smart-us-relay",
+      "full-us-relay",
+      "fi-helsinki-relay",
+      "de-httpupgrade",
+      "us-reality",
+      "fi-direct",
+      "de-cdn",
+      "de-cdn2",
+      "us-cdn",
+      "us-cdn2",
+      "fi-cdn",
+      "fi-cdn2"
+    ],
+    "macosDirectEndpointOrder": [
+      "de-hysteria2",
+      "us-hysteria2",
+      "fi-hysteria2",
+      "de-xhttp-h2",
+      "us-xhttp-h2",
+      "us-xhttp-h2-443",
+      "de-direct",
+      "de-httpupgrade",
+      "de-direct-ws",
+      "de-xhttp",
+      "de-cdn",
+      "de-cdn2",
+      "us-reality",
+      "us-httpupgrade",
+      "us-direct-ws",
+      "us-xhttp",
+      "us-cdn",
+      "us-cdn2",
+      "fi-helsinki-relay"
+    ],
+    "macosRelayFallbackOrder": [
+      "smart-de-relay",
+      "full-de-relay",
+      "smart-us-relay",
+      "full-us-relay",
+      "smart-de-relay-mobile",
+      "full-de-relay-mobile",
+      "smart-us-relay-mobile",
+      "full-us-relay-mobile"
+    ],
+    "additionalDeclaredExits": []
+  },
+  "vpsRegistry": [
+    {
+      "id": "vpn2",
+      "label": "Germany VPN",
+      "domain": "vpn2.example.com",
+      "publicIp": "192.0.2.15",
+      "countryCode": "DE",
+      "endpoint": "de-hysteria2",
+      "xrayConfigPath": "/usr/local/etc/xray/config.json",
+      "realityPort": 23443,
+      "realityBind": "127.0.0.1",
+      "nginxStream": true,
+      "sshHost": "vpn2.example.com",
+      "transportPort": 24443,
+      "healthUrl": "https://chatgpt.com/",
+      "sni": "vpn2.example.com",
+      "clientId": "",
+      "clientAddress": "192.0.2.16",
+      "clientPort": 24444,
+      "clientSni": "vpn2.example.com",
+      "clientVia": "finland",
+      "originAddress": "192.0.2.15",
+      "originPort": 24443,
+      "aliases": [
+        "de",
+        "germany",
+        "germany-vpn",
+        "192-0-2-15"
+      ]
+    },
+    {
+      "id": "vusa",
+      "label": "USA VPN",
+      "domain": "vusa.example.com",
+      "publicIp": "192.0.2.10",
+      "countryCode": "US",
+      "endpoint": "us-hysteria2",
+      "xrayConfigPath": "/usr/local/etc/xray/config.json",
+      "realityPort": 23443,
+      "realityBind": "127.0.0.1",
+      "nginxStream": true,
+      "sshHost": "vusa.example.com",
+      "transportPort": 24443,
+      "healthUrl": "https://chatgpt.com/",
+      "sni": "vusa.example.com",
+      "clientId": "",
+      "clientAddress": "192.0.2.10",
+      "clientPort": 24443,
+      "clientSni": "vusa.example.com",
+      "clientVia": null,
+      "originAddress": "192.0.2.10",
+      "originPort": 24443,
+      "aliases": [
+        "192-0-2-10",
+        "us",
+        "usa",
+        "usa-vpn"
+      ]
+    },
+    {
+      "id": "finland",
+      "label": "Finland Helsinki VPN",
+      "domain": "fi-vpn.example.com",
+      "publicIp": "192.0.2.16",
+      "countryCode": "FI",
+      "endpoint": "fi-hysteria2",
+      "xrayConfigPath": "/etc/xray/config.json",
+      "realityPort": 23443,
+      "realityBind": "127.0.0.1",
+      "nginxStream": true,
+      "sshHost": "192.0.2.16",
+      "transportPort": 24443,
+      "healthUrl": "https://chatgpt.com/",
+      "sni": "fi-vpn.example.com",
+      "clientId": "",
+      "clientAddress": "192.0.2.16",
+      "clientPort": 24443,
+      "clientSni": "fi-vpn.example.com",
+      "clientVia": null,
+      "originAddress": "192.0.2.16",
+      "originPort": 24443,
+      "aliases": [
+        "fin",
+        "fi",
+        "finland-helsinki",
+        "helsinki",
+        "finland-vpn",
+        "192-0-2-16"
+      ]
+    }
+  ],
+  "macosIpByHost": {
+    "fi-vpn.example.com": "192.0.2.16",
+    "fi-cdn.example.net": "192.0.2.16",
+    "fi-cdn2.example.net": "192.0.2.16",
+    "vpn2.example.com": "192.0.2.15",
+    "vd.example.com": "192.0.2.15",
+    "cdn.example.net": "192.0.2.15",
+    "cdn2.example.net": "192.0.2.15",
+    "runet.example.com": "192.0.2.17",
+    "smart.runet.example.com": "192.0.2.17",
+    "full.runet.example.com": "192.0.2.17",
+    "vusa.example.com": "192.0.2.10",
+    "us-cdn.example.net": "192.0.2.10",
+    "us-cdn2.example.net": "192.0.2.10"
+  },
+  "smartEdgePresets": {
+    "vusa": {
+      "id": "vusa",
+      "label": "vusa / US edge",
+      "publicIp": "192.0.2.10",
+      "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+      "ownSni": [
+        "vusa.example.com",
+        "tgweb.example.net",
+        "vusa-cdn.example.net"
+      ],
+      "ownBackend": "127.0.0.1:8444",
+      "edgeBackend": "127.0.0.1:9443",
+      "capabilities": {
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "us-auto",
+        "dedicatedPublicDnsProfile": "vusa"
+      },
+      "specialRoutes": [
+        {
+          "sni": ".t.gptadmin.example.com",
+          "backend": "127.0.0.1:8446",
+          "label": "GPTAdmin vhost"
+        },
+        {
+          "sni": "www.google.com",
+          "backend": "127.0.0.1:23443",
+          "label": "Reality"
+        },
+        {
+          "sni": "google.com",
+          "backend": "127.0.0.1:23443",
+          "label": "Reality"
+        },
+        {
+          "sni": "smart-de.runet.example.com",
+          "backend": "192.0.2.17:443",
+          "label": "Mobile Smart DE relay"
+        },
+        {
+          "sni": "full-de.runet.example.com",
+          "backend": "192.0.2.17:443",
+          "label": "Mobile Full DE relay"
+        }
+      ]
+    },
+    "vpn2": {
+      "id": "vpn2",
+      "label": "vpn2 / DE edge",
+      "publicIp": "192.0.2.15",
+      "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+      "obsoleteStreamConfigPaths": [
+        "/etc/nginx/stream-reality.conf"
+      ],
+      "streamAccessLog": true,
+      "ownSni": [
+        "vpn2.example.com",
+        "cdn.example.net",
+        "cdn2.example.net",
+        "vd.example.com"
+      ],
+      "ownBackend": "127.0.0.1:8444",
+      "edgeBackend": "127.0.0.1:9443",
+      "capabilities": {
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "proxy"
+      },
+      "specialRoutes": [
+        {
+          "sni": ".t.gptadmin.example.com",
+          "backend": "127.0.0.1:8446",
+          "label": "GPTAdmin tunnel"
+        },
+        {
+          "sni": ".v.gptadmin.example.com",
+          "backend": "127.0.0.1:8445",
+          "label": "GPTAdmin vhost"
+        },
+        {
+          "sni": "tg.example.com",
+          "backend": "127.0.0.1:8447",
+          "label": "Telegram WEB-proxy front"
+        },
+        {
+          "sni": "ya.ru",
+          "backend": "127.0.0.1:23443",
+          "label": "Reality"
+        },
+        {
+          "sni": "smart-us.runet.example.com",
+          "backend": "192.0.2.17:443",
+          "label": "Mobile Smart US relay"
+        },
+        {
+          "sni": "full-us.runet.example.com",
+          "backend": "192.0.2.17:443",
+          "label": "Mobile Full US relay"
+        }
+      ]
+    },
+    "finland": {
+      "id": "finland",
+      "label": "finland / Helsinki edge",
+      "publicIp": "192.0.2.16",
+      "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+      "streamAccessLog": true,
+      "ownSni": [
+        "fi-vpn.example.com"
+      ],
+      "ownBackend": "127.0.0.1:8444",
+      "edgeBackend": "127.0.0.1:9443",
+      "capabilities": {
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "fi"
+      },
+      "specialRoutes": [
+        {
+          "sni": "www.google.com",
+          "backend": "127.0.0.1:23443",
+          "label": "Reality"
+        },
+        {
+          "sni": "google.com",
+          "backend": "127.0.0.1:23443",
+          "label": "Reality"
+        },
+        {
+          "sni": ".t.gptadmin.example.com",
+          "backend": "127.0.0.1:8446",
+          "label": "GPTAdmin tunnel"
+        }
+      ]
+    }
+  },
+  "announceNameOverrides": {},
+  "networkMap": {
+    "routerHost": "router.example.com",
+    "routerAddress": "10.77.0.10",
+    "serverAddress": "10.77.0.11",
+    "resolverAddress": "10.77.0.12",
+    "backupResolverAddress": "10.77.0.11",
+    "publicDnsHost": "dns.example.com",
+    "panelDisplayUrl": "vpn.example.com/admin",
+    "bypassAddress": "10.77.0.13",
+    "serverLabel": "Panel host",
+    "paths": [
+      {
+        "title": "Прямой интернет",
+        "steps": [
+          "Клиент разрешает обычный домен и подключается напрямую."
+        ]
+      },
+      {
+        "title": "Маршрутизируемый трафик",
+        "steps": [
+          "Настроенный DNS-шлюз выбирает маршрут по политике администратора.",
+          "Настроенный транспортный узел доставляет запрос по выбранному маршруту."
+        ]
+      }
+    ],
+    "dnsChecks": [
+      {
+        "name": "api.telegram.org",
+        "meaning": "в политике панели — отвечает фейк-IP"
+      },
+      {
+        "name": "youtube.com",
+        "meaning": "в политике панели — отвечает фейк-IP"
+      },
+      {
+        "name": "ya.ru",
+        "meaning": "не в политике — отвечает настоящим адресом"
+      }
+    ],
+    "services": [
+      {
+        "unit": "autovpnallowip.service",
+        "note": "Configured local service"
+      },
+      {
+        "unit": "smart-dns.service",
+        "note": "Configured local service"
+      },
+      {
+        "unit": "xray-bypass.service",
+        "note": "Configured local service"
+      },
+      {
+        "unit": "xray-mtproto.service",
+        "note": "Configured local service"
+      },
+      {
+        "unit": "xray-ru-relays.service",
+        "note": "Configured local service"
+      }
+    ]
+  },
+  "routing": {
+    "directDomains": [],
+    "directSuffixes": [],
+    "protectedControlDomains": [],
+    "subscriptionDirectDomains": [],
+    "privateDnsSuffixes": []
+  },
+  "operatorTools": {
+    "gptadminEdge": {
+      "source100Id": "00000000000000000000000000000001",
+      "writer44Id": "00000000000000000000000000000002",
+      "reader44Id": "00000000000000000000000000000003",
+      "reader88Id": "00000000000000000000000000000004",
+      "publicOrigin": "https://mcp.example.com",
+      "reader44Listeners": [
+        ":9001",
+        "0.0.0.0:9001"
+      ],
+      "reader88Listeners": [
+        "0.0.0.0:9088"
+      ]
+    },
+    "bezGateway": {
+      "publicUrl": "",
+      "lanIp": "10.77.1.44",
+      "routerIp": "10.77.1.49",
+      "username": "vpnuser"
+    },
+    "portableHaosIntel": {
+      "lanIp": "10.77.1.44",
+      "panelPublicHost": "192.0.2.17",
+      "panelPublicSni": "smart-us.runet.example.com",
+      "baseDotName": "dns.example.com"
+    },
+    "vpsLane": {
+      "hosts": {},
+      "addresses": {},
+      "relaySsh": "",
+      "relayConfigPath": "/etc/vpn-panel/vps-lane/client.json",
+      "sourceXrayConfig": "/etc/vpn-panel/xray-relay/config.json",
+      "tailDirect": {}
+    },
+    "androidBenchmark": {
+      "deviceSerial": "DEMO0000001",
+      "deviceWifiMac": "02:00:00:00:20:02",
+      "deviceWifiIp": "10.77.20.2",
+      "server44": "vpnuser@10.77.20.10",
+      "routerSsh": "root@10.77.20.1",
+      "usbVendorProductRegex": "04e8:(6860|6864)"
+    }
+  }
+}

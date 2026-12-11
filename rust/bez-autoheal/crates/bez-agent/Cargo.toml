@@ -1,0 +1,36 @@
+[package]
+name = "bez-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "bez"
+path = "src/main.rs"
+
+[[bin]]
+name = "bez-tray"
+path = "src/bin/bez-tray.rs"
+
+[[bin]]
+name = "bez-native-xray"
+path = "src/bin/bez-native-xray.rs"
+
+[[bin]]
+name = "bez-native-dns"
+path = "src/bin/bez-native-dns.rs"
+
+[dependencies]
+libc = "0.2"
+bez-domain = { path = "../bez-domain" }
+bez-probes = { path = "../bez-probes" }
+bez-runtime = { path = "../bez-runtime" }
+bez-telemetry = { path = "../bez-telemetry" }
+bez-platform = { path = "../bez-platform" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true
+

@@ -1,0 +1,130 @@
+import Cocoa
+import Foundation
+
+let baseURL = "__BASE_URL__"
+let setupVersion = "__VERSION__"
+let platformName = "__PLATFORM__"
+let ui = try! JSONSerialization.jsonObject(with: Data(base64Encoded:"__UI_B64__")!) as! [String:String]
+
+final class BezSetup: NSObject, NSApplicationDelegate {
+  var window: NSWindow!
+  var login = NSTextField()
+  var password = NSSecureTextField()
+  var status = NSTextField(labelWithString: "")
+  var install = NSButton()
+  var grant: String?
+  var installing = false
+  var openedActivation = false
+
+  func applicationDidFinishLaunching(_ note: Notification) {
+    window = NSWindow(contentRect: NSRect(x:0,y:0,width:440,height:310), styleMask:[.titled,.closable], backing:.buffered, defer:false)
+    window.title=ui["title"]!; window.center()
+    let content=window.contentView!
+    let heading=NSTextField(labelWithString:ui["heading"]!)
+    heading.font=NSFont.boldSystemFont(ofSize:22);heading.frame=NSRect(x:24,y:250,width:390,height:34);content.addSubview(heading)
+    func label(_ text:String,_ y:CGFloat){let label=NSTextField(labelWithString:text);label.frame=NSRect(x:24,y:y,width:110,height:25);content.addSubview(label)}
+    label(ui["login"]!,205);login.frame=NSRect(x:140,y:204,width:270,height:27);login.setAccessibilityLabel(ui["login"]);content.addSubview(login)
+    label(ui["password"]!,162);password.frame=NSRect(x:140,y:160,width:270,height:27);password.setAccessibilityLabel(ui["password"]);content.addSubview(password)
+    status.stringValue=ui["hint"]!;status.frame=NSRect(x:24,y:65,width:390,height:72);status.lineBreakMode = .byWordWrapping;status.maximumNumberOfLines=4;content.addSubview(status)
+    install=NSButton(title:ui["install"]!,target:self,action:#selector(beginInstall));install.bezelStyle = .rounded;install.keyEquivalent="\r";install.frame=NSRect(x:140,y:20,width:270,height:34);content.addSubview(install)
+    window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+    if grant != nil {useGrant()}
+    DispatchQueue.main.asyncAfter(deadline:.now()+0.2) {
+      let cli=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/bez").path
+      let config=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/BezVPN/config.json").path
+      if self.grant == nil && !self.openedActivation && FileManager.default.isExecutableFile(atPath:cli) && FileManager.default.fileExists(atPath:config) {
+        self.installing=true;self.install.isEnabled=false
+        DispatchQueue.global(qos:.userInitiated).async {
+          do {try self.run(cli,["web"]);DispatchQueue.main.async{self.installing=false;NSApp.terminate(nil)}}
+          catch {DispatchQueue.main.async{self.installing=false;self.install.isEnabled=true;self.status.stringValue=ui["failed"]!}}
+        }
+      }
+    }
+  }
+  func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply { installing ? .terminateCancel : .terminateNow }
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {true}
+  func application(_ sender:NSApplication,openFiles filenames:[String]) {
+    guard let name=filenames.first else{return}
+    do {
+      let url=URL(fileURLWithPath:name)
+      guard (try url.resourceValues(forKeys:[.fileSizeKey])).fileSize ?? 99999 <= 8192 else{throw NSError(domain:"Bez",code:1)}
+      let data=try JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? [String:Any]
+      guard let value=data?["grant"] as? String,data?["platform"] as? String == platformName,
+            value.range(of:"^bezmac1\\.[1-9][0-9]{0,18}\\.[0-9]{1,10}\\.[A-Za-z0-9_-]{22}\\.[0-9a-f]{64}$",options:.regularExpression) != nil else{throw NSError(domain:"Bez",code:2)}
+      grant=value;openedActivation=true;if window != nil {useGrant()}
+      sender.reply(toOpenOrPrint:.success)
+    }catch{if window != nil{status.stringValue=ui["invalidActivation"]!};sender.reply(toOpenOrPrint:.failure)}
+  }
+  func useGrant(){login.isEnabled=false;password.isEnabled=false;status.stringValue=ui["activationReady"]!}
+  func request(_ path:String, body:Data?=nil, token:String?=nil)throws->Data {
+    var request=URLRequest(url:URL(string:baseURL+path)!,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:30)
+    if let body=body{request.httpMethod="POST";request.httpBody=body;request.setValue("application/json",forHTTPHeaderField:"Content-Type")}
+    if let token=token{request.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")}
+    let config=URLSessionConfiguration.ephemeral;config.urlCache=nil
+    let session=URLSession(configuration:config)
+    let finished=DispatchSemaphore(value:0)
+    var result:Result<Data,Error>!
+    let task=session.dataTask(with:request){data,response,error in
+      if let error=error{result = .failure(error)}
+      else if let http=response as? HTTPURLResponse,http.statusCode==200,let data=data{result = .success(data)}
+      else{result = .failure(NSError(domain:"Bez",code:3))}
+      finished.signal()
+    }
+    task.resume()
+    guard finished.wait(timeout:.now()+35) == .success else{task.cancel();session.invalidateAndCancel();throw NSError(domain:"Bez",code:4)}
+    session.invalidateAndCancel();return try result.get()
+  }
+  func run(_ executable:String,_ arguments:[String], environment:[String:String]?=nil)throws {
+    let process=Process();process.executableURL=URL(fileURLWithPath:executable);process.arguments=arguments
+    process.environment=environment ?? ProcessInfo.processInfo.environment
+    // Bootstrap output may contain account data; discard it and show a fixed UI error.
+    process.standardOutput=FileHandle.nullDevice;process.standardError=FileHandle.nullDevice
+    try process.run();process.waitUntilExit()
+    guard process.terminationStatus==0 else{throw NSError(domain:"Bez",code:5)}
+  }
+  @objc func beginInstall(){
+    guard !installing else{return}
+    installing=true;install.isEnabled=false;window.standardWindowButton(.closeButton)?.isEnabled=false
+    status.stringValue=ui["progress"]!
+    let savedGrant=grant,account=login.stringValue,secret=password.stringValue
+    password.stringValue=""
+    DispatchQueue.global(qos:.userInitiated).async {
+      do {
+        var token=savedGrant
+        if token == nil {
+          let body=try JSONSerialization.data(withJSONObject:["login":account,"password":secret,"platform":platformName])
+          let response=try JSONSerialization.jsonObject(with:self.request("/install/bez-activate",body:body)) as? [String:Any]
+          token=response?["grant"] as? String
+        }
+        guard let token=token,token.hasPrefix("bezmac1.") else{throw NSError(domain:"Bez",code:6)}
+        let support=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/BezVPN")
+        try FileManager.default.createDirectory(at:support,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        let stage=support.appendingPathComponent(".setup-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:stage,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        defer{try? FileManager.default.removeItem(at:stage)}
+        let candidate=stage.appendingPathComponent("bez")
+        let script=try self.request("/install/bez",token:token)
+        guard script.count<4_000_000,String(data:script,encoding:.utf8)?.contains("install_bez()") == true else{throw NSError(domain:"Bez",code:7)}
+        try script.write(to:candidate,options:.atomic);try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:candidate.path)
+        try self.run("/bin/bash",["-n",candidate.path])
+        var env=ProcessInfo.processInfo.environment
+        env["BEZ_SETUP_STAGED_CLI"]=candidate.path
+        env["BEZ_EXPECTED_VERSION"]=setupVersion
+        try self.run("/bin/bash",[candidate.path,"setup"],environment:env)
+        DispatchQueue.main.async {
+          self.installing=false;self.grant=nil;self.status.stringValue=ui["complete"]!
+          NSWorkspace.shared.open(URL(string:"http://127.0.0.1:28110/")!)
+          NSApp.terminate(nil)
+        }
+      }catch{
+        DispatchQueue.main.async {
+          self.installing=false;self.grant=nil;self.install.isEnabled=true;self.login.isEnabled=true;self.password.isEnabled=true
+          self.window.standardWindowButton(.closeButton)?.isEnabled=true
+          self.status.stringValue=ui["failed"]!
+        }
+      }
+    }
+  }
+}
+let app=NSApplication.shared
+let delegate=BezSetup();app.delegate=delegate;app.setActivationPolicy(.regular);app.run()

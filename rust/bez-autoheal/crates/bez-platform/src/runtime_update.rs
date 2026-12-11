@@ -1,0 +1,611 @@
+//! Verified, atomic installation of the native client pair.
+//!
+//! Go engines and privileged OS components keep their own package ownership.
+//! This store changes the CLI and tray together and never changes user settings.
+use ring::digest::{Context, SHA256};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const SCHEMA: &str = "bez.runtime.v1";
+pub const MANIFEST: &str = "runtime-manifest.json";
+pub const REQUIRED_FILES: [&str; 4] = ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"];
+const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub sha256: String,
+    pub bytes: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Manifest {
+    pub schema: String,
+    pub version: String,
+    pub source_commit: String,
+    pub platform: String,
+    pub artifacts: BTreeMap<String, Artifact>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallReceipt {
+    pub schema: String,
+    pub current_commit: String,
+    pub previous_commit: Option<String>,
+    pub version: String,
+    pub verified_artifacts: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Journal {
+    phase: String,
+    next: PathBuf,
+    previous: Option<PathBuf>,
+}
+
+pub fn host_platform() -> Result<&'static str, String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("macos-arm64"),
+        ("macos", "x86_64") => Ok("macos-x64"),
+        ("linux", "x86_64") => Ok("linux-x64"),
+        ("linux", "aarch64") => Ok("linux-arm64"),
+        ("windows", "x86_64") => Ok("windows-x64"),
+        ("windows", "aarch64") => Ok("windows-arm64"),
+        _ => Err("unsupported native runtime platform".to_owned()),
+    }
+}
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for value in bytes {
+        result.push(DIGITS[(value >> 4) as usize] as char);
+        result.push(DIGITS[(value & 15) as usize] as char);
+    }
+    result
+}
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    hex(ring::digest::digest(&SHA256, bytes).as_ref())
+}
+
+fn is_hash(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
+}
+fn regular(path: &Path) -> Result<fs::Metadata, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("runtime artifact metadata: {e}"))?;
+    if !meta.file_type().is_file() {
+        return Err("runtime artifact must be a regular file".to_owned());
+    }
+    #[cfg(unix)]
+    if meta.mode() & 0o022 != 0 {
+        return Err("runtime artifact is writable by other users".to_owned());
+    }
+    Ok(meta)
+}
+fn bounded(path: &Path, max: u64) -> Result<Vec<u8>, String> {
+    let meta = regular(path)?;
+    if meta.len() > max {
+        return Err("runtime artifact exceeds size bound".to_owned());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max {
+        return Err("runtime artifact exceeds size bound".to_owned());
+    }
+    Ok(bytes)
+}
+pub fn read_manifest(directory: &Path) -> Result<Manifest, String> {
+    let manifest: Manifest =
+        serde_json::from_slice(&bounded(&directory.join(MANIFEST), 16 * 1024)?)
+            .map_err(|e| format!("runtime manifest: {e}"))?;
+    let version_ok = manifest.version.split('.').count() == 3
+        && manifest
+            .version
+            .split('.')
+            .all(|v| !v.is_empty() && v.len() <= 10 && v.bytes().all(|c| c.is_ascii_digit()));
+    if manifest.schema != SCHEMA
+        || !version_ok
+        || !is_hash(&manifest.source_commit, 40)
+        || manifest.platform != host_platform()?
+        || manifest.artifacts.len() != REQUIRED_FILES.len()
+    {
+        return Err("runtime manifest contract/platform mismatch".to_owned());
+    }
+    for name in REQUIRED_FILES {
+        let artifact = manifest
+            .artifacts
+            .get(name)
+            .ok_or("runtime manifest omits required artifact")?;
+        if !is_hash(&artifact.sha256, 64) || artifact.bytes == 0 || artifact.bytes > MAX_FILE_BYTES
+        {
+            return Err("runtime artifact digest/size is invalid".to_owned());
+        }
+    }
+    Ok(manifest)
+}
+fn file_hash(path: &Path) -> Result<(u64, String), String> {
+    let meta = regular(path)?;
+    if meta.len() > MAX_FILE_BYTES {
+        return Err("runtime artifact is too large".to_owned());
+    }
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut hash = Context::new(&SHA256);
+    let mut buffer = [0; 64 * 1024];
+    let mut bytes = 0;
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if count == 0 {
+            break;
+        }
+        bytes += count as u64;
+        if bytes > MAX_FILE_BYTES {
+            return Err("runtime artifact grew beyond bound".to_owned());
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok((bytes, hex(hash.finish().as_ref())))
+}
+pub fn verify_bundle(directory: &Path) -> Result<Manifest, String> {
+    let metadata = fs::symlink_metadata(directory).map_err(|e| e.to_string())?;
+    if !metadata.file_type().is_dir() {
+        return Err("runtime directory must not be a symlink".to_owned());
+    }
+    let manifest = read_manifest(directory)?;
+    for (name, expected) in &manifest.artifacts {
+        let (bytes, sha256) = file_hash(&directory.join(name))?;
+        if bytes != expected.bytes || sha256 != expected.sha256 {
+            return Err(format!("runtime artifact verification failed: {name}"));
+        }
+        #[cfg(unix)]
+        if regular(&directory.join(name))?.mode() & 0o111 == 0 {
+            return Err(format!("runtime artifact is not executable: {name}"));
+        }
+    }
+    Ok(manifest)
+}
+fn valid_pointer(pointer: &Path) -> bool {
+    let parts = pointer.components().collect::<Vec<_>>();
+    matches!(parts.as_slice(),[Component::Normal(parent),Component::Normal(name)] if *parent=="releases" && name.to_string_lossy().bytes().all(|c|c.is_ascii_alphanumeric() || c==b'-') && !name.is_empty())
+}
+fn pointer(root: &Path) -> Result<Option<PathBuf>, String> {
+    match fs::symlink_metadata(root.join("current")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+        Ok(meta) => {
+            if !meta.file_type().is_symlink() {
+                return Err("runtime current pointer is not a symlink".to_owned());
+            }
+            let target = fs::read_link(root.join("current")).map_err(|e| e.to_string())?;
+            if !valid_pointer(&target) {
+                return Err("runtime current pointer escapes release store".to_owned());
+            }
+            Ok(Some(target))
+        }
+    }
+}
+pub fn current_manifest(root: &Path) -> Result<Option<Manifest>, String> {
+    pointer(root)?
+        .map(|p| verify_bundle(&root.join(p)))
+        .transpose()
+}
+fn ensure_directory(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        fs::create_dir_all(path).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    }
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_dir() {
+        return Err("runtime store directory is not a directory".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+        if meta.uid() != unsafe { geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err("runtime store ownership/permissions are unsafe".to_owned());
+        }
+    }
+    Ok(())
+}
+fn sync_directory(path: &Path) -> Result<(), String> {
+    File::open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| e.to_string())
+}
+fn temporary(parent: &Path, kind: &str) -> PathBuf {
+    parent.join(format!(
+        ".{kind}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let parent = path.parent().ok_or("runtime receipt has no parent")?;
+    let tmp = temporary(parent, "receipt");
+    let result = (|| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut file, value).map_err(|e| e.to_string())?;
+        file.write_all(b"\n")
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        sync_directory(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+#[cfg(unix)]
+struct StoreLock(File);
+#[cfg(unix)]
+impl StoreLock {
+    fn acquire(root: &Path) -> Result<Self, String> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        unsafe extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        let path = root.join("update.lock");
+        if fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
+            return Err("runtime update lock must be regular".to_owned());
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 {
+            return Err("another native runtime update is active".to_owned());
+        }
+        Ok(Self(file))
+    }
+}
+#[cfg(unix)]
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        let _ = unsafe { flock(self.0.as_raw_fd(), 8) };
+    }
+}
+#[cfg(unix)]
+fn set_pointer(root: &Path, target: Option<&Path>) -> Result<(), String> {
+    let current = root.join("current");
+    if let Some(target) = target {
+        if !valid_pointer(target) {
+            return Err("runtime pointer is invalid".to_owned());
+        }
+        let tmp = temporary(root, "current");
+        std::os::unix::fs::symlink(target, &tmp).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::rename(&tmp, &current) {
+            let _ = fs::remove_file(tmp);
+            return Err(e.to_string());
+        }
+    } else if current.symlink_metadata().is_ok() {
+        fs::remove_file(current).map_err(|e| e.to_string())?;
+    }
+    sync_directory(root)
+}
+/// Rolls back an interrupted activation only while its exact pointer is current.
+#[cfg(unix)]
+pub fn recover_interrupted(root: &Path) -> Result<bool, String> {
+    if !root.exists() {
+        return Ok(false);
+    }
+    ensure_directory(root)?;
+    let _lock = StoreLock::acquire(root)?;
+    recover_locked(root)
+}
+#[cfg(unix)]
+fn recover_locked(root: &Path) -> Result<bool, String> {
+    let path = root.join("update-journal.json");
+    if !path.exists() {
+        return Ok(false);
+    }
+    let mut journal: Journal =
+        serde_json::from_slice(&bounded(&path, 4096)?).map_err(|e| e.to_string())?;
+    if journal.phase != "activating" {
+        return Ok(false);
+    }
+    if !valid_pointer(&journal.next)
+        || journal
+            .previous
+            .as_deref()
+            .is_some_and(|p| !valid_pointer(p))
+    {
+        return Err("runtime update journal pointer is invalid".to_owned());
+    }
+    let current = pointer(root)?;
+    if current.as_ref() == Some(&journal.next) {
+        if let Some(previous) = &journal.previous {
+            verify_bundle(&root.join(previous))?;
+        }
+        set_pointer(root, journal.previous.as_deref())?;
+    } else if current != journal.previous {
+        return Err(
+            "runtime revision changed during interrupted update; preserved newer revision"
+                .to_owned(),
+        );
+    }
+    journal.phase = "rolledBack".to_owned();
+    atomic_json(&path, &journal)?;
+    Ok(true)
+}
+#[cfg(unix)]
+pub fn install_bundle<F>(
+    root: &Path,
+    source: &Path,
+    expected_previous: Option<&str>,
+    accept: F,
+) -> Result<InstallReceipt, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    ensure_directory(root)?;
+    let _lock = StoreLock::acquire(root)?;
+    recover_locked(root)?;
+    let previous_target = pointer(root)?;
+    let previous = current_manifest(root)?;
+    if previous.as_ref().map(|v| v.source_commit.as_str()) != expected_previous {
+        return Err("native runtime revision changed; installation refused".to_owned());
+    }
+    let manifest = verify_bundle(source)?;
+    let release_name = format!("{}-{}", manifest.source_commit, manifest.platform);
+    let next = PathBuf::from("releases").join(release_name);
+    let releases = root.join("releases");
+    ensure_directory(&releases)?;
+    let destination = root.join(&next);
+    if destination.exists() {
+        if verify_bundle(&destination)? != manifest {
+            return Err("existing runtime release differs from candidate".to_owned());
+        }
+    } else {
+        let stage = temporary(&releases, "stage");
+        fs::create_dir(&stage).map_err(|e| e.to_string())?;
+        fs::set_permissions(&stage, fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let staged = (|| {
+            for name in REQUIRED_FILES {
+                let mut input = File::open(source.join(name)).map_err(|e| e.to_string())?;
+                let output = stage.join(name);
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&output)
+                    .map_err(|e| e.to_string())?;
+                let copied = std::io::copy(
+                    &mut std::io::Read::by_ref(&mut input).take(MAX_FILE_BYTES + 1),
+                    &mut file,
+                )
+                .map_err(|e| e.to_string())?;
+                if copied > MAX_FILE_BYTES {
+                    return Err("runtime artifact exceeds staging bound".to_owned());
+                }
+                fs::set_permissions(&output, fs::Permissions::from_mode(0o755))
+                    .map_err(|e| e.to_string())?;
+                file.sync_all().map_err(|e| e.to_string())?;
+            }
+            atomic_json(&stage.join(MANIFEST), &manifest)?;
+            if verify_bundle(&stage)? != manifest {
+                return Err("staged runtime verification failed".to_owned());
+            }
+            sync_directory(&stage)?;
+            fs::rename(&stage, &destination).map_err(|e| e.to_string())?;
+            sync_directory(&releases)
+        })();
+        if let Err(error) = staged {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(error);
+        }
+    }
+    if pointer(root)? != previous_target {
+        return Err("runtime pointer changed before activation".to_owned());
+    }
+    let journal_path = root.join("update-journal.json");
+    let mut journal = Journal {
+        phase: "activating".to_owned(),
+        next: next.clone(),
+        previous: previous_target.clone(),
+    };
+    atomic_json(&journal_path, &journal)?;
+    set_pointer(root, Some(&next))?;
+    if let Err(error) = accept(&destination) {
+        if pointer(root)?.as_ref() != Some(&next) {
+            return Err(format!(
+                "runtime acceptance failed ({error}); concurrent revision preserved"
+            ));
+        }
+        set_pointer(root, previous_target.as_deref())?;
+        journal.phase = "rolledBack".to_owned();
+        atomic_json(&journal_path, &journal)?;
+        return Err(format!(
+            "native runtime acceptance failed and rolled back: {error}"
+        ));
+    }
+    let receipt = InstallReceipt {
+        schema: "bez.runtime.install.v1".to_owned(),
+        current_commit: manifest.source_commit,
+        previous_commit: previous.map(|m| m.source_commit),
+        version: manifest.version,
+        verified_artifacts: REQUIRED_FILES.into_iter().map(str::to_owned).collect(),
+    };
+    atomic_json(&root.join("runtime-update.json"), &receipt)?;
+    journal.phase = "committed".to_owned();
+    atomic_json(&journal_path, &journal)?;
+    Ok(receipt)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "bez-runtime-update-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn bundle(&self, id: char) -> PathBuf {
+            let dir = self.0.join(format!("candidate-{id}"));
+            fs::create_dir(&dir).unwrap();
+            let mut artifacts = BTreeMap::new();
+            for name in REQUIRED_FILES {
+                let bytes = format!("native-{id}-{name}\n").into_bytes();
+                fs::write(dir.join(name), &bytes).unwrap();
+                fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+                artifacts.insert(
+                    name.to_string(),
+                    Artifact {
+                        sha256: hash_bytes(&bytes),
+                        bytes: bytes.len() as u64,
+                    },
+                );
+            }
+            let manifest = Manifest {
+                schema: SCHEMA.to_owned(),
+                version: "1.3.3".to_owned(),
+                source_commit: id.to_string().repeat(40),
+                platform: host_platform().unwrap().to_owned(),
+                artifacts,
+            };
+            fs::write(dir.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+            fs::set_permissions(dir.join(MANIFEST), fs::Permissions::from_mode(0o600)).unwrap();
+            dir
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn both_binaries_activate_together_and_failed_acceptance_rolls_back() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        let b = f.bundle('b');
+        let receipt = install_bundle(&root, &a, None, |path| {
+            assert!(path.join("bez-tray").is_file());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(receipt.current_commit, "a".repeat(40));
+        let error = install_bundle(&root, &b, Some(&"a".repeat(40)), |_| {
+            Err("real consumer refused".to_owned())
+        })
+        .unwrap_err();
+        assert!(error.contains("rolled back"), "{error}");
+        assert_eq!(
+            current_manifest(&root).unwrap().unwrap().source_commit,
+            "a".repeat(40)
+        );
+        assert_eq!(
+            fs::read(root.join("current/bez")).unwrap(),
+            fs::read(a.join("bez")).unwrap()
+        );
+        assert_eq!(
+            fs::read(root.join("current/bez-tray")).unwrap(),
+            fs::read(a.join("bez-tray")).unwrap()
+        );
+    }
+    #[test]
+    fn stale_revision_and_corrupt_tray_never_replace_current() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        let b = f.bundle('b');
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        assert!(install_bundle(&root, &b, None, |_| Ok(()))
+            .unwrap_err()
+            .contains("revision changed"));
+        fs::write(b.join("bez-tray"), b"corrupt").unwrap();
+        assert!(install_bundle(&root, &b, Some(&"a".repeat(40)), |_| Ok(()))
+            .unwrap_err()
+            .contains("artifact"));
+        assert_eq!(
+            current_manifest(&root).unwrap().unwrap().source_commit,
+            "a".repeat(40)
+        );
+    }
+    #[test]
+    fn symlink_artifact_and_escape_pointer_are_rejected() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        fs::remove_file(a.join("bez-tray")).unwrap();
+        std::os::unix::fs::symlink("bez", a.join("bez-tray")).unwrap();
+        assert!(verify_bundle(&a).unwrap_err().contains("regular file"));
+        fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink("../candidate-a", root.join("current")).unwrap();
+        assert!(current_manifest(&root).unwrap_err().contains("pointer"));
+    }
+    #[test]
+    fn interrupted_activation_recovers_exact_previous_pair() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        let b = f.bundle('b');
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        let previous = pointer(&root).unwrap();
+        install_bundle(&root, &b, Some(&"a".repeat(40)), |_| Ok(())).unwrap();
+        let next = pointer(&root).unwrap().unwrap();
+        atomic_json(
+            &root.join("update-journal.json"),
+            &Journal {
+                phase: "activating".to_owned(),
+                next,
+                previous,
+            },
+        )
+        .unwrap();
+        assert!(recover_interrupted(&root).unwrap());
+        assert_eq!(
+            current_manifest(&root).unwrap().unwrap().source_commit,
+            "a".repeat(40)
+        );
+        assert!(!recover_interrupted(&root).unwrap());
+    }
+    #[test]
+    fn existing_release_is_reverified_before_reuse() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        fs::write(root.join("current/bez-tray"), b"tamper").unwrap();
+        assert!(install_bundle(&root, &a, Some(&"a".repeat(40)), |_| Ok(())).is_err());
+    }
+}

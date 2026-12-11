@@ -1,0 +1,11 @@
+[Unit]
+Description=Check router HAProxy every 30 seconds
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=router-haproxy-watchdog.service
+
+[Install]
+WantedBy=timers.target

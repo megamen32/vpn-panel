@@ -1,0 +1,78 @@
+name: rust-autoheal
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/bez-autoheal/**"
+      - "config/**"
+      - "scripts/**"
+      - ".github/workflows/bez-rust-autoheal.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust/bez-autoheal/**"
+      - "config/**"
+      - "scripts/**"
+      - ".github/workflows/bez-rust-autoheal.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.82.0"
+
+jobs:
+  check:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust/bez-autoheal
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the supported Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+
+      - name: Restore dependency downloads
+        id: cargo-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('rust/bez-autoheal/Cargo.lock') }}
+
+      - name: Check formatting
+        run: rustup run "$RUST_TOOLCHAIN" cargo fmt --all -- --check
+
+      - name: Check all targets
+        run: rustup run "$RUST_TOOLCHAIN" cargo check --locked --workspace --all-targets
+
+      - name: Run Clippy
+        run: rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run Rust tests
+        run: rustup run "$RUST_TOOLCHAIN" cargo test --locked --workspace
+
+      - name: Save dependency downloads from main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}

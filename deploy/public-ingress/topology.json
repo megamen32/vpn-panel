@@ -1,0 +1,1350 @@
+{
+  "policy": {
+    "primary": "haos",
+    "reserve": "server-100"
+  },
+  "publicHttps": {
+    "listenPort": 443
+  },
+  "mobileIngress": {
+    "listenPort": 443,
+    "relayBackend": "192.0.2.17:443",
+    "endpointSuffix": "-mobile",
+    "regions": {
+      "DE": {
+        "target": "vusa",
+        "address": "192.0.2.10"
+      },
+      "US": {
+        "target": "vpn2",
+        "address": "192.0.2.15"
+      }
+    }
+  },
+  "routes": [
+    {
+      "id": "smart-de-relay",
+      "sni": "smart-de.runet.example.com",
+      "aliases": [
+        "vk.ru",
+        "smart.runet.example.com"
+      ],
+      "backend": "be_smart_de",
+      "relayPort": 23445,
+      "relayHost": "10.77.0.11",
+      "relayBackupHost": "10.77.0.40"
+    },
+    {
+      "id": "full-de-relay",
+      "sni": "full-de.runet.example.com",
+      "aliases": [
+        "full.runet.example.com"
+      ],
+      "backend": "be_full_de",
+      "relayPort": 23444,
+      "relayHost": "10.77.0.11",
+      "relayBackupHost": "10.77.0.40"
+    },
+    {
+      "id": "smart-us-relay",
+      "sni": "smart-us.runet.example.com",
+      "aliases": [],
+      "backend": "be_smart_us",
+      "relayPort": 23447,
+      "relayHost": "10.77.0.11",
+      "relayBackupHost": "10.77.0.40"
+    },
+    {
+      "id": "full-us-relay",
+      "sni": "full-us.runet.example.com",
+      "aliases": [],
+      "backend": "be_full_us",
+      "relayPort": 23446,
+      "relayHost": "10.77.0.11",
+      "relayBackupHost": "10.77.0.40"
+    },
+    {
+      "id": "fi-helsinki-relay",
+      "sni": "fi.runet.example.com",
+      "aliases": [
+        "fin.example.com"
+      ],
+      "backend": "be_fi_helsinki",
+      "relayPort": 23448,
+      "relayHost": "10.77.0.11",
+      "relayBackupHost": "10.77.0.40"
+    }
+  ],
+  "recoveryDirectRoutes": [
+    {
+      "id": "ocx",
+      "hostnames": [
+        "ocx.example.com"
+      ],
+      "targetNode": "server-44",
+      "port": 10100,
+      "health": {
+        "path": "/readyz",
+        "host": "ocx.example.com",
+        "expectedStatus": [
+          200
+        ]
+      }
+    },
+    {
+      "id": "gptadmin100",
+      "hostnames": [
+        "s100-node.t.gptadmin.example.com"
+      ],
+      "targetNode": "server-100",
+      "port": 9001,
+      "health": {
+        "path": "/healthz",
+        "host": "s100-node.t.gptadmin.example.com",
+        "expectedStatus": [
+          200,
+          503
+        ],
+        "expectedContentType": "application/json"
+      }
+    },
+    {
+      "id": "gptadmin44",
+      "hostnames": [
+        "quorum44-node.example.com"
+      ],
+      "targetNode": "server-44",
+      "port": 9001,
+      "health": {
+        "path": "/healthz",
+        "host": "quorum44-node.example.com",
+        "expectedStatus": [
+          200,
+          503
+        ],
+        "expectedContentType": "application/json"
+      }
+    },
+    {
+      "id": "gptadmin88",
+      "hostnames": [
+        "s88-node.t.gptadmin.example.com"
+      ],
+      "targetNode": "server-88",
+      "port": 9088,
+      "health": {
+        "path": "/healthz",
+        "host": "s88-node.t.gptadmin.example.com",
+        "expectedStatus": [
+          200,
+          503
+        ],
+        "expectedContentType": "application/json"
+      }
+    }
+  ],
+  "ingressServicePlacement": {
+    "schemaVersion": 1,
+    "nodes": {
+      "nanokvm-remote44": {
+        "lanAddress": "10.77.0.46",
+        "publicIngress": false,
+        "endpointConsumer": "device"
+      },
+      "nanokvm-remote88": {
+        "lanAddress": "10.77.0.47",
+        "publicIngress": false,
+        "endpointConsumer": "device"
+      },
+      "server-100": {
+        "lanAddress": "10.77.0.11",
+        "lanMacAddress": "02:00:00:00:00:01",
+        "publicIngress": true,
+        "endpointConsumer": "nginx",
+        "nginxListenerProfile": "haproxy-loopback"
+      },
+      "server-88": {
+        "lanAddress": "10.77.0.41",
+        "lanMacAddress": "02:00:00:00:00:02",
+        "publicIngress": false,
+        "endpointConsumer": "nginx",
+        "nginxListenerProfile": "lan-canary"
+      },
+      "server-44": {
+        "lanAddress": "10.77.0.40",
+        "lanMacAddress": "02:00:00:00:00:03",
+        "publicIngress": false,
+        "endpointConsumer": "nginx",
+        "nginxListenerProfile": "lan-canary"
+      },
+      "haos": {
+        "lanAddress": "10.77.0.12",
+        "publicIngress": true,
+        "endpointConsumer": "recovery-nginx",
+        "nginxListenerProfile": "recovery-gateway-18080"
+      },
+      "mac-mini": {
+        "lanAddress": "10.77.0.48",
+        "publicIngress": false,
+        "endpointConsumer": "device"
+      },
+      "mac-m1": {
+        "lanAddress": "10.77.0.43",
+        "publicIngress": false,
+        "endpointConsumer": "device"
+      }
+    },
+    "services": [
+      {
+        "id": "nanokvm-remote44",
+        "protocol": "http",
+        "port": 80,
+        "hostnames": [
+          "remote44.example.com",
+          "remote44-b.example.com"
+        ],
+        "placements": [
+          "nanokvm-remote44"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "nanokvm-remote88",
+        "protocol": "http",
+        "port": 80,
+        "hostnames": [
+          "remote88.example.com",
+          "remote88-b.example.com"
+        ],
+        "placements": [
+          "nanokvm-remote88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "whisper",
+        "protocol": "http",
+        "port": 7653,
+        "hostnames": [
+          "whisper.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44",
+          "haos"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend",
+        "recoveryAuth": "anonymous"
+      },
+      {
+        "id": "gptadmin-mcp",
+        "protocol": "http",
+        "port": 9001,
+        "hostnames": [
+          "*.t.gptadmin.example.com"
+        ],
+        "placements": [
+          "server-44"
+        ],
+        "allowedIngressNodes": [
+          "server-100"
+        ],
+        "health": {
+          "path": "/mcp",
+          "expectedStatus": [
+            401
+          ]
+        },
+        "fallback": "requires-replica"
+      },
+      {
+        "id": "gptadmin-node-api",
+        "protocol": "http",
+        "port": 9001,
+        "hostnames": [
+          "mcp.example.com",
+          "gptadminmcp.example.com",
+          "became.example.com"
+        ],
+        "placements": [
+          "server-44"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88",
+          "haos"
+        ],
+        "health": {
+          "path": "/healthz",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "requires-replica",
+        "recoveryAuth": "anonymous"
+      },
+      {
+        "id": "gptadmin-quorum-44",
+        "protocol": "http",
+        "port": 9001,
+        "hostnames": [
+          "quorum44-node.example.com"
+        ],
+        "recoveryCertificateName": "gptadmin-quorum-peers",
+        "placements": [
+          "server-44"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88",
+          "haos"
+        ],
+        "health": {
+          "path": "/healthz",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "requires-replica",
+        "recoveryAuth": "anonymous"
+      },
+      {
+        "id": "gptadmin-quorum-88",
+        "protocol": "http",
+        "port": 9001,
+        "hostnames": [
+          "quorum88-node.example.com"
+        ],
+        "recoveryCertificateName": "gptadmin-quorum-peers",
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88",
+          "haos"
+        ],
+        "health": {
+          "path": "/healthz",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "requires-replica",
+        "recoveryAuth": "anonymous"
+      },
+      {
+        "id": "cockpit-88",
+        "protocol": "https",
+        "port": 9090,
+        "hostnames": [
+          "88.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44",
+          "haos"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend",
+        "recoveryAuth": "managed"
+      },
+      {
+        "id": "cockpit-44",
+        "protocol": "https",
+        "port": 9090,
+        "hostnames": [
+          "44.example.com"
+        ],
+        "placements": [
+          "server-44"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44",
+          "haos"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend",
+        "recoveryAuth": "managed"
+      },
+      {
+        "id": "homeassistant",
+        "protocol": "http",
+        "port": 8123,
+        "hostnames": [
+          "home.example.com"
+        ],
+        "placements": [
+          "haos"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "telegram-proxy",
+        "protocol": "http",
+        "port": 7777,
+        "hostnames": [
+          "tg.example.com",
+          "tgb.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            404
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "telegram-tg-web",
+        "protocol": "http",
+        "port": 35621,
+        "hostnames": [
+          "tg.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "telegram-tgb-web",
+        "protocol": "http",
+        "port": 35622,
+        "hostnames": [
+          "tgb.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "books",
+        "protocol": "http",
+        "port": 32741,
+        "hostnames": [
+          "books.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44",
+          "haos"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend",
+        "recoveryAuth": "anonymous"
+      },
+      {
+        "id": "download",
+        "protocol": "http",
+        "port": 8000,
+        "hostnames": [
+          "download.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-88",
+          "server-44",
+          "haos"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend",
+        "recoveryAuth": "anonymous"
+      },
+      {
+        "id": "herder44",
+        "protocol": "http",
+        "port": 18791,
+        "hostnames": [
+          "agent44.example.com"
+        ],
+        "placements": [
+          "server-44"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "haos"
+        ],
+        "health": {
+          "path": "/api/fleet/access",
+          "expectedStatus": [
+            401
+          ]
+        },
+        "fallback": "remote-backend",
+        "recoveryAuth": "managed",
+        "recoveryGateway": "owner-cookie"
+      },
+      {
+        "id": "herder88",
+        "protocol": "http",
+        "port": 18791,
+        "hostnames": [
+          "agent88.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "haos"
+        ],
+        "health": {
+          "path": "/api/fleet/access",
+          "expectedStatus": [
+            401
+          ]
+        },
+        "fallback": "remote-backend",
+        "recoveryAuth": "managed",
+        "recoveryGateway": "owner-cookie"
+      },
+      {
+        "id": "herder-mini",
+        "protocol": "http",
+        "port": 18789,
+        "hostnames": [
+          "agent-mac-mini.example.com"
+        ],
+        "placements": [
+          "mac-mini"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "haos"
+        ],
+        "health": {
+          "path": "/api/fleet/access",
+          "expectedStatus": [
+            401
+          ]
+        },
+        "fallback": "remote-backend",
+        "recoveryAuth": "managed",
+        "recoveryGateway": "owner-cookie"
+      },
+      {
+        "id": "herder-m1",
+        "protocol": "http",
+        "port": 18789,
+        "hostnames": [
+          "agent-mac-m1.example.com"
+        ],
+        "placements": [
+          "mac-m1"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "haos"
+        ],
+        "health": {
+          "path": "/api/fleet/access",
+          "expectedStatus": [
+            401
+          ]
+        },
+        "fallback": "remote-backend",
+        "recoveryAuth": "managed",
+        "recoveryGateway": "owner-cookie"
+      },
+      {
+        "id": "noticeplace",
+        "protocol": "https",
+        "port": 11492,
+        "hostnames": [
+          "notify.example.com"
+        ],
+        "placements": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88",
+          "haos"
+        ],
+        "health": {
+          "path": "/healthz",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "requires-replica",
+        "recoveryAuth": "anonymous"
+      },
+      {
+        "id": "math-web",
+        "protocol": "http",
+        "port": 3020,
+        "hostnames": [
+          "math.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "write-web",
+        "protocol": "http",
+        "port": 3010,
+        "hostnames": [
+          "write.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "dream-web",
+        "protocol": "http",
+        "port": 30574,
+        "hostnames": [
+          "dream.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "m88-web",
+        "protocol": "http",
+        "port": 3000,
+        "hostnames": [
+          "m88.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200,
+            302
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "openclaw-web",
+        "protocol": "http",
+        "port": 18789,
+        "hostnames": [
+          "openclaw.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200,
+            302
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "code44-web",
+        "protocol": "http",
+        "port": 8081,
+        "hostnames": [
+          "code44.example.com"
+        ],
+        "placements": [
+          "server-44"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200,
+            302
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "code88-web",
+        "protocol": "http",
+        "port": 8081,
+        "hostnames": [
+          "code88.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200,
+            302
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "swarm-web",
+        "protocol": "http",
+        "port": 52341,
+        "hostnames": [
+          "swarm.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200,
+            301
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "vkhomework-web",
+        "protocol": "http",
+        "port": 48173,
+        "hostnames": [
+          "vkhomework.example.com"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200,
+            301
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "neural-web",
+        "protocol": "http",
+        "port": 8666,
+        "hostnames": [
+          "neural.example.com"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200,
+            301
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "all-web",
+        "protocol": "http",
+        "port": 8090,
+        "hostnames": [
+          "all.example.com"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend",
+        "bridgePort": 13090
+      },
+      {
+        "id": "happy-web",
+        "protocol": "http",
+        "port": 3035,
+        "hostnames": [
+          "happy.example.com"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend",
+        "bridgePort": 13035
+      },
+      {
+        "id": "captcha-web",
+        "protocol": "http",
+        "port": 7652,
+        "hostnames": [
+          "captcha.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/docs",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "dev-webhook-web",
+        "protocol": "http",
+        "port": 3030,
+        "hostnames": [
+          "dev-webhook.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/health",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "translate-web",
+        "protocol": "http",
+        "port": 30197,
+        "bridgePort": 13097,
+        "hostnames": [
+          "translate.example.com"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/health",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "code100-web",
+        "protocol": "https",
+        "port": 8081,
+        "hostnames": [
+          "code.example.com"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            302
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "arena-web",
+        "protocol": "http",
+        "port": 30124,
+        "hostnames": [
+          "arena.example.com"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "crosshub-web",
+        "protocol": "http",
+        "port": 30123,
+        "localBindMode": "lan",
+        "hostnames": [
+          "crosshub.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "debate-web",
+        "protocol": "http",
+        "port": 32742,
+        "hostnames": [
+          "debate.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "compareai-web",
+        "protocol": "http",
+        "port": 30276,
+        "hostnames": [
+          "compareai.example.com",
+          "bench.example.net"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "auto-abyss-66d61ec9",
+        "protocol": "http",
+        "port": 4173,
+        "hostnames": [
+          "abyss.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            302
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "auto-dkchv-c50564a5",
+        "protocol": "http",
+        "port": 8770,
+        "hostnames": [
+          "dkchv.example.com"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44",
+          "server-88"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend",
+        "bridgePort": 13997
+      },
+      {
+        "id": "omniroute",
+        "protocol": "http",
+        "port": 20128,
+        "hostnames": [
+          "omniroute.example.com"
+        ],
+        "placements": [
+          "server-100"
+        ],
+        "allowedIngressNodes": [
+          "haos"
+        ],
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/api/health",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "remote-backend"
+      },
+      {
+        "id": "opencode88",
+        "protocol": "http",
+        "port": 4095,
+        "hostnames": [
+          "oc88.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-88",
+          "server-100"
+        ],
+        "health": {
+          "path": "/openapi.json",
+          "expectedStatus": [
+            401,
+            200
+          ]
+        },
+        "fallback": "requires-replica",
+        "recoveryAuth": "anonymous",
+        "localBindMode": "lan",
+        "contract": {
+          "preserve": "basic-auth,cors,options,http1.1,websocket,sse"
+        }
+      },
+      {
+        "id": "bezbrowser",
+        "protocol": "http",
+        "port": 17865,
+        "hostnames": [
+          "bezbrowser.example.com"
+        ],
+        "placements": [
+          "server-44"
+        ],
+        "allowedIngressNodes": [
+          "server-100",
+          "server-44"
+        ],
+        "localBindMode": "loopback",
+        "recoveryAuth": "anonymous",
+        "health": {
+          "path": "/health",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "requires-replica"
+      }
+    ],
+    "lanCidrs": [
+      "10.77.0.0/24"
+    ]
+  },
+  "server100": {
+    "listenAddresses": [
+      "10.77.0.11:443"
+    ],
+    "defaultBackend": "127.0.0.1:8444",
+    "relayHost": "127.0.0.1"
+  },
+  "router": {
+    "sshHost": "root@10.77.0.10",
+    "redirectNames": [
+      "srv100_https",
+      "ha_https"
+    ],
+    "sshIngress": {
+      "targetHost": "10.77.0.12",
+      "targetPort": 2228,
+      "redirects": [
+        {
+          "name": "ssh101",
+          "srcDport": 22101
+        }
+      ]
+    },
+    "sshHardening": {
+      "dropbear22Interface": "lan",
+      "wanDenyPort22": true,
+      "wanInstancePort": 22001,
+      "wanInstanceKeyOnly": true
+    }
+  },
+  "haos": {
+    "sshHost": "root@10.77.0.12",
+    "sshPort": 2228,
+    "listenPort": 8443,
+    "relayHost": "10.77.0.11",
+    "addonSlug": "local_bezrabotnyi_recovery_haproxy",
+    "container": "app_local_bezrabotnyi_recovery_haproxy",
+    "configPath": "/data/haproxy.cfg",
+    "authPath": "/data/router-users.cfg",
+    "recoveryNginxMapPath": "/data/recovery-nginx-public.map",
+    "websiteBackend": "10.77.0.11:14443",
+    "wanController": "router-existing-smart-edge-watch"
+  }
+}

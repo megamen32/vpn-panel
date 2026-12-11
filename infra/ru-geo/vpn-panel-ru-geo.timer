@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily refresh of the RU-only geo pair for the Bez client profile
+
+[Timer]
+OnCalendar=*-*-* 04:17:00
+Persistent=true
+RandomizedDelaySec=900
+
+[Install]
+WantedBy=timers.target

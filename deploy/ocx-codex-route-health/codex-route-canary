@@ -1,0 +1,85 @@
+#!/usr/bin/python3
+"""Confirm one newly selected route using the local, authenticated Codex daemon."""
+import json
+import secrets
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from websockets.sync.client import unix_connect
+
+
+def verify():
+    start = time.monotonic()
+    deadline = start + 90
+    socket = Path.home() / ".codex/app-server-control/app-server-control.sock"
+    with tempfile.TemporaryDirectory(prefix="codex-route-check-") as cwd, unix_connect(
+        str(socket), uri="ws://localhost/", open_timeout=5, close_timeout=2,
+        max_size=16 * 1024 * 1024,
+    ) as ws:
+        def message():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("generation deadline exceeded")
+            return json.loads(ws.recv(timeout=remaining))
+
+        def call(seq, method, params):
+            ws.send(json.dumps({"id": seq, "method": method, "params": params}))
+            while True:
+                event = message()
+                if event.get("id") == seq and "method" not in event:
+                    if "error" in event:
+                        raise RuntimeError(f"{method} failed")
+                    return event["result"]
+
+        call(1, "initialize", {"clientInfo": {"name": "codex-route-canary", "version": "1"},
+                               "capabilities": {"experimentalApi": True}})
+        ws.send(json.dumps({"method": "initialized"}))
+        result = call(2, "thread/start", {
+            "cwd": cwd, "ephemeral": True, "sandbox": "read-only", "approvalPolicy": "never",
+            "baseInstructions": "Echo the user's test marker exactly. Do not call tools.",
+            "config": {"model_reasoning_effort": "low"},
+        })
+        if result.get("modelProvider") != "opencodex":
+            raise RuntimeError("configured provider is not the OCX hub")
+        thread = result["thread"]["id"]
+        marker = "OCX_OK_" + secrets.token_hex(8)
+        turn = call(3, "turn/start", {
+            "threadId": thread, "input": [{"type": "text", "text": "Reply with exactly " + marker}],
+        })["turn"]["id"]
+        answer = ""
+        terminal = False
+        try:
+            while True:
+                event = message()
+                method = event.get("method")
+                params = event.get("params", {})
+                if params.get("threadId") != thread or params.get("turnId", turn) != turn:
+                    continue
+                if method == "item/agentMessage/delta":
+                    answer += params.get("delta", "")
+                elif method == "item/completed" and params.get("item", {}).get("type") == "agentMessage":
+                    answer = params["item"].get("text", answer)
+                elif method == "turn/completed" and params.get("turn", {}).get("id") == turn:
+                    terminal = True
+                    if params["turn"]["status"] != "completed" or answer.strip() != marker:
+                        raise RuntimeError("model did not complete the marker reply")
+                    return {"verified": True, "model": result.get("model"), "seconds": round(time.monotonic() - start, 1)}
+        finally:
+            if not terminal:
+                # Only this process's ephemeral turn is eligible for cancellation.
+                try:
+                    ws.send(json.dumps({"id": 4, "method": "turn/interrupt",
+                                        "params": {"threadId": thread, "turnId": turn}}))
+                except (OSError, RuntimeError):
+                    pass
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(verify()))
+    except Exception as error:
+        # Native messages may contain provider diagnostics. Emit only a coarse failure class.
+        print(json.dumps({"verified": False, "error": type(error).__name__}), file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,9 @@
+[Unit]
+Description=Build the RU-only geo pair for the Bez client profile
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=RU_GEO_DOWNLOAD_PROXY=http://10.77.0.41:3127
+ExecStart=/usr/bin/python3 /home/vpnuser/apps/vpn-panel/scripts/build-ru-geo.py --out /etc/vpn-panel/xray-geo-ru

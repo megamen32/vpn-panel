@@ -1,0 +1,103 @@
+param([string]$ActivationPath)
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$BaseUrl='__BASE_URL__'
+$ExpectedVersion='__VERSION__'
+$Platform='__PLATFORM__'
+$Ui=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__UI_B64__'))|ConvertFrom-Json
+$AppDir=Join-Path $env:LOCALAPPDATA 'BezVPN'
+$script:Grant=$null
+function Read-Activation([string]$Path){
+ if(-not $Path -or -not [IO.File]::Exists($Path)){return $null}
+ $file=Get-Item -LiteralPath $Path
+ if($file.Length -gt 8192){throw 'Activation file is too large'}
+ $data=[IO.File]::ReadAllText($Path)|ConvertFrom-Json
+ if($data.platform -cne $Platform -or [string]$data.grant -cnotmatch '^bezwin1\.[1-9][0-9]{0,18}\.[0-9]{1,10}\.[A-Za-z0-9_-]{22}\.[0-9a-f]{64}$'){throw 'Invalid activation file for this platform'}
+ return [string]$data.grant
+}
+function Install-Client([string]$Grant){
+ if($Grant -cnotmatch '^bezwin1\.'){throw 'Invalid activation credential'}
+ [void][IO.Directory]::CreateDirectory($AppDir)
+ $stage=Join-Path $AppDir ('.setup-'+[Guid]::NewGuid().ToString('N'))
+ [void][IO.Directory]::CreateDirectory($stage)
+ $security=New-Object Security.AccessControl.DirectorySecurity
+ $security.SetAccessRuleProtection($true,$false)
+ foreach($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User,(New-Object Security.Principal.SecurityIdentifier('S-1-5-18')))){
+  $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+  $security.AddAccessRule($rule)
+ }
+ Set-Acl -LiteralPath $stage -AclObject $security
+ try{
+  $candidate=Join-Path $stage 'bez.ps1'
+  Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri ($BaseUrl+'/install/bez-windows') -Headers @{Authorization='Bearer '+$Grant} -OutFile $candidate
+  $tokens=$null;$errors=$null
+  [void][Management.Automation.Language.Parser]::ParseFile($candidate,[ref]$tokens,[ref]$errors)
+  $content=[IO.File]::ReadAllText($candidate)
+  if($errors.Count -gt 0 -or -not $content.Contains('# Bez rootless Windows client') -or -not $content.Contains("function Install-Bez")){throw 'Invalid installer response'}
+  if($content -notmatch '\$BezClientVersion\s*=\s*''([0-9]+\.[0-9]+\.[0-9]+)''' -or [version]$Matches[1] -lt [version]$ExpectedVersion){throw 'Installer version is older than this package'}
+  $shell=Join-Path $PSHOME 'powershell.exe'
+  $start=New-Object Diagnostics.ProcessStartInfo
+  $start.FileName=$shell;$start.Arguments='-NoProfile -ExecutionPolicy Bypass -File "'+$candidate+'" install'
+  $start.UseShellExecute=$false;$start.CreateNoWindow=$true
+  $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+  $process=[Diagnostics.Process]::Start($start)
+  $stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
+  try {
+   while(-not $process.WaitForExit(100)){[Windows.Forms.Application]::DoEvents()}
+   $stdout.Wait();$stderr.Wait()
+   if($process.ExitCode -ne 0){throw 'Installation failed; the previous installation is kept. Open Bez diagnostics or retry.'}
+  } finally {$process.Dispose()}
+ } finally {
+  $Grant=$null
+  if(Test-Path -LiteralPath $stage){Remove-Item -LiteralPath $stage -Recurse -Force}
+ }
+}
+$form=New-Object Windows.Forms.Form
+$form.Text=$Ui.title;$form.Size=New-Object Drawing.Size(430,330)
+$form.StartPosition='CenterScreen';$form.FormBorderStyle='FixedDialog';$form.MaximizeBox=$false
+$heading=New-Object Windows.Forms.Label
+$heading.Text=$Ui.heading;$heading.Location=New-Object Drawing.Point(24,20);$heading.Size=New-Object Drawing.Size(370,38)
+$heading.Font=New-Object Drawing.Font('Segoe UI',14,[Drawing.FontStyle]::Bold)
+$form.Controls.Add($heading)
+$loginLabel=New-Object Windows.Forms.Label;$loginLabel.Text=$Ui.login;$loginLabel.Location=New-Object Drawing.Point(24,68)
+$form.Controls.Add($loginLabel)
+$login=New-Object Windows.Forms.TextBox;$login.Location=New-Object Drawing.Point(145,65);$login.Size=New-Object Drawing.Size(240,26);$login.MaxLength=128;$login.AccessibleName=$Ui.login
+$form.Controls.Add($login)
+$passwordLabel=New-Object Windows.Forms.Label;$passwordLabel.Text=$Ui.password;$passwordLabel.Location=New-Object Drawing.Point(24,108)
+$form.Controls.Add($passwordLabel)
+$password=New-Object Windows.Forms.TextBox;$password.Location=New-Object Drawing.Point(145,105);$password.Size=New-Object Drawing.Size(240,26);$password.UseSystemPasswordChar=$true;$password.MaxLength=1024;$password.AccessibleName=$Ui.password
+$form.Controls.Add($password)
+$status=New-Object Windows.Forms.Label;$status.Location=New-Object Drawing.Point(24,154);$status.Size=New-Object Drawing.Size(365,65);$status.Text=$Ui.hint;$status.AccessibleName=$Ui.status
+$form.Controls.Add($status)
+$button=New-Object Windows.Forms.Button;$button.Text=$Ui.install;$button.Location=New-Object Drawing.Point(145,232);$button.Size=New-Object Drawing.Size(240,34)
+$form.Controls.Add($button);$form.AcceptButton=$button
+try{$script:Grant=Read-Activation $ActivationPath}catch{$status.Text=$Ui.invalidActivation}
+if($script:Grant){$login.Enabled=$false;$password.Enabled=$false;$status.Text=$Ui.activationReady}
+$script:Installing=$false;$script:Succeeded=$false
+$form.add_FormClosing({param($sender,$eventArgs) if($script:Installing){$eventArgs.Cancel=$true}})
+$button.add_Click({
+ if($script:Installing){return}
+ $script:Installing=$true;$button.Enabled=$false;$status.Text=$Ui.progress;$form.Refresh()
+ try {
+  $grant=$script:Grant
+  if(-not $grant){
+   $response=Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Uri ($BaseUrl+'/install/bez-activate') -Method Post -ContentType 'application/json' -Body (@{login=$login.Text;password=$password.Text;platform=$Platform}|ConvertTo-Json -Compress)
+   $grant=[string]$response.grant
+  }
+  $password.Clear()
+  Install-Client $grant
+  $script:Succeeded=$true;$script:Installing=$false;$script:Grant=$null
+  $status.Text=$Ui.complete
+  Start-Process 'http://127.0.0.1:28110/'
+  $form.Close()
+ } catch {
+  $password.Clear();$script:Grant=$null;$login.Enabled=$true;$password.Enabled=$true
+  $status.Text=$Ui.failed
+ } finally {$script:Installing=$false;$button.Enabled=$true}
+})
+[void]$form.ShowDialog()
+$form.Dispose()
+if($script:Succeeded){exit 0}else{exit 1}

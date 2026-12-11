@@ -1,0 +1,45 @@
+{
+  "domains": [
+    "openai.com",
+    "www.openai.com",
+    "chatgpt.com",
+    "www.chatgpt.com",
+    "api.openai.com",
+    "auth.openai.com",
+    "platform.openai.com",
+    "status.openai.com",
+    "help.openai.com",
+    "claude.ai",
+    "www.claude.ai",
+    "claude.com",
+    "anthropic.com",
+    "www.anthropic.com",
+    "console.anthropic.com",
+    "platform.claude.com",
+    "api.anthropic.com",
+    "statsig.anthropic.com",
+    "s-cdn.anthropic.com",
+    "assets-proxy.anthropic.com",
+    "a.claude.ai",
+    "status.anthropic.com"
+  ],
+  "begin": "# >>> bez vpn2 sni hosts >>>",
+  "end": "# <<< bez vpn2 sni hosts <<<",
+  "targets": [
+    {
+      "id": "vpn2",
+      "label": "Germany VPN",
+      "ip": "192.0.2.15"
+    },
+    {
+      "id": "vusa",
+      "label": "USA VPN",
+      "ip": "192.0.2.10"
+    },
+    {
+      "id": "fin",
+      "label": "Finland Helsinki VPN",
+      "ip": "192.0.2.16"
+    }
+  ]
+}

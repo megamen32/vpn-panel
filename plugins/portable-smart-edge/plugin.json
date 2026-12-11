@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "portable-smart-edge",
+  "version": "1.0.0",
+  "description": "Deploy and verify a portable VPN Panel SmartDNS and transparent edge on supported hosts."
+}

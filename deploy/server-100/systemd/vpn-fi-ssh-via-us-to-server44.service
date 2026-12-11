@@ -1,0 +1,18 @@
+[Unit]
+Description=Expose the working Finland SSH SOCKS dialer to server-44 Xray
+After=network-online.target vpn-fi-ssh-via-us.service
+Wants=network-online.target
+Requires=vpn-fi-ssh-via-us.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=vpnuser
+Group=vpnuser
+ExecStart=/usr/bin/ssh -F /home/vpnuser/.ssh/config -N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=10 -o ControlMaster=no -o ControlPath=none -R 127.0.0.1:14220:127.0.0.1:14220 server-44
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+# Generated from deploy/public-ingress/topology.json by scripts/render-nginx-endpoints.mjs.
+# Consumer: HAOS recovery-Nginx public gateway. Do not edit.
+whisper.example.com http://10.77.0.41:7653;
+mcp.example.com http://10.77.0.40:9001;
+gptadminmcp.example.com http://10.77.0.40:9001;
+became.example.com http://10.77.0.40:9001;
+quorum44-node.example.com http://10.77.0.40:9001;
+quorum88-node.example.com http://10.77.0.41:9001;
+books.example.com http://10.77.0.41:32741;
+download.example.com http://10.77.0.41:8000;
+notify.example.com https://svc_noticeplace;
+omniroute.example.com http://10.77.0.11:20128;

@@ -1,0 +1,93 @@
+node_modules
+dist
+.env
+*.bak_*
+bench-*
+bench-results/
+logs/
+.mac-test/
+.qoder/
+.tmp/
+.playwright-cli/
+trash/
+
+# Generated from secure.json and DB immediately before regional relay deploy.
+deploy/server-100/xray/config.json
+
+infra/smart-edge/__pycache__/
+*.pyc
+
+data/smart-edge-state.json
+data/smart-edge-targets.json
+data/restricted-services-status.json
+data/github-route-autoheal.*
+data/router-desync-state.json
+data/router-desync-job.json
+
+# build cache for smartdns-go test binary (copies test-telegram-https.go
+# outside the module so it builds with the system Go toolchain)
+scripts/smartdns-go/.build/
+
+# generated per-host configs from probe runs
+vpn-testing/configs/
+
+# test result outputs
+vpn-testing/results/
+output/
+
+# Local agent permissions and generated Graphify state
+.claude/settings.local.json
+.claude/skills/graphify/.graphify_version
+graphify-out/
+
+# Local development state and test receipts.
+.serena/
+.agents/at/
+.agents/shared-session/compaction/
+.agents/shared-session/knowledge/code-map.lock
+.agents/tasks/.*.time.json
+.fast-agent/
+.test2git/
+.planning/quick/**/*.log
+android-test-agent/build/
+
+# Ad-hoc timestamped backups belong in ~/.gptadmin/file-backups, never the repo.
+*.bak.*
+
+# Local CLI state must never enter the repository.
+.local/
+
+# Real sing-box transport config: contains live VLESS Reality credentials.
+deploy/server-44/sing-box/config.json
+
+# Live transport configs (credentials) — deployment input, not source.
+deploy/server-88/xray/config.json
+deploy/vpn2/xray/config.json
+deploy/vusa/xray/config.json
+
+# Live credentials: admin password, client UUID/short id, transport config.
+infra/RUNBOOK.md
+xray-localproxy/config.json
+
+# --- audit-session scratch (2026-10-09/10-02 sessions): never track ---
+# Contains live client auth material (.audit-users.json xray_uuid + token,
+# decoded subscriptions, probe configs) and the untracked fleet spec.
+.audit-*
+.audit/
+.audit-hy2/
+deploy/vpn-fleet.json
+# agent session scratch (lock/lease files, not knowledge base)
+.agents/shared-session/time/
+
+# Publication redaction rules: contain no secret value, but the tool
+# refuses to publish while a replace file is tracked (it assumes literals).
+.gitpublic/replace
+.agents/shared-session/learning/
+
+data/router-desync-scope.json
+data/router-desync-status.json
+
+rust/bez-autoheal/target/
+
+# Verified native desktop runtime publications (external mutable release store)
+/native-runtimes/

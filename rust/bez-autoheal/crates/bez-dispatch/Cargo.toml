@@ -1,0 +1,12 @@
+[package]
+name = "bez-dispatch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bez-domain = { path = "../bez-domain" }
+bez-probes = { path = "../bez-probes" }
+serde.workspace = true
+serde_json.workspace = true

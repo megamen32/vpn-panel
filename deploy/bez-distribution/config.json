@@ -1,0 +1,6 @@
+{
+  "schema": "bez.distribution.config.v1",
+  "repository": "megamen32/bez",
+  "canonicalRepository": "megamen32/vpn-panel",
+  "panelBaseUrl": "https://vpn.example.com"
+}

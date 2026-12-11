@@ -1,0 +1,76 @@
+{
+  "rules": [
+    {
+      "id": "internal-youtube",
+      "text": "youtube.com",
+      "match": "suffix",
+      "through": [
+        "vpn2"
+      ],
+      "conditions": [
+        "internalDns",
+        "vpn"
+      ]
+    },
+    {
+      "id": "internal-claude",
+      "text": "claude.ai",
+      "match": "suffix",
+      "through": [
+        "vusa"
+      ],
+      "conditions": [
+        "externalDns",
+        "internalDns",
+        "vpn"
+      ]
+    },
+    {
+      "id": "direct-google",
+      "text": "google.com",
+      "match": "suffix",
+      "through": [
+        "direct"
+      ],
+      "conditions": [
+        "externalDns",
+        "internalDns",
+        "vpn"
+      ]
+    },
+    {
+      "id": "vpn-only",
+      "text": "vpn-only.example",
+      "match": "suffix",
+      "through": [
+        "vpn2"
+      ],
+      "conditions": [
+        "vpn"
+      ]
+    },
+    {
+      "id": "public-only",
+      "text": "public-only.example",
+      "match": "exact",
+      "through": [
+        "vpn2"
+      ],
+      "conditions": [
+        "externalDns"
+      ]
+    },
+    {
+      "id": "vpn-set",
+      "text": "geosite:youtube",
+      "match": "set",
+      "through": [
+        "vpn2"
+      ],
+      "conditions": [
+        "vpn"
+      ]
+    }
+  ],
+  "revision": "1aae503786cc75544ec7d058e6001e48cc55b9682f55529e532b9526b0498a6c"
+}

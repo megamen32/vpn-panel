@@ -1,0 +1,19 @@
+{
+  "action": "proxy-capabilities",
+  "code": "ok",
+  "durableRestore": true,
+  "generation": 0,
+  "journalSchema": "bez.proxy-journal.v1",
+  "ok": true,
+  "remainingOwnedGroups": 0,
+  "requestId": "472714CA-DD7F-4F5E-A1AB-8CD33F1E9DC0",
+  "rollback": "not_started",
+  "schema": "bez.proxy-control.v1",
+  "stage": "complete",
+  "state": "off",
+  "uid": 501,
+  "uncertainGenerations": 0,
+  "verified": true,
+  "workerTimeoutSeconds": 8,
+  "writerStopped": true
+}

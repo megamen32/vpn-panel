@@ -1,0 +1,2624 @@
+//! Native desktop commands. Product state stays in the installed files;
+//! system changes use the existing narrow, durable OS helper.
+use bez_platform::adapters::macos_live::DesktopSnapshot;
+use bez_platform::adapters::macos_user_cli::{self, TelemetryAction};
+use bez_platform::adapters::macos_xray::NATIVE_XRAY_READY_TIMEOUT;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+mod autoheal;
+mod configuration;
+mod egress;
+mod healing;
+mod route_catalog;
+mod tailscale;
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;
+const HELPER: &str = "/Library/PrivilegedHelperTools/com.bezrabotnyi.bez";
+const SUPPORT: &str = "/Library/Application Support/BezVPN";
+const LABEL: &str = "com.bezrabotnyi.bez";
+const MAX_FILE: u64 = 8 * 1024 * 1024;
+
+pub fn available() -> bool {
+    cfg!(target_os = "macos") || std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_some()
+}
+pub fn state_dir() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("BEZ_DESKTOP_STATE_DIR") {
+        return Ok(path.into());
+    }
+    Ok(home()?.join("Library/Application Support/BezVPN"))
+}
+fn home() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is missing".into())
+}
+pub fn release_version() -> String {
+    std::env::var("BEZ_CLI_VERSION").unwrap_or_else(|_| {
+        option_env!("BEZ_RELEASE_VERSION")
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+            .into()
+    })
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientConfiguration {
+    pub schema: String,
+    pub base_url: String,
+    pub config_token: String,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+pub fn client_configuration() -> Result<ClientConfiguration> {
+    let path = state_dir()?.join("native-client.json");
+    let bytes = read_file(&path, 16_384, true)?;
+    let value: ClientConfiguration = serde_json::from_slice(&bytes)?;
+    let host = value
+        .base_url
+        .strip_prefix("https://")
+        .ok_or("client origin must use HTTPS")?
+        .split('/')
+        .next()
+        .unwrap_or("");
+    if value.schema != "bez.native.client.v1"
+        || host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+        || value
+            .base_url
+            .contains(['\r', '\n', '\0', '?', '#', '@', '\\'])
+        || value.config_token.is_empty()
+        || value.config_token.len() > 4096
+        || value
+            .config_token
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err("invalid native client configuration".into());
+    }
+    Ok(value)
+}
+pub fn launch_codex(arguments: &[String]) -> Result<()> {
+    platform_required()?;
+    check_stop()?;
+    let root = state_dir()?;
+    let codex = locate_codex()?;
+    let desktop = {
+        let _lock = RuntimeLock::acquire(&root)?;
+        ensure_daemon(&root)?;
+        DesktopSnapshot::read(&root)?
+    };
+    let http = format!("http://127.0.0.1:{}", desktop.http_port);
+    let socks = format!("socks5h://127.0.0.1:{}", desktop.socks_port);
+    let mut command = Command::new(codex);
+    command
+        .args(arguments)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    for name in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] {
+        command.env(name, &http);
+    }
+    for name in ["all_proxy", "ALL_PROXY"] {
+        command.env(name, &socks);
+    }
+    // This is the explicitly requested foreground application. Replacing the
+    // process preserves terminal signals and does not leave a lock-holding
+    // background wrapper or a subprocess with an artificial session timeout.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(command.exec().into())
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command.status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Codex exited unsuccessfully".into())
+        }
+    }
+}
+fn locate_codex() -> Result<PathBuf> {
+    let own = std::env::current_exe()?.canonicalize()?;
+    let mut paths = vec![home()?.join(".local/bin/codex")];
+    if let Some(path) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&path).map(|path| path.join("codex")));
+    }
+    for path in paths {
+        let Ok(resolved) = path.canonicalize() else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&resolved) else {
+            continue;
+        };
+        if resolved == own || !meta.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                continue;
+            }
+        }
+        return Ok(resolved);
+    }
+    Err("Codex не установлен. Установите официальный Codex или восстановите приватный пакет; затем повторите bez codex.".into())
+}
+
+pub(crate) fn egress_status() -> Result<Value> {
+    egress::status(&state_dir()?)
+}
+pub(crate) fn egress_guard_tick() -> Result<Value> {
+    let root = state_dir()?;
+    if !root.join("config.json").is_file() {
+        return Ok(json!({"enabled":false}));
+    }
+    let config: Value =
+        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
+    if !egress::enabled(&config) {
+        return Ok(json!({"enabled":false}));
+    }
+    check_stop()?;
+    let _lock = RuntimeLock::acquire(&root)?;
+    egress::reconcile(&root)
+}
+pub(crate) fn tailscale_smart_status() -> Result<Value> {
+    tailscale::status(&state_dir()?)
+}
+pub(crate) fn tailscale_smart_command(payload: &Value) -> Result<Value> {
+    platform_required()?;
+    let root = state_dir()?;
+    let _lock = RuntimeLock::acquire(&root)?;
+    tailscale::command(&root, payload)
+}
+pub(crate) fn route_catalog_status() -> Result<Value> {
+    route_catalog::status(&state_dir()?)
+}
+pub fn autoheal_step(round: &Value) -> Result<Value> {
+    autoheal::step(round, false, &|| true)
+}
+pub fn autoheal_step_manual(round: &Value) -> Result<Value> {
+    autoheal::step(round, true, &|| true)
+}
+pub fn autoheal_step_manual_guarded(round: &Value, guard: impl Fn() -> bool) -> Result<Value> {
+    autoheal::step(round, true, &guard)
+}
+pub fn diagnostic_speed(endpoint: &str) -> Result<Value> {
+    autoheal::diagnostic_speed(endpoint)
+}
+pub fn quick_group_probe_plan() -> Result<Value> {
+    autoheal::quick_group_probe_plan()
+}
+pub fn supports(args: &[String]) -> bool {
+    if !available() {
+        return false;
+    }
+    match args.first().map(String::as_str) {
+        Some(
+            "help"
+            | "--help"
+            | "-h"
+            | "proxy"
+            | "unproxy"
+            | "proxy-mode"
+            | "telemetry"
+            | "smart-dns-health"
+            | "network"
+            | "network-services"
+            | "logs"
+            | "check"
+            | "cline"
+            | "connection"
+            | "tray-connection"
+            | "off"
+            | "service-prepare"
+            | "service-smart-dns"
+            | "service-dns-restore"
+            | "hosts"
+            | "profile"
+            | "smart"
+            | "all"
+            | "full"
+            | "ru"
+            | "custom"
+            | "tailscale-smart"
+            | "routes"
+            | "egress"
+            | "routes-refresh"
+            | "site-rules-refresh"
+            | "exit-country"
+            | "vpn"
+            | "route-check"
+            | "site-policy"
+            | "custom-policy"
+            | "update"
+            | "policy-sync"
+            | "heal",
+        ) => true,
+        Some("status" | "endpoint") => !args.iter().any(|v| v == "--json"),
+        _ => false,
+    }
+}
+pub fn execute(args: &[String]) -> Result<String> {
+    execute_guarded(args, || true)
+}
+pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<String> {
+    if !supports(args) {
+        return Err("native command is unavailable".into());
+    }
+    let root = state_dir()?;
+    let parts: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mutating = !matches!(
+        parts.as_slice(),
+        ["help" | "--help" | "-h"]
+            | ["status"]
+            | ["tailscale-smart"]
+            | ["tailscale-smart", "status" | "plan"]
+            | ["routes"]
+            | ["egress"]
+            | ["egress", "status"]
+            | ["endpoint"]
+            | ["endpoint", "status" | "list"]
+            | ["proxy"]
+            | ["unproxy"]
+            | ["proxy-mode"]
+            | ["telemetry", "status"]
+            | ["network"]
+            | ["network", "--brief"]
+            | ["network-services"]
+            | ["logs"]
+            | ["check"]
+            | ["check", "--json"]
+            | ["cline"]
+            | ["hosts"]
+            | ["hosts", "status"]
+            | ["smart-dns-health", "get"]
+            | ["vpn"]
+            | ["vpn", "status"]
+            | ["route-check", _]
+            | ["custom", "show" | "path"]
+            | ["heal"]
+            | ["heal", "status" | "list"]
+    );
+    let cleanup = matches!(
+        parts.as_slice(),
+        ["off"]
+            | ["connection" | "tray-connection", "off" | "local"]
+            | ["vpn", "off"]
+            | ["hosts", "off"]
+            | ["service-dns-restore", _]
+            | ["telemetry", "off"]
+    );
+    if mutating && !cleanup {
+        check_stop()?;
+    }
+    let _lock = if mutating {
+        Some(RuntimeLock::acquire(&root)?)
+    } else {
+        None
+    };
+    if !guard() {
+        return Err("support_consent_expired".into());
+    }
+    match parts.as_slice() {
+        ["help" | "--help" | "-h"] => Ok(help().into()),
+        ["heal", rest @ ..] => healing::execute(&root, rest),
+        ["status"] => human_status(&root),
+        ["endpoint"] | ["endpoint", "status"] => {
+            Ok(format!("{}\n", text(&root.join("endpoint"))?.trim()))
+        }
+        ["endpoint", "list"] => {
+            let config = base_config(&root)?;
+            Ok(format!("{}\n", candidates(&config).join("\n")))
+        }
+        ["endpoint", "auto"] | ["endpoint", "auto", "maxspeed"] => {
+            change_endpoint(&root, "auto-maxspeed")
+        }
+        ["endpoint", "auto", "leastping"] => change_endpoint(&root, "auto"),
+        ["endpoint", name] => change_endpoint(&root, name),
+        ["telemetry", mode] => {
+            let action = match *mode {
+                "on" => TelemetryAction::On,
+                "off" => TelemetryAction::Off,
+                "status" => TelemetryAction::Status,
+                _ => return Err("telemetry expects on|off|status".into()),
+            };
+            Ok(format!("{}\n", macos_user_cli::telemetry(&root, action)?))
+        }
+        ["proxy"] => Ok(format!(
+            "{}\n",
+            macos_user_cli::proxy_exports(&DesktopSnapshot::read(&root)?)
+        )),
+        ["unproxy"] => Ok(format!("{}\n", macos_user_cli::unproxy_exports())),
+        ["proxy-mode"] => Ok(format!(
+            "proxy mode: {}\n",
+            DesktopSnapshot::read(&root)?.proxy_mode
+        )),
+        ["proxy-mode", mode @ ("http" | "socks")] => change_proxy_mode(&root, mode),
+        ["smart-dns-health", "get"] => Ok(format!("{}\n", health_settings()?)),
+        ["smart-dns-health", "set", value] => {
+            let settings = normalize_health(&serde_json::from_str(value)?)?;
+            let reply = privileged(
+                "dns-health-config",
+                Some(&serde_json::to_vec(&settings)?),
+                30,
+            )?;
+            let observed = health_settings()?;
+            for (key, value) in settings.as_object().ok_or("invalid health settings")? {
+                if observed.get(key) != Some(value) {
+                    return Err("Smart DNS health settings readback mismatch".into());
+                }
+            }
+            if reply.status != 0 {
+                return Err("Smart DNS helper rejected settings".into());
+            }
+            Ok(format!("{observed}\n"))
+        }
+        ["network-services"] => Ok(format!("{}\n", network_payload(&root)?)),
+        ["network-services", request] => {
+            change_network_service(&root, &serde_json::from_str(request)?)
+        }
+        ["network"] => network_status(false),
+        ["network", "--brief"] => network_status(true),
+        ["logs"] => {
+            let path = home()?.join("Library/Logs/BezVPN.log");
+            let contents = match read_file(&path, MAX_FILE, false) {
+                Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+                Err(_) if !path.exists() => return Ok("bez: no log yet\n".into()),
+                Err(e) => return Err(e),
+            };
+            Ok(format!(
+                "{}\n",
+                contents
+                    .lines()
+                    .rev()
+                    .take(100)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ))
+        }
+        ["cline"] => {
+            let d = DesktopSnapshot::read(&root)?;
+            Ok(format!("Cline / VS Code через Bez\nHTTP proxy: http://127.0.0.1:{}\nSOCKS5: 127.0.0.1:{}\nVS Code settings: {{\"http.proxy\":\"http://127.0.0.1:{}\",\"http.proxySupport\":\"override\"}}\nДля CLI: eval \"$(bez proxy)\"\nПроверка: bez check\n",d.http_port,d.socks_port,d.http_port))
+        }
+        ["check"] => check_traffic(&root),
+        ["check", "--json"] => Ok(format!("{}\n", check_json(&root)?)),
+        ["service-prepare"] => {
+            ensure_daemon(&root)?;
+            Ok("bez: local proxy ready\n".into())
+        }
+        ["off"] | ["connection" | "tray-connection", "off"] => {
+            shutdown(&root)?;
+            Ok("bez: off; previous macOS proxy settings restored\n".into())
+        }
+        ["connection" | "tray-connection", mode] => connection(&root, mode),
+        ["service-smart-dns", service] => {
+            smart_dns_on(&root, Some(service))?;
+            Ok("bez: Smart DNS applied to network service\n".into())
+        }
+        ["service-dns-restore", service] => {
+            valid_service_id(service)?;
+            privileged(
+                "dns-service-off",
+                Some(&serde_json::to_vec(&json!({"service":service}))?),
+                30,
+            )?;
+            if !Path::new(SUPPORT).join("smart-dns-network.plist").exists() {
+                remove_if_exists(&root.join("service-smart-dns"))?;
+            }
+            Ok("bez: previous DNS restored\n".into())
+        }
+        ["hosts"] | ["hosts", "status"] => hosts_status(&root),
+        ["hosts", action] => hosts_apply(&root, action, false),
+        ["hosts", action, "--accept-unverified"] => hosts_apply(&root, action, true),
+        ["vpn"] | ["vpn", "status"] => Ok(format!("VPN tunnel: {}\n", vpn_status()?)),
+        ["vpn", "off"] => {
+            vpn_off(&root)?;
+            Ok("bez: VPN tunnel disabled\n".into())
+        }
+        ["vpn", "on"] => {
+            vpn_on(&root, "auto")?;
+            Ok(format!("VPN tunnel: {}\n", vpn_status()?))
+        }
+        ["vpn", "on", backend @ ("auto" | "sing-box" | "xray")] => {
+            vpn_on(&root, backend)?;
+            Ok(format!("VPN tunnel: {}\n", vpn_status()?))
+        }
+        ["profile", profile] => change_profile(&root, profile, false),
+        ["profile", profile, "--offline" | "--use-cached"] => change_profile(&root, profile, true),
+        [profile @ ("smart" | "all" | "full" | "ru"), "--offline" | "--use-cached"] => {
+            change_profile(&root, profile, true)?;
+            connection(&root, "global")
+        }
+        [profile @ ("smart" | "all" | "full" | "ru")]
+        | [profile @ ("smart" | "all" | "full" | "ru"), "--global"] => {
+            change_profile(&root, profile, false)?;
+            connection(&root, "global")
+        }
+        [profile @ ("smart" | "all" | "full" | "ru"), "--local" | "--no-system-proxy"] => {
+            change_profile(&root, profile, false)?;
+            connection(&root, "local")
+        }
+        ["custom", "show"] => Ok(format!(
+            "{}\n",
+            optional_json(
+                &root.join("custom-policy.json"),
+                json!({"block":[],"direct":[],"proxy":[]})
+            )?
+        )),
+        ["custom", "path"] => Ok(format!("{}\n", root.join("custom-policy.json").display())),
+        ["custom", "--offline" | "--use-cached"] => {
+            change_profile(&root, "custom", true)?;
+            connection(&root, "local")
+        }
+        ["custom"] | ["custom", "local"] => {
+            change_profile(&root, "custom", false)?;
+            connection(&root, "local")
+        }
+        ["custom", "global"] => {
+            change_profile(&root, "custom", false)?;
+            connection(&root, "global")
+        }
+        ["tailscale-smart"] | ["tailscale-smart", "status"] => {
+            Ok(format!("{}\n", tailscale::status(&root)?))
+        }
+        ["tailscale-smart", action @ ("plan" | "apply" | "restore")] => Ok(format!(
+            "{}\n",
+            tailscale::command(&root, &json!({"action":action}))?
+        )),
+        ["tailscale-smart", action @ ("plan" | "apply"), config] => Ok(format!(
+            "{}\n",
+            tailscale::command(
+                &root,
+                &json!({"action":action,"config":serde_json::from_str::<Value>(config)?})
+            )?
+        )),
+        ["routes"] => Ok(format!("{}\n", route_catalog::status(&root)?)),
+        ["egress"] | ["egress", "status"] => Ok(format!("{}\n", egress::status(&root)?)),
+        ["egress", "check"] => Ok(format!("{}\n", egress::reconcile(&root)?)),
+        ["routes-refresh" | "site-rules-refresh"] => refresh_routes(&root),
+        ["update"] => change_profile(
+            &root,
+            &DesktopSnapshot::read(&root)?.profile,
+            root.join("bundle-offline").exists(),
+        ),
+        ["policy-sync"] => configuration::policy_sync(&root),
+        ["exit-country", profile, country, ai] => set_country(&root, profile, country, ai),
+        ["site-policy", value] => {
+            configuration::write_site_policy(&root, &serde_json::from_str(value)?)
+        }
+        ["site-policy", value, expected] => {
+            if serde_json::to_value(configuration::merged_site_policy(&root)?)?
+                != serde_json::from_str::<Value>(expected)?
+            {
+                return Err("policy_conflict".into());
+            }
+            configuration::write_site_policy(&root, &serde_json::from_str(value)?)
+        }
+        ["custom-policy", value] => {
+            configuration::write_custom_policy(&root, &serde_json::from_str(value)?, true)
+        }
+        ["custom-policy", value, expected] => {
+            if optional_json(
+                &root.join("custom-policy.json"),
+                json!({"block":[],"direct":[],"proxy":[]}),
+            )? != serde_json::from_str::<Value>(expected)?
+            {
+                return Err("policy_conflict".into());
+            }
+            configuration::write_custom_policy(&root, &serde_json::from_str(value)?, true)
+        }
+        ["custom-policy", value, expected, "save"] => {
+            if optional_json(
+                &root.join("custom-policy.json"),
+                json!({"block":[],"direct":[],"proxy":[]}),
+            )? != serde_json::from_str::<Value>(expected)?
+            {
+                return Err("policy_conflict".into());
+            }
+            configuration::write_custom_policy(&root, &serde_json::from_str(value)?, false)
+        }
+        ["route-check", host] => Ok(format!("{}\n", configuration::route_check(&root, host)?)),
+        _ => Err("invalid native command arguments; see bez help".into()),
+    }
+}
+fn help() -> &'static str {
+    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed]|<route>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|set <JSON>\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
+}
+pub fn secure_token() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut result = String::with_capacity(64);
+    for byte in bytes {
+        use std::fmt::Write as FormatWrite;
+        write!(&mut result, "{byte:02x}")?;
+    }
+    Ok(result)
+}
+fn request_id() -> Result<String> {
+    let s = secure_token()?;
+    Ok(format!(
+        "{}-{}-4{}-a{}-{}",
+        &s[..8],
+        &s[8..12],
+        &s[13..16],
+        &s[17..20],
+        &s[20..32]
+    ))
+}
+fn check_stop() -> Result<()> {
+    let p = home()?.join("Library/Application Support/BezCanary/STOP.json");
+    if fs::symlink_metadata(p).is_ok() {
+        return Err("подключение остановлено защитой проверки; сначала восстановите управление через watchdog".into());
+    }
+    Ok(())
+}
+fn uid() -> u32 {
+    #[cfg(unix)]
+    {
+        unsafe { getuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+#[cfg(unix)]
+extern "C" {
+    fn getuid() -> u32;
+    fn flock(fd: i32, operation: i32) -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+fn platform_required() -> Result<()> {
+    if cfg!(target_os = "macos") {
+        Ok(())
+    } else {
+        Err("native platform effects require macOS".into())
+    }
+}
+fn read_file(path: &Path, limit: u64, private: bool) -> Result<Vec<u8>> {
+    let info = fs::symlink_metadata(path)?;
+    if !info.is_file() || info.file_type().is_symlink() || info.len() > limit {
+        return Err("unsafe or oversized state file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if private && (info.uid() != uid() || info.mode() & 0o077 != 0) {
+            return Err("private state must be owned by this user with mode 0600".into());
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(target_os = "macos")]
+        options.custom_flags(0x100);
+        #[cfg(not(target_os = "macos"))]
+        options.custom_flags(0x20000);
+    }
+    let file = options.open(path)?;
+    let mut data = Vec::new();
+    file.take(limit + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err("state file exceeds read limit".into());
+    }
+    Ok(data)
+}
+fn text(path: &Path) -> Result<String> {
+    Ok(String::from_utf8(read_file(path, MAX_FILE, false)?)?)
+}
+fn optional_json(path: &Path, fallback: Value) -> Result<Value> {
+    match read_file(path, MAX_FILE, false) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(_) if !path.exists() => Ok(fallback),
+        Err(e) => Err(e),
+    }
+}
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err("refusing to replace non-regular state".into());
+        }
+    }
+    let parent = path.parent().ok_or("state parent missing")?;
+    let temp = parent.join(format!(
+        ".native-{}-{}",
+        std::process::id(),
+        secure_token()?
+    ));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let result = (|| -> Result<()> {
+        let mut f = opts.open(&temp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&temp, path)?;
+        File::open(parent)?.sync_all()?;
+        Ok(())
+    })();
+    let _ = fs::remove_file(&temp);
+    result
+}
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+struct RuntimeLock {
+    _file: File,
+}
+impl RuntimeLock {
+    fn acquire(root: &Path) -> Result<Self> {
+        let path = root.join("runtime.lock");
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                return Err("unsafe runtime lock".into());
+            }
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+            #[cfg(target_os = "macos")]
+            opts.custom_flags(0x100);
+            #[cfg(not(target_os = "macos"))]
+            opts.custom_flags(0x20000);
+        }
+        let file = opts.open(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::{fs::MetadataExt, io::AsRawFd};
+            let meta = file.metadata()?;
+            if meta.uid() != uid() || meta.mode() & 0o022 != 0 {
+                return Err("unsafe runtime lock owner".into());
+            }
+            // A legacy installer may already hold this exact lock through an inherited fd.
+            if let Ok(fd) = std::env::var("BEZ_RUNTIME_LOCK_FD") {
+                if let Ok(fd) = fd.parse::<i32>() {
+                    if fd >= 3 {
+                        let inherited = fs::metadata(format!("/dev/fd/{fd}"));
+                        if inherited.is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino()) {
+                            return Ok(Self { _file: file });
+                        }
+                    }
+                }
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0 {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err("another Bez operation owns the runtime lock".into());
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        Ok(Self { _file: file })
+    }
+}
+pub struct ProcessResult {
+    pub status: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+pub fn run(
+    program: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    seconds: u64,
+) -> Result<ProcessResult> {
+    run_with_timeout(program, args, input, Duration::from_secs(seconds))
+}
+fn run_with_timeout(
+    program: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<ProcessResult> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    let capture = |mut stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || -> io::Result<(Vec<u8>, bool)> {
+            let mut bytes = Vec::new();
+            let mut buf = [0u8; 8192];
+            let mut overflow = false;
+            loop {
+                let n = stream.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                let take = n.min((MAX_FILE as usize).saturating_sub(bytes.len()));
+                bytes.extend_from_slice(&buf[..take]);
+                overflow |= take < n;
+            }
+            Ok((bytes, overflow))
+        })
+    };
+    let stdout = capture(Box::new(child.stdout.take().ok_or("missing stdout")?));
+    let stderr = capture(Box::new(child.stderr.take().ok_or("missing stderr")?));
+    let input_thread = if let Some(bytes) = input {
+        let data = bytes.to_vec();
+        let mut stdin = child.stdin.take().ok_or("missing stdin")?;
+        Some(std::thread::spawn(move || stdin.write_all(&data)))
+    } else {
+        None
+    };
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break Some(s);
+        }
+        if Instant::now() >= deadline {
+            #[cfg(unix)]
+            unsafe {
+                kill(-(child.id() as i32), 9);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // A child must not outlive its direct command and retain stdout pipes.
+    #[cfg(unix)]
+    unsafe {
+        kill(-(child.id() as i32), 9);
+    }
+    if let Some(t) = input_thread {
+        let _ = t.join();
+    }
+    let (out, out_large) = stdout.join().map_err(|_| "stdout reader failed")??;
+    let (err, err_large) = stderr.join().map_err(|_| "stderr reader failed")??;
+    let status = status.ok_or("native operation timed out; inspect helper rollback receipt")?;
+    if out_large || err_large {
+        return Err("native component exceeded output limit".into());
+    }
+    Ok(ProcessResult {
+        status: status.code().unwrap_or(1),
+        stdout: String::from_utf8_lossy(&out).into_owned(),
+        stderr: String::from_utf8_lossy(&err).into_owned(),
+    })
+}
+fn checked(program: &Path, args: &[&str], input: Option<&[u8]>, seconds: u64) -> Result<String> {
+    let r = run(program, args, input, seconds)?;
+    if r.status != 0 {
+        return Err(format!(
+            "native operation failed ({}): {}",
+            r.status,
+            r.stderr.chars().take(500).collect::<String>()
+        )
+        .into());
+    }
+    Ok(r.stdout)
+}
+fn trusted_root_executable(path: &Path) -> Result<()> {
+    platform_required()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for (i, p) in path.ancestors().enumerate() {
+            let m = fs::symlink_metadata(p)?;
+            if m.file_type().is_symlink()
+                || m.uid() != 0
+                || m.mode() & 0o022 != 0
+                || (i == 0 && (!m.is_file() || m.mode() & 0o111 == 0))
+                || (i > 0 && !m.is_dir())
+            {
+                return Err("untrusted privileged component".into());
+            }
+        }
+    }
+    Ok(())
+}
+fn privileged(action: &str, input: Option<&[u8]>, seconds: u64) -> Result<ProcessResult> {
+    let seconds = if matches!(action, "dns-on" | "dns-service-on" | "dns-sync-hosts") {
+        seconds.max(125)
+    } else if matches!(action, "vpn-on" | "vpn-off") || action.starts_with("hosts-") {
+        seconds.max(45)
+    } else {
+        seconds
+    };
+    trusted_root_executable(Path::new(HELPER))?;
+    let result = run(
+        Path::new("/usr/bin/sudo"),
+        &["-k", "-n", HELPER, action],
+        input,
+        seconds,
+    )?;
+    if result.status == 75 && action.starts_with("hosts-") {
+        return Err("confirmation_required:hosts-unverified".into());
+    }
+    if result.status != 0 {
+        return Err(format!(
+            "privileged {action} failed: {}",
+            result.stderr.chars().take(600).collect::<String>()
+        )
+        .into());
+    }
+    Ok(result)
+}
+fn root_proxy(action: &str, request: Option<&Value>) -> Result<Value> {
+    trusted_root_executable(&Path::new(SUPPORT).join("bez-network-control"))?;
+    let input = request.map(serde_json::to_vec).transpose()?;
+    let output = privileged(action, input.as_deref(), 30)?;
+    let v: Value = serde_json::from_str(&output.stdout)?;
+    if v["schema"] != "bez.proxy-control.v1"
+        || v["action"] != action
+        || v["uid"] != uid()
+        || v["ok"] != true
+        || v["verified"] != true
+        || v["writerStopped"] != true
+        || request.is_some_and(|r| r["requestId"] != v["requestId"])
+    {
+        return Err("root proxy identity or verification failed; no success assumed".into());
+    }
+    Ok(v)
+}
+fn apply_proxy(root: &Path, mode: &str) -> Result<()> {
+    check_stop()?;
+    let d = DesktopSnapshot::read(root)?;
+    let port = if mode == "http" {
+        d.http_port
+    } else {
+        d.socks_port
+    };
+    let caps = root_proxy("proxy-capabilities", None)?;
+    if caps["durableRestore"] != true {
+        return Err("durable system proxy recovery is unavailable".into());
+    }
+    if root.join("proxy-global-transition.plist").exists()
+        || (root.join("service-proxies.plist").exists() && caps["remainingOwnedGroups"] == 0)
+    {
+        return Err("existing proxy ownership requires restoration before activation".into());
+    }
+    atomic_write(&root.join("proxy-backend"), b"root\n")?;
+    let request =
+        json!({"schema":"bez.proxy-control.v1","requestId":request_id()?,"mode":mode,"port":port});
+    let result = root_proxy("proxy-on", Some(&request));
+    let observed = root_proxy("proxy-capabilities", None);
+    let good = |v: &Value| {
+        v["state"] == "active"
+            && v["mode"] == mode
+            && v["port"] == port
+            && v["remainingOwnedGroups"].as_u64().unwrap_or(0) > 0
+    };
+    match (result, observed) {
+        (Ok(v), Ok(readback)) if good(&v) && good(&readback) => {
+            atomic_write(&root.join("proxy-state"), b"# bez-proxy-managed-v3\n")?;
+            Ok(())
+        }
+        _ => {
+            let restore = restore_proxy(root);
+            Err(if restore.is_ok() {
+                "system proxy activation was not verified; previous settings restored"
+            } else {
+                "system proxy activation was not verified; rollback requires attention"
+            }
+            .into())
+        }
+    }
+}
+fn restore_proxy(root: &Path) -> Result<()> {
+    platform_required()?;
+    cleanup_steps(vec![
+        (
+            "root system proxy",
+            Box::new(|| {
+                let caps = root_proxy("proxy-capabilities", None)?;
+                if caps["remainingOwnedGroups"].as_u64().unwrap_or(0) > 0
+                    || root.join("proxy-backend").exists()
+                {
+                    let restored = root_proxy(
+                        "proxy-off",
+                        Some(&json!({"schema":"bez.proxy-control.v1","requestId":request_id()?})),
+                    )?;
+                    let verify = root_proxy("proxy-capabilities", None)?;
+                    if restored["remainingOwnedGroups"] != 0 || verify["remainingOwnedGroups"] != 0
+                    {
+                        return Err("system proxy restoration not verified".into());
+                    }
+                    remove_if_exists(&root.join("proxy-backend"))?;
+                }
+                Ok(())
+            }),
+        ),
+        (
+            "legacy proxy transaction",
+            Box::new(|| {
+                if root.join("proxy-global-transition.plist").exists() {
+                    return Err("legacy proxy transaction requires recovery".into());
+                }
+                Ok(())
+            }),
+        ),
+        (
+            "service proxies",
+            Box::new(|| {
+                if root.join("service-proxies.plist").exists() {
+                    checked(
+                        &root.join("network-services"),
+                        &["restore-proxies"],
+                        None,
+                        15,
+                    )?;
+                    if root.join("service-proxies.plist").exists() {
+                        return Err("service proxy restoration not verified".into());
+                    }
+                }
+                Ok(())
+            }),
+        ),
+        (
+            "legacy proxy snapshot",
+            Box::new(|| {
+                if root.join("proxy-state").exists() {
+                    let state = text(&root.join("proxy-state"))?;
+                    if state
+                        .lines()
+                        .any(|line| !line.trim().is_empty() && !line.starts_with('#'))
+                    {
+                        return Err(
+                            "legacy proxy snapshot needs migration; preserved for recovery".into(),
+                        );
+                    }
+                    remove_if_exists(&root.join("proxy-state"))?;
+                }
+                Ok(())
+            }),
+        ),
+    ])
+}
+fn change_proxy_mode(root: &Path, mode: &str) -> Result<String> {
+    let previous = text(&root.join("proxy-mode"))?;
+    if root.join("proxy-state").exists() {
+        apply_proxy(root, mode)?;
+    }
+    if let Err(e) = atomic_write(
+        &root.join("proxy-mode"),
+        format!("mode={mode}\n").as_bytes(),
+    ) {
+        if root.join("proxy-state").exists() {
+            if let Some(old) = previous.trim().strip_prefix("mode=") {
+                let _ = apply_proxy(root, old);
+            }
+        }
+        return Err(e);
+    }
+    if text(&root.join("proxy-mode"))? != format!("mode={mode}\n") {
+        return Err("proxy mode readback failed".into());
+    }
+    Ok(format!("bez: system proxy mode set to {mode}\n"))
+}
+fn launch_target() -> String {
+    format!("gui/{}/{LABEL}", uid())
+}
+fn loaded() -> Result<bool> {
+    platform_required()?;
+    Ok(run(
+        Path::new("/bin/launchctl"),
+        &["print", &launch_target()],
+        None,
+        4,
+    )?
+    .status
+        == 0)
+}
+fn stop_daemon() -> Result<()> {
+    if loaded()? {
+        let r = run(
+            Path::new("/bin/launchctl"),
+            &["bootout", &launch_target()],
+            None,
+            6,
+        )?;
+        if r.status != 0 && loaded()? {
+            return Err("Xray launch job could not be stopped".into());
+        }
+    }
+    let stop = Instant::now() + Duration::from_secs(5);
+    while loaded()? {
+        if Instant::now() >= stop {
+            return Err("Xray launch job did not stop".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+fn ensure_guard_supervisor(root: &Path) -> Result<()> {
+    let config: Value =
+        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
+    if !egress::enabled(&config) {
+        return Ok(());
+    }
+    let path = xray_job()?;
+    let raw = checked(
+        Path::new("/usr/bin/plutil"),
+        &[
+            "-convert",
+            "json",
+            "-o",
+            "-",
+            path.to_str().ok_or("invalid launchd path")?,
+        ],
+        None,
+        4,
+    )?;
+    let value: Value = serde_json::from_str(&raw)?;
+    if value["Label"] != LABEL {
+        return Err("unexpected Xray launchd label".into());
+    }
+    let runner = native_runner()?;
+    let args: Vec<String> = serde_json::from_value(value["ProgramArguments"].clone())?;
+    if args.first().map(String::as_str) == runner.to_str()
+        && args
+            .get(1)
+            .is_some_and(|mode| matches!(mode.as_str(), "run" | "proxy"))
+        && value["AbandonProcessGroup"] != true
+    {
+        return Ok(());
+    }
+    write_xray_job(root, native_tun_arguments(&args))?;
+    if loaded()? {
+        stop_daemon()?;
+    }
+    Ok(())
+}
+fn ensure_daemon(root: &Path) -> Result<()> {
+    check_stop()?;
+    ensure_guard_supervisor(root)?;
+    if !loaded()? {
+        let plist = home()?
+            .join("Library/LaunchAgents")
+            .join(format!("{LABEL}.plist"));
+        checked(
+            Path::new("/bin/launchctl"),
+            &[
+                "bootstrap",
+                &format!("gui/{}", uid()),
+                plist.to_str().ok_or("invalid plist path")?,
+            ],
+            None,
+            8,
+        )?;
+    }
+    wait_ports(root)
+}
+fn restart_daemon(root: &Path) -> Result<()> {
+    check_stop()?;
+    stop_daemon()?;
+    ensure_daemon(root)
+}
+fn wait_ports(root: &Path) -> Result<()> {
+    let d = DesktopSnapshot::read(root)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if [d.socks_port, d.http_port].iter().all(|port| {
+            TcpStream::connect_timeout(
+                &SocketAddr::from(([127, 0, 0, 1], *port)),
+                Duration::from_millis(120),
+            )
+            .is_ok()
+        }) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("Xray did not open local proxy ports".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+fn dns_state_present() -> bool {
+    [
+        "/Library/LaunchDaemons/com.bezrabotnyi.bez-smart-dns.plist",
+        "/Library/Application Support/BezVPN/smart-dns-network.plist",
+        "/Library/Application Support/BezVPN/smart-dns-pending.json",
+        "/Library/Application Support/BezVPN/smart-dns-hosts",
+        "/Library/Application Support/BezVPN/smart-dns.json",
+        "/Library/Application Support/BezVPN/smart-dns-global",
+        "/Library/Application Support/BezVPN/smart-dns-health-start",
+        "/Library/Application Support/BezVPN/smart-dns-health-next",
+    ]
+    .iter()
+    .any(|path| Path::new(path).symlink_metadata().is_ok())
+}
+fn dns_off(root: &Path) -> Result<()> {
+    if dns_state_present() {
+        privileged("dns-off", None, 35)?;
+        if dns_state_present() {
+            return Err("Smart DNS restoration not confirmed".into());
+        }
+    }
+    remove_if_exists(&root.join("service-smart-dns"))?;
+    Ok(())
+}
+pub(crate) fn native_runner() -> Result<PathBuf> {
+    native_runner_at(&std::env::current_exe()?)
+}
+fn native_runner_at(executable: &Path) -> Result<PathBuf> {
+    let executable = executable.canonicalize()?;
+    Ok(executable
+        .parent()
+        .ok_or("runtime directory is missing")?
+        .join("bez-native-xray"))
+}
+fn xray_job() -> Result<PathBuf> {
+    Ok(home()?
+        .join("Library/LaunchAgents")
+        .join(format!("{LABEL}.plist")))
+}
+fn native_tun_arguments(args: &[String]) -> bool {
+    args.iter().any(|a| a.ends_with("/native-xray.py"))
+        || (args
+            .first()
+            .is_some_and(|a| a.ends_with("/bez-native-xray"))
+            && args.get(1).is_some_and(|mode| mode == "run"))
+}
+fn xray_job_is_native() -> Result<bool> {
+    let path = xray_job()?;
+    if !path.exists() {
+        return Ok(false);
+    }
+    let raw = checked(
+        Path::new("/usr/bin/plutil"),
+        &[
+            "-extract",
+            "ProgramArguments",
+            "json",
+            "-o",
+            "-",
+            path.to_str().ok_or("invalid launchd path")?,
+        ],
+        None,
+        4,
+    )?;
+    let args: Vec<String> = serde_json::from_str(&raw)?;
+    Ok(native_tun_arguments(&args))
+}
+fn write_xray_job(root: &Path, native: bool) -> Result<()> {
+    let path = xray_job()?;
+    let raw = checked(
+        Path::new("/usr/bin/plutil"),
+        &[
+            "-convert",
+            "json",
+            "-o",
+            "-",
+            path.to_str().ok_or("invalid launchd path")?,
+        ],
+        None,
+        4,
+    )?;
+    let mut value: Value = serde_json::from_str(&raw)?;
+    if value["Label"] != LABEL {
+        return Err("unexpected Xray launchd label".into());
+    }
+    // launchd must reap the entire owned process group if the supervisor dies.
+    value["AbandonProcessGroup"] = json!(false);
+    value["ProgramArguments"] = if native {
+        json!([
+            native_runner()?,
+            "run",
+            root.join("bin/xray"),
+            root.join("config.json")
+        ])
+    } else if egress::enabled(&serde_json::from_slice::<Value>(&read_file(
+        &root.join("config.json"),
+        MAX_FILE,
+        false,
+    )?)?) {
+        json!([
+            native_runner()?,
+            "proxy",
+            root.join("bin/xray"),
+            root.join("config.json")
+        ])
+    } else {
+        json!([
+            root.join("bin/xray"),
+            "run",
+            "-config",
+            root.join("config.json")
+        ])
+    };
+    let temp = root.join(format!(".native-launch-{}.json", secure_token()?));
+    atomic_write(&temp, &serde_json::to_vec(&value)?)?;
+    let convert = checked(
+        Path::new("/usr/bin/plutil"),
+        &[
+            "-convert",
+            "xml1",
+            "-o",
+            "-",
+            temp.to_str().ok_or("invalid launchd path")?,
+        ],
+        None,
+        4,
+    );
+    remove_if_exists(&temp)?;
+    atomic_write(&path, convert?.as_bytes())
+}
+fn native_interface(root: &Path) -> Result<Option<String>> {
+    native_interface_with_timeout(root, Duration::from_secs(3))
+}
+fn native_interface_with_timeout(root: &Path, timeout: Duration) -> Result<Option<String>> {
+    let runner = native_runner()?;
+    if !runner.is_file() {
+        return Ok(None);
+    }
+    let result = run_with_timeout(
+        &runner,
+        &[
+            "status",
+            root.join("config.json")
+                .to_str()
+                .ok_or("invalid config path")?,
+        ],
+        None,
+        timeout,
+    )?;
+    let name = result.stdout.trim();
+    if result.status == 0 && bez_platform::adapters::macos_xray::is_utun_name(name) {
+        Ok(Some(name.into()))
+    } else {
+        Ok(None)
+    }
+}
+fn legacy_vpn_state_present() -> bool {
+    [
+        "/Library/LaunchDaemons/com.bezrabotnyi.bez-vpn.plist",
+        "/Library/Application Support/BezVPN/vpn-tun.json",
+        "/Library/Application Support/BezVPN/native-fallback-owner.json",
+        "/Library/Application Support/BezVPN/native-fallback-pending.json",
+    ]
+    .iter()
+    .any(|path| Path::new(path).symlink_metadata().is_ok())
+}
+fn legacy_vpn_loaded() -> Result<bool> {
+    Ok(run(
+        Path::new("/bin/launchctl"),
+        &["print", "system/com.bezrabotnyi.bez-vpn"],
+        None,
+        4,
+    )?
+    .status
+        == 0)
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum VpnStatus {
+    NativeXray { interface: String },
+    SingBox,
+    Configured,
+    Disabled,
+    Unavailable,
+}
+impl VpnStatus {
+    pub(crate) fn running(&self) -> Option<bool> {
+        match self {
+            Self::NativeXray { .. } | Self::SingBox => Some(true),
+            Self::Configured | Self::Disabled => Some(false),
+            Self::Unavailable => None,
+        }
+    }
+}
+impl std::fmt::Display for VpnStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NativeXray { interface } => {
+                write!(formatter, "enabled (native Xray, {interface})")
+            }
+            Self::SingBox => formatter.write_str("enabled (sing-box)"),
+            Self::Configured => formatter.write_str("configured but not running"),
+            Self::Disabled => formatter.write_str("disabled"),
+            Self::Unavailable => formatter.write_str("unavailable"),
+        }
+    }
+}
+pub(crate) fn vpn_status() -> Result<VpnStatus> {
+    if !cfg!(target_os = "macos") {
+        return Ok(VpnStatus::Unavailable);
+    }
+    if let Some(interface) = native_interface(&state_dir()?)? {
+        return Ok(VpnStatus::NativeXray { interface });
+    }
+    let r = run(
+        Path::new("/bin/launchctl"),
+        &["print", "system/com.bezrabotnyi.bez-vpn"],
+        None,
+        4,
+    )?;
+    if r.status == 0 && r.stdout.contains("state = running") {
+        Ok(VpnStatus::SingBox)
+    } else if xray_job_is_native()?
+        || Path::new("/Library/LaunchDaemons/com.bezrabotnyi.bez-vpn.plist").exists()
+    {
+        Ok(VpnStatus::Configured)
+    } else {
+        Ok(VpnStatus::Disabled)
+    }
+}
+type CleanupStep<'a> = (&'a str, Box<dyn FnOnce() -> Result<()> + 'a>);
+fn cleanup_steps(steps: Vec<CleanupStep<'_>>) -> Result<()> {
+    let mut failures = Vec::new();
+    for (name, operation) in steps {
+        if let Err(error) = operation() {
+            failures.push(format!("{name}: {error}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("cleanup incomplete; {}", failures.join("; ")).into())
+    }
+}
+fn shutdown(root: &Path) -> Result<()> {
+    cleanup_steps(vec![
+        (
+            "Tailscale Smart restoration",
+            Box::new(|| tailscale::restore_if_configured(root)),
+        ),
+        ("DNS restoration", Box::new(|| dns_off(root))),
+        ("VPN shutdown", Box::new(|| vpn_off_mode(root, false))),
+        ("system proxy restoration", Box::new(|| restore_proxy(root))),
+        ("Xray shutdown", Box::new(stop_daemon)),
+    ])
+}
+fn vpn_off(root: &Path) -> Result<()> {
+    vpn_off_mode(root, true)
+}
+fn vpn_off_mode(root: &Path, resume_local: bool) -> Result<()> {
+    platform_required()?;
+    cleanup_steps(vec![
+        (
+            "native Xray TUN",
+            Box::new(|| {
+                if xray_job_is_native()? {
+                    let previous = read_file(&xray_job()?, MAX_FILE, false)?;
+                    write_xray_job(root, false)?;
+                    stop_daemon()?;
+                    if resume_local && check_stop().is_ok() {
+                        if let Err(error) = ensure_daemon(root) {
+                            atomic_write(&xray_job()?, &previous)?;
+                            let _ = ensure_daemon(root);
+                            return Err(error);
+                        }
+                    }
+                    if native_interface(root)?.is_some() {
+                        return Err("native Xray TUN stop readback failed".into());
+                    }
+                }
+                Ok(())
+            }),
+        ),
+        (
+            "sing-box VPN",
+            Box::new(|| {
+                if legacy_vpn_state_present() || legacy_vpn_loaded()? {
+                    privileged("vpn-off", None, 45)?;
+                    if legacy_vpn_state_present() || legacy_vpn_loaded()? {
+                        return Err("VPN stop readback failed".into());
+                    }
+                }
+                Ok(())
+            }),
+        ),
+    ])
+}
+fn wait_native_interface(
+    timeout: Duration,
+    mut observe: impl FnMut(Duration) -> Result<Option<String>>,
+    mut stop: impl FnMut() -> Result<()>,
+    mut now: impl FnMut() -> Instant,
+    mut sleep: impl FnMut(Duration),
+) -> Result<String> {
+    let deadline = now() + timeout;
+    loop {
+        stop()?;
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            return Err("native Xray TUN did not become ready".into());
+        }
+        let observed = observe(remaining.min(Duration::from_secs(3)))?;
+        stop()?;
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            return Err("native Xray TUN did not become ready".into());
+        }
+        if let Some(interface) = observed {
+            return Ok(interface);
+        }
+        sleep(remaining.min(Duration::from_millis(100)));
+    }
+}
+
+fn native_vpn_probe(root: &Path) -> Result<()> {
+    let interface = wait_native_interface(
+        NATIVE_XRAY_READY_TIMEOUT,
+        |remaining| native_interface_with_timeout(root, remaining),
+        check_stop,
+        Instant::now,
+        std::thread::sleep,
+    )?;
+    check_stop()?;
+    let output = checked(
+        Path::new("/usr/bin/curl"),
+        &[
+            "-q",
+            "-4",
+            "--noproxy",
+            "*",
+            "--silent",
+            "--show-error",
+            "--connect-timeout",
+            "4",
+            "--max-time",
+            "8",
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{http_code} %{remote_ip}",
+            "https://t.me/",
+        ],
+        None,
+        10,
+    )?;
+    check_stop()?;
+    let mut fields = output.split_whitespace();
+    let code = fields.next().ok_or("native VPN probe has no HTTP status")?;
+    let peer = fields
+        .next()
+        .ok_or("native VPN probe has no peer")?
+        .parse::<IpAddr>()?
+        .to_string();
+    if !code.starts_with(['2', '3']) {
+        return Err("native VPN HTTPS check failed".into());
+    }
+    let route = checked(
+        Path::new("/sbin/route"),
+        &["-n", "get", "-inet", &peer],
+        None,
+        4,
+    )?;
+    if !route.lines().any(|l| {
+        l.trim()
+            .strip_prefix("interface:")
+            .is_some_and(|v| v.trim() == interface)
+    }) {
+        return Err("native VPN probe did not use the owned tunnel".into());
+    }
+    check_stop()?;
+    Ok(())
+}
+fn vpn_on(root: &Path, requested: &str) -> Result<()> {
+    check_stop()?;
+    ensure_daemon(root)?;
+    let native = match requested {
+        "xray" => true,
+        "sing-box" => false,
+        "auto" => native_runner()?.is_file() && privileged("native-check", None, 4).is_ok(),
+        _ => return Err("VPN backend must be auto|xray|sing-box".into()),
+    };
+    if native && native_interface(root)?.is_some() {
+        return Ok(());
+    }
+    if native && !native_runner()?.is_file() {
+        return Err("native Xray runner is not installed".into());
+    }
+    dns_off(root)?;
+    let previous_job = read_file(&xray_job()?, MAX_FILE, false)?;
+    let previous_native = xray_job_is_native()?;
+    let previous_legacy = legacy_vpn_loaded()?;
+    let action = (|| -> Result<()> {
+        if native {
+            privileged("native-check", None, 4)?;
+            if previous_legacy {
+                privileged("vpn-off", None, 30)?;
+            }
+            write_xray_job(root, true)?;
+            restart_daemon(root)?;
+            native_vpn_probe(root)?;
+        } else {
+            if previous_native {
+                write_xray_job(root, false)?;
+                restart_daemon(root)?;
+            }
+            let d = DesktopSnapshot::read(root)?;
+            privileged("vpn-on", Some(format!("{}\n", d.socks_port).as_bytes()), 35)?;
+            if !legacy_vpn_loaded()? {
+                return Err("VPN activation was not verified".into());
+            }
+            let r = run(
+                Path::new("/usr/bin/curl"),
+                &[
+                    "-q",
+                    "--noproxy",
+                    "*",
+                    "-4",
+                    "-fsS",
+                    "--max-time",
+                    "8",
+                    "--output",
+                    "/dev/null",
+                    "https://www.google.com/generate_204",
+                ],
+                None,
+                10,
+            )?;
+            if r.status != 0 {
+                return Err("VPN traffic check failed".into());
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = action {
+        let rollback = (|| -> Result<()> {
+            if legacy_vpn_loaded()? {
+                privileged("vpn-off", None, 30)?;
+            }
+            atomic_write(&xray_job()?, &previous_job)?;
+            restart_daemon(root)?;
+            if previous_native {
+                native_vpn_probe(root)?;
+            }
+            if previous_legacy {
+                let d = DesktopSnapshot::read(root)?;
+                privileged("vpn-on", Some(format!("{}\n", d.socks_port).as_bytes()), 35)?;
+                if !legacy_vpn_loaded()? {
+                    return Err("previous VPN did not return".into());
+                }
+            }
+            Ok(())
+        })();
+        return match rollback {
+            Ok(()) => Err(format!("{error}; previous VPN restored").into()),
+            Err(e) => Err(format!("{error}; rollback failed: {e}").into()),
+        };
+    }
+    Ok(())
+}
+fn connection(root: &Path, mode: &str) -> Result<String> {
+    if !matches!(
+        mode,
+        "smart-dns" | "local" | "global" | "http" | "socks" | "vpn"
+    ) {
+        return Err("unsupported connection mode".into());
+    }
+    tailscale::restore_if_configured(root)?;
+    match mode {
+        "smart-dns" => {
+            smart_dns_on(root, None)?;
+        }
+        "local" => {
+            dns_off(root)?;
+            vpn_off(root)?;
+            restore_proxy(root)?;
+            ensure_daemon(root)?;
+        }
+        "global" | "http" | "socks" => {
+            let target = if mode == "global" {
+                DesktopSnapshot::read(root)?.proxy_mode
+            } else {
+                mode.into()
+            };
+            dns_off(root)?;
+            vpn_off(root)?;
+            ensure_daemon(root)?;
+            apply_proxy(root, &target)?;
+            if let Err(e) = atomic_write(
+                &root.join("proxy-mode"),
+                format!("mode={target}\n").as_bytes(),
+            ) {
+                let _ = restore_proxy(root);
+                return Err(e);
+            }
+        }
+        "vpn" => {
+            vpn_on(root, "auto")?;
+            restore_proxy(root)?;
+        }
+        _ => return Err("connection expects off|local|global|http|socks|vpn|smart-dns".into()),
+    }
+    Ok(format!("bez: connection {mode}\n"))
+}
+fn base_config(root: &Path) -> Result<Value> {
+    let p = if root.join("config-base.json").exists() {
+        root.join("config-base.json")
+    } else {
+        root.join("config.json")
+    };
+    Ok(serde_json::from_slice(&read_file(&p, MAX_FILE, false)?)?)
+}
+fn candidates(config: &Value) -> Vec<String> {
+    config["outbounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| {
+            matches!(
+                o["protocol"].as_str(),
+                Some("vless" | "hysteria" | "hysteria2")
+            )
+        })
+        .filter_map(|o| o["tag"].as_str().map(str::to_owned))
+        .collect()
+}
+fn valid_service_id(id: &str) -> Result<()> {
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+    {
+        return Err("invalid network service identifier".into());
+    }
+    Ok(())
+}
+fn network_payload(root: &Path) -> Result<Value> {
+    platform_required()?;
+    let rows: Value = serde_json::from_str(&checked(
+        &root.join("network-services"),
+        &["list"],
+        None,
+        8,
+    )?)?;
+    if !rows.is_array() {
+        return Err("network service snapshot is not an array".into());
+    }
+    let d = DesktopSnapshot::read(root)?;
+    Ok(
+        json!({"services":rows,"scopedDns":Path::new(HELPER).exists(),"ports":{"http":d.http_port,"socks":d.socks_port}}),
+    )
+}
+fn change_network_service(root: &Path, p: &Value) -> Result<String> {
+    let id = p["id"].as_str().ok_or("missing service id")?;
+    valid_service_id(id)?;
+    let snapshot = network_payload(root)?;
+    let row = snapshot["services"]
+        .as_array()
+        .and_then(|v| v.iter().find(|r| r["id"] == id))
+        .ok_or("network service disappeared")?;
+    let action = p["action"].as_str().ok_or("missing service action")?;
+    let mode = p["mode"].as_str().ok_or("missing service mode")?;
+    if action == "proxy" && row["canProxy"] == true && matches!(mode, "http" | "socks" | "off") {
+        if mode != "off" {
+            ensure_daemon(root)?;
+        }
+        let port = if mode == "http" {
+            snapshot["ports"]["http"].as_u64()
+        } else {
+            snapshot["ports"]["socks"].as_u64()
+        }
+        .ok_or("invalid proxy port")?
+        .to_string();
+        checked(
+            &root.join("network-services"),
+            &["proxy", id, mode, &port],
+            None,
+            20,
+        )?;
+    } else if action == "dns"
+        && row["canDns"] == true
+        && matches!(mode, "smart" | "auto" | "custom" | "restore")
+    {
+        if mode == "smart" {
+            smart_dns_on(root, Some(id))?;
+        } else {
+            if row["dns"] == json!(["127.0.0.1"]) && row["dnsPort"] == 28153 {
+                privileged(
+                    "dns-service-off",
+                    Some(&serde_json::to_vec(&json!({"service":id}))?),
+                    30,
+                )?;
+            }
+            if mode != "restore" {
+                let mut args = vec!["dns".to_string(), id.into(), mode.into()];
+                if mode == "custom" {
+                    let values = p["addresses"]
+                        .as_array()
+                        .filter(|v| !v.is_empty() && v.len() <= 16)
+                        .ok_or("DNS requires 1 to 16 IP addresses")?;
+                    for value in values {
+                        args.push(
+                            value
+                                .as_str()
+                                .ok_or("invalid DNS address")?
+                                .parse::<IpAddr>()?
+                                .to_string(),
+                        );
+                    }
+                }
+                checked(
+                    &root.join("network-services"),
+                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
+                    None,
+                    20,
+                )?;
+            }
+        }
+    } else {
+        return Err("network action is unavailable".into());
+    }
+    let observed = network_payload(root)?;
+    let current = observed["services"]
+        .as_array()
+        .and_then(|v| v.iter().find(|r| r["id"] == id))
+        .ok_or("network service disappeared after change")?;
+    if action == "dns" && mode == "custom" && current["dns"] != p["addresses"] {
+        return Err("DNS readback mismatch".into());
+    }
+    Ok(format!("{observed}\n"))
+}
+fn network_status(brief: bool) -> Result<String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(if brief {
+            "unknown\n"
+        } else {
+            "Сеть: не определена\n"
+        }
+        .into());
+    }
+    let infrastructure = bez_platform::adapters::infrastructure::load_infrastructure()?;
+    let home = infrastructure.routing.home_network.as_ref();
+    let target = home
+        .map(|network| network.probe_address.as_str())
+        .unwrap_or("default");
+    let route = checked(Path::new("/sbin/route"), &["-n", "get", target], None, 3)?;
+    let field = |s: &str, k: &str| {
+        s.lines()
+            .find_map(|l| l.trim().strip_prefix(k).map(str::trim).map(str::to_owned))
+    };
+    let interface = field(&route, "interface:").unwrap_or_default();
+    let home_net = if interface.starts_with("en") {
+        let ip = run(
+            Path::new("/usr/sbin/ipconfig"),
+            &["getifaddr", &interface],
+            None,
+            3,
+        )?
+        .stdout
+        .trim()
+        .to_owned();
+        let router = run(
+            Path::new("/usr/sbin/ipconfig"),
+            &["getoption", &interface, "router"],
+            None,
+            3,
+        )?
+        .stdout
+        .trim()
+        .to_owned();
+        home.is_some_and(|network| network.matches(&ip, &router))
+    } else {
+        false
+    };
+    if brief {
+        return Ok(format!("{}\n", if home_net { "home" } else { "external" }));
+    }
+    Ok(format!(
+        "Сеть: {} ({interface})\n",
+        if home_net {
+            format!("Домашняя, шлюз {}", home.unwrap().gateway)
+        } else {
+            "Внешняя".to_owned()
+        }
+    ))
+}
+fn hosts_status(root: &Path) -> Result<String> {
+    let content = text(Path::new("/etc/hosts"))?;
+    let begin = bez_platform::policy::hosts::HOSTS_BLOCK_BEGIN;
+    let end = bez_platform::policy::hosts::HOSTS_BLOCK_END;
+    let block = content
+        .split_once(begin)
+        .and_then(|(_, tail)| tail.split_once(end).map(|(b, _)| b))
+        .unwrap_or("");
+    let count = block
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .count();
+    let edge = block
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("# OpenAI/Claude via ")
+                .and_then(|v| v.split_whitespace().next())
+        })
+        .unwrap_or("");
+    Ok(format!("BEZ hosts: {count} active address entries; selected edge: {edge}\nBEZ hosts: wildcard artifact frames use SmartDNS (not /etc/hosts)\n{}",
+        if root.join("hosts-disabled").exists(){"BEZ hosts: automatic updates disabled\n"}else{""}))
+}
+fn hosts_apply(root: &Path, action: &str, confirmed: bool) -> Result<String> {
+    if Path::new(SUPPORT).join("smart-dns-network.plist").exists() {
+        return Err("switch off Smart DNS before changing hosts".into());
+    }
+    let target = if action == "sync" {
+        let status = hosts_status(root)?;
+        ["vpn2", "vusa", "fin"]
+            .into_iter()
+            .find(|edge| status.contains(&format!("selected edge: {edge}")))
+            .unwrap_or("vusa")
+    } else {
+        action
+    };
+    if !matches!(target, "vpn2" | "vusa" | "fin" | "off") {
+        return Err("hosts expects status|sync|vpn2|vusa|fin|off".into());
+    }
+    let op = format!(
+        "hosts-{}{target}",
+        if confirmed && target != "off" {
+            "confirm-"
+        } else {
+            ""
+        }
+    );
+    privileged(&op, None, 35)?;
+    let observed = hosts_status(root)?;
+    if target == "off" && !observed.contains("BEZ hosts: 0 active") {
+        return Err("hosts removal readback failed".into());
+    }
+    if target != "off" && !observed.contains(&format!("selected edge: {target}")) {
+        return Err("hosts edge readback failed".into());
+    }
+    if target == "off" {
+        atomic_write(&root.join("hosts-disabled"), b"")?;
+    } else {
+        remove_if_exists(&root.join("hosts-disabled"))?;
+    }
+    hosts_status(root)
+}
+pub fn normalize_health(v: &Value) -> Result<Value> {
+    let object = v
+        .as_object()
+        .ok_or("Smart DNS settings must be an object")?;
+    let mut defaults =
+        json!({"mode":"warn","timeout":12,"attempts":2,"retryDelay":1,"interval":60,"grace":2});
+    for (key, value) in object {
+        if defaults.get(key).is_none() {
+            return Err("unknown Smart DNS health field".into());
+        }
+        defaults[key] = value.clone();
+    }
+    let mode = defaults["mode"].as_str().ok_or("invalid health mode")?;
+    if !matches!(mode, "off" | "warn" | "strict") {
+        return Err("invalid health mode".into());
+    }
+    for (key, low, high) in [
+        ("timeout", 2, 25),
+        ("attempts", 1, 3),
+        ("retryDelay", 0, 5),
+        ("interval", 15, 600),
+        ("grace", 0, 10),
+    ] {
+        let value = defaults[key]
+            .as_i64()
+            .ok_or("health setting must be an integer")?;
+        if !(low..=high).contains(&value) {
+            return Err("health setting is out of range".into());
+        }
+    }
+    if mode == "strict"
+        && 2 * defaults["timeout"].as_i64().unwrap_or(0)
+            * defaults["attempts"].as_i64().unwrap_or(0)
+            + defaults["retryDelay"].as_i64().unwrap_or(0)
+                * (defaults["attempts"].as_i64().unwrap_or(0) - 1)
+            + defaults["grace"].as_i64().unwrap_or(0)
+            > 85
+    {
+        return Err("strict health budget exceeds 85 seconds".into());
+    }
+    Ok(defaults)
+}
+fn health_settings() -> Result<Value> {
+    let mut v = normalize_health(&optional_json(
+        &Path::new(SUPPORT).join("smart-dns-health.json"),
+        json!({}),
+    )?)?;
+    v["needsPrivileges"] = json!(!Path::new(HELPER).exists());
+    Ok(v)
+}
+fn smart_dns_on(root: &Path, service: Option<&str>) -> Result<()> {
+    check_stop()?;
+    if let Some(id) = service {
+        valid_service_id(id)?;
+    }
+    privileged("dns-guard-check", None, 8)?;
+    let vpns = checked(Path::new("/usr/sbin/scutil"), &["--nc", "list"], None, 4)?;
+    if vpns
+        .lines()
+        .any(|s| s.contains("(Connected)") && s.contains("VPN"))
+    {
+        return Err("disable the other connected VPN before Smart DNS".into());
+    }
+    ensure_daemon(root)?;
+    let runtime: Value =
+        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
+    let profile = DesktopSnapshot::read(root)?.profile;
+    let base = if matches!(profile.as_str(), "all" | "ru") {
+        configuration::download_profile(root, "smart")?
+    } else {
+        runtime.clone()
+    };
+    let rules = configuration::dns_rules(&base, &runtime);
+    let request = json!({"service":service.unwrap_or(""),"socksPort":DesktopSnapshot::read(root)?.socks_port,"rules":rules});
+    // Compile once natively before giving any effect authority to the helper.
+    bez_platform::policy::smart_dns::compile_smart_dns_config(
+        &request,
+        "macos",
+        &Path::new(SUPPORT).join("smart-dns-cache.db"),
+        DesktopSnapshot::read(root)?.socks_port,
+    )?;
+    if service.is_none() {
+        vpn_off(root)?;
+    }
+    privileged(
+        if service.is_some() {
+            "dns-service-on"
+        } else {
+            "dns-on"
+        },
+        Some(&serde_json::to_vec(&request)?),
+        45,
+    )?;
+    if !Path::new(SUPPORT).join("smart-dns-network.plist").exists() {
+        return Err("Smart DNS readback missing; helper returned without durable state".into());
+    }
+    if let Some(id) = service {
+        let data = network_payload(root)?;
+        let observed = data["services"]
+            .as_array()
+            .and_then(|s| s.iter().find(|r| r["id"] == id))
+            .ok_or("Smart DNS service disappeared")?;
+        if observed["dns"] != json!(["127.0.0.1"]) || observed["dnsPort"] != 28153 {
+            return Err("Smart DNS service readback mismatch".into());
+        }
+        atomic_write(&root.join("service-smart-dns"), b"")?;
+    } else {
+        let dns = checked(Path::new("/usr/sbin/scutil"), &["--dns"], None, 4)?;
+        if !bez_platform::adapters::macos_smart_dns::system_dns_applied(&dns, "127.0.0.1", 28153) {
+            let _ = privileged("dns-off", None, 35);
+            return Err("Smart DNS resolver readback mismatch; restored".into());
+        }
+        restore_proxy(root)?;
+        remove_if_exists(&root.join("service-smart-dns"))?;
+    }
+    Ok(())
+}
+pub fn recommended_site_policy() -> Result<Value> {
+    Ok(serde_json::to_value(
+        configuration::recommended_site_policy(&state_dir()?)?,
+    )?)
+}
+pub fn historical_site_groups() -> Result<Value> {
+    configuration::historical_site_groups(&state_dir()?)
+}
+pub fn effective_site_policy() -> Result<Value> {
+    Ok(serde_json::to_value(configuration::merged_site_policy(
+        &state_dir()?,
+    )?)?)
+}
+fn check_json(root: &Path) -> Result<Value> {
+    let d = DesktopSnapshot::read(root)?;
+    let start = Instant::now();
+    let proxy = format!("http://127.0.0.1:{}", d.http_port);
+    let response = if d.socks_listening {
+        run(
+            Path::new("/usr/bin/curl"),
+            &[
+                "-q",
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "8",
+                "--proxy",
+                &proxy,
+                "--output",
+                "/dev/null",
+                "--write-out",
+                "%{http_code}",
+                "https://t.me/",
+            ],
+            None,
+            10,
+        )
+        .ok()
+    } else {
+        None
+    };
+    let code = response
+        .as_ref()
+        .and_then(|r| r.stdout.trim().parse::<u16>().ok());
+    let good = response.as_ref().is_some_and(|r| r.status == 0)
+        && code.is_some_and(|n| (200..400).contains(&n));
+    Ok(
+        json!({"ok":good,"checkedAtUnix":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(),
+        "checks":[{"id":"telegram","path":"http-proxy","reachable":good,"httpCode":code,
+            "classification":if good{"reachable"}else if d.socks_listening{"failed"}else{"proxy-off"},"latencyMs":start.elapsed().as_millis()}]}),
+    )
+}
+fn check_traffic(root: &Path) -> Result<String> {
+    let d = DesktopSnapshot::read(root)?;
+    if !d.socks_listening {
+        return Err("local Xray is not running".into());
+    }
+    let proxy = format!("http://127.0.0.1:{}", d.http_port);
+    let r = checked(
+        Path::new("/usr/bin/curl"),
+        &[
+            "-q",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "8",
+            "--proxy",
+            &proxy,
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{http_code}",
+            "https://t.me/",
+        ],
+        None,
+        10,
+    )?;
+    if !r.starts_with(['2', '3']) {
+        return Err(format!("Telegram traffic check failed: HTTP {r}").into());
+    }
+    Ok(format!(
+        "✓ Telegram: HTTP {r}\nПроверка завершена успешно\n"
+    ))
+}
+fn selected_from_info(output: &str) -> Option<String> {
+    let mut section = "";
+    let mut selected = None;
+    let mut overridden = None;
+    for line in output.lines() {
+        let line = line.trim();
+        if let Some(heading) = line.strip_prefix('-') {
+            section = heading.trim().trim_end_matches(':');
+            continue;
+        }
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() == 2 && fields[0] == "1" {
+            if section == "Selecting Override" {
+                overridden = Some(fields[1].to_owned());
+            }
+            if section == "Selects" {
+                selected = Some(fields[1].to_owned());
+            }
+        }
+    }
+    overridden.or(selected)
+}
+fn active_routes(root: &Path, config: &Value, running: bool) -> Vec<Value> {
+    if !running || !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let configured = autoheal::configured_groups(config);
+    let policy = configuration::merged_site_policy(root).ok();
+    let allowed = candidates(config);
+    let groups = configured
+        .keys()
+        .filter(|tag| {
+            !policy.as_ref().is_some_and(|policy| {
+                policy.groups.iter().any(|group| {
+                    !group.enabled
+                        && bez_platform::policy::site_rules::site_group_tag(group) == tag.as_str()
+                })
+            })
+        })
+        .take(27)
+        .map(|tag| {
+            let role = policy
+                .as_ref()
+                .and_then(|policy| {
+                    bez_platform::policy::site_rules::site_group_preferences(policy, tag)
+                })
+                .map(|group| group.name.clone())
+                .unwrap_or_else(|| "Main".into());
+            (tag.clone(), role)
+        })
+        .collect::<Vec<_>>();
+    // Each observed group retains the existing RPC/process deadline. Parallel
+    // readback prevents a configurable group count multiplying API latency.
+    std::thread::scope(|scope| {
+        let jobs = groups
+            .into_iter()
+            .map(|(tag, role)| {
+                let allowed = &allowed;
+                scope.spawn(move || {
+                    let result = run(
+                        &root.join("bin/xray"),
+                        &["api", "bi", "--server=127.0.0.1:28111", "--timeout=1", &tag],
+                        None,
+                        2,
+                    )
+                    .ok()?;
+                    if result.status != 0 {
+                        return None;
+                    }
+                    let endpoint = selected_from_info(&result.stdout)?;
+                    allowed
+                        .contains(&endpoint)
+                        .then(|| json!({"role":role,"group":tag,"tag":endpoint,"verified":true}))
+                })
+            })
+            .collect::<Vec<_>>();
+        jobs.into_iter()
+            .filter_map(|job| job.join().ok().flatten())
+            .collect()
+    })
+}
+pub fn snapshot() -> Result<Value> {
+    snapshot_at(&state_dir()?)
+}
+fn snapshot_at(root: &Path) -> Result<Value> {
+    let d = match DesktopSnapshot::read(root) {
+        Ok(value) => value,
+        Err(error) => {
+            return Ok(json!({
+                "running":null,"connection":"unknown","transport":"unknown","connectionStatus":"Требуется установка или восстановление",
+                "configuration":{"available":false,"error":error.to_string()},
+                "routing":{"mode":"unknown"},"profile":"unknown",
+                "endpoint":{"selected":"unknown","active":null,"activeVerified":false,"routes":[],"strategy":"unknown","candidates":[]},
+                "proxy":{"http":null,"socks":null},"proxyManaged":null,
+                "network":{"available":false,"state":"unknown","services":[],"error":"installed desktop state is unavailable"},
+                "smartDns":{"configured":null,"active":null,"running":null,"state":"unknown","scoped":null},
+                "telemetry":{"enabled":null},"clientVersion":release_version(),"nativeRuntime":true
+            }));
+        }
+    };
+    let services = if cfg!(target_os = "macos") {
+        match network_payload(root) {
+            Ok(mut value) => {
+                value["available"] = json!(true);
+                value
+            }
+            Err(error) => {
+                json!({"available":false,"state":"unknown","services":[],"ports":{"http":d.http_port,"socks":d.socks_port},
+                "scopedDns":null,"error":error.to_string()})
+            }
+        }
+    } else {
+        json!({"available":false,"state":"unavailable","services":[],"ports":{"http":d.http_port,"socks":d.socks_port},"scopedDns":null})
+    };
+    let proxy_result = if cfg!(target_os = "macos") {
+        checked(Path::new("/usr/sbin/scutil"), &["--proxy"], None, 4)
+    } else {
+        Ok(String::new())
+    };
+    let proxy = proxy_result.as_ref().map(String::as_str).unwrap_or("");
+    let proxy_value = |key: &str| {
+        proxy.lines().find_map(|line| {
+            line.split_once(':')
+                .filter(|(k, _)| k.trim() == key)
+                .map(|(_, v)| v.trim().to_owned())
+        })
+    };
+    let owned = |kind: &str, port: u16| {
+        proxy_value(&format!("{kind}Enable")).as_deref() == Some("1")
+            && proxy_value(&format!("{kind}Proxy")).as_deref() == Some("127.0.0.1")
+            && proxy_value(&format!("{kind}Port")).as_deref() == Some(port.to_string().as_str())
+    };
+    let proxy_owned =
+        owned("HTTP", d.http_port) || owned("HTTPS", d.http_port) || owned("SOCKS", d.socks_port);
+    let global = d.socks_listening
+        && ((d.proxy_mode == "http" && owned("HTTP", d.http_port) && owned("HTTPS", d.http_port))
+            || (d.proxy_mode == "socks" && owned("SOCKS", d.socks_port)));
+    let dns_configured = Path::new(SUPPORT).join("smart-dns-network.plist").exists();
+    let dns_result = if dns_configured && cfg!(target_os = "macos") {
+        checked(Path::new("/usr/sbin/scutil"), &["--dns"], None, 4).map(|dns| {
+            bez_platform::adapters::macos_smart_dns::system_dns_applied(&dns, "127.0.0.1", 28153)
+        })
+    } else {
+        Ok(false)
+    };
+    let dns_running = dns_configured
+        && TcpStream::connect_timeout(
+            &SocketAddr::from(([127, 0, 0, 1], 28153)),
+            Duration::from_millis(100),
+        )
+        .is_ok();
+    let dns_applied = dns_result.as_ref().is_ok_and(|value| *value);
+    let vpn_result = vpn_status();
+    let vpn = vpn_result
+        .as_ref()
+        .is_ok_and(|value| value.running() == Some(true));
+    let uncertain = proxy_result.is_err()
+        || dns_result.is_err()
+        || (vpn_result.is_err() && d.vpn_configured)
+        || (!d.socks_listening
+            && (proxy_owned || dns_configured || d.vpn_configured || d.global_proxy_requested));
+    let connection = if uncertain {
+        "unknown"
+    } else if !d.socks_listening {
+        "off"
+    } else if dns_applied && dns_running {
+        "smart-dns"
+    } else if vpn {
+        "vpn"
+    } else if global {
+        "global"
+    } else if d.global_proxy_requested || dns_configured {
+        "unknown"
+    } else {
+        "local"
+    };
+    let (base, config_error) = match base_config(root) {
+        Ok(value) => (value, None),
+        Err(error) => (json!({}), Some(error.to_string())),
+    };
+    let (runtime, runtime_error) = match optional_json(&root.join("config.json"), base.clone()) {
+        Ok(value) => (value, None),
+        Err(error) => (json!({}), Some(error.to_string())),
+    };
+    let routes = active_routes(root, &runtime, d.socks_listening);
+    let active = routes
+        .iter()
+        .find(|r| r["role"] == "Main")
+        .and_then(|r| r["tag"].as_str())
+        .map(str::to_owned);
+    let nodes=candidates(&base).into_iter().map(|id|json!({"id":id,"tag":id,"label":id,"eligible":true,"latencyMs":null,"speedMbps":null})).collect::<Vec<_>>();
+    let status = match connection {
+        "off" => "Выключено",
+        "local" => "Локальный прокси",
+        "global" => "Системный прокси",
+        "smart-dns" => "Smart DNS",
+        "vpn" => "VPN",
+        _ => "Требуется проверка",
+    };
+    let telemetry = match macos_user_cli::telemetry(root, TelemetryAction::Status) {
+        Ok(value) => json!({"enabled":value=="on"}),
+        Err(error) => json!({"enabled":null,"error":error.to_string()}),
+    };
+    Ok(json!({
+        "running":d.socks_listening,"connection":connection,"transport":d.proxy_mode,"connectionStatus":status,
+        "configuration":{"available":config_error.is_none()&&runtime_error.is_none(),"error":config_error.or(runtime_error)},
+        "routing":{"mode":match d.profile.as_str(){"all"=>"full","ru"=>"except-ru",v=>v}},"profile":d.profile,
+        "endpoint":{"selected":d.selected_endpoint,"active":active,"activeVerified":active.is_some(),"routes":routes,
+          "strategy":if d.selected_endpoint=="auto-maxspeed"{"maxspeed"}else{"leastping"},"candidates":nodes},
+        "proxy":{"http":format!("http://127.0.0.1:{}",d.http_port),"socks":format!("socks5h://127.0.0.1:{}",d.socks_port),
+            "readbackAvailable":proxy_result.is_ok(),"error":proxy_result.err().map(|error|error.to_string())},
+        "proxyManaged":global,"network":services,
+        "smartDns":{"configured":dns_configured,"active":dns_applied&&dns_running,"running":dns_running,
+            "state":if dns_applied&&dns_running{"running"}else if dns_result.is_err(){"unknown"}else if dns_configured{"configured"}else{"off"},
+            "scoped":d.smart_dns_configured,"error":dns_result.err().map(|error|error.to_string())},
+        "telemetry":telemetry,"clientVersion":release_version(),"nativeRuntime":true
+    }))
+}
+fn human_status(root: &Path) -> Result<String> {
+    let s = snapshot()?;
+    let d = DesktopSnapshot::read(root)?;
+    Ok(format!("Bez — текущий статус\nСостояние: {}\nПрофиль: {}\nПодключение: {}\nHTTP/HTTPS: 127.0.0.1:{}\nSOCKS: 127.0.0.1:{}\nРежим системного proxy (Global): {}\nEndpoint: {}\nWeb: http://127.0.0.1:28110\n",if d.socks_listening{"запущен"}else{"выключен"},d.profile,s["connectionStatus"].as_str().unwrap_or("не определено"),d.http_port,d.socks_port,d.proxy_mode,d.selected_endpoint))
+}
+fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
+    configuration::change_endpoint(root, endpoint)
+}
+fn change_profile(root: &Path, profile: &str, offline: bool) -> Result<String> {
+    configuration::change_profile(root, profile, offline)
+}
+fn refresh_routes(root: &Path) -> Result<String> {
+    configuration::refresh_routes(root)
+}
+fn set_country(root: &Path, profile: &str, country: &str, ai: &str) -> Result<String> {
+    configuration::set_country(root, profile, country, ai)
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn proxy_supervisor_is_not_a_native_tun_job() {
+        let args = |mode: &str| {
+            vec![
+                "/app/bez-native-xray".into(),
+                mode.into(),
+                "/app/xray".into(),
+                "/app/config.json".into(),
+            ]
+        };
+        assert!(!native_tun_arguments(&args("proxy")));
+        assert!(native_tun_arguments(&args("run")));
+        assert!(!native_tun_arguments(&args("status")));
+        assert!(native_tun_arguments(&[
+            "python3".into(),
+            "/app/native-xray.py".into(),
+            "run".into()
+        ]));
+    }
+    use super::*;
+    #[test]
+    fn native_tun_readiness_waits_for_route_ack_after_the_listener_is_ready() {
+        let start = Instant::now();
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let observations = std::cell::Cell::new(0);
+        // Actual canary: the SOCKS listener was ready while 179 routes were
+        // still being installed. No valid state exists before the final ACK.
+        let result = wait_native_interface(
+            NATIVE_XRAY_READY_TIMEOUT,
+            |_| {
+                observations.set(observations.get() + 1);
+                Ok((elapsed.get() >= Duration::from_secs(18)).then(|| "utun5".into()))
+            },
+            || Ok(()),
+            || start + elapsed.get(),
+            |delay| elapsed.set(elapsed.get() + delay),
+        )
+        .expect("a still-live route phase must be allowed to publish its verified state");
+        assert_eq!(result, "utun5");
+        assert_eq!(elapsed.get(), Duration::from_secs(18));
+        assert!(observations.get() > 1);
+    }
+
+    #[test]
+    fn native_tun_readiness_bounds_absent_stale_and_late_status() {
+        let start = Instant::now();
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let limit = Duration::from_millis(350);
+        let error = wait_native_interface(
+            limit,
+            |remaining| {
+                assert!(remaining <= limit.saturating_sub(elapsed.get()));
+                // Absent, stale-PID and invalid-interface status all fail the
+                // native adapter readback and cannot certify a working TUN.
+                Ok(None)
+            },
+            || Ok(()),
+            || start + elapsed.get(),
+            |delay| elapsed.set(elapsed.get() + delay),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("did not become ready"));
+        assert_eq!(elapsed.get(), limit);
+
+        elapsed.set(Duration::ZERO);
+        let error = wait_native_interface(
+            limit,
+            |_| {
+                elapsed.set(limit);
+                Ok(Some("utun5".into()))
+            },
+            || Ok(()),
+            || start + elapsed.get(),
+            |_| panic!("late status must fail before another wait"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("did not become ready"));
+    }
+
+    #[test]
+    fn native_tun_readiness_honors_stop_before_and_after_a_probe() {
+        let start = Instant::now();
+        for stop_during_probe in [false, true] {
+            let stopped = std::cell::Cell::new(!stop_during_probe);
+            let observations = std::cell::Cell::new(0);
+            let error = wait_native_interface(
+                NATIVE_XRAY_READY_TIMEOUT,
+                |_| {
+                    observations.set(observations.get() + 1);
+                    stopped.set(true);
+                    Ok(Some("utun5".into()))
+                },
+                || {
+                    if stopped.get() {
+                        Err("STOP latch".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                || start,
+                |_| panic!("STOP must not wait or accept a ready result"),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "STOP latch");
+            assert_eq!(observations.get(), usize::from(stop_during_probe));
+        }
+    }
+
+    #[test]
+    fn typed_vpn_status_keeps_the_human_cli_contract_without_boolean_parsing() {
+        for (status, label, running) in [
+            (
+                VpnStatus::NativeXray {
+                    interface: "utun12".into(),
+                },
+                "enabled (native Xray, utun12)",
+                Some(true),
+            ),
+            (VpnStatus::SingBox, "enabled (sing-box)", Some(true)),
+            (
+                VpnStatus::Configured,
+                "configured but not running",
+                Some(false),
+            ),
+            (VpnStatus::Disabled, "disabled", Some(false)),
+            (VpnStatus::Unavailable, "unavailable", None),
+        ] {
+            assert_eq!(
+                format!("VPN tunnel: {status}\n"),
+                format!("VPN tunnel: {label}\n")
+            );
+            assert_eq!(status.running(), running);
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn native_runner_uses_the_canonical_runtime_sibling() {
+        let root = fixture();
+        let release = root.join("release");
+        fs::create_dir(&release).unwrap();
+        fs::write(release.join("bez"), b"fixture cli").unwrap();
+        fs::write(release.join("bez-native-xray"), b"fixture runner").unwrap();
+        let public = root.join("public-bez");
+        std::os::unix::fs::symlink(release.join("bez"), &public).unwrap();
+        let runner = native_runner_at(&public).unwrap();
+        assert_eq!(runner, release.join("bez-native-xray"));
+        assert!(runner.is_file());
+        fs::remove_file(&runner).unwrap();
+        assert!(!native_runner_at(&public).unwrap().is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn fixture() -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "bez-native-control-{}-{}",
+            std::process::id(),
+            secure_token().unwrap()
+        ));
+        fs::create_dir(&path).unwrap();
+        path
+    }
+    #[test]
+    fn empty_desktop_state_remains_readable_without_inventing_a_connection() {
+        let root = fixture();
+        let state = snapshot_at(&root).unwrap();
+        assert_eq!(state["connection"], "unknown");
+        assert!(state["running"].is_null());
+        assert_eq!(state["configuration"]["available"], false);
+        assert!(state["endpoint"]["candidates"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn damaged_config_keeps_read_only_status_available() {
+        let root = fixture();
+        fs::write(root.join("state"), "mode=smart\n").unwrap();
+        fs::write(root.join("endpoint"), "auto\n").unwrap();
+        fs::write(root.join("ports"), "socks=28108\nhttp=28109\n").unwrap();
+        fs::write(root.join("proxy-mode"), "mode=http\n").unwrap();
+        fs::write(root.join("config-base.json"), "bad-json").unwrap();
+        let state = snapshot_at(&root).unwrap();
+        assert_eq!(state["configuration"]["available"], false);
+        assert!(state["configuration"]["error"].is_string());
+        assert!(state["endpoint"]["candidates"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn shutdown_attempts_all_independent_cleanup_after_multiple_failures() {
+        let called = std::cell::RefCell::new(Vec::new());
+        let error = cleanup_steps(vec![
+            (
+                "DNS",
+                Box::new(|| {
+                    called.borrow_mut().push("dns");
+                    Err("DNS restore denied".into())
+                }),
+            ),
+            (
+                "VPN",
+                Box::new(|| {
+                    called.borrow_mut().push("vpn");
+                    Ok(())
+                }),
+            ),
+            (
+                "proxy",
+                Box::new(|| {
+                    called.borrow_mut().push("proxy");
+                    Err("proxy restore failed".into())
+                }),
+            ),
+            (
+                "daemon",
+                Box::new(|| {
+                    called.borrow_mut().push("daemon");
+                    Ok(())
+                }),
+            ),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert_eq!(*called.borrow(), vec!["dns", "vpn", "proxy", "daemon"]);
+        assert!(error.contains("DNS restore denied") && error.contains("proxy restore failed"));
+    }
+    #[test]
+    fn selector_readback_prefers_observed_override_without_fallback_invention() {
+        assert_eq!(
+            selected_from_info("- Selects:\n  1 de-cdn\n- Selecting Override:\n  1 us-cdn\n"),
+            Some("us-cdn".into())
+        );
+        assert_eq!(selected_from_info("- Selects:\n"), None);
+    }
+    #[test]
+    fn health_validation_keeps_the_total_strict_budget() {
+        assert!(normalize_health(&json!({"mode":"strict","timeout":25,"attempts":3})).is_err());
+        assert!(normalize_health(&json!({"timeout":1})).is_err());
+        assert!(normalize_health(&json!({"unexpected":true})).is_err());
+        assert_eq!(
+            normalize_health(&json!({"mode":"strict","timeout":10,"attempts":2})).unwrap()["mode"],
+            "strict"
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn private_state_refuses_symlink_and_public_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = fixture();
+        let file = root.join("secret");
+        fs::write(&file, b"private").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_file(&file, 20, true).is_err());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_file(&file, 20, true).unwrap(), b"private");
+        symlink(&file, root.join("link")).unwrap();
+        assert!(read_file(&root.join("link"), 20, true).is_err());
+        atomic_write(&file, b"new").unwrap();
+        assert_eq!(read_file(&file, 20, true).unwrap(), b"new");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn process_deadline_closes_descendant_pipes() {
+        let start = Instant::now();
+        let result = run(Path::new("/bin/sh"), &["-c", "sleep 20 & wait"], None, 1);
+        assert!(result.is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "a descendant retained the command pipes"
+        );
+    }
+}

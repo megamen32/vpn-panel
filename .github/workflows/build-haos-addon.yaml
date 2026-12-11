@@ -1,0 +1,135 @@
+name: Build Smart Edge add-on image
+
+# Normal CI validates the public image without publishing anything.
+# Publishing the existing HAOS image/version and latest channel is an explicit
+# manual operation from main. The public Store remains packaging only.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/haos/transparent-smart-edge-addon/**"
+      - "config/**"
+      - "scripts/**"
+      - ".github/workflows/build-haos-addon.yaml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/haos/transparent-smart-edge-addon/**"
+      - "config/**"
+      - "scripts/**"
+      - ".github/workflows/build-haos-addon.yaml"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish this version and latest to GHCR (main only)"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.publish || false }}
+  cancel-in-progress: ${{ !inputs.publish }}
+
+env:
+  APP_PATH: deploy/haos/transparent-smart-edge-addon
+  IMAGE_NAME: vpn-panel-haos-smart-edge
+  REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
+
+jobs:
+  build:
+    name: Validate aarch64 image
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require main for publishing
+        if: ${{ inputs.publish }}
+        run: test "$GITHUB_REF" = refs/heads/main
+
+      - name: Read and validate add-on version
+        id: version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version: *"\([^"]*\)".*/\1/p' "${APP_PATH}/config.yaml")"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "Invalid or missing add-on version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build without registry credentials or publication
+        uses: home-assistant/builder/actions/build-image@4de35182ce1e329181bffcbcc84d33db5e2c7e10 # 2026.06.0
+        with:
+          arch: aarch64
+          container-registry-password: ""
+          context: ./${{ env.APP_PATH }}
+          image: ${{ env.REGISTRY_PREFIX }}/aarch64-${{ env.IMAGE_NAME }}
+          image-tags: ci-${{ github.sha }}
+          version: ${{ steps.version.outputs.version }}
+          labels: |
+            io.hass.type=app
+            io.hass.name=VPN Panel Smart Edge
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          # Do not import the deployed latest image as a build cache.
+          cache-image-tag: public-ci
+          cache-gha-scope: smart-edge-public
+          cosign: "false"
+          push: "false"
+
+  publish:
+    name: Publish explicitly requested HAOS release
+    needs: build
+    if: ${{ github.event.repository.private == false && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and publish the architecture image
+        uses: home-assistant/builder/actions/build-image@4de35182ce1e329181bffcbcc84d33db5e2c7e10 # 2026.06.0
+        with:
+          arch: aarch64
+          container-registry-password: ${{ secrets.GITHUB_TOKEN }}
+          context: ./${{ env.APP_PATH }}
+          image: ${{ env.REGISTRY_PREFIX }}/aarch64-${{ env.IMAGE_NAME }}
+          image-tags: |
+            ${{ needs.build.outputs.version }}
+            latest
+          version: ${{ needs.build.outputs.version }}
+          labels: |
+            io.hass.type=app
+            io.hass.name=VPN Panel Smart Edge
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-gha-scope: smart-edge-public
+          push: "true"
+
+      - name: Publish the existing HAOS image manifest
+        uses: home-assistant/builder/actions/publish-multi-arch-manifest@4de35182ce1e329181bffcbcc84d33db5e2c7e10 # 2026.06.0
+        with:
+          architectures: '["aarch64"]'
+          container-registry-password: ${{ secrets.GITHUB_TOKEN }}
+          image-name: ${{ env.IMAGE_NAME }}
+          image-tags: |
+            ${{ needs.build.outputs.version }}
+            latest
+          registry-prefix: ${{ env.REGISTRY_PREFIX }}

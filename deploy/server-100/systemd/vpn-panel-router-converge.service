@@ -1,0 +1,25 @@
+[Unit]
+Description=Converge the router LAN path with the state the panel defines
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vpnuser
+Group=vpnuser
+WorkingDirectory=/home/vpnuser/apps/vpn-panel
+EnvironmentFile=/home/vpnuser/apps/vpn-panel/.env
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+# The router is reached over the SSH alias of the panel host.
+Environment=VPN_PANEL_ROUTER_HOST=router
+UMask=0027
+ExecStart=/usr/local/bin/node /home/vpnuser/apps/vpn-panel/dist/cli/converge-router-lan.js
+TimeoutStartSec=10min
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectClock=true

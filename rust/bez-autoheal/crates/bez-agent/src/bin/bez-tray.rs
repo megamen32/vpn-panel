@@ -1,0 +1,714 @@
+//! Native, read-only-on-startup macOS status bar client for the shared Bez API.
+//! Network changes happen only after a menu click and through the API owner.
+#[path = "bez_tray/http.rs"]
+mod http;
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments == ["--help"] {
+        println!("bez-tray [--snapshot | --inspect]\nNative Bez status bar. Startup only reads the local API.");
+        return;
+    }
+    let client = match http::Client::from_environment() {
+        Ok(client) => client,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(64);
+        }
+    };
+    if arguments == ["--snapshot"] {
+        match client.snapshot() {
+            Ok(state) => println!("{}", serde_json::to_string(&state).expect("tray snapshot")),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if arguments == ["--inspect"] {
+            if let Err(error) = macos::inspect() {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if !arguments.is_empty() {
+            eprintln!("bez-tray: unsupported argument; use --help");
+            std::process::exit(64);
+        }
+        unsafe { macos::run(client) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        eprintln!("bez-tray requires macOS (read-only --snapshot is portable)");
+        std::process::exit(64);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::http::{self, ActionOutcome, Client};
+    use bez_platform::ui::tray::{DesktopMenuNode, DesktopTraySnapshot};
+    use serde_json::{json, Value};
+    use std::cell::RefCell;
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::fs::{self, OpenOptions};
+    use std::io::{Read, Write};
+    use std::mem::transmute;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::ptr;
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::thread;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    type Id = *mut c_void;
+    type Sel = *mut c_void;
+
+    enum Work {
+        Refresh,
+        Action(Value),
+    }
+
+    enum Event {
+        Snapshot(Result<DesktopTraySnapshot, String>),
+        Action(Result<ActionOutcome, String>),
+    }
+
+    struct NativeState {
+        app: Id,
+        status_item: Id,
+        button: Id,
+        menu: Id,
+        target: Id,
+        client: Client,
+        sender: Sender<Work>,
+        receiver: Receiver<Event>,
+        snapshot: Option<DesktopTraySnapshot>,
+        api_error: Option<String>,
+        action_message: Option<String>,
+        action_failed: bool,
+        busy: bool,
+        menu_open: bool,
+        dirty: bool,
+        last_receipt_second: u64,
+    }
+
+    thread_local! {
+        static STATE: RefCell<Option<NativeState>> = const { RefCell::new(None) };
+    }
+
+    #[link(name = "Cocoa", kind = "framework")]
+    extern "C" {
+        static NSRunLoopCommonModes: Id;
+    }
+    #[link(name = "objc", kind = "dylib")]
+    extern "C" {
+        fn objc_allocateClassPair(superclass: Id, name: *const c_char, extra_bytes: usize) -> Id;
+        fn objc_getClass(name: *const c_char) -> Id;
+        fn objc_msgSend();
+        fn objc_registerClassPair(class: Id);
+        fn class_addMethod(
+            class: Id,
+            selector: Sel,
+            implementation: *const c_void,
+            types: *const c_char,
+        ) -> bool;
+        fn sel_registerName(name: *const c_char) -> Sel;
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+
+    unsafe fn class(name: &str) -> Id {
+        objc_getClass(CString::new(name).expect("Objective-C class name").as_ptr())
+    }
+    unsafe fn selector(name: &str) -> Sel {
+        sel_registerName(CString::new(name).expect("Objective-C selector").as_ptr())
+    }
+    unsafe fn send0<T>(object: Id, selector: Sel) -> T {
+        let function: unsafe extern "C" fn(Id, Sel) -> T = transmute(objc_msgSend as *const ());
+        function(object, selector)
+    }
+    unsafe fn send_id<T>(object: Id, selector: Sel, argument: Id) -> T {
+        let function: unsafe extern "C" fn(Id, Sel, Id) -> T = transmute(objc_msgSend as *const ());
+        function(object, selector, argument)
+    }
+    unsafe fn send_f64<T>(object: Id, selector: Sel, argument: f64) -> T {
+        let function: unsafe extern "C" fn(Id, Sel, f64) -> T =
+            transmute(objc_msgSend as *const ());
+        function(object, selector, argument)
+    }
+    unsafe fn send_i64<T>(object: Id, selector: Sel, argument: isize) -> T {
+        let function: unsafe extern "C" fn(Id, Sel, isize) -> T =
+            transmute(objc_msgSend as *const ());
+        function(object, selector, argument)
+    }
+    unsafe fn send_bool<T>(object: Id, selector: Sel, argument: bool) -> T {
+        let function: unsafe extern "C" fn(Id, Sel, bool) -> T =
+            transmute(objc_msgSend as *const ());
+        function(object, selector, argument)
+    }
+    unsafe fn send3<T>(object: Id, selector: Sel, first: Id, second: Id, third: Id) -> T {
+        let function: unsafe extern "C" fn(Id, Sel, Id, Id, Id) -> T =
+            transmute(objc_msgSend as *const ());
+        function(object, selector, first, second, third)
+    }
+    unsafe fn string(value: &str) -> Id {
+        let value = CString::new(value).expect("validated tray string");
+        let function: unsafe extern "C" fn(Id, Sel, *const c_char) -> Id =
+            transmute(objc_msgSend as *const ());
+        function(
+            class("NSString"),
+            selector("stringWithUTF8String:"),
+            value.as_ptr(),
+        )
+    }
+    unsafe fn new_object(name: &str) -> Id {
+        let object = send0::<Id>(class(name), selector("alloc"));
+        send0(object, selector("init"))
+    }
+    unsafe fn release(object: Id) {
+        let _: () = send0(object, selector("release"));
+    }
+
+    fn worker(client: Client, receiver: Receiver<Work>, sender: Sender<Event>) {
+        if sender.send(Event::Snapshot(client.snapshot())).is_err() {
+            return;
+        }
+        loop {
+            match receiver.recv_timeout(Duration::from_secs(5)) {
+                Ok(Work::Action(payload)) => {
+                    let result = client.action(payload);
+                    let confirmation = matches!(&result, Ok(ActionOutcome::Confirmation { .. }));
+                    if sender.send(Event::Action(result)).is_err() {
+                        return;
+                    }
+                    if confirmation {
+                        continue;
+                    }
+                }
+                Ok(Work::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            if sender.send(Event::Snapshot(client.snapshot())).is_err() {
+                return;
+            }
+        }
+    }
+
+    unsafe fn add_node(menu: Id, node: &DesktopMenuNode, target: Id, busy: bool) {
+        if node.kind == "separator" {
+            let item = send0::<Id>(class("NSMenuItem"), selector("separatorItem"));
+            let _: () = send_id(menu, selector("addItem:"), item);
+            return;
+        }
+        let actionable = node.kind == "action" && (node.payload.is_some() || node.local.is_some());
+        let item = send3::<Id>(
+            send0::<Id>(class("NSMenuItem"), selector("alloc")),
+            selector("initWithTitle:action:keyEquivalent:"),
+            string(&node.label),
+            if actionable {
+                selector("performBezAction:")
+            } else {
+                ptr::null_mut()
+            },
+            string(""),
+        );
+        let _: () = send_bool(
+            item,
+            selector("setEnabled:"),
+            node.enabled && (!busy || node.payload.is_none()),
+        );
+        let _: () = send_i64(
+            item,
+            selector("setState:"),
+            if node.checked { 1 } else { 0 },
+        );
+        if actionable {
+            let _: () = send_id(item, selector("setTarget:"), target);
+            let represented = json!({"payload":node.payload,"local":node.local}).to_string();
+            let _: () = send_id(
+                item,
+                selector("setRepresentedObject:"),
+                string(&represented),
+            );
+        }
+        if !node.children.is_empty() {
+            let submenu = new_object("NSMenu");
+            let _: () = send_bool(submenu, selector("setAutoenablesItems:"), false);
+            for child in &node.children {
+                add_node(submenu, child, target, busy);
+            }
+            let _: () = send_id(item, selector("setSubmenu:"), submenu);
+            release(submenu);
+        }
+        let _: () = send_id(menu, selector("addItem:"), item);
+        release(item);
+    }
+
+    fn local_node(id: &str, title: &str, action: &str) -> DesktopMenuNode {
+        DesktopMenuNode {
+            id: id.into(),
+            kind: "action".into(),
+            label: title.into(),
+            enabled: true,
+            checked: false,
+            payload: None,
+            local: Some(action.into()),
+            children: vec![],
+        }
+    }
+
+    fn label_node(id: &str, title: String) -> DesktopMenuNode {
+        DesktopMenuNode {
+            id: id.into(),
+            kind: "status".into(),
+            label: title,
+            enabled: false,
+            checked: false,
+            payload: None,
+            local: None,
+            children: vec![],
+        }
+    }
+
+    fn rendered_nodes(state: &NativeState) -> Vec<DesktopMenuNode> {
+        let mut nodes = state
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.menu.clone())
+            .unwrap_or_default();
+        if let Some(error) = &state.api_error {
+            nodes.insert(
+                0,
+                label_node("tray-api-error", format!("⚠ {}", http::display_text(error))),
+            );
+        }
+        if let Some(message) = &state.action_message {
+            nodes.insert(
+                0,
+                label_node("tray-action-result", http::display_text(message)),
+            );
+        }
+        if nodes.is_empty() {
+            nodes.push(label_node("tray-loading", "Получаю состояние Bez…".into()));
+        }
+        // Keep access and exit available when the API is starting or degraded.
+        nodes.push(local_node("tray-refresh", "Обновить состояние", "refresh"));
+        if !nodes
+            .iter()
+            .any(|node| node.local.as_deref() == Some("open"))
+        {
+            nodes.push(local_node("tray-open", "Открыть Bez", "open"));
+        }
+        if !nodes
+            .iter()
+            .any(|node| node.local.as_deref() == Some("quit"))
+        {
+            nodes.push(local_node("tray-quit", "Закрыть трей", "quit"));
+        }
+        fn availability(nodes: &mut [DesktopMenuNode], unavailable: bool) {
+            for node in nodes {
+                if unavailable && node.payload.is_some() {
+                    node.enabled = false;
+                }
+                availability(&mut node.children, unavailable);
+            }
+        }
+        availability(&mut nodes, state.busy || state.api_error.is_some());
+        nodes
+    }
+
+    fn title(state: &NativeState) -> &str {
+        if state.busy {
+            "Bez · …"
+        } else if state.api_error.is_some() || state.action_failed {
+            "Bez · !"
+        } else {
+            state
+                .snapshot
+                .as_ref()
+                .map(DesktopTraySnapshot::button_title)
+                .unwrap_or("Bez · …")
+        }
+    }
+
+    fn tooltip(state: &NativeState) -> String {
+        if let Some(error) = &state.api_error {
+            return format!("Bez: {error}");
+        }
+        let mut parts = state
+            .snapshot
+            .as_ref()
+            .map(|snapshot| {
+                vec![
+                    snapshot.status_label.clone(),
+                    snapshot.connection_status.clone(),
+                ]
+            })
+            .unwrap_or_else(|| vec!["Bez: получаю состояние".into()]);
+        if let Some(message) = &state.action_message {
+            parts.push(message.clone());
+        }
+        parts.join("\n")
+    }
+
+    unsafe fn render(state: &mut NativeState) {
+        let _: () = send_id(state.button, selector("setTitle:"), string(title(state)));
+        let _: () = send_id(
+            state.button,
+            selector("setToolTip:"),
+            string(&tooltip(state)),
+        );
+        if state.menu_open {
+            return;
+        }
+        let _: () = send0(state.menu, selector("removeAllItems"));
+        for node in rendered_nodes(state) {
+            add_node(state.menu, &node, state.target, state.busy);
+        }
+        state.dirty = false;
+    }
+
+    fn receipt_path() -> Result<PathBuf, String> {
+        if let Some(path) = std::env::var_os("BEZ_TRAY_STATE_FILE") {
+            return Ok(PathBuf::from(path));
+        }
+        std::env::var_os("HOME")
+            .map(|home| {
+                PathBuf::from(home).join("Library/Application Support/BezVPN/tray-state.json")
+            })
+            .ok_or_else(|| "HOME is unavailable".into())
+    }
+
+    fn now_millis() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
+
+    unsafe fn write_receipt(state: &NativeState) -> Result<(), String> {
+        let window = send0::<Id>(state.button, selector("window"));
+        let visible = send0::<bool>(state.status_item, selector("isVisible"));
+        let window_visible = !window.is_null() && send0::<bool>(window, selector("isVisible"));
+        let path = receipt_path()?;
+        let parent = path.parent().ok_or("invalid tray receipt path")?;
+        if !parent.is_dir() {
+            return Err("tray state directory is unavailable".into());
+        }
+        let body = json!({
+            "schema":"bez.tray.state.v1", "renderer":"rust-appkit", "pid":std::process::id(),
+            "observedAtMs":now_millis(), "statusItemVisible":visible, "buttonWindowVisible":window_visible,
+            "title":title(state), "tooltip":tooltip(state), "apiConnected":state.api_error.is_none() && state.snapshot.is_some(),
+            "connection":state.snapshot.as_ref().map(|value| &value.connection),
+            "clientVersion":state.snapshot.as_ref().map(|value| &value.client_version),
+            "busy":state.busy, "menuOpen":state.menu_open, "menu":rendered_nodes(state),
+            "lastAction":state.action_message, "lastActionFailed":state.action_failed
+        });
+        let temporary = parent.join(format!(".tray-state-{}.tmp", std::process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)
+            .map_err(|error| error.to_string())?;
+        let result = (|| {
+            file.write_all(body.to_string().as_bytes())?;
+            file.sync_all()?;
+            fs::rename(&temporary, &path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result.map_err(|error| error.to_string())
+    }
+
+    pub fn inspect() -> Result<(), String> {
+        let path = receipt_path()?;
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .map_err(|error| error.to_string())?
+            .take(2 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > 2 * 1024 * 1024 {
+            return Err("tray receipt exceeds size limit".into());
+        }
+        let value: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let pid = value
+            .get("pid")
+            .and_then(Value::as_u64)
+            .filter(|pid| *pid > 0 && *pid <= i32::MAX as u64)
+            .ok_or("invalid tray process")? as i32;
+        let observed = value
+            .get("observedAtMs")
+            .and_then(Value::as_u64)
+            .ok_or("missing tray receipt timestamp")?;
+        if value.get("schema").and_then(Value::as_str) != Some("bez.tray.state.v1")
+            || now_millis().saturating_sub(observed) > 30_000
+            || unsafe { kill(pid, 0) } != 0
+        {
+            return Err("tray is not running or its native UI receipt is stale".into());
+        }
+        println!("{value}");
+        Ok(())
+    }
+
+    unsafe fn confirmation_dialog(message: &str) -> bool {
+        let alert = new_object("NSAlert");
+        let _: () = send_id(alert, selector("setMessageText:"), string("Предупреждение"));
+        let _: () = send_id(alert, selector("setInformativeText:"), string(message));
+        let _: Id = send_id(alert, selector("addButtonWithTitle:"), string("Отмена"));
+        let _: Id = send_id(
+            alert,
+            selector("addButtonWithTitle:"),
+            string("Продолжить всё равно"),
+        );
+        let response = send0::<isize>(alert, selector("runModal"));
+        release(alert);
+        response == 1001
+    }
+
+    unsafe extern "C" fn tick(_target: Id, _selector: Sel, _timer: Id) {
+        let pool = new_object("NSAutoreleasePool");
+        let mut confirmations = Vec::new();
+        STATE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(state) = slot.as_mut() else { return };
+            while let Ok(event) = state.receiver.try_recv() {
+                state.dirty = true;
+                match event {
+                    Event::Snapshot(Ok(snapshot)) => {
+                        state.snapshot = Some(snapshot);
+                        state.api_error = None;
+                    }
+                    Event::Snapshot(Err(error)) => state.api_error = Some(error),
+                    Event::Action(Ok(ActionOutcome::Complete(message))) => {
+                        state.busy = false;
+                        state.action_failed = false;
+                        state.action_message = Some(message);
+                    }
+                    Event::Action(Err(error)) => {
+                        state.busy = false;
+                        state.action_failed = true;
+                        state.action_message = Some(format!("Ошибка: {error}"));
+                    }
+                    Event::Action(Ok(ActionOutcome::Confirmation {
+                        payload,
+                        message,
+                        confirmation,
+                    })) => {
+                        confirmations.push((payload, message, confirmation));
+                    }
+                }
+            }
+            if state.dirty {
+                render(state);
+            }
+            let second = now_millis() / 1000;
+            if state.last_receipt_second != second {
+                let _ = write_receipt(state);
+                state.last_receipt_second = second;
+            }
+        });
+        // NSAlert runs a nested event loop: never hold the RefCell borrow.
+        for (payload, message, confirmation) in confirmations {
+            let approved = confirmation_dialog(&message);
+            STATE.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                let Some(state) = slot.as_mut() else { return };
+                if approved {
+                    if state
+                        .sender
+                        .send(Work::Action(http::confirmed_payload(
+                            payload,
+                            &confirmation,
+                        )))
+                        .is_err()
+                    {
+                        state.busy = false;
+                        state.action_failed = true;
+                        state.action_message = Some("Рабочий поток Bez завершился".into());
+                    }
+                } else {
+                    state.busy = false;
+                    state.action_failed = false;
+                    state.action_message = Some("Действие отменено".into());
+                }
+                state.dirty = true;
+            });
+        }
+        let _: () = send0(pool, selector("drain"));
+    }
+
+    unsafe extern "C" fn menu_opened(_target: Id, _selector: Sel, _menu: Id) {
+        STATE.with(|slot| {
+            if let Some(state) = slot.borrow_mut().as_mut() {
+                state.menu_open = true;
+            }
+        });
+    }
+
+    unsafe extern "C" fn menu_closed(_target: Id, _selector: Sel, _menu: Id) {
+        STATE.with(|slot| {
+            if let Some(state) = slot.borrow_mut().as_mut() {
+                state.menu_open = false;
+                state.dirty = true;
+            }
+        });
+    }
+
+    unsafe extern "C" fn perform_action(_target: Id, _selector: Sel, item: Id) {
+        let represented = send0::<Id>(item, selector("representedObject"));
+        if represented.is_null() {
+            return;
+        }
+        let raw = send0::<*const c_char>(represented, selector("UTF8String"));
+        if raw.is_null() {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&CStr::from_ptr(raw).to_string_lossy())
+        else {
+            return;
+        };
+        let mut quit = ptr::null_mut();
+        STATE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(state) = slot.as_mut() else { return };
+            match value.get("local").and_then(Value::as_str) {
+                Some("quit") => quit = state.app,
+                Some("open") => {
+                    if let Err(error) = Command::new("/usr/bin/open")
+                        .arg(state.client.url())
+                        .spawn()
+                    {
+                        state.action_failed = true;
+                        state.action_message = Some(format!("Не удалось открыть Bez: {error}"));
+                        state.dirty = true;
+                    }
+                }
+                Some("refresh") => {
+                    let _ = state.sender.send(Work::Refresh);
+                }
+                None if !state.busy => {
+                    if let Some(payload) = value.get("payload").filter(|value| value.is_object()) {
+                        state.busy = true;
+                        state.action_failed = false;
+                        state.action_message = Some("Выполняется действие…".into());
+                        state.dirty = true;
+                        if state.sender.send(Work::Action(payload.clone())).is_err() {
+                            state.busy = false;
+                            state.action_failed = true;
+                            state.action_message = Some("Рабочий поток Bez завершился".into());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+        if !quit.is_null() {
+            let _: () = send_id(quit, selector("terminate:"), ptr::null_mut());
+        }
+    }
+
+    unsafe fn delegate() -> Id {
+        let name = CString::new("BezRustTrayDelegate").expect("delegate class");
+        let class = objc_allocateClassPair(class("NSObject"), name.as_ptr(), 0);
+        assert!(!class.is_null(), "cannot create tray delegate");
+        let types = CString::new("v@:@").expect("delegate signature");
+        for (name, implementation) in [
+            ("performBezAction:", perform_action as *const c_void),
+            ("pollBezState:", tick as *const c_void),
+            ("menuWillOpen:", menu_opened as *const c_void),
+            ("menuDidClose:", menu_closed as *const c_void),
+        ] {
+            assert!(
+                class_addMethod(class, selector(name), implementation, types.as_ptr()),
+                "cannot register tray delegate method"
+            );
+        }
+        objc_registerClassPair(class);
+        let object = send0::<Id>(class, selector("alloc"));
+        send0(object, selector("init"))
+    }
+
+    pub unsafe fn run(client: Client) {
+        let pool = new_object("NSAutoreleasePool");
+        let app = send0::<Id>(class("NSApplication"), selector("sharedApplication"));
+        let _: bool = send_i64(app, selector("setActivationPolicy:"), 1);
+        let status_bar = send0::<Id>(class("NSStatusBar"), selector("systemStatusBar"));
+        let status_item = send_f64::<Id>(status_bar, selector("statusItemWithLength:"), -1.0);
+        assert!(!status_item.is_null(), "cannot create Bez status item");
+        let _: Id = send0(status_item, selector("retain"));
+        let _: () = send_bool(status_item, selector("setVisible:"), true);
+        let button = send0::<Id>(status_item, selector("button"));
+        assert!(!button.is_null(), "cannot create Bez status button");
+        let _: () = send_id(button, selector("setAccessibilityLabel:"), string("Bez"));
+        let menu = new_object("NSMenu");
+        let target = delegate();
+        let _: () = send_bool(menu, selector("setAutoenablesItems:"), false);
+        let _: () = send_id(menu, selector("setDelegate:"), target);
+        let _: () = send_id(status_item, selector("setMenu:"), menu);
+        let (work_sender, work_receiver) = mpsc::channel();
+        let (event_sender, event_receiver) = mpsc::channel();
+        STATE.with(|slot| {
+            let mut state = NativeState {
+                app,
+                status_item,
+                button,
+                menu,
+                target,
+                client,
+                sender: work_sender,
+                receiver: event_receiver,
+                snapshot: None,
+                api_error: None,
+                action_message: None,
+                action_failed: false,
+                busy: false,
+                menu_open: false,
+                dirty: true,
+                last_receipt_second: 0,
+            };
+            render(&mut state);
+            *slot.borrow_mut() = Some(state);
+        });
+        thread::Builder::new()
+            .name("bez-tray-api".into())
+            .spawn(move || worker(client, work_receiver, event_sender))
+            .expect("tray API worker");
+        let timer_function: unsafe extern "C" fn(Id, Sel, f64, Id, Sel, Id, bool) -> Id =
+            transmute(objc_msgSend as *const ());
+        let timer = timer_function(
+            class("NSTimer"),
+            selector("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),
+            0.2,
+            target,
+            selector("pollBezState:"),
+            ptr::null_mut(),
+            true,
+        );
+        let run_loop = send0::<Id>(class("NSRunLoop"), selector("mainRunLoop"));
+        let add_timer: unsafe extern "C" fn(Id, Sel, Id, Id) = transmute(objc_msgSend as *const ());
+        add_timer(
+            run_loop,
+            selector("addTimer:forMode:"),
+            timer,
+            NSRunLoopCommonModes,
+        );
+        // Retained native objects and the AppKit run loop own the visible item.
+        // No CLI, update, healing, proxy or DNS operation occurs at startup.
+        let _: () = send0(app, selector("run"));
+        STATE.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+        release(target);
+        release(menu);
+        release(status_item);
+        let _: () = send0(pool, selector("drain"));
+    }
+}

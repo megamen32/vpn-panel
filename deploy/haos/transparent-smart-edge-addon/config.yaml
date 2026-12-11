@@ -1,0 +1,114 @@
+name: "Bezrabotnyi Transparent Smart Edge"
+version: "0.1.40"
+slug: bezrabotnyi_transparent_smart_edge
+description: "Supervisor-managed VPN Panel SmartDNS, sing-box, and transparent TLS edge"
+url: "https://github.com/megamen32/haos-smart-edge-addons/tree/main/transparent-smart-edge"
+arch:
+  - aarch64
+startup: services
+boot: auto
+init: false
+host_network: true
+privileged:
+  - NET_ADMIN
+
+options:
+  dns_listen_host: "0.0.0.0"
+  dns_port: 1053
+  doh_port: 18053
+  edge_listen_host: "0.0.0.0"
+  edge_port: 10443
+  edge_ipv4: "10.77.0.10"
+  singbox_internal_port: 23128
+  singbox_outbound_tag: "world-auto"
+  telegram_outbound_tag: "telegram-auto"
+  require_singbox_config: false
+  telegram_tproxy_enabled: false
+  telegram_tproxy_port: 12555
+  lan_world_proxy_enabled: true
+  lan_world_proxy_port: 3125
+  lan_world_proxy_outbound_tag: "world-auto"
+  lan_us_proxy_enabled: true
+  lan_us_proxy_port: 3127
+  lan_us_proxy_outbound_tag: "us-regional"
+  lan_de_proxy_enabled: true
+  lan_de_proxy_port: 3128
+  lan_de_proxy_outbound_tag: "de-regional"
+  lan_fi_proxy_enabled: true
+  lan_fi_proxy_port: 3126
+  lan_fi_proxy_outbound_tag: "fi-helsinki"
+  lan_ru_proxy_enabled: true
+  lan_ru_proxy_port: 3130
+  lan_ru_proxy_outbound_tag: "direct"
+  ai_route_enabled: true
+  smartdns_sync_url: "http://10.77.0.11:30130/api/internal/smart-dns/clients"
+  direct_dns_host: "9.9.9.11"
+  direct_dns_port: 53
+  direct_dns_timeout_ms: 2000
+  fallback_dns_enabled: true
+  fallback_dns_host: "1.1.1.1"
+  fallback_dns_port: 853
+  fallback_dns_timeout_ms: 3000
+  # The public DNS profile: the resolver that serves the clients outside the
+  # LAN. It stays off until the public DoH/DoT moves from the panel host to
+  # this edge, so the add-on behaves exactly as before until then.
+  public_dns_enabled: false
+  public_doh_port: 18054
+  public_dot_port: 18853
+  public_plain_port: 5354
+  public_tls_cert_file: ""
+  public_tls_key_file: ""
+schema:
+  dns_listen_host: "str"
+  dns_port: "int(1,65535)"
+  doh_port: "int(1,65535)"
+  edge_listen_host: "str"
+  edge_port: "int(1,65535)"
+  edge_ipv4: "str"
+  singbox_internal_port: "int(1,65535)"
+  singbox_outbound_tag: "str"
+  telegram_outbound_tag: "str"
+  require_singbox_config: "bool"
+  telegram_tproxy_enabled: "bool"
+  telegram_tproxy_port: "int(1,65535)"
+  lan_world_proxy_enabled: "bool"
+  lan_world_proxy_port: "int(1,65535)"
+  lan_world_proxy_outbound_tag: "str"
+  lan_us_proxy_enabled: "bool"
+  lan_us_proxy_port: "int(1,65535)"
+  lan_us_proxy_outbound_tag: "str"
+  lan_de_proxy_enabled: "bool"
+  lan_de_proxy_port: "int(1,65535)"
+  lan_de_proxy_outbound_tag: "str"
+  lan_fi_proxy_enabled: "bool"
+  lan_fi_proxy_port: "int(1,65535)"
+  lan_fi_proxy_outbound_tag: "str"
+  lan_ru_proxy_enabled: "bool"
+  lan_ru_proxy_port: "int(1,65535)"
+  lan_ru_proxy_outbound_tag: "str"
+  ai_route_enabled: "bool"
+  smartdns_sync_url: "str"
+  direct_dns_host: "str"
+  direct_dns_port: "int(1,65535)"
+  direct_dns_timeout_ms: "int(100,30000)"
+  fallback_dns_enabled: "bool"
+  fallback_dns_host: "str"
+  fallback_dns_port: "int(1,65535)"
+  fallback_dns_timeout_ms: "int(100,30000)"
+  public_dns_enabled: "bool"
+  public_doh_port: "int(1,65535)"
+  public_dot_port: "int(1,65535)"
+  public_plain_port: "int(1,65535)"
+  public_tls_cert_file: "str"
+  public_tls_key_file: "str"
+
+panel_icon: "mdi:shield-link-variant"
+# Built and published by vpn-panel-private through
+# .github/workflows/build-haos-addon.yaml. The public Store is packaging only.
+# No tag here: the supervisor
+# rejects a tagged image in config.yaml and appends `version:` itself.
+# it here. Leaving this unset makes the supervisor build the add-on on a VM
+# with 3.7 GiB of RAM and no swap, which starves the live healthcheck badly
+# enough for the supervisor to recreate the running container. It used to
+# pin a fork's registry image, which made code changes here a silent no-op.
+image: "ghcr.io/megamen32/vpn-panel-haos-smart-edge"

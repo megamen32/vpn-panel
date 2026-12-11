@@ -1,0 +1,14 @@
+[Unit]
+Description=Recheck the full VPN endpoint catalog after each exploration
+
+[Timer]
+# Start once on activation; the completion-based schedule below needs a first run.
+OnActiveSec=1min
+# Three completed observations must fit within the 75-minute freshness window.
+# Waiting after completion prevents overlapping or back-to-back fleet probes.
+OnUnitInactiveSec=15min
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

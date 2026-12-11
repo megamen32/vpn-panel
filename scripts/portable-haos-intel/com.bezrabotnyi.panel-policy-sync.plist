@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.bezrabotnyi.panel-policy-sync</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/python3</string>
+		<string>-B</string>
+		<string>/usr/local/libexec/haos-intel/policy_sync.py</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/var/log/com.bezrabotnyi.panel-policy-sync.err</string>
+	<key>StandardOutPath</key>
+	<string>/var/log/com.bezrabotnyi.panel-policy-sync.log</string>
+	<key>StartInterval</key>
+	<integer>60</integer>
+</dict>
+</plist>

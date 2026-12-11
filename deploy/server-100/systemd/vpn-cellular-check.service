@@ -1,0 +1,29 @@
+[Unit]
+Description=Verify VPN subscription exits from rooted Android cellular network
+After=network-online.target android-s21-network-adb.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vpnuser
+Group=vpnuser
+WorkingDirectory=/home/vpnuser/apps/vpn-panel
+Environment=TARGETS=external-wireless-android
+Environment=PROFILE=health
+Environment=HEALTH_APPLY_PROFILES=0
+Environment=RENDER_TEST_PLAN=0
+Environment=DIAGNOSTIC_SUBSCRIPTION=0
+ExecStart=/home/vpnuser/apps/vpn-panel/scripts/auto-endpoint-check.sh
+TimeoutStartSec=6000
+TimeoutStopSec=45
+MemoryHigh=1G
+MemoryMax=1G
+MemorySwapMax=0
+CPUQuota=100%
+TasksMax=128
+LimitNOFILE=512
+IOWeight=10
+UMask=0077
+LogNamespace=application
+StandardOutput=journal
+StandardError=journal

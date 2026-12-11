@@ -1,0 +1,30 @@
+[workspace]
+members = [
+    "crates/bez-domain",
+    "crates/bez-probes",
+    "crates/bez-telemetry",
+    "crates/bez-runtime",
+    "crates/bez-agent",
+    "crates/bez-dispatch",
+    "crates/bez-platform",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.82"
+
+[workspace.dependencies]
+async-trait = "0.1"
+clap = { version = "=4.5.20", features = ["derive", "env"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "=1.42.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = "0.26"
+url = "=2.4.1"
+webpki-roots = "0.26"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

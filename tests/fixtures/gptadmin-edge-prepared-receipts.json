@@ -1,0 +1,83 @@
+{
+  "schema": "gptadmin.synthetic-prepared-wire/v1",
+  "provenance": {
+    "task_id": "db42fc6fa35fa1c52d72c86f6ca45c24",
+    "source_base": "83ff9420062b8af128bbda6c4b59fa361cdd43fa",
+    "source_files": {
+      "go-hub/internal/hub/offline_authority_reader.go": "eeedfc2c10ba9e70fd8f1b33b5e9be74c83760c141f6e00dc14b15471d7cbf30",
+      "go-hub/internal/hub/offline_authority_handoff_test.go": "865d5c4930b208992fc7f7b529abf87433ca0597ea3f4b393618b023dda8023a",
+      "scripts/gptadmin_authority_controller.py": "25b455e0dd341b7ece56f360d6327bb20e5f7ccd67e798c1063114157976aa29",
+      "scripts/tests/test_gptadmin_authority_membership.py": "3a2db12bb46f01f133f9abb23796669178afa74be98e9183385a2b36747a0ed5"
+    },
+    "go_test": "go test ./internal/hub -run ^TestOfflineAuthorityApplyAndRetainedReaders$ -count=1 -v",
+    "python": "3.10.12 (main, Aug 31 2026, 10:18:17) [GCC 11.4.0]",
+    "returncode": 0,
+    "claim": "actual Go prepare and JSON serialization in isolated synthetic state; not production admission"
+  },
+  "expected_input": {
+    "writer100_id": "writer-identity",
+    "writer44_id": "reader-identity",
+    "reader44_node_id": "member-44",
+    "reader88_node_id": "member-88",
+    "reader88_local_id": "server88-identity",
+    "writer100_target": "shell:writer",
+    "writer44_target": "shell:reader",
+    "reader88_target": "shell:server88"
+  },
+  "receipts": {
+    "forward_writer": {
+      "directory": "/tmp/TestOfflineAuthorityApplyAndRetainedReaders1976003782/006/writer-stage",
+      "plan_digest": "d88ef8e2c4fbf37237a7817fb524605b4efddcde3752ceeb019fb4873188f123",
+      "transition_digest": "4cf0529b493f10d6bc507f3e8e1888a54c1df02ac268d6bb5854b53e42ec588f",
+      "writer_id": "reader-identity",
+      "auth_generation": 3,
+      "membership_epoch": 1,
+      "files": 16
+    },
+    "forward_shell:writer": {
+      "directory": "/tmp/TestOfflineAuthorityApplyAndRetainedReaders1976003782/011/reader-stage",
+      "plan_digest": "00eb455b38f94a1c39edcd2f57482f4c9f19f36c522389450a75d95a23895c26",
+      "transition_digest": "4cf0529b493f10d6bc507f3e8e1888a54c1df02ac268d6bb5854b53e42ec588f",
+      "writer_id": "reader-identity",
+      "auth_generation": 3,
+      "membership_epoch": 1,
+      "files": 5
+    },
+    "forward_shell:server88": {
+      "directory": "/tmp/TestOfflineAuthorityApplyAndRetainedReaders1976003782/014/reader-stage",
+      "plan_digest": "e29dfd65859d2d60f7b3abe173c6ef75f0299428584d64ce282543084facdbcc",
+      "transition_digest": "4cf0529b493f10d6bc507f3e8e1888a54c1df02ac268d6bb5854b53e42ec588f",
+      "writer_id": "reader-identity",
+      "auth_generation": 3,
+      "membership_epoch": 1,
+      "files": 7
+    },
+    "reverse_writer": {
+      "directory": "/tmp/TestOfflineAuthorityApplyAndRetainedReaders1976003782/017/reverse-stage",
+      "plan_digest": "eb07d831db131d1f88c183043b8abce5fcfa65605f9b3f8d239b971470b6e8fa",
+      "transition_digest": "98b1d10301bd496be6a30465b4314a5d75af4646f87b9f0980f92e2fc8edf54a",
+      "writer_id": "writer-identity",
+      "auth_generation": 6,
+      "membership_epoch": 2,
+      "files": 6
+    },
+    "reverse_shell:reader": {
+      "directory": "/tmp/TestOfflineAuthorityApplyAndRetainedReaders1976003782/019/reverse-reader-stage",
+      "plan_digest": "c43c6bb48eff28a9238885f91732b5f0ab7848dea11d43dc92dd6f892d691ba9",
+      "transition_digest": "98b1d10301bd496be6a30465b4314a5d75af4646f87b9f0980f92e2fc8edf54a",
+      "writer_id": "writer-identity",
+      "auth_generation": 6,
+      "membership_epoch": 2,
+      "files": 5
+    },
+    "reverse_shell:server88": {
+      "directory": "/tmp/TestOfflineAuthorityApplyAndRetainedReaders1976003782/022/reverse-reader-stage",
+      "plan_digest": "476e067e3fd3f93b7784c02b855f25e7443aac87fb44817241bea53d3dbd06de",
+      "transition_digest": "98b1d10301bd496be6a30465b4314a5d75af4646f87b9f0980f92e2fc8edf54a",
+      "writer_id": "writer-identity",
+      "auth_generation": 6,
+      "membership_epoch": 2,
+      "files": 5
+    }
+  }
+}

@@ -1,0 +1,42 @@
+[Unit]
+Description=Refresh the router DPI desync scope (fleet edge + blocked service addresses)
+ConditionPathExists=!/etc/vpn-panel/router-desync-disabled
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vpnuser
+Group=vpnuser
+WorkingDirectory=/home/vpnuser/apps/vpn-panel
+EnvironmentFile=/home/vpnuser/apps/vpn-panel/.env
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+# The router is reached over the SSH alias of the panel host.
+Environment=VPN_PANEL_ROUTER_HOST=router
+UMask=0027
+ExecStartPre=/usr/bin/install -d -m 0750 /home/vpnuser/apps/vpn-panel/data
+ExecStartPre=/usr/bin/install -d -m 0750 /home/vpnuser/apps/vpn-panel/logs/router-desync
+ExecStart=/usr/local/bin/node /home/vpnuser/apps/vpn-panel/dist/cli/refresh-router-desync-list.js
+# The router-side resolver needs about three minutes, the per-service view a
+# bit more.
+TimeoutStartSec=30min
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+ReadWritePaths=/home/vpnuser/apps/vpn-panel/data /home/vpnuser/apps/vpn-panel/logs

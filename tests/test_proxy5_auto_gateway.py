@@ -1,0 +1,329 @@
+"""Regression tests for loopback Proxy5 country-verifying AUTO gateway."""
+import importlib.util
+from pathlib import Path
+from unittest import TestCase, main
+from unittest.mock import patch
+import socket
+import threading
+import time
+import tempfile
+import json
+from types import SimpleNamespace
+
+FILE = Path(__file__).parents[1] / "scripts/proxy5_auto_gateway.py"
+spec = importlib.util.spec_from_file_location("proxy5_auto_gateway", FILE)
+gateway = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gateway)
+
+
+class TestGateway(TestCase):
+    def pool(self, now=10000):
+        return {"last_sync_at": now, "addresses": [
+            {"ip": "64.49.38.197", "port": 8085, "protocol": "http",
+             "present": True, "country": "US", "last_seen": now},
+            {"ip": "199.96.166.198", "port": 8085, "protocol": "http",
+             "present": True, "country": "US", "last_seen": now},
+            {"ip": "185.96.37.17", "port": 8085, "protocol": "http",
+             "present": True, "country": "RU", "last_seen": now},
+            {"ip": "64.49.38.198", "port": 8085, "protocol": "http",
+             "present": True, "country": "US", "last_seen": now - 9 * 86400},
+            {"ip": "127.0.0.1", "port": 8085, "protocol": "http",
+             "present": True, "country": "US", "last_seen": now},
+        ]}
+
+    def test_only_fresh_public_us_catalog(self):
+        self.assertEqual(gateway.eligible(self.pool(), now=10000), [
+            ("64.49.38.197", 8085), ("199.96.166.198", 8085),
+        ])
+        self.assertEqual(gateway.eligible(self.pool(), now=10000 + 4 * 86400), [])
+
+    def test_ru_private_metadata_disallowed_even_if_xray_misroutes(self):
+        for host in ["127.0.0.1", "localhost", "10.77.0.40",
+                     "169.254.169.254", "foo.ru", "foo.xn--p1ai",
+                     "thing.local", "10.0.0.1"]:
+            self.assertFalse(gateway.destination_allowed(host), host)
+        self.assertTrue(gateway.destination_allowed("telegram.org"))
+        self.assertTrue(gateway.destination_allowed("www.youtube.com"))
+
+    def test_geo_policy_allows_ru_domains_but_not_private_destinations(self):
+        for host in ("example.ru", "example.xn--p1ai"):
+            self.assertFalse(gateway.destination_allowed(host))
+            self.assertTrue(gateway.destination_allowed(host, allow_ru_domains=True))
+        for host in ("127.0.0.1", "10.77.0.40", "metadata.local", "localhost"):
+            self.assertFalse(gateway.destination_allowed(host, allow_ru_domains=True))
+
+    def test_real_exit_location_must_be_us_not_catalog_label(self):
+        from types import SimpleNamespace
+        for location, expected in [("US", True), ("FI", False), ("RU", False)]:
+            with patch.object(gateway.subprocess, "run", return_value=SimpleNamespace(
+                returncode=0, stdout=f"ip=64.49.38.197\nloc={location}\n")):
+                self.assertEqual(gateway.probe_us(("64.49.38.197", 8085)), expected)
+
+    def test_probe_result_keeps_latency_for_selection(self):
+        from types import SimpleNamespace
+        with patch.object(gateway.subprocess, "run", return_value=SimpleNamespace(
+                returncode=0,
+                stdout="ip=64.49.38.197\nloc=US\nproxy5_latency_ms=10.5\n")):
+            result = gateway.probe_us_result(("64.49.38.197", 8085))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.country, "US")
+        self.assertAlmostEqual(result.latency_ms, 10500.0)
+
+    def test_failed_candidate_requires_successful_probe_to_recover(self):
+        state = gateway.PoolState()
+        address = ("64.49.38.197", 8085)
+        state.record_probe(address, ok=True, latency_ms=100, country="US")
+        state.mark_failed(address)
+        state.record_probe(address, ok=False, latency_ms=None, country=None)
+        self.assertNotIn(address, state.choices())
+        state.record_probe(address, ok=True, latency_ms=100, country="US")
+        self.assertIn(address, state.choices())
+
+    def test_choices_prefer_stable_low_latency_and_keep_unstable_reserve(self):
+        state = gateway.PoolState()
+        slow = ("198.51.100.20", 8085)
+        fast = ("198.51.100.21", 8085)
+        unstable = ("198.51.100.22", 8085)
+        for _ in range(4):
+            state.record_probe(slow, ok=True, latency_ms=180.0, country="US")
+            state.record_probe(fast, ok=True, latency_ms=42.0, country="US")
+        state.record_probe(unstable, ok=True, latency_ms=5.0, country="US")
+        state.record_probe(unstable, ok=False, latency_ms=None, country=None)
+        choices = state.choices()
+        self.assertEqual(choices[0], fast)
+        self.assertEqual(choices[1], slow)
+        self.assertIn(unstable, choices)
+
+    def test_refresh_checks_only_non_ru_catalog_candidates(self):
+        self.assertEqual(gateway.eligible(self.pool(), now=10000), [
+            ("64.49.38.197", 8085), ("199.96.166.198", 8085),
+        ])
+        self.assertNotIn(("185.96.37.17", 8085), gateway.eligible(self.pool(), now=10000))
+
+    def test_no_unverified_or_stale_egress(self):
+        state = gateway.PoolState()
+        self.assertFalse(state.health()["ready"])
+        state.verified = [("64.49.38.197", 8085)]
+        state.last_verification = time.time() - gateway.MAX_VERIFIED_AGE - 1
+        self.assertEqual(state.choices(), [])
+        self.assertFalse(state.health()["ready"])
+
+    def test_all_vps_use_public_then_tailnet_then_other_working_transport(self):
+        state = gateway.GeoState()
+        items = [
+            {"id": name, "type": "vps", "country": "DE", "host": "127.0.0.1", "port": 21200 + i}
+            for i, name in enumerate(("to-de-httpupgrade", "to-de-httpupgrade-tailnet", "to-de-ws"))
+        ]
+        state.set_candidates(items)
+        for ident, latency in zip((item["id"] for item in items), (900, 40, 2)):
+            state.record(ident, gateway.ProbeResult(True, latency, "DE", "192.0.2.15"))
+        self.assertEqual([item["id"] for item in state.choices("DE")],
+                         ["to-de-httpupgrade", "to-de-httpupgrade-tailnet", "to-de-ws"])
+        state.record("to-de-httpupgrade", gateway.ProbeResult(False, None, None, None))
+        self.assertEqual(state.status()["groups"]["DE"]["selected"], "to-de-httpupgrade-tailnet")
+        state.record("to-de-httpupgrade-tailnet", gateway.ProbeResult(False, None, None, None))
+        self.assertEqual(state.status()["groups"]["DE"]["selected"], "to-de-ws")
+        state.record("to-de-httpupgrade", gateway.ProbeResult(True, 900, "DE", "192.0.2.15"))
+        self.assertEqual(state.status()["groups"]["DE"]["selected"], "to-de-httpupgrade")
+
+    def test_future_vps_can_supply_explicit_failover_tiers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "vps.json"
+            path.write_text(json.dumps({"candidates": [
+                {"id": "future-primary", "country": "US", "socksHost": "127.0.0.1", "socksPort": 21200, "failoverTier": 0},
+                {"id": "future-overlay", "country": "US", "socksHost": "127.0.0.1", "socksPort": 21201, "failoverTier": 1},
+                {"id": "future-backup", "country": "US", "socksHost": "127.0.0.1", "socksPort": 21202, "failoverTier": 2},
+            ]}))
+            candidates = gateway.load_vps(str(path))
+            self.assertEqual([gateway.failover_tier(c) for c in candidates], [0, 1, 2])
+            state = gateway.GeoState()
+            state.set_candidates(candidates)
+            for item in candidates:
+                state.record(item["id"], gateway.ProbeResult(True, 100, "US", "192.0.2.10"))
+            self.assertEqual([c["id"] for c in state.choices("US")], [c["id"] for c in candidates])
+            bad = json.loads(path.read_text())
+            bad["candidates"][0]["failoverTier"] = True
+            path.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                gateway.load_vps(str(path))
+
+    def test_geo_persistence_failure_and_hysteresis(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = gateway.GeoState(state_file=str(Path(directory) / "state.json"))
+            a = {"id": "a", "type": "vps", "country": "US", "host": "127.0.0.1", "port": 21200}
+            b = {"id": "b", "type": "vps", "country": "DE", "host": "127.0.0.1", "port": 21201}
+            c = {"id": "c", "type": "proxy5", "country": "SC", "host": "8.8.8.8", "port": 8080}
+            state.set_candidates([a, b, c])
+            state.record("a", gateway.ProbeResult(True, 100, "US", "8.8.8.8"))
+            state.record("b", gateway.ProbeResult(True, 60, "DE", "8.8.4.4"))
+            state.record("c", gateway.ProbeResult(True, 95, "FI", "1.1.1.1"))
+            self.assertEqual(state.status()["groups"]["US"]["selected"], "a")
+            self.assertEqual(state.status()["groups"]["FI"]["selected"], "c")
+            self.assertEqual(state.status()["groups"]["WORLD"]["selected"], "b")
+            state.record("a", gateway.ProbeResult(False, None, None, None))
+            self.assertFalse(state.status()["groups"]["US"]["ready"])
+            restored = gateway.GeoState(state_file=str(Path(directory) / "state.json"))
+            restored.set_candidates([a, b, c])
+            self.assertFalse(restored.status()["groups"]["US"]["ready"])
+            self.assertEqual(restored.status()["groups"]["FI"]["selected"], "c")
+
+    def test_catalog_excludes_unknown_and_ru_before_probe(self):
+        snapshot = self.pool(now=time.time())
+        snapshot["addresses"].append({"ip": "1.1.1.1", "port": 8080, "protocol": "http", "present": True, "country": "SC", "last_seen": snapshot["last_sync_at"]})
+        candidates = gateway.non_ru_candidates(snapshot)
+        self.assertEqual({x["country"] for x in candidates}, {"US", "SC"})
+
+    def test_stale_and_probe_failure_exclude_even_when_other_candidate_is_fresh(self):
+        state = gateway.GeoState()
+        items = [{"id": x, "type": "vps", "country": "US", "host": "127.0.0.1", "port": 21200 + n} for n, x in enumerate(("old", "new"))]
+        state.set_candidates(items)
+        state.record("old", gateway.ProbeResult(True, 1, "US", "8.8.8.8"), now=time.time() - gateway.MAX_VERIFIED_AGE - 1)
+        state.record("new", gateway.ProbeResult(True, 200, "US", "8.8.8.8"))
+        self.assertEqual(state.status()["groups"]["US"]["selected"], "new")
+        state.record("new", gateway.ProbeResult(False, None, None, None))
+        self.assertFalse(state.status()["groups"]["US"]["ready"])
+
+    def test_stickiness_then_meaningful_improvement_switches(self):
+        state = gateway.GeoState()
+        state.set_candidates([{"id": x, "type": "vps", "country": "US", "host": "127.0.0.1", "port": 21200 + n} for n, x in enumerate(("a", "b"))])
+        state.record("a", gateway.ProbeResult(True, 100, "US", "8.8.8.8"))
+        state.record("b", gateway.ProbeResult(True, 95, "US", "8.8.8.8"))
+        self.assertEqual(state.status()["groups"]["US"]["selected"], "a")
+        for _ in range(10):
+            state.record("b", gateway.ProbeResult(True, 20, "US", "8.8.8.8"))
+        self.assertEqual(state.status()["groups"]["US"]["selected"], "b")
+
+    def test_outage_after_restart_preserves_last_known_good_and_stale(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "state.json")
+            state = gateway.GeoState(state_file=path)
+            state.set_candidates([{"id": "p", "type": "proxy5", "country": "US", "host": "8.8.8.8", "port": 8080}])
+            state.record("p", gateway.ProbeResult(True, 100, "US", "8.8.8.8"))
+            state = gateway.GeoState(state_file=path)
+            with patch.object(gateway.urllib.request, "urlopen", side_effect=OSError()), patch.object(gateway, "probe_candidate", return_value=gateway.ProbeResult(True, 100, "US", "8.8.8.8")):
+                state.refresh()
+            self.assertTrue(state.status()["stale"])
+            self.assertEqual(state.status()["groups"]["US"]["selected"], "p")
+
+    def test_probe_uses_socks_and_actual_location(self):
+        candidate = {"id": "v", "type": "vps", "country": "US", "host": "127.0.0.1", "port": 21200}
+        with patch.object(gateway.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="ip=1.1.1.1\nloc=FI\nproxy5_latency_ms=0.12\n")) as run:
+            result = gateway.probe_candidate(candidate)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.country, "FI")
+        self.assertEqual(result.latency_ms, 120)
+        self.assertIn("--socks5-hostname", run.call_args.args[0])
+
+    def test_bounded_discovery_rechecks_every_reserve(self):
+        now = time.time()
+        snapshot = {"last_sync_at": now, "addresses": [
+            {"ip": f"8.8.8.{n}", "port": 8080, "protocol": "http", "present": True, "country": "US", "last_seen": now}
+            for n in range(1, 6)]}
+        class Response:
+            def __enter__(self):
+                import io
+                return io.StringIO(json.dumps(snapshot))
+            def __exit__(self, *args):
+                pass
+        state = gateway.GeoState(sample_size=2)
+        with patch.object(gateway.urllib.request, "urlopen", side_effect=lambda *a, **kw: Response()), patch.object(gateway, "probe_candidate", return_value=gateway.ProbeResult(True, 10, "US", "1.1.1.1")) as probe:
+            for _ in range(3):
+                state.refresh()
+        self.assertGreaterEqual(probe.call_count, 6)
+        self.assertEqual(len(state.scores), 5)
+
+    def test_vps_cold_start_and_selected_and_reserves_rechecked(self):
+        now = time.time()
+        snapshot = {"last_sync_at": now, "addresses": [
+            {"ip": f"8.8.{n // 250}.{n % 250 + 1}", "port": 8080, "protocol": "http", "present": True, "country": "US", "last_seen": now}
+            for n in range(100)]}
+        import io
+        def registry(*args, **kwargs):
+            return io.StringIO(json.dumps(snapshot))
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "vps.json"
+            config.write_text(json.dumps({"candidates": [{"id": "vps-us", "country": "US", "socksHost": "127.0.0.1", "socksPort": 21200}]}))
+            state = gateway.GeoState(sample_size=2)
+            def probe(item):
+                return gateway.ProbeResult(True, 1 if item["id"] == "vps-us" else 100, "US", "1.1.1.1")
+            with patch.object(gateway.urllib.request, "urlopen", side_effect=registry), patch.object(gateway, "probe_candidate", side_effect=probe) as call:
+                state.refresh(str(config))
+                self.assertEqual(state.status()["groups"]["US"]["selected"], "vps-us")
+                first_ids = {entry.args[0]["id"] for entry in call.call_args_list}
+                self.assertEqual(len(first_ids), 3)
+                call.reset_mock()
+                state.refresh(str(config))
+                second_ids = {entry.args[0]["id"] for entry in call.call_args_list}
+                self.assertTrue(first_ids <= second_ids)
+                self.assertLessEqual(len(second_ids), 1 + 5 + 2)
+
+    def test_vps_limit_is_enforced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "vps.json"
+            config.write_text(json.dumps({"candidates": [{"id": str(i), "country": "US", "socksHost": "127.0.0.1", "socksPort": 21200 + i} for i in range(33)]}))
+            with self.assertRaises(ValueError):
+                gateway.load_vps(str(config))
+
+    def test_vps_mislabel_uses_actual_country_and_failure_requires_success(self):
+        state = gateway.GeoState()
+        item = {"id": "v", "type": "vps", "country": "US", "host": "127.0.0.1", "port": 21200}
+        state.set_candidates([item])
+        state.record("v", gateway.ProbeResult(True, 10, "FI", "1.1.1.1"))
+        groups = state.status()["groups"]
+        self.assertFalse(groups["US"]["ready"])
+        self.assertEqual(groups["FI"]["selected"], "v")
+        self.assertEqual(groups["WORLD"]["candidates"][0]["country"], "FI")
+        state.record("v", gateway.ProbeResult(False, None, None, None))
+        self.assertFalse(state.status()["groups"]["WORLD"]["ready"])
+        state.record("v", gateway.ProbeResult(True, 10, "FI", "1.1.1.1"))
+        self.assertTrue(state.status()["groups"]["WORLD"]["ready"])
+
+    def test_vps_config_rejects_non_loopback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "vps.json"
+            config.write_text(json.dumps({"candidates": [{"id": "v", "country": "US", "socksHost": "8.8.8.8", "socksPort": 21200}]}))
+            with self.assertRaises(ValueError):
+                gateway.load_vps(str(config))
+
+    def test_vps_socks_gateway_relays_traffic(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        def transport():
+            conn, _ = listener.accept()
+            with conn:
+                self.assertEqual(conn.recv(3), b"\x05\x01\x00")
+                conn.sendall(b"\x05\x00")
+                header = conn.recv(5)
+                self.assertEqual(header[:4], b"\x05\x01\x00\x03")
+                data = b""
+                while len(data) < header[4] + 2:
+                    data += conn.recv(header[4] + 2 - len(data))
+                conn.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+                conn.sendall(conn.recv(20))
+            listener.close()
+        worker = threading.Thread(target=transport)
+        worker.start()
+        state = gateway.GeoState()
+        state.set_candidates([{"id": "v", "type": "vps", "country": "US", "host": "127.0.0.1", "port": listener.getsockname()[1]}])
+        state.record("v", gateway.ProbeResult(True, 100, "US", "8.8.8.8"))
+        server = gateway.Gateway(("127.0.0.1", 0), state, "US")
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            with socket.create_connection(server.server_address, timeout=2) as client:
+                client.sendall(b"\x05\x01\x00")
+                self.assertEqual(client.recv(2), b"\x05\x00")
+                client.sendall(b"\x05\x01\x00\x03\x0bexample.com\x01\xbb")
+                self.assertEqual(client.recv(10)[:2], b"\x05\x00")
+                client.sendall(b"hello")
+                self.assertEqual(client.recv(5), b"hello")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(2)
+            worker.join(2)
+
+
+if __name__ == "__main__":
+    main()

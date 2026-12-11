@@ -1,0 +1,18 @@
+[Unit]
+Description=Run due VPN transport measurements from test-plan.json
+After=network-online.target android-adb-reconnect.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=vpnuser
+Group=vpnuser
+WorkingDirectory=/home/vpnuser/apps/vpn-panel
+UMask=0077
+Environment=BEZ_NODE=server-100
+Environment=BEZ_NETWORK_KIND=wired
+Environment=BEZ_NETWORK_INTERFACE=enp28s0f0np0
+Environment=BEZ_NETWORK_FINGERPRINT=server100-lan
+Environment=TARGET_PROBE_DISPATCHER=/usr/local/lib/vpn-panel/bez-dispatch
+ExecStart=/home/vpnuser/apps/vpn-panel/scripts/run-target-probe-scheduler.py --due
+

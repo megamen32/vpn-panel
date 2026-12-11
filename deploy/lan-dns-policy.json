@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "edgeIPv4": "203.0.113.1",
+  "checks": [
+    {
+      "name": "api.openai.com",
+      "type": 1,
+      "answers": [
+        "203.0.113.1"
+      ]
+    },
+    {
+      "name": "telegram.org",
+      "type": 1,
+      "answers": [
+        "203.0.113.1"
+      ]
+    },
+    {
+      "name": "discord.com",
+      "type": 1,
+      "answers": [
+        "203.0.113.1"
+      ]
+    },
+    {
+      "name": "dns-policy-check.ua",
+      "type": 1,
+      "answers": [
+        "203.0.113.1"
+      ]
+    },
+    {
+      "name": "hailuo.ai",
+      "type": 1,
+      "answers": [
+        "203.0.113.1"
+      ]
+    },
+    {
+      "name": "api.openai.com",
+      "type": 28,
+      "answers": []
+    },
+    {
+      "name": "api.openai.com",
+      "type": 65,
+      "answers": []
+    },
+    {
+      "name": "example.com",
+      "type": 1,
+      "requireAddress": true
+    }
+  ]
+}

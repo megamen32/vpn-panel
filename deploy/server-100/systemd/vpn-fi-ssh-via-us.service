@@ -1,0 +1,20 @@
+[Unit]
+Description=VPN FI TCP reserve via DE Tailscale SSH SOCKS
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=vpnuser
+Group=vpnuser
+ExecStart=/usr/bin/ssh -F /home/vpnuser/.ssh/config -N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=10 -o ControlMaster=no -o ControlPath=none -o "ProxyCommand=/usr/bin/ssh -F /home/vpnuser/.ssh/config -T -o BatchMode=yes -o ConnectTimeout=8 -o HostName=100.64.77.11 -o HostKeyAlias=192.0.2.15 -o StrictHostKeyChecking=yes -o ControlMaster=no -o ControlPath=none -W %%h:%%p vpn2" -D 127.0.0.1:14220 root@192.0.2.16
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

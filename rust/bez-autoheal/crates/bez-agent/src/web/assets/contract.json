@@ -1,0 +1,388 @@
+{
+  "schema": "bez.desktop.contract.v1",
+  "stateSchema": "bez.desktop.state.v1",
+  "contractVersion": 1,
+  "clientVersion": "1.4.0",
+  "profiles": [
+    {
+      "id": "smart",
+      "label": "Smart",
+      "aliases": [
+        "smart"
+      ],
+      "default": "direct"
+    },
+    {
+      "id": "full",
+      "label": "Full",
+      "aliases": [
+        "full",
+        "all"
+      ],
+      "default": "proxy"
+    },
+    {
+      "id": "except-ru",
+      "label": "Кроме РФ",
+      "aliases": [
+        "except-ru",
+        "ru",
+        "accept-rule"
+      ],
+      "default": "proxy"
+    },
+    {
+      "id": "custom",
+      "label": "Мои правила",
+      "aliases": [
+        "custom"
+      ],
+      "default": null
+    }
+  ],
+  "connections": [
+    {
+      "id": "off",
+      "label": "Выключено",
+      "aliases": [
+        "off"
+      ]
+    },
+    {
+      "id": "local",
+      "label": "Локальный proxy",
+      "aliases": [
+        "local"
+      ]
+    },
+    {
+      "id": "global",
+      "label": "Системный proxy",
+      "aliases": [
+        "global",
+        "http",
+        "socks"
+      ]
+    },
+    {
+      "id": "vpn",
+      "label": "VPN",
+      "aliases": [
+        "vpn"
+      ]
+    },
+    {
+      "id": "smart-dns",
+      "label": "Smart DNS",
+      "aliases": [
+        "smart-dns"
+      ]
+    }
+  ],
+  "transports": [
+    {
+      "id": "http",
+      "label": "HTTP / HTTPS"
+    },
+    {
+      "id": "socks",
+      "label": "SOCKS"
+    }
+  ],
+  "hostsGroups": [
+    {
+      "id": "all",
+      "label": "Все записи"
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI"
+    },
+    {
+      "id": "proton",
+      "label": "Proton"
+    },
+    {
+      "id": "claude",
+      "label": "Claude"
+    }
+  ],
+  "hostActions": {
+    "off": "Выключить hosts",
+    "sync": "Синхронизировать hosts"
+  },
+  "statusLabels": {
+    "ready": "Bez: подключено",
+    "off": "Bez: выключено",
+    "degraded": "Bez: проверьте соединение",
+    "unknown": "Bez: состояние неизвестно"
+  },
+  "confirmationUi": {
+    "title": "Предупреждение",
+    "cancel": "Отмена",
+    "proceed": "Продолжить всё равно"
+  },
+  "confirmations": {
+    "profile-cache": {
+      "action": "profile",
+      "values": null,
+      "message": "VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."
+    },
+    "hosts-unverified": {
+      "action": "hosts-target",
+      "values": [
+        "vpn2",
+        "vusa",
+        "fin",
+        "sync"
+      ],
+      "message": "Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."
+    }
+  },
+  "actions": {
+    "profile": {
+      "value": "profile"
+    },
+    "connection": {
+      "value": "connection"
+    },
+    "endpoint": {
+      "value": "endpoint",
+      "requiresRunning": true
+    },
+    "endpoint-auto-ping": {
+      "value": "none",
+      "requiresRunning": true
+    },
+    "endpoint-auto-speed": {
+      "value": "none",
+      "requiresRunning": true
+    },
+    "update": {
+      "value": "none"
+    },
+    "upgrade": {
+      "value": "none"
+    },
+    "auto-update": {
+      "value": "boolean"
+    },
+    "check": {
+      "value": "none",
+      "requiresRunning": true
+    },
+    "route-check": {
+      "value": "hostname"
+    },
+    "hosts-target": {
+      "value": "hosts-target"
+    },
+    "wsl-integration": {
+      "value": "boolean"
+    },
+    "hosts-group": {
+      "value": "hosts-group",
+      "enabled": true
+    },
+    "stop-active-tunnel": {
+      "value": "active-tunnel"
+    },
+    "stop-all-bez-tunnels": {
+      "value": "none"
+    },
+    "off": {
+      "value": "none"
+    }
+  },
+  "menu": [
+    {
+      "id": "status",
+      "kind": "status",
+      "labelPath": "statusLabel"
+    },
+    {
+      "id": "release",
+      "kind": "status",
+      "labelPath": "clientVersion",
+      "labelPrefix": "Bez "
+    },
+    {
+      "id": "update-state",
+      "kind": "status",
+      "labelPath": "update.label",
+      "omitEmpty": true
+    },
+    {
+      "id": "network",
+      "kind": "status",
+      "labelPath": "network.label",
+      "labelPrefix": "Сеть: ",
+      "omitEmpty": true
+    },
+    {
+      "id": "connection-state",
+      "kind": "status",
+      "labelPath": "connectionStatus"
+    },
+    {
+      "id": "open",
+      "kind": "action",
+      "label": "Открыть Bez",
+      "local": "open"
+    },
+    {
+      "id": "routing",
+      "kind": "submenu",
+      "label": "Маршрутизация",
+      "children": [
+        {
+          "id": "profile",
+          "kind": "repeat",
+          "registry": "profiles",
+          "capability": "profiles",
+          "action": "profile",
+          "selectedPath": "routing.mode"
+        }
+      ]
+    },
+    {
+      "id": "connection",
+      "kind": "submenu",
+      "label": "Подключение",
+      "children": [
+        {
+          "id": "connection-mode",
+          "kind": "repeat",
+          "registry": "connections",
+          "capability": "connections",
+          "action": "connection",
+          "selectedPath": "connection"
+        },
+        {
+          "id": "connection-transport",
+          "kind": "repeat",
+          "registry": "transports",
+          "capability": "transports",
+          "action": "connection",
+          "payloadValue": "global",
+          "transportValue": true,
+          "selectedPath": "transport",
+          "checkedConnection": "global"
+        }
+      ]
+    },
+    {
+      "id": "endpoint",
+      "kind": "submenu",
+      "label": "Выход",
+      "children": [
+        {
+          "id": "endpoint-status",
+          "kind": "status",
+          "labelPath": "endpoint.statusLabel",
+          "omitEmpty": true
+        },
+        {
+          "id": "auto-ping",
+          "kind": "action",
+          "label": "Авто: задержка",
+          "action": "endpoint-auto-ping",
+          "selectedPath": "endpoint.strategy",
+          "selectedValue": "leastping"
+        },
+        {
+          "id": "auto-speed",
+          "kind": "action",
+          "label": "Авто: скорость",
+          "action": "endpoint-auto-speed",
+          "selectedPath": "endpoint.strategy",
+          "selectedValue": "maxspeed"
+        },
+        {
+          "id": "endpoint-item",
+          "kind": "repeat",
+          "sourcePath": "endpoint.candidates",
+          "action": "endpoint",
+          "selectedPath": "endpoint.selected"
+        }
+      ]
+    },
+    {
+      "id": "hosts",
+      "kind": "submenu",
+      "label": "Hosts",
+      "children": [
+        {
+          "id": "hosts-target",
+          "kind": "repeat",
+          "sourcePath": "hosts.targets",
+          "action": "hosts-target",
+          "itemChecked": true
+        },
+        {
+          "id": "hosts-group",
+          "kind": "repeat",
+          "sourcePath": "hosts.groups",
+          "action": "hosts-group",
+          "itemChecked": true,
+          "toggleEnabled": true
+        }
+      ]
+    },
+    {
+      "id": "active-tunnels",
+      "kind": "submenu",
+      "label": "Активные туннели",
+      "children": [
+        {
+          "id": "active-tunnel",
+          "kind": "repeat",
+          "sourcePath": "activeTunnels",
+          "action": "stop-active-tunnel"
+        },
+        {
+          "id": "stop-all-bez-tunnels",
+          "kind": "action",
+          "label": "Остановить все туннели Bez",
+          "action": "stop-all-bez-tunnels"
+        }
+      ]
+    },
+    {
+      "id": "update",
+      "kind": "action",
+      "label": "Обновить конфигурацию",
+      "action": "update"
+    },
+    {
+      "id": "upgrade",
+      "kind": "action",
+      "label": "Обновить Bez",
+      "action": "upgrade"
+    },
+    {
+      "id": "auto-update",
+      "kind": "action",
+      "label": "Автообновление",
+      "action": "auto-update",
+      "togglePath": "update.automatic"
+    },
+    {
+      "id": "off",
+      "kind": "action",
+      "label": "Выключить",
+      "action": "off"
+    },
+    {
+      "id": "separator",
+      "kind": "separator",
+      "label": ""
+    },
+    {
+      "id": "quit",
+      "kind": "action",
+      "label": "Закрыть трей",
+      "local": "quit"
+    }
+  ]
+}

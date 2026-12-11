@@ -1,0 +1,22 @@
+# Безопасные значения для первого observe-only запуска.
+observe_only = true
+probe_concurrency = 4
+telemetry_capacity = 2000
+telemetry_batch_size = 100
+telemetry_spool_max_bytes = 10485760
+
+[policy]
+min_success_streak = 2
+failure_streak_to_switch = 2
+min_dwell_ms = 30000
+switch_cooldown_ms = 60000
+lease_ttl_ms = 300000
+score_hysteresis_milli = 80
+max_switches_per_window = 4
+max_candidates = 32
+
+[network]
+# wired | wifi | cellular4g | cellular5g | unknown
+kind = "unknown"
+interface = "auto"
+

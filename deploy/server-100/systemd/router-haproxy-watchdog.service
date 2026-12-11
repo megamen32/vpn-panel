@@ -1,0 +1,23 @@
+[Unit]
+Description=Recover router HAProxy and report incidents to NoticePlace
+Wants=network-online.target
+After=network-online.target notification-center.service
+
+[Service]
+Type=oneshot
+User=vpnuser
+Group=vpnuser
+EnvironmentFile=/etc/health-incident-monitor.env
+Environment=STATE_FILE=/var/lib/router-haproxy-watchdog/state
+ExecStart=/usr/local/sbin/router-haproxy-watchdog --once
+StateDirectory=router-haproxy-watchdog
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/router-haproxy-watchdog
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=90s

@@ -1,0 +1,25 @@
+[Unit]
+Description=VPN Panel Proxy5 AUTO (verified US TCP exit, RU direct in Xray)
+After=network-online.target docker.service xray-autoheal-transports.service
+Requires=xray-autoheal-transports.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vpnuser
+Group=vpnuser
+ExecStart=/usr/bin/python3 /usr/local/lib/vpn-panel/proxy5_auto_gateway.py --vps-config /etc/vpn-panel/autoheal/vps-candidates.json --state-file /var/lib/vpn-panel-autoheal/state.json
+StateDirectory=vpn-panel-autoheal
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryHigh=384M
+MemoryMax=512M
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=Keep the router LAN path in the state the panel defines
+
+[Timer]
+# The router is a thin node: it applies what the panel sends. The panel host
+# is the strong node, so it reconciles the router on a timer instead of
+# letting the router watch itself. The run is cheap when nothing drifted.
+OnBootSec=3min
+OnUnitActiveSec=15min
+RandomizedDelaySec=2min
+AccuracySec=1min
+Persistent=true
+Unit=vpn-panel-router-converge.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,26 @@
+[Unit]
+Description=Bez Smart gateway over Tailscale
+After=network-online.target tailscaled.service docker.service
+Wants=network-online.target
+ConditionPathExists=/etc/vpn-panel/tailscale-smart/state.json
+StartLimitIntervalSec=180
+StartLimitBurst=20
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -B /opt/bez-tailscale-smart/tailscale-smart-gateway.py --ensure-runtime
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/vpn-panel/tailscale-smart
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

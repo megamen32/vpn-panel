@@ -1,0 +1,16 @@
+[Unit]
+Description=Refresh the router DPI desync scope four times a day
+ConditionPathExists=!/etc/vpn-panel/router-desync-disabled
+
+[Timer]
+# The resolved service addresses rotate (Google/Cloudflare anycast), so a
+# stale scope silently loses coverage. The refresh takes a few minutes, so it
+# runs in a low-traffic minute and the delay keeps it off the exact tick.
+OnCalendar=*-*-* 03,09,15,21:17:00
+RandomizedDelaySec=5min
+AccuracySec=1min
+Persistent=true
+Unit=vpn-panel-router-desync-refresh.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,31 @@
+{
+  "defaultClientId": "lan",
+  "clients": {
+    "lan": {
+      "enabled": true,
+      "mode": "direct",
+      "defaultRoute": "direct"
+    }
+  },
+  "defaultRoute": "direct",
+  "localDefaultRoute": "direct",
+  "rules": [],
+  "directDns": {
+    "host": "9.9.9.11",
+    "port": 53,
+    "timeoutMs": 2000
+  },
+  "edgeProfiles": {
+    "local": {
+      "enabled": true,
+      "ipv4": "10.77.0.10",
+      "ttl": 60
+    }
+  },
+  "fallbackEnabled": true,
+  "fallbackDns": {
+    "host": "1.1.1.1",
+    "port": 853,
+    "timeoutMs": 3000
+  }
+}
