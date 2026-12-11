@@ -35,6 +35,11 @@ jobs:
           node-version: "22"
           cache: npm
 
+      - name: Install shell fixture dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ripgrep
+
       - name: Verify the PowerShell fixture runtime
         run: test -x "$BEZ_PWSH"
 

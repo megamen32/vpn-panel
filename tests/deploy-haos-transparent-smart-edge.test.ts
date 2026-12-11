@@ -174,6 +174,7 @@ test("--staging uses helper source install, secure streams, staging options, and
 joined="$*"
 printf '%s\\n' "$joined" >>"$SSH_LOG"
 case "$joined" in
+  *"src/cli/export-smart-dns-policy.ts"*"--file"*"| jq -ec --slurpfile base"*) printf '%s\\n' '{"rules":[],"policyRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
   *"http://supervisor/addons/00000000_bezrabotnyi_transparent_smart_edge/options"*) body="$(cat)"; printf 'PAYLOAD %s\\n' "$body" >>"$SSH_LOG"; printf '%s\\n' '{"result":"ok"}'; exit 0 ;;
   *"http://supervisor/addons/00000000_bezrabotnyi_transparent_smart_edge/info"*) printf '%s\\n' '{"result":"ok","data":{"state":"started","options":{"require_singbox_config":true,"dns_port":1053,"edge_port":10443}}}' ;;
   *"vpnuser@10.77.0.11"*"cat --"*) printf '%s\\n' '{"defaultClientId":"lan","clients":{"lan":{"enabled":true}},"rules":[]}' ;;
@@ -237,6 +238,7 @@ test("failed staging canary restores data/source and stops a newly installed app
 joined="$*"
 printf '%s\\n' "$joined" >>"$SSH_LOG"
 case "$joined" in
+  *"src/cli/export-smart-dns-policy.ts"*"--file"*"| jq -ec --slurpfile base"*) printf '%s\\n' '{"rules":[],"policyRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
   *"http://supervisor/addons/00000000_bezrabotnyi_transparent_smart_edge/options"*) body="$(cat)"; printf 'PAYLOAD %s\\n' "$body" >>"$SSH_LOG"; printf '%s\\n' '{"result":"ok"}'; exit 0 ;;
   *"http://supervisor/addons/00000000_bezrabotnyi_transparent_smart_edge/info"*) printf '%s\\n' '{"result":"ok","data":{"state":"started","options":{"require_singbox_config":true,"dns_port":1053,"edge_port":10443}}}' ;;
   *"vpnuser@10.77.0.11"*"cat --"*) printf '%s\\n' '{"defaultClientId":"lan","clients":{"lan":{"enabled":true}},"rules":[]}' ;;
