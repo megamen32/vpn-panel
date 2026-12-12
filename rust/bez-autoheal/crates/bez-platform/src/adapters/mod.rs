@@ -13,3 +13,11 @@ pub mod tailscale_smart;
 pub mod egress_guard;
 
 pub mod infrastructure;
+
+#[cfg(windows)]
+pub mod windows_native;
+
+#[cfg(windows)]
+pub mod windows_network;
+#[cfg(windows)]
+pub mod windows_proxy;

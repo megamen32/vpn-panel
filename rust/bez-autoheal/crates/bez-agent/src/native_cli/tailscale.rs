@@ -43,7 +43,11 @@ fn normalize(config: &ClientConfig) -> Result<ClientConfig> {
             peers: vec![],
             self_id: String::new(),
         },
-        ClientPlatform::Macos,
+        if cfg!(windows) {
+            ClientPlatform::Windows
+        } else {
+            ClientPlatform::Macos
+        },
         &infrastructure,
     )?;
     Ok(ClientConfig {
@@ -85,9 +89,14 @@ fn validate_request(payload: &Value) -> Result<(String, Option<ClientConfig>)> {
     Ok((input.action, config))
 }
 fn verify_response(value: &Value, action: &str) -> Result<()> {
+    #[cfg(windows)]
+    let owner_matches = value["platform"] == "windows"
+        && value["privileged"] == matches!(action, "apply" | "restore");
+    #[cfg(not(windows))]
+    let owner_matches = value["uid"] == uid();
     if value["schema"] != "bez.tailscale-smart.v1"
         || value["action"] != format!("tailscale-smart-{action}")
-        || value["uid"] != uid()
+        || !owner_matches
         || value["verified"] != true
     {
         return Err(
@@ -125,6 +134,8 @@ fn known_legacy_helper() -> Result<bool> {
     )
 }
 fn invoke(action: &str, config: Option<&ClientConfig>) -> Result<Value> {
+    #[cfg(windows)]
+    return windows::tailscale_invoke(action, config);
     if action == "status" && known_legacy_helper()? {
         return Ok(
             json!({"schema":"bez.tailscale-smart.v1","action":"tailscale-smart-status",
@@ -192,7 +203,7 @@ fn status_with(root: &Path, invoke: &mut Invoke<'_>) -> Result<Value> {
         if value["capability"] == "unsupported" {
             return Err("Установленный привилегированный компонент не поддерживает Tailscale Smart; обновите пакет Bez".into());
         }
-        if value["configured"] != true {
+        if value["configured"] != true || cfg!(windows) {
             let config = selected_config(root)?;
             value = call(invoke, "status", Some(&config))?;
         }
@@ -246,7 +257,11 @@ fn command_with(root: &Path, payload: &Value, invoke: &mut Invoke<'_>) -> Result
     if changed["applied"] != true {
         return Err("Tailscale Smart apply was not verified".into());
     }
-    let mut after = call(invoke, "status", None)?;
+    let mut after = call(
+        invoke,
+        "status",
+        if cfg!(windows) { Some(&config) } else { None },
+    )?;
     if after["active"] != true
         || after["configured"] != true
         || !same_configuration(&after, &config)?
@@ -344,7 +359,7 @@ mod tests {
     }
     fn response(action: &str, active: bool, configured: bool) -> Value {
         json!({"schema":"bez.tailscale-smart.v1","action":format!("tailscale-smart-{action}"),
-            "uid":uid(),"verified":true,"active":active,"configured":configured,
+            "uid":uid(),"platform":if cfg!(windows){"windows"}else{"macos"},"privileged":matches!(action,"apply"|"restore"),"verified":true,"active":active,"configured":configured,
             "applied":true,"restored":true,"plan":{"ready":true,"gateway":DEFAULT_GATEWAY,
             "prefixes":["198.18.0.0/15","203.0.113.1/32"],"domains":["claude.ai","example.org"],
             "blockers":[],"connectionType":"direct"}})
@@ -396,7 +411,14 @@ mod tests {
             ("verified", json!(false)),
             ("schema", json!("other.schema")),
             ("action", json!("tailscale-smart-restore")),
-            ("uid", json!(u64::from(uid()) + 1)),
+            (
+                if cfg!(windows) { "platform" } else { "uid" },
+                if cfg!(windows) {
+                    json!("other")
+                } else {
+                    json!(u64::from(uid()) + 1)
+                },
+            ),
             ("capability", json!("readback-unavailable")),
             ("capability", json!("unsupported")),
         ] {
@@ -462,7 +484,11 @@ mod tests {
         assert!(validate_request(&json!({"action":"restore","config":config()})).is_err());
         assert!(validate_request(&json!({"action":"shell"})).is_err());
         let mut wrong = response("apply", true, true);
-        wrong["uid"] = json!(u64::from(uid()) + 1);
+        if cfg!(windows) {
+            wrong["platform"] = json!("other");
+        } else {
+            wrong["uid"] = json!(u64::from(uid()) + 1);
+        }
         assert!(verify_response(&wrong, "apply").is_err());
         wrong = response("apply", true, true);
         wrong["verified"] = json!(false);
@@ -569,7 +595,11 @@ mod tests {
         };
         assert!(restore_with(&root, &mut invoke).is_err());
         let mut wrong = response("status", false, false);
-        wrong["uid"] = json!(u64::from(uid()) + 1);
+        if cfg!(windows) {
+            wrong["platform"] = json!("other");
+        } else {
+            wrong["uid"] = json!(u64::from(uid()) + 1);
+        }
         let mut invoke = |_: &str, _: Option<&ClientConfig>| Ok(wrong.clone());
         assert!(restore_with(&root, &mut invoke).is_err());
         fs::remove_dir_all(root).unwrap();

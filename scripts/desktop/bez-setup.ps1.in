@@ -1,4 +1,4 @@
-param([string]$ActivationPath)
+param([string]$ActivationPath,[string]$PayloadDir=(Join-Path $PSScriptRoot 'native'))
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -6,10 +6,12 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $BaseUrl='__BASE_URL__'
 $ExpectedVersion='__VERSION__'
+$ExpectedCommit='__COMMIT__'
 $Platform='__PLATFORM__'
 $Ui=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__UI_B64__'))|ConvertFrom-Json
 $AppDir=Join-Path $env:LOCALAPPDATA 'BezVPN'
 $script:Grant=$null
+$script:NativeFailure=$null
 function Read-Activation([string]$Path){
  if(-not $Path -or -not [IO.File]::Exists($Path)){return $null}
  $file=Get-Item -LiteralPath $Path
@@ -17,6 +19,35 @@ function Read-Activation([string]$Path){
  $data=[IO.File]::ReadAllText($Path)|ConvertFrom-Json
  if($data.platform -cne $Platform -or [string]$data.grant -cnotmatch '^bezwin1\.[1-9][0-9]{0,18}\.[0-9]{1,10}\.[A-Za-z0-9_-]{22}\.[0-9a-f]{64}$'){throw 'Invalid activation file for this platform'}
  return [string]$data.grant
+}
+function Read-NativeFailure([string]$ErrorText){
+ if(-not $ErrorText -or $ErrorText.Length -gt 65536){return $null}
+ $markers=[regex]::Matches($ErrorText,'(?m)^Native installation step failed: (runtime|profile|policy-sync|auto-update) \(exit (-?(?:0|[1-9][0-9]{0,9}))\)\r?$')
+ if($markers.Count -ne 1){return $null}
+ $exitCode=0
+ if(-not [int]::TryParse($markers[0].Groups[2].Value,[ref]$exitCode)){return $null}
+ return [ordered]@{nativeCommand=$markers[0].Groups[1].Value;nativeExitCode=$exitCode}
+}
+function Write-SetupFailure($Failure,$NativeFailure){
+ # Keep ordinary UI generic. Diagnostics contain no messages, input or source text.
+ try{
+  if(-not [IO.Directory]::Exists($AppDir)){return}
+  if((Get-Item -LiteralPath $AppDir).Attributes -band [IO.FileAttributes]::ReparsePoint){return}
+  $path=Join-Path $AppDir 'setup-failure.json'
+  if(Test-Path -LiteralPath $path){
+   $item=Get-Item -LiteralPath $path
+   if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return}
+  }
+  $record=[ordered]@{schema='bez.windows.setup.failure.v1';sourceCommit=$ExpectedCommit;platform=$Platform;exceptionType=$Failure.Exception.GetType().FullName;hresult=[int]$Failure.Exception.HResult;scriptLine=[int]$Failure.InvocationInfo.ScriptLineNumber}
+  if($NativeFailure -and $NativeFailure.nativeCommand -is [string] -and @('runtime','profile','policy-sync','auto-update') -ccontains $NativeFailure.nativeCommand -and ($NativeFailure.nativeExitCode -is [int] -or $NativeFailure.nativeExitCode -is [long]) -and $NativeFailure.nativeExitCode -ge [int]::MinValue -and $NativeFailure.nativeExitCode -le [int]::MaxValue){
+   $record.nativeCommand=$NativeFailure.nativeCommand;$record.nativeExitCode=[int]$NativeFailure.nativeExitCode
+  }
+  $temporary=Join-Path $AppDir ('.setup-failure-'+[Guid]::NewGuid().ToString('N'))
+  try{
+   [IO.File]::WriteAllText($temporary,($record|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
+   if([IO.File]::Exists($path)){[IO.File]::Replace($temporary,$path,[System.Management.Automation.Language.NullString]::Value)}else{[IO.File]::Move($temporary,$path)}
+  }finally{if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}}
+ }catch{}
 }
 function Install-Client([string]$Grant){
  if($Grant -cnotmatch '^bezwin1\.'){throw 'Invalid activation credential'}
@@ -31,16 +62,16 @@ function Install-Client([string]$Grant){
  }
  Set-Acl -LiteralPath $stage -AclObject $security
  try{
-  $candidate=Join-Path $stage 'bez.ps1'
-  Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri ($BaseUrl+'/install/bez-windows') -Headers @{Authorization='Bearer '+$Grant} -OutFile $candidate
-  $tokens=$null;$errors=$null
-  [void][Management.Automation.Language.Parser]::ParseFile($candidate,[ref]$tokens,[ref]$errors)
-  $content=[IO.File]::ReadAllText($candidate)
-  if($errors.Count -gt 0 -or -not $content.Contains('# Bez rootless Windows client') -or -not $content.Contains("function Install-Bez")){throw 'Invalid installer response'}
-  if($content -notmatch '\$BezClientVersion\s*=\s*''([0-9]+\.[0-9]+\.[0-9]+)''' -or [version]$Matches[1] -lt [version]$ExpectedVersion){throw 'Installer version is older than this package'}
-  $shell=Join-Path $PSHOME 'powershell.exe'
+  $provision=Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0 -Uri ($BaseUrl+'/install/bez-windows?format=native') -Headers @{Authorization='Bearer '+$Grant}
+  if($provision.schema -cne 'bez.native.provision.v1' -or [string]$provision.baseUrl -cne $BaseUrl -or [version]$provision.version -lt [version]$ExpectedVersion){throw 'Invalid native provisioning response'}
+  $provisionPath=Join-Path $stage 'provision.json'
+  [IO.File]::WriteAllText($provisionPath,($provision|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
+  $provision=$null
+  $core=Join-Path $PSScriptRoot 'bez-native-install.ps1'
   $start=New-Object Diagnostics.ProcessStartInfo
-  $start.FileName=$shell;$start.Arguments='-NoProfile -ExecutionPolicy Bypass -File "'+$candidate+'" install'
+  $start.FileName=Join-Path $PSHOME 'powershell.exe'
+  $arguments=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$core,'-PayloadDir',$PayloadDir,'-AppDir',$AppDir,'-ProvisionPath',$provisionPath,'-ExpectedCommit',$ExpectedCommit,'-ExpectedVersion',$ExpectedVersion,'-ExpectedPlatform',$Platform)
+  $start.Arguments=($arguments|ForEach-Object {'"'+[string]$_+'"'}) -join ' '
   $start.UseShellExecute=$false;$start.CreateNoWindow=$true
   $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
   $process=[Diagnostics.Process]::Start($start)
@@ -48,7 +79,10 @@ function Install-Client([string]$Grant){
   try {
    while(-not $process.WaitForExit(100)){[Windows.Forms.Application]::DoEvents()}
    $stdout.Wait();$stderr.Wait()
-   if($process.ExitCode -ne 0){throw 'Installation failed; the previous installation is kept. Open Bez diagnostics or retry.'}
+   if($process.ExitCode -ne 0){
+    $script:NativeFailure=Read-NativeFailure $stderr.Result
+    throw 'Native installation failed; retry or open local Bez diagnostics.'
+   }
   } finally {$process.Dispose()}
  } finally {
   $Grant=$null
@@ -80,6 +114,7 @@ $script:Installing=$false;$script:Succeeded=$false
 $form.add_FormClosing({param($sender,$eventArgs) if($script:Installing){$eventArgs.Cancel=$true}})
 $button.add_Click({
  if($script:Installing){return}
+ $script:NativeFailure=$null
  $script:Installing=$true;$button.Enabled=$false;$status.Text=$Ui.progress;$form.Refresh()
  try {
   $grant=$script:Grant
@@ -94,6 +129,7 @@ $button.add_Click({
   Start-Process 'http://127.0.0.1:28110/'
   $form.Close()
  } catch {
+  Write-SetupFailure $_ $script:NativeFailure
   $password.Clear();$script:Grant=$null;$login.Enabled=$true;$password.Enabled=$true
   $status.Text=$Ui.failed
  } finally {$script:Installing=$false;$button.Enabled=$true}

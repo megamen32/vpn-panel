@@ -30,7 +30,7 @@ export const bezDefaultGroups = [
   {
     id: "bez-ai-us", name: "AI", routingTag: "bez-ai-us", enabled: true,
     domains: bezGroupRoutePresets[0].domainSelectors.map(value => value.replace(/^(domain|full):/, "")),
-    country: "us", strategy: "leastping", check: "chatgpt", maxLatencyMs: 2000, minSpeedMbps: 5,
+    country: "auto", strategy: "maxspeed", check: "chatgpt", maxLatencyMs: 2000, minSpeedMbps: 5,
     selection: {mode: "sticky", affinity: "egress-ip", allowSystem: false},
   },
   {

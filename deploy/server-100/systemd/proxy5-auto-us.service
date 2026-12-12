@@ -1,5 +1,5 @@
 [Unit]
-Description=VPN Panel Proxy5 AUTO (verified US TCP exit, RU direct in Xray)
+Description=VPN Panel geo gateway with shared Rust Telegram autoheal
 After=network-online.target docker.service xray-autoheal-transports.service
 Requires=xray-autoheal-transports.service
 Wants=network-online.target
@@ -8,10 +8,12 @@ Wants=network-online.target
 Type=simple
 User=vpnuser
 Group=vpnuser
-ExecStart=/usr/bin/python3 /usr/local/lib/vpn-panel/proxy5_auto_gateway.py --vps-config /etc/vpn-panel/autoheal/vps-candidates.json --state-file /var/lib/vpn-panel-autoheal/state.json
+ExecStart=/usr/bin/python3 /usr/local/lib/vpn-panel/proxy5_auto_gateway.py --vps-config /etc/vpn-panel/autoheal/vps-candidates.json --state-file /var/lib/vpn-panel-autoheal/state.json --autoheal-engine /usr/local/lib/vpn-panel/bez-autoheal --telegram-catalog /usr/local/lib/vpn-panel/telegram-transparent-lane.json
 StateDirectory=vpn-panel-autoheal
 Restart=on-failure
 RestartSec=10
+NotifyAccess=main
+WatchdogSec=240s
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

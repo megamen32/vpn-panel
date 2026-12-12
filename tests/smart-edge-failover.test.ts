@@ -256,15 +256,17 @@ test("DNS health requires a real A answer even when the edge listener is reachab
   assert.deepEqual(await f.read("config/firewall"), f.firewall);
 });
 
-test("missing volatile table100 default can be repaired and its original absence restored", async (t) => {
+test("switches and restore preserve the independent Telegram route", async (t) => {
   const f = await fixture(t);
-  await writeFile(path.join(f.root, "route"), "");
+  const route = "default via 10.77.0.12 dev br-lan\n";
   f.success("--force", "backup");
-  assert.equal(await readFile(path.join(f.root, "route"), "utf8"), "default via 10.77.0.40 dev br-lan\n");
-  assert.equal(await readFile(path.join(f.root, "backups/initial/default-route"), "utf8"), "");
+  assert.equal(await readFile(path.join(f.root, "route"), "utf8"), route);
+  const reloads = (await f.calls()).filter((c) => c[0] === "fw4" && c[1] === "reload").length;
+  await f.health(false, true);
+  f.success("--once");
+  assert.equal((await f.calls()).filter((c) => c[0] === "fw4" && c[1] === "reload").length, reloads);
   f.success("--restore", path.join(f.root, "backups/initial"));
-  assert.equal(await readFile(path.join(f.root, "route"), "utf8"), "");
-  assert.deepEqual(await f.read("config/firewall"), f.firewall);
+  assert.equal(await readFile(path.join(f.root, "route"), "utf8"), route);
 });
 
 test("status distinguishes checking from switching without reading staged UCI", async (t) => {

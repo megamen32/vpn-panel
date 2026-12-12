@@ -1,5 +1,6 @@
 #!/bin/sh
 # Router-owned, single-writer failover for the Smart Edge product paths only.
+# Table 100 belongs to the independent Telegram lane and is never mutated here.
 set -eu
 
 state_dir=${SMART_EDGE_FAILOVER_STATE_DIR:-/var/run/vpn-panel-smart-edge-failover}
@@ -187,36 +188,22 @@ snapshot() {
     chmod 700 "$destination" || return 1
     cp -p "$config_dir/firewall" "$destination/firewall" || return 1
     cp -p "$config_dir/dhcp" "$destination/dhcp" || return 1
-    ip -4 route show table 100 >"$destination/table100" || return 1
-    # We replace only the default route and preserve the rest of table 100.
-    # Table 100 is volatile and may legitimately lack a default after reboot.
-    grep '^default ' "$destination/table100" >"$destination/default-route" || :
     current_target >"$destination/target" || return 1
 }
 
 restore_snapshot() {
     receipt=$1
-    [ -s "$receipt/firewall" ] && [ -s "$receipt/dhcp" ] && [ -f "$receipt/default-route" ] || return 1
+    [ -s "$receipt/firewall" ] && [ -s "$receipt/dhcp" ] || return 1
     uci -q revert firewall || return 1
     cp -p "$receipt/firewall" "$config_dir/firewall" || return 1
     fw4 check >/dev/null 2>&1 || return 1
     fw4 reload >/dev/null 2>&1 || return 1
-    old_route=$(cat "$receipt/default-route")
-    # This is the router's own saved route, never arbitrary user text executed
-    # as shell code. Word splitting supplies ip's original arguments.
-    if [ -n "$old_route" ]; then
-        ip -4 route replace $old_route table 100 || return 1
-    elif ip -4 route show table 100 | grep '^default ' >/dev/null; then
-        ip -4 route del default table 100 || return 1
-    fi
-    [ "$(ip -4 route show table 100 | grep '^default ' || :)" = "$old_route" ] || return 1
     cmp -s "$receipt/firewall" "$config_dir/firewall"
 }
 
 readback() {
     each_mapping check_mapping || return 1
     smart_dns_pool_check || return 1
-    ip -4 route show table 100 | grep -F "default via $selected_ip " >/dev/null || return 1
     nft list table inet fw4 | grep -F "$selected_ip:$edge_port" >/dev/null || return 1
 }
 
@@ -241,7 +228,7 @@ switch_target() {
         fw4 check >/dev/null 2>&1 &&
         uci commit firewall &&
         fw4 reload >/dev/null 2>&1 &&
-        ip -4 route replace default via "$selected_ip" table 100 && readback; then
+        readback; then
         trap - HUP INT TERM
         printf '%s\n' committed >"$receipt/outcome"
         save_phase "$requested" checking

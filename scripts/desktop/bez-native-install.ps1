@@ -1,0 +1,122 @@
+param(
+ [Parameter(Mandatory=$true)][string]$PayloadDir,
+ [Parameter(Mandatory=$true)][string]$ProvisionPath,
+ [Parameter(Mandatory=$true)][string]$ExpectedCommit,
+ [Parameter(Mandatory=$true)][string]$ExpectedVersion,
+ [Parameter(Mandatory=$true)][string]$ExpectedPlatform,
+ [string]$AppDir=(Join-Path $env:LOCALAPPDATA 'BezVPN'),
+ [switch]$NoDesktop,
+ [switch]$SkipConfigurationDownload
+)
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$Utf8=New-Object Text.UTF8Encoding($false)
+function Assert-Regular([string]$Path) {
+ $item=Get-Item -LiteralPath $Path
+ if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Installer payload must be a regular file'}
+ return $item
+}
+function Set-PrivateDirectory([string]$Path) {
+ [void][IO.Directory]::CreateDirectory($Path)
+ if((Get-Item -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Installer directory must not be a reparse point'}
+ $security=New-Object Security.AccessControl.DirectorySecurity
+ $security.SetAccessRuleProtection($true,$false)
+ foreach($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User,(New-Object Security.Principal.SecurityIdentifier('S-1-5-18')),(New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))) {
+  $security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')))
+ }
+ Set-Acl -LiteralPath $Path -AclObject $security
+}
+function Write-Private([string]$Path,[string]$Content) {
+ $parent=[IO.Path]::GetDirectoryName($Path)
+ Set-PrivateDirectory $parent
+ if(Test-Path -LiteralPath $Path){[void](Assert-Regular $Path)}
+ $temporary=Join-Path $parent ('.install-'+[Guid]::NewGuid().ToString('N'))
+ try {
+  [IO.File]::WriteAllText($temporary,$Content,$Utf8)
+  if([IO.File]::Exists($Path)){[IO.File]::Replace($temporary,$Path,[System.Management.Automation.Language.NullString]::Value)}else{[IO.File]::Move($temporary,$Path)}
+ } finally {if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}}
+}
+function Initialize-Private([string]$Name,[string]$Content) {
+ $path=Join-Path $AppDir $Name
+ if(-not (Test-Path -LiteralPath $path)){Write-Private $path $Content}
+}
+function Assert-Artifact([string]$Name,$Expected) {
+ $path=Join-Path $PayloadDir $Name
+ $item=Assert-Regular $path
+ if([long]$Expected.bytes -le 0 -or [long]$Expected.bytes -gt 268435456 -or $item.Length -ne [long]$Expected.bytes -or [string]$Expected.sha256 -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid installer artifact receipt'}
+ if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$Expected.sha256){throw 'Installer artifact digest mismatch'}
+}
+if($ExpectedCommit -cnotmatch '^[0-9a-f]{40}$' -or $ExpectedVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $ExpectedPlatform -cnotmatch '^windows-(x64|arm64)$'){throw 'Invalid installer release identity'}
+$PayloadDir=[IO.Path]::GetFullPath($PayloadDir)
+$AppDir=[IO.Path]::GetFullPath($AppDir)
+if((Get-Item -LiteralPath $PayloadDir).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Installer payload must not be a reparse point'}
+$manifestPath=Join-Path $PayloadDir 'runtime-manifest.json'
+if((Assert-Regular $manifestPath).Length -gt 16384){throw 'Runtime manifest is too large'}
+$manifest=[IO.File]::ReadAllText($manifestPath)|ConvertFrom-Json
+$components=@('bez','bez-tray','bez-native-xray','bez-native-dns')
+if($manifest.schema -cne 'bez.runtime.v1' -or $manifest.sourceCommit -cne $ExpectedCommit -or $manifest.version -cne $ExpectedVersion -or $manifest.platform -cne $ExpectedPlatform -or @(Compare-Object $components @($manifest.artifacts.PSObject.Properties.Name)).Count -ne 0){throw 'Runtime payload identity mismatch'}
+foreach($name in $components){Assert-Artifact ($name+'.exe') $manifest.artifacts.$name}
+$enginePath=Join-Path $PayloadDir 'engine-manifest.json'
+if((Assert-Regular $enginePath).Length -gt 16384){throw 'Engine manifest is too large'}
+$engines=[IO.File]::ReadAllText($enginePath)|ConvertFrom-Json
+$engineFiles=@('xray.exe','geoip.dat','geosite.dat')
+if($engines.schema -cne 'bez.desktop.engines.v1' -or $engines.platform -cne $ExpectedPlatform -or @(Compare-Object $engineFiles @($engines.artifacts.PSObject.Properties.Name)).Count -ne 0){throw 'Invalid engine payload manifest'}
+foreach($name in $engineFiles){Assert-Artifact $name $engines.artifacts.$name}
+if((Assert-Regular $ProvisionPath).Length -gt 16384){throw 'Provisioning response is too large'}
+$provision=[IO.File]::ReadAllText($ProvisionPath)|ConvertFrom-Json
+if($provision.schema -cne 'bez.native.provision.v1' -or [string]$provision.configToken -cnotmatch '^[A-Za-z0-9._~-]{1,2048}$' -or [version]$provision.version -lt [version]$ExpectedVersion){throw 'Invalid native provisioning response'}
+$origin=[Uri]([string]$provision.baseUrl)
+if($origin.Scheme -cne 'https' -or $origin.UserInfo -or $origin.Query -or $origin.Fragment -or $origin.AbsolutePath -cne '/'){throw 'Native provisioning requires an HTTPS origin'}
+Set-PrivateDirectory $AppDir
+Set-PrivateDirectory (Join-Path $AppDir 'bin')
+$env:BEZ_DESKTOP_STATE_DIR=$AppDir
+$env:BEZ_HOME=$AppDir
+$env:BEZ_RUNTIME_ROOT=Join-Path $AppDir 'runtime'
+$env:BEZ_XRAY_CONFIG=Join-Path $AppDir 'config.json'
+$Executable=Join-Path $PayloadDir 'bez.exe'
+function Invoke-Bez([string[]]$Arguments) {
+ $previous=$ErrorActionPreference
+ $ErrorActionPreference='Continue'
+ try {$output=(& $Executable @Arguments 2>&1|Out-String);$code=$LASTEXITCODE} finally {$ErrorActionPreference=$previous}
+ if($code -ne 0){throw ('Native installation step failed: '+$Arguments[0]+' (exit '+$code+')')}
+ return $output
+}
+[void](Invoke-Bez @('runtime','verify',$PayloadDir))
+$identity=(Invoke-Bez @('runtime','identity','--json'))|ConvertFrom-Json
+if($identity.sourceCommit -cne $ExpectedCommit -or $identity.version -cne $ExpectedVersion -or $identity.platform -cne $ExpectedPlatform){throw 'Executable identity differs from package receipt'}
+$current=(Invoke-Bez @('runtime','verify'))|ConvertFrom-Json
+if($current -and [version]$current.version -gt [version]$ExpectedVersion){throw 'A newer native runtime is already installed'}
+# The engine has its own package ownership. Repair preserves an existing engine;
+# the shared native updater changes only the four verified Rust components.
+foreach($name in $engineFiles) {
+ $destination=Join-Path (Join-Path $AppDir 'bin') $name
+ if(-not (Test-Path -LiteralPath $destination)){Copy-Item -LiteralPath (Join-Path $PayloadDir $name) -Destination $destination}
+ else {[void](Assert-Regular $destination)}
+}
+Initialize-Private 'state' "mode=smart`n"
+Initialize-Private 'endpoint' "auto-maxspeed`n"
+Initialize-Private 'proxy-mode' "mode=http`n"
+Initialize-Private 'ports' "socks=10808`nhttp=10809`n"
+$clientPath=Join-Path $AppDir 'native-client.json'
+$priorClient=if([IO.File]::Exists($clientPath)){[IO.File]::ReadAllText($clientPath)}else{$null}
+try {
+ Write-Private $clientPath (@{schema='bez.native.client.v1';baseUrl=$origin.GetLeftPart([UriPartial]::Authority);configToken=[string]$provision.configToken;version=$ExpectedVersion}|ConvertTo-Json -Compress)
+ $freshConfiguration=-not [IO.File]::Exists((Join-Path $AppDir 'config-base.json')) -or -not [IO.File]::Exists((Join-Path $AppDir 'config.json'))
+ if($freshConfiguration -and -not $SkipConfigurationDownload) {
+  $priorState=[IO.File]::ReadAllText((Join-Path $AppDir 'state'))
+  $profile=if($priorState -match '(?m)^mode=all$'){'all'}else{'smart'}
+  try {
+   [void](Invoke-Bez @('profile',$profile))
+   [void](Invoke-Bez @('policy-sync'))
+  } finally {Write-Private (Join-Path $AppDir 'state') $priorState}
+ }
+ $arguments=@('runtime','bootstrap',$PayloadDir)
+ if($NoDesktop){$arguments+= '--no-desktop'}
+ [void](Invoke-Bez $arguments)
+ if(-not $NoDesktop){[void](Invoke-Bez @('auto-update','on'))}
+ Write-Private (Join-Path $AppDir 'native-install.json') (@{schema='bez.windows.install.v1';version=$ExpectedVersion;sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;desktopStarted=(-not $NoDesktop);configurationDownloaded=($freshConfiguration -and -not $SkipConfigurationDownload);installedAt=[DateTime]::UtcNow.ToString('o')}|ConvertTo-Json -Compress)
+ Write-Output 'Bez native client installed.'
+} catch {
+ if($null -ne $priorClient){Write-Private $clientPath $priorClient}elseif([IO.File]::Exists($clientPath)){[IO.File]::Delete($clientPath)}
+ throw
+} finally {$provision=$null;$priorClient=$null}

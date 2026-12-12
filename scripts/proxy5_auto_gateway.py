@@ -34,6 +34,9 @@ HEALTH_PORT = 21181
 MAX_CLIENTS = 96
 MAX_CHOICES = 5
 ACTIVE_RECHECK_COUNT = 5
+RELAY_BUFFER_SIZE = 65536
+RELAY_IDLE_TIMEOUT = 120
+RELAY_WRITE_TIMEOUT = 30
 COUNTRIES = frozenset("AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW".split())
 
 
@@ -377,26 +380,98 @@ def probe_candidate(candidate: dict) -> ProbeResult:
         return ProbeResult(False, None, None, None)
 
 
+
+def finite_nonnegative(value) -> bool:
+    """Accept only finite JSON numbers, never bools or numeric strings."""
+    if type(value) not in (int, float) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def restore_geo_cache(data, now):
+    """Pure fail-closed decoder; one bad record must not poison valid peers."""
+    empty = ({}, {}, {}, 0.0)
+    if (not isinstance(data, dict) or type(data.get("version")) is not int
+            or data["version"] != 1 or not isinstance(data.get("candidates"), list)
+            or not isinstance(data.get("scores"), dict)
+            or not finite_nonnegative(data.get("updated"))
+            or data["updated"] > now):
+        return empty
+    candidates, duplicates = {}, set()
+    for item in data["candidates"]:
+        if not isinstance(item, dict):
+            continue
+        ident, kind, country, host, port = (item.get(key) for key in
+                                          ("id", "type", "country", "host", "port"))
+        tier = item.get("failoverTier")
+        if (not isinstance(ident, str) or not ident or kind not in ("vps", "proxy5")
+                or not isinstance(country, str) or country not in COUNTRIES or country == "RU"
+                or not isinstance(host, str) or type(port) is not int or not 1 <= port <= 65535
+                or (tier is not None and (type(tier) is not int or not 0 <= tier <= 3))):
+            continue
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            continue
+        if kind == "vps":
+            if host not in ("127.0.0.1", "::1") or country not in ("US", "DE", "FI") or ident.startswith("proxy5:"):
+                continue
+        elif not address.is_global:
+            continue
+        if ident in candidates or ident in duplicates:
+            candidates.pop(ident, None)
+            duplicates.add(ident)
+            continue
+        candidate = {"id": ident, "type": kind, "country": country, "host": host, "port": port}
+        if tier is not None:
+            candidate["failoverTier"] = tier
+        candidates[ident] = candidate
+    scores = {}
+    for ident in candidates:
+        score = data["scores"].get(ident)
+        if not isinstance(score, dict):
+            continue
+        history, country, latency = (score.get(key) for key in ("history", "country", "latency_ms"))
+        last_success, last_checked = score.get("last_success"), score.get("last_checked", 0)
+        if (not isinstance(history, list) or not all(type(x) is int and x in (0, 1) for x in history)
+                or type(score.get("ok")) is not bool
+                or not finite_nonnegative(last_success) or not finite_nonnegative(last_checked)
+                or not last_success <= last_checked <= now
+                or (latency is not None and (not finite_nonnegative(latency) or latency >= 60000))
+                or (country is not None and (not isinstance(country, str) or country not in COUNTRIES))
+                or (score["ok"] and (not last_success or latency is None or country in (None, "RU")
+                                    or not history or history[-1] != 1))):
+            continue
+        scores[ident] = {"history": history[-20:], "last_success": last_success,
+                         "last_checked": last_checked, "latency_ms": latency,
+                         "country": country, "ok": score["ok"]}
+    stored_selected = data.get("selected")
+    selected = {group: ident for group, ident in stored_selected.items()
+                if group in ("US", "DE", "FI", "WORLD") and isinstance(ident, str) and ident in scores
+                } if isinstance(stored_selected, dict) else {}
+    return candidates, scores, selected, data["updated"]
+
+
 class GeoState:
     GROUPS = ("US", "DE", "FI", "WORLD")
 
-    def __init__(self, *, state_file: str | None = None, sample_size: int = 24):
+    def __init__(self, *, state_file: str | None = None, sample_size: int = 24, telegram=None):
         self.lock = threading.RLock()
+        self.telegram = telegram
         self.state_file, self.sample_size = state_file, sample_size
         self.candidates, self.scores, self.selected = {}, {}, {}
         self.cursor, self.updated, self.source_stale = 0, 0.0, True
         self.last_error = "not_checked"
+        self.persistence_error = None
+        self.refresh_error = None
         if state_file:
             try:
                 with open(state_file, encoding="utf-8") as source:
                     data = json.load(source)
-                if (isinstance(data, dict) and data.get("version") == 1
-                        and isinstance(data.get("scores"), dict) and isinstance(data.get("selected"), dict)
-                        and isinstance(data.get("candidates", []), list)):
-                    self.scores = data.get("scores", {})
-                    self.selected = data.get("selected", {})
-                    self.candidates = {item["id"]: item for item in data.get("candidates", [])}
-                    self.updated = float(data.get("updated", 0))
+                self.candidates, self.scores, self.selected, self.updated = restore_geo_cache(data, time.time())
             except (OSError, ValueError, TypeError, KeyError, AttributeError, json.JSONDecodeError):
                 pass
 
@@ -443,7 +518,19 @@ class GeoState:
                 score["last_success"] = now
             self.updated = now
             self._groups(now)
-            self.save()
+            # A full disk or temporary state-file I/O failure must not stop
+            # live route selection or kill the background refresh worker.
+            try:
+                self.save()
+            except OSError as exc:
+                error = f"{type(exc).__name__}: {exc.errno}"
+                if self.persistence_error != error:
+                    logging.exception("Cannot persist geo gateway state; keeping live scores")
+                self.persistence_error = error
+            else:
+                if self.persistence_error:
+                    logging.info("Geo gateway state persistence recovered")
+                self.persistence_error = None
 
     def _groups(self, now):
         groups = {}
@@ -489,10 +576,14 @@ class GeoState:
                     "stale": self.source_stale or not last or now - last > MAX_VERIFIED_AGE, "groups": groups,
                     "ready": us["ready"], "verified_us_exits": sum(item["eligible"] for item in us["candidates"]),
                     "eligible_candidates": len(self.candidates), "checked_candidates": len(self.scores), "best": best,
-                    "last_verified_seconds_ago": round(now - last) if last else None, "error": self.last_error}
+                    "last_verified_seconds_ago": round(now - last) if last else None, "error": self.last_error,
+                    "persistenceError": self.persistence_error, "refreshError": self.refresh_error,
+                    "telegram": self.telegram.status(self.candidates, self.scores) if self.telegram else {"enabled": False}}
 
-    def choices(self, group="US"):
+    def choices(self, group="US", *, host=None):
         with self.lock:
+            if self.telegram and host is not None and self.telegram.handles(host):
+                return self.telegram.choices(self.candidates, self.scores)
             selected = self._groups(time.time())[group]["selected"]
             if not selected:
                 return []
@@ -528,6 +619,7 @@ class GeoState:
         self.set_candidates(vps + proxies)
         candidates = sorted(self.candidates)
         if not candidates:
+            self.refresh_telegram(vps_config)
             return 0
         with self.lock:
             groups = self._groups(time.time())
@@ -548,7 +640,22 @@ class GeoState:
             results = list(executor.map(probe_candidate, [self.candidates[ident] for ident in sample]))
         for ident, result in zip(sample, results):
             self.record(ident, result)
+        self.refresh_telegram(vps_config)
         return sum(group["ready"] for group in self.status()["groups"].values())
+
+    def refresh_telegram(self, vps_config):
+        if self.telegram is None:
+            return
+        from telegram_gateway_adapter import context_signature
+        with self.lock:
+            candidates = {ident: dict(candidate) for ident, candidate in self.candidates.items()}
+            scores = {ident: dict(score) for ident, score in self.scores.items()}
+            ranked = sorted((item for item in self._groups(time.time())["WORLD"]["candidates"]
+                             if item["eligible"] and item["latency_ms"] is not None),
+                            key=lambda item: (item["failoverTier"], item["latency_ms"], item["id"]))
+        self.telegram.refresh(candidates, scores, [item["id"] for item in ranked],
+                              context=context_signature(vps_config),
+                              tiers={ident: failover_tier(candidate) for ident, candidate in candidates.items()})
 
 
 class Gateway(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -613,8 +720,12 @@ class SocksHandler(socketserver.BaseRequestHandler):
         port = int.from_bytes(self.recv_exact(2), "big")
         if port == 0 or not destination_allowed(host, allow_ru_domains=isinstance(self.server.state, GeoState)):
             return self.reject(2)
-        for proxy in self.server.state.choices(self.server.group):
+        choices = (self.server.state.choices(self.server.group, host=host)
+                   if isinstance(self.server.state, GeoState)
+                   else self.server.state.choices(self.server.group))
+        for proxy in choices:
             upstream = None
+            reply_started = False
             try:
                 try:
                     upstream = socket.create_connection((proxy["host"], proxy["port"]), timeout=4)
@@ -657,12 +768,15 @@ class SocksHandler(socketserver.BaseRequestHandler):
                     header = response_header(upstream)
                     if not header.startswith(b"HTTP/1.") or b" 200 " not in header.split(b"\r\n", 1)[0]:
                         raise OSError("upstream CONNECT refused")
+                # A partially written success reply already starts the tunnel.
+                reply_started = True
                 self.request.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
-                self.request.settimeout(None)
-                upstream.settimeout(None)
                 self.relay(upstream)
                 return
             except (OSError, ValueError, EOFError):
+                if reply_started:
+                    # Application bytes cannot be replayed on another tunnel.
+                    return
                 # CONNECT and relay failures can be specific to the target;
                 # only an independent probe can establish proxy health.
                 pass
@@ -672,17 +786,94 @@ class SocksHandler(socketserver.BaseRequestHandler):
         self.reject(4)
 
     def relay(self, upstream: socket.socket) -> None:
-        sockets = [self.request, upstream]
+        """Bound backpressure in each direction without blocking the other."""
+        sockets = (self.request, upstream)
+        peers = {self.request: upstream, upstream: self.request}
+        pending = {sock: bytearray() for sock in sockets}
+        reading, write_closed = set(sockets), set()
+        write_progress = {}
+        last_activity = time.monotonic()
+        for sock in sockets:
+            sock.setblocking(False)
         while True:
-            readers, _, _ = select.select(sockets, [], [], 120)
-            if not readers:
+            # Forward EOF only after all preceding bytes reached the peer.
+            for source in sockets:
+                target = peers[source]
+                if source not in reading and not pending[target] and target not in write_closed:
+                    target.shutdown(socket.SHUT_WR)
+                    write_closed.add(target)
+            if not reading and not any(pending.values()):
                 return
-            for source in readers:
-                data = source.recv(65536)
-                if not data:
+            now = time.monotonic()
+            remaining = RELAY_IDLE_TIMEOUT - (now - last_activity)
+            for target, progress in write_progress.items():
+                if pending[target]:
+                    remaining = min(remaining, RELAY_WRITE_TIMEOUT - (now - progress))
+            if remaining <= 0:
+                return
+            readers = [sock for sock in reading if len(pending[peers[sock]]) < RELAY_BUFFER_SIZE]
+            writers = [sock for sock in sockets if pending[sock]]
+            readable, writable, failed = select.select(readers, writers, list(sockets), remaining)
+            if failed or not (readable or writable):
+                return
+            for target in writable:
+                try:
+                    sent = target.send(pending[target])
+                except BlockingIOError:
+                    continue
+                if sent == 0:
                     return
-                target = upstream if source is self.request else self.request
-                target.sendall(data)
+                del pending[target][:sent]
+                last_activity = time.monotonic()
+                if pending[target]:
+                    write_progress[target] = last_activity
+                else:
+                    write_progress.pop(target, None)
+            for source in readable:
+                target = peers[source]
+                try:
+                    data = source.recv(RELAY_BUFFER_SIZE - len(pending[target]))
+                except BlockingIOError:
+                    continue
+                if not data:
+                    reading.remove(source)
+                    continue
+                last_activity = time.monotonic()
+                if not pending[target]:
+                    write_progress[target] = last_activity
+                pending[target].extend(data)
+
+
+def notify_watchdog() -> None:
+    """Report a completed refresh to systemd, not merely a listening socket."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(1)
+            sock.connect(address)
+            sock.sendall(b"WATCHDOG=1")
+    except OSError:
+        logging.exception("Could not notify systemd watchdog")
+
+
+def refresh_forever(state: GeoState, vps_config: str | None = None) -> None:
+    while True:
+        time.sleep(30)
+        try:
+            state.refresh(vps_config)
+        except Exception as exc:
+            # Do not silently abandon the worker while listeners remain alive.
+            # A persistent failure or a wedged refresh withholds the watchdog
+            # heartbeat, so systemd eventually replaces the whole process.
+            state.refresh_error = type(exc).__name__
+            logging.exception("Geo gateway refresh failed; retrying")
+            continue
+        state.refresh_error = None
+        notify_watchdog()
 
 
 def run(state: GeoState, vps_config: str | None = None) -> None:
@@ -705,11 +896,8 @@ def run(state: GeoState, vps_config: str | None = None) -> None:
 
     health = ThreadingHTTPServer(("127.0.0.1", HEALTH_PORT), Health)
     threading.Thread(target=health.serve_forever, daemon=True).start()
-    def updater():
-        while True:
-            time.sleep(30)
-            state.refresh(vps_config)
-    threading.Thread(target=updater, daemon=True).start()
+    notify_watchdog()
+    threading.Thread(target=refresh_forever, args=(state, vps_config), daemon=True).start()
     servers, started = [], []
     try:
         for group, port in (("US", 21180), ("WORLD", 21182), ("DE", 21184), ("FI", 21186)):
@@ -733,12 +921,22 @@ def main() -> None:
     parser.add_argument("--sample-size", type=int, default=24)
     parser.add_argument("--vps-config")
     parser.add_argument("--state-file")
+    parser.add_argument("--autoheal-engine", help="absolute path to the shared Rust bez engine")
+    parser.add_argument("--telegram-catalog", help="canonical Telegram lane JSON address catalog")
     args = parser.parse_args()
     if not 1 <= args.sample_size <= 64:
         parser.error("--sample-size must be 1..64")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     state_file = args.state_file or (None if args.check else "/var/lib/vpn-panel-autoheal/state.json")
-    state = GeoState(sample_size=args.sample_size, state_file=state_file)
+    telegram = None
+    if args.autoheal_engine:
+        if not args.telegram_catalog:
+            parser.error("--autoheal-engine requires --telegram-catalog")
+        from telegram_gateway_adapter import TelegramGatewayAdapter
+        telegram = TelegramGatewayAdapter(args.autoheal_engine, args.telegram_catalog)
+    elif args.telegram_catalog:
+        parser.error("--telegram-catalog requires --autoheal-engine")
+    state = GeoState(sample_size=args.sample_size, state_file=state_file, telegram=telegram)
     state.refresh(args.vps_config)
     if args.check:
         print(json.dumps(state.status()))

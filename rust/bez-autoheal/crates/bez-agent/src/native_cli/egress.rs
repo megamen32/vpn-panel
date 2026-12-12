@@ -1,5 +1,7 @@
 //! Route-bound observations and admission for the native proxy path.
 use super::*;
+#[cfg(windows)]
+use bez_platform::adapters::windows_native;
 use bez_platform::policy::egress::{self, ObservedEgress};
 use bez_platform::runtime_update::hash_bytes;
 use serde::Serialize;
@@ -23,6 +25,27 @@ pub(super) struct EgressObservation {
     pub engine_pid: u32,
     pub route_revision: String,
     pub source: String,
+}
+fn guard_admission(
+    observation: Option<&EgressObservation>,
+    guard: &bez_platform::policy::site_rules::SiteEgressGuard,
+    now: u64,
+) -> egress::Admission {
+    let fact = observation.map(|value| ObservedEgress {
+        ip: value.ip,
+        country: value.country.clone(),
+    });
+    egress::admit(
+        fact.as_ref(),
+        &guard.deny_countries,
+        &guard.deny_ips,
+        observation
+            .map(|value| value.checked_at_unix_ms)
+            .unwrap_or(0),
+        now,
+        MAX_AGE_MS,
+        true,
+    )
 }
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -308,6 +331,7 @@ pub(super) fn system_route_allowed(root: &Path) -> bool {
         && !legacy_vpn_state_present()
         && super::tailscale::system_dns_clear(root)
 }
+#[cfg(any(not(windows), test))]
 fn process_record(text: &str) -> Option<(u32, u32, u32, String)> {
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     let line = lines.next()?;
@@ -322,6 +346,7 @@ fn process_record(text: &str) -> Option<(u32, u32, u32, String)> {
     let name = Path::new(&command).file_name()?.to_str()?.to_owned();
     Some((pid, parent, owner, name))
 }
+#[cfg(any(not(windows), test))]
 fn owned_process_pair(supervisor: &str, child: &str, parent: u32, pid: u32, owner: u32) -> bool {
     let (Some(supervisor), Some(child)) = (process_record(supervisor), process_record(child))
     else {
@@ -338,6 +363,7 @@ fn owned_process_pair(supervisor: &str, child: &str, parent: u32, pid: u32, owne
         && child.2 == owner
         && child.3 == "xray"
 }
+#[cfg(not(windows))]
 fn process_status(pid: u32) -> Result<String> {
     checked(
         Path::new("/bin/ps"),
@@ -384,14 +410,32 @@ pub(super) fn owned_child_pid(root: &Path, revision: &str) -> Result<u32> {
         let (Some(parent), Some(pid)) = (valid_pid("pid"), valid_pid("childPid")) else {
             continue;
         };
-        let (Ok(parent_status), Ok(child_status)) = (process_status(parent), process_status(pid))
-        else {
-            continue;
-        };
-        if owned_process_pair(&parent_status, &child_status, parent, pid, uid())
-            || (!proxy && owned_process_pair(&parent_status, &child_status, parent, pid, 0))
+        #[cfg(windows)]
         {
-            return Ok(pid);
+            if windows_native::job_running(root, "xray-supervisor")? == Some(parent)
+                && windows_native::managed_child(
+                    root,
+                    "xray-supervisor",
+                    pid,
+                    &engine_binary(root),
+                )?
+            {
+                return Ok(pid);
+            }
+            continue;
+        }
+        #[cfg(not(windows))]
+        {
+            let (Ok(parent_status), Ok(child_status)) =
+                (process_status(parent), process_status(pid))
+            else {
+                continue;
+            };
+            if owned_process_pair(&parent_status, &child_status, parent, pid, uid())
+                || (!proxy && owned_process_pair(&parent_status, &child_status, parent, pid, 0))
+            {
+                return Ok(pid);
+            }
         }
     }
     Err("egress guard requires the owned Xray supervisor and child".into())
@@ -400,32 +444,37 @@ fn current_engine_pid(root: &Path, revision: &str) -> Result<u32> {
     if let Ok(pid) = owned_child_pid(root, revision) {
         return Ok(pid);
     }
-    let config: Value =
-        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
-    if enabled(&config) {
-        return Err("guarded Xray requires its owned supervisor".into());
+    #[cfg(windows)]
+    return Err("Xray requires its owned Windows supervisor and child".into());
+    #[cfg(not(windows))]
+    {
+        let config: Value =
+            serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
+        if enabled(&config) {
+            return Err("guarded Xray requires its owned supervisor".into());
+        }
+        let job = checked(
+            Path::new("/bin/launchctl"),
+            &["print", &format!("gui/{}/{LABEL}", uid())],
+            None,
+            3,
+        )?;
+        let pid = job
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("pid = ")
+                    .and_then(|v| v.parse::<u32>().ok())
+            })
+            .filter(|v| *v > 1)
+            .ok_or("Xray launchd process is not observed")?;
+        let process = process_status(pid)?;
+        let record = process_record(&process).ok_or("Xray process identity is not observed")?;
+        if record.0 != pid || record.2 != uid() || record.3 != "xray" {
+            return Err("launchd process is not the owned Xray engine".into());
+        }
+        Ok(pid)
     }
-    let job = checked(
-        Path::new("/bin/launchctl"),
-        &["print", &format!("gui/{}/{LABEL}", uid())],
-        None,
-        3,
-    )?;
-    let pid = job
-        .lines()
-        .find_map(|line| {
-            line.trim()
-                .strip_prefix("pid = ")
-                .and_then(|v| v.parse::<u32>().ok())
-        })
-        .filter(|v| *v > 1)
-        .ok_or("Xray launchd process is not observed")?;
-    let process = process_status(pid)?;
-    let record = process_record(&process).ok_or("Xray process identity is not observed")?;
-    if record.0 != pid || record.2 != uid() || record.3 != "xray" {
-        return Err("launchd process is not the owned Xray engine".into());
-    }
-    Ok(pid)
 }
 fn finish_reconcile(root: &Path, result: Result<Value>) -> Result<Value> {
     match result {
@@ -521,21 +570,10 @@ fn reconcile_inner(root: &Path) -> Result<Value> {
             }
         }
         let now = now_ms();
-        let fact = observed.as_ref().map(|v| ObservedEgress {
-            ip: v.ip,
-            country: v.country.clone(),
-        });
-        let admission = egress::admit(
-            fact.as_ref(),
-            &guard.deny_countries,
-            observed.as_ref().map(|v| v.checked_at_unix_ms).unwrap_or(0),
-            now,
-            MAX_AGE_MS,
-            true,
-        );
+        let admission = guard_admission(observed.as_ref(), guard, now);
         let (state, reason) = match admission {
-            egress::Admission::Allowed => ("allowed", "observed-country-allowed"),
-            egress::Admission::Denied => ("blocked", "observed-country-denied"),
+            egress::Admission::Allowed => ("allowed", "observed-egress-allowed"),
+            egress::Admission::Denied => ("blocked", "observed-egress-denied"),
             egress::Admission::Unknown => ("blocked", "egress-unknown-or-stale"),
         };
         if admission == egress::Admission::Allowed {
@@ -545,7 +583,7 @@ fn reconcile_inner(root: &Path) -> Result<Value> {
             }
         }
         rows.push(json!({"id":group.id,"state":state,"reason":reason,"route":selected,"observation":observed,
-   "scope":"observed TCP egress; UDP blocked","denyCountries":guard.deny_countries}));
+   "scope":"observed TCP egress; UDP blocked","denyCountries":guard.deny_countries,"denyIps":guard.deny_ips}));
     }
     let current = read_file(&root.join("config.json"), MAX_FILE, false)?;
     let network_now = crate::web::current_network_context();
@@ -566,7 +604,7 @@ fn reconcile_inner(root: &Path) -> Result<Value> {
             &json!({"schema":1,"configRevision":revision,"enginePid":pid,"networkKey":network["key"],"networkPath":network["path"],"grants":grants}),
         )?,
     )?;
-    let applied = egress_guard::sync(&root.join("bin/xray"), &root.join("config.json"), None, pid)?;
+    let applied = egress_guard::sync(&engine_binary(root), &root.join("config.json"), None, pid)?;
     let result = json!({"enabled":true,"groups":rows,"applied":applied,"checkedAtUnixMs":now_ms()});
     atomic_write(
         &root.join("egress-guard-state.json"),
@@ -709,5 +747,46 @@ mod tests {
         let value: Value = serde_json::from_slice(&fs::read(&lease).unwrap()).unwrap();
         assert_eq!(value["grants"], json!({}));
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn guard_recheck_revokes_denied_exit_ips_even_in_an_allowed_country() {
+        let mut observation = EgressObservation {
+            ip: "8.8.8.8".parse().unwrap(),
+            country: "FI".into(),
+            checked_at_unix_ms: 1000,
+            config_revision: "config".into(),
+            network_key: "wifi".into(),
+            network_path: "wifi+vpn".into(),
+            engine_pid: 41,
+            route_revision: "route".into(),
+            source: "test".into(),
+        };
+        let open_guard =
+            serde_json::from_value(json!({"denyCountries":[], "unknown":"block"})).unwrap();
+        assert_eq!(
+            guard_admission(Some(&observation), &open_guard, 2000),
+            egress::Admission::Allowed
+        );
+        let restricted = serde_json::from_value(json!({
+            "denyCountries":[], "denyIps":["8.8.8.0/24"], "unknown":"block"
+        }))
+        .unwrap();
+        assert_eq!(
+            guard_admission(Some(&observation), &restricted, 2000),
+            egress::Admission::Denied
+        );
+        observation.ip = "1.1.1.1".parse().unwrap();
+        assert_eq!(
+            guard_admission(Some(&observation), &restricted, 2000),
+            egress::Admission::Allowed
+        );
+        assert_eq!(
+            guard_admission(Some(&observation), &restricted, 1000 + MAX_AGE_MS),
+            egress::Admission::Unknown
+        );
+        assert_eq!(
+            guard_admission(None, &restricted, 2000),
+            egress::Admission::Unknown
+        );
     }
 }

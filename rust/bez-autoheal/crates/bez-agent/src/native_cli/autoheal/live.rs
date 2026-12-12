@@ -16,21 +16,27 @@ struct Context {
     group_sockets: BTreeMap<String, SocketAddr>,
 }
 fn engine_pid() -> Result<u32> {
-    let output = checked(
-        Path::new("/bin/launchctl"),
-        &["print", &format!("gui/{}/{LABEL}", uid())],
-        None,
-        3,
-    )?;
-    output
-        .lines()
-        .find_map(|line| {
-            line.trim()
-                .strip_prefix("pid = ")
-                .and_then(|value| value.parse::<u32>().ok())
-        })
-        .filter(|value| *value > 1)
-        .ok_or_else(|| "Xray launchd process is not observed".into())
+    #[cfg(windows)]
+    return bez_platform::adapters::windows_native::job_running(&state_dir()?, "xray-supervisor")?
+        .ok_or_else(|| "Xray supervisor is not observed".into());
+    #[cfg(not(windows))]
+    {
+        let output = checked(
+            Path::new("/bin/launchctl"),
+            &["print", &format!("gui/{}/{LABEL}", uid())],
+            None,
+            3,
+        )?;
+        output
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("pid = ")
+                    .and_then(|value| value.parse::<u32>().ok())
+            })
+            .filter(|value| *value > 1)
+            .ok_or_else(|| "Xray launchd process is not observed".into())
+    }
 }
 fn context(root: &Path, manual: bool) -> Result<Context> {
     read_context(root, manual, false)
@@ -262,7 +268,7 @@ pub(super) fn observe(root: &Path, group: &str) -> Result<SelectorObservation> {
         return Err("invalid selector group".into());
     }
     let output = checked(
-        &root.join("bin/xray"),
+        &engine_binary(root),
         &[
             "api",
             "bi",
@@ -286,7 +292,7 @@ fn apply(root: &Path, ctx: &Context, group: &str, target: Option<&str>) -> Resul
     }
     check_stop()?;
     checked(
-        &root.join("bin/xray"),
+        &engine_binary(root),
         &[
             "api",
             "bo",
@@ -1106,10 +1112,26 @@ fn measure_speeds(
     remaining: &mut usize,
     deadline: Instant,
 ) -> Result<()> {
-    if !(group.policy.strategy == Strategy::MaxSpeed || group.policy.min_speed_mbps.is_some())
-        || *remaining < 2
-        || Instant::now() + Duration::from_secs(22) >= deadline
-    {
+    measure_speeds_with(
+        group,
+        samples,
+        turn,
+        remaining,
+        |count| Instant::now() + Duration::from_secs(11 * count as u64) < deadline,
+        |count| reserve_speed(root, count, &ctx.settings),
+        |endpoint| speed_sample(root, ctx, endpoint),
+    )
+}
+fn measure_speeds_with(
+    group: &GroupRound,
+    samples: &mut [Sample],
+    turn: usize,
+    remaining: &mut usize,
+    mut time_left: impl FnMut(usize) -> bool,
+    mut reserve: impl FnMut(usize) -> Result<bool>,
+    mut measure: impl FnMut(&str) -> Option<f64>,
+) -> Result<()> {
+    if !needs_speed_probe(group, samples) || *remaining == 0 || !time_left((*remaining).min(2)) {
         return Ok(());
     }
     if group.active.is_none() {
@@ -1131,16 +1153,13 @@ fn measure_speeds(
                     .unwrap_or(u32::MAX),
             )
         });
-        candidates.truncate(2);
-        if candidates.is_empty()
-            || candidates.len() > *remaining
-            || !reserve_speed(root, candidates.len(), &ctx.settings)?
-        {
+        candidates.truncate((*remaining).min(2));
+        if candidates.is_empty() || candidates.len() > *remaining || !reserve(candidates.len())? {
             return Ok(());
         }
         *remaining -= candidates.len();
         for index in candidates {
-            samples[index].speed_mbps = speed_sample(root, ctx, &samples[index].endpoint);
+            samples[index].speed_mbps = measure(&samples[index].endpoint);
             samples[index].speed_probe_bytes = samples[index].speed_mbps.map(|_| SPEED_BYTES);
         }
         return Ok(());
@@ -1177,9 +1196,9 @@ fn measure_speeds(
                 .unwrap_or(u32::MAX),
         )
     });
-    if candidates.is_empty() {
-        if group.policy.min_speed_mbps.is_some() && reserve_speed(root, 1, &ctx.settings)? {
-            samples[active].speed_mbps = speed_sample(root, ctx, &samples[active].endpoint);
+    if candidates.is_empty() || *remaining == 1 {
+        if reserve(1)? {
+            samples[active].speed_mbps = measure(&samples[active].endpoint);
             samples[active].speed_probe_bytes = samples[active].speed_mbps.map(|_| SPEED_BYTES);
             *remaining -= 1;
         }
@@ -1190,25 +1209,102 @@ fn measure_speeds(
     } else {
         turn % candidates.len()
     }];
-    if !reserve_speed(root, 2, &ctx.settings)? {
+    if !reserve(2)? {
         return Ok(());
     }
     *remaining -= 2;
     for index in [active, candidate] {
-        samples[index].speed_mbps = speed_sample(root, ctx, &samples[index].endpoint);
+        samples[index].speed_mbps = measure(&samples[index].endpoint);
         samples[index].speed_probe_bytes = samples[index].speed_mbps.map(|_| SPEED_BYTES);
     }
-    if *remaining > 0 && Instant::now() + Duration::from_secs(11) < deadline {
+    if *remaining > 0 && time_left(1) {
         if let Some(index) = speed_retry_candidate(group, samples, &candidates, candidate, turn) {
-            if reserve_speed(root, 1, &ctx.settings)? {
+            if reserve(1)? {
                 *remaining -= 1;
-                samples[index].speed_mbps = speed_sample(root, ctx, &samples[index].endpoint);
+                samples[index].speed_mbps = measure(&samples[index].endpoint);
                 samples[index].speed_probe_bytes = samples[index].speed_mbps.map(|_| SPEED_BYTES);
             }
         }
     }
     Ok(())
 }
+fn needs_speed_probe(group: &GroupRound, samples: &[Sample]) -> bool {
+    (group.policy.strategy == Strategy::MaxSpeed || group.policy.min_speed_mbps.is_some())
+        && match group.active.as_deref() {
+            Some(active) => samples
+                .iter()
+                .any(|row| row.endpoint == active && row.reachable),
+            None => samples
+                .iter()
+                .any(|row| row.reachable && candidate_admitted(row, &group.policy)),
+        }
+}
+/// Keep one measurement for each selected group before spending the remaining
+/// bounded budget on comparisons or the existing sticky recovery retry.
+fn measure_group_speeds(
+    groups: &[GroupRound],
+    grouped: &mut BTreeMap<String, Vec<Sample>>,
+    mut remaining: usize,
+    mut measure: impl FnMut(&GroupRound, &mut [Sample], &mut usize) -> Result<()>,
+) -> Result<()> {
+    let mut needed = Vec::with_capacity(groups.len());
+    for group in groups {
+        let samples = grouped
+            .get(&group.group)
+            .ok_or("group speed samples missing")?;
+        needed.push(needs_speed_probe(group, samples));
+    }
+    for (index, group) in groups.iter().enumerate() {
+        if !needed[index] || remaining == 0 {
+            continue;
+        }
+        let reserved = needed[index + 1..]
+            .iter()
+            .filter(|needed| **needed)
+            .count()
+            .min(remaining - 1);
+        let allocated = remaining - reserved;
+        let mut allowance = allocated;
+        let samples = grouped
+            .get_mut(&group.group)
+            .ok_or("group speed samples missing")?;
+        measure(group, samples, &mut allowance)?;
+        let spent = allocated
+            .checked_sub(allowance)
+            .ok_or("invalid speed probe accounting")?;
+        remaining -= spent;
+    }
+    Ok(())
+}
+/// Initial guarded scopes are otherwise fail-closed until a later quality round.
+/// Give their already planned, freshly admitted target the first ordinary slots;
+/// existing route changes retain their order, confirmation rules and global cap.
+fn prioritize_initial_guard_admission(
+    planned: &mut [reducer::Effect],
+    groups: &[GroupRound],
+    samples: &BTreeMap<String, Vec<Sample>>,
+) {
+    planned.sort_by_cached_key(|effect| {
+        let reducer::Effect::ConfirmRoute { group, target, .. } = effect else {
+            return true;
+        };
+        !groups
+            .iter()
+            .find(|scope| scope.group == *group)
+            .is_some_and(|scope| {
+                scope.active.is_none()
+                    && scope.policy.egress_guard.is_some()
+                    && samples.get(group).is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row.endpoint == *target
+                                && row.reachable
+                                && candidate_admitted(row, &scope.policy)
+                        })
+                    })
+            })
+    });
+}
+
 fn round_reason(initial: bool, quality: Option<Quality>, candidate: bool) -> &'static str {
     if initial {
         if candidate {
@@ -1359,8 +1455,11 @@ fn brief(status: &str, detail: &str) -> Value {
         "running":false,"healing":false,"finishedAtUnixMs":now_ms()})
 }
 pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Result<Value> {
-    if !cfg!(target_os = "macos") {
-        return Ok(brief("unavailable", "Автовосстановление требует macOS"));
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Ok(brief(
+            "unavailable",
+            "Автовосстановление недоступно на этой платформе",
+        ));
     }
     if !guard() {
         return Err("support_consent_expired".into());
@@ -1499,25 +1598,28 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     }
     let egress_observations = measured_egress(&root, &ctx, &groups, deadline);
     let measurements = probe_queries(&ctx, &groups, &egress_observations)?;
-    let mut checks = Vec::new();
     let mut grouped = BTreeMap::new();
-    let mut bulk_remaining = 6;
     for group in &groups {
         let mut samples = samples_for(group, &measurements);
         attach_catalog(&ctx, &mut samples);
         attach_egress(&mut samples, &egress_observations);
+        grouped.insert(group.group.clone(), samples);
+    }
+    measure_group_speeds(&groups, &mut grouped, 6, |group, samples, remaining| {
         measure_speeds(
             &root,
             &ctx,
             group,
-            &mut samples,
+            samples,
             memory.turn,
-            &mut bulk_remaining,
+            remaining,
             deadline,
-        )?;
-        checks.extend(samples.iter().cloned());
-        grouped.insert(group.group.clone(), samples);
-    }
+        )
+    })?;
+    let checks = groups
+        .iter()
+        .flat_map(|group| grouped[&group.group].iter().cloned())
+        .collect::<Vec<_>>();
     memory.turn = memory.turn.wrapping_add(1);
     if !context(&root, manual).is_ok_and(|value| value.identity == ctx.identity) {
         return Ok(
@@ -1577,6 +1679,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
                 "reason":"Закрепляем проверенный текущий маршрут для сохранения IP"}),
             );
         }
+        prioritize_initial_guard_admission(&mut planned, &groups, &grouped);
         for effect in planned {
             let reducer::Effect::ConfirmRoute { group, target, .. } = effect else {
                 continue;
@@ -1861,6 +1964,260 @@ mod quality_reason_tests {
 }
 
 #[cfg(test)]
+mod fair_speed_budget_tests {
+    use super::*;
+
+    fn scope(id: &str) -> (GroupRound, Vec<Sample>) {
+        let tag = format!("bez-user-{id}");
+        let policy = group_policy(
+            &json!({"sites":{"groups":[{
+                "id":id,"name":id,"domains":["example.com"],"country":"auto","strategy":"maxspeed",
+                "maxLatencyMs":2000,"minSpeedMbps":5
+            }]}}),
+            &tag,
+            "auto-maxspeed",
+        )
+        .unwrap();
+        (
+            GroupRound {
+                group: tag,
+                observed: SelectorObservation {
+                    override_tag: Some("active".into()),
+                    selected_tag: None,
+                },
+                active: Some("active".into()),
+                pending_candidate: None,
+                policy,
+                endpoints: vec!["active".into(), "alternative".into()],
+            },
+            vec![
+                Sample {
+                    endpoint: "active".into(),
+                    reachable: true,
+                    latency_ms: Some(100),
+                    ..Sample::default()
+                },
+                Sample {
+                    endpoint: "alternative".into(),
+                    reachable: true,
+                    latency_ms: Some(120),
+                    ..Sample::default()
+                },
+            ],
+        )
+    }
+
+    #[test]
+    fn four_groups_keep_fresh_active_quality_without_increasing_the_six_probe_limit() {
+        for rotation in 0..4 {
+            let mut groups = Vec::new();
+            let mut rows = BTreeMap::new();
+            for name in ["ai", "main", "custom-docs", "messenger"] {
+                let (group, samples) = scope(name);
+                rows.insert(group.group.clone(), samples);
+                groups.push(group);
+            }
+            groups.rotate_left(rotation);
+            let mut downloads = 0;
+            let mut reservations = Vec::new();
+            measure_group_speeds(&groups, &mut rows, 6, |group, samples, allowance| {
+                measure_speeds_with(
+                    group,
+                    samples,
+                    rotation,
+                    allowance,
+                    |_| true,
+                    |count| {
+                        reservations.push(count);
+                        Ok(true)
+                    },
+                    |_| {
+                        downloads += 1;
+                        Some(10.0)
+                    },
+                )
+            })
+            .unwrap();
+            assert_eq!(downloads, 6);
+            assert_eq!(reservations.iter().sum::<usize>(), 6);
+            for group in &groups {
+                let active = rows[&group.group]
+                    .iter()
+                    .find(|row| row.endpoint == "active")
+                    .unwrap();
+                assert_eq!(
+                    active.speed_probe_bytes,
+                    Some(SPEED_BYTES),
+                    "{} was not measured",
+                    group.group
+                );
+                assert_eq!(
+                    quality(active, &group.policy),
+                    Quality::Pass,
+                    "{} remains unknown",
+                    group.group
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_slot_measures_the_active_route_and_uses_a_one_probe_deadline() {
+        let (group, mut rows) = scope("active-only");
+        let mut remaining = 1;
+        let mut calls = Vec::new();
+        measure_speeds_with(
+            &group,
+            &mut rows,
+            0,
+            &mut remaining,
+            |count| count == 1,
+            |count| {
+                assert_eq!(count, 1);
+                Ok(true)
+            },
+            |endpoint| {
+                calls.push(endpoint.to_owned());
+                Some(9.0)
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, ["active"]);
+        assert_eq!(remaining, 0);
+        assert_eq!(quality(&rows[0], &group.policy), Quality::Pass);
+        assert_eq!(rows[1].speed_mbps, None);
+    }
+
+    #[test]
+    fn one_initial_slot_and_zero_slots_are_bounded_and_quota_rejection_is_unchanged() {
+        let (mut group, mut rows) = scope("initial");
+        group.active = None;
+        let mut remaining = 1;
+        measure_speeds_with(
+            &group,
+            &mut rows,
+            0,
+            &mut remaining,
+            |_| true,
+            |count| {
+                assert_eq!(count, 1);
+                Ok(true)
+            },
+            |_| Some(8.0),
+        )
+        .unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(
+            rows.iter().filter(|row| row.speed_mbps.is_some()).count(),
+            1
+        );
+        let (group, mut rows) = scope("quota");
+        let mut remaining = 2;
+        measure_speeds_with(
+            &group,
+            &mut rows,
+            0,
+            &mut remaining,
+            |_| true,
+            |count| {
+                assert_eq!(count, 2);
+                Ok(false)
+            },
+            |_| panic!("quota rejected download"),
+        )
+        .unwrap();
+        assert_eq!(remaining, 2);
+        assert!(rows.iter().all(|row| row.speed_mbps.is_none()));
+        let mut remaining = 0;
+        measure_speeds_with(
+            &group,
+            &mut rows,
+            0,
+            &mut remaining,
+            |_| true,
+            |_| panic!("zero budget reserved"),
+            |_| panic!("zero budget downloaded"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn failing_sticky_route_keeps_its_bounded_extra_candidate_retry() {
+        let (mut group, mut rows) = scope("sticky");
+        group.policy.sticky = true;
+        group.endpoints.push("second-alternative".into());
+        rows.push(Sample {
+            endpoint: "second-alternative".into(),
+            reachable: true,
+            latency_ms: Some(150),
+            ..Sample::default()
+        });
+        let mut remaining = 3;
+        let mut calls = Vec::new();
+        measure_speeds_with(
+            &group,
+            &mut rows,
+            0,
+            &mut remaining,
+            |_| true,
+            |_| Ok(true),
+            |endpoint| {
+                calls.push(endpoint.to_owned());
+                Some(if endpoint == "second-alternative" {
+                    20.0
+                } else {
+                    4.0
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, ["active", "alternative", "second-alternative"]);
+        assert_eq!(remaining, 0);
+        assert_eq!(quality(&rows[2], &group.policy), Quality::Pass);
+    }
+
+    #[test]
+    fn groups_that_do_not_require_speed_do_not_take_reserved_slots() {
+        let (mut unused, samples) = scope("ping-only");
+        unused.policy.strategy = Strategy::LeastPing;
+        unused.policy.min_speed_mbps = None;
+        let (active, active_samples) = scope("measured");
+        let mut rows = BTreeMap::from([
+            (unused.group.clone(), samples),
+            (active.group.clone(), active_samples),
+        ]);
+        let mut calls = 0;
+        measure_group_speeds(
+            &[unused, active],
+            &mut rows,
+            2,
+            |group, samples, allowance| {
+                measure_speeds_with(
+                    group,
+                    samples,
+                    0,
+                    allowance,
+                    |_| true,
+                    |_| Ok(true),
+                    |_| {
+                        calls += 1;
+                        Some(10.0)
+                    },
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert!(rows["bez-user-ping-only"]
+            .iter()
+            .all(|row| row.speed_mbps.is_none()));
+        assert!(rows["bez-user-measured"]
+            .iter()
+            .all(|row| row.speed_mbps.is_some()));
+    }
+}
+
+#[cfg(test)]
 mod sticky_live_tests {
     use super::*;
     fn scope() -> GroupRound {
@@ -2024,5 +2381,130 @@ mod sticky_live_tests {
         rows[0].egress_country = Some("NL".into());
         rows[0].egress_checked_at_unix_ms = Some(now_ms());
         assert_eq!(needs_sticky_override(&group, &rows), group.active);
+    }
+    fn startup_guard_case() -> (
+        Vec<GroupRound>,
+        BTreeMap<String, Vec<Sample>>,
+        Vec<reducer::Effect>,
+    ) {
+        let names = [
+            "bez-ai-us",
+            "bez-de",
+            "bez-user-claude",
+            "bez-user-telegram",
+        ];
+        let groups = names
+            .iter()
+            .map(|name| {
+                let mut group = scope();
+                group.group = (*name).into();
+                group.active = None;
+                group.observed = SelectorObservation {
+                    override_tag: None,
+                    selected_tag: None,
+                };
+                group.endpoints = vec!["us-hysteria2".into()];
+                if *name == "bez-user-claude" {
+                    group.policy.egress_guard = Some(
+                        serde_json::from_value(json!({"denyCountries":["RU"],"unknown":"block"}))
+                            .unwrap(),
+                    );
+                }
+                group
+            })
+            .collect::<Vec<_>>();
+        let row = Sample {
+            endpoint: "us-hysteria2".into(),
+            reachable: true,
+            latency_ms: Some(500),
+            speed_mbps: Some(10.0),
+            egress_ip: Some("8.8.8.8".parse().unwrap()),
+            egress_country: Some("US".into()),
+            egress_checked_at_unix_ms: Some(now_ms()),
+            ..Sample::default()
+        };
+        let samples = groups
+            .iter()
+            .map(|group| (group.group.clone(), vec![row.clone()]))
+            .collect::<BTreeMap<_, _>>();
+        let transition = reducer::round(
+            reducer::ReducerState::new(Generation(1), 600_000, 600_000),
+            reducer::RoundInput {
+                generation: Generation(1),
+                now_ms: now_ms(),
+                groups: groups
+                    .iter()
+                    .map(|group| round_input_for(group, &samples[&group.group]).unwrap())
+                    .collect(),
+            },
+        )
+        .unwrap();
+        (groups, samples, transition.effects)
+    }
+    fn planned_groups(effects: &[reducer::Effect]) -> Vec<&str> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                reducer::Effect::ConfirmRoute { group, .. } => Some(group.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+    #[test]
+    fn initial_guard_admission_receives_one_of_two_restart_slots_across_four_groups() {
+        let (groups, samples, mut planned) = startup_guard_case();
+        assert_eq!(
+            planned_groups(&planned),
+            [
+                "bez-ai-us",
+                "bez-de",
+                "bez-user-claude",
+                "bez-user-telegram"
+            ]
+        );
+        prioritize_initial_guard_admission(&mut planned, &groups, &samples);
+        // Keep the existing two-change ceiling; a blocked initial scope gets a
+        // slot before ordinary initialization, and other proposals remain stable.
+        let selected = planned_groups(&planned)
+            .into_iter()
+            .take(2)
+            .collect::<Vec<_>>();
+        assert_eq!(selected, ["bez-user-claude", "bez-ai-us"]);
+        assert_eq!(
+            planned_groups(&planned)[2..],
+            ["bez-de", "bez-user-telegram"]
+        );
+    }
+    #[test]
+    fn initial_guard_priority_requires_fresh_admission_and_no_existing_route() {
+        for case in [
+            "denied",
+            "unknown",
+            "stale",
+            "unreachable",
+            "already-active",
+            "unguarded",
+        ] {
+            let (mut groups, mut samples, mut planned) = startup_guard_case();
+            let row = &mut samples.get_mut("bez-user-claude").unwrap()[0];
+            match case {
+                "denied" => row.egress_country = Some("RU".into()),
+                "unknown" => row.egress_ip = None,
+                "stale" => {
+                    row.egress_checked_at_unix_ms =
+                        Some(now_ms().saturating_sub(EGRESS_MAX_AGE_MS + 1))
+                }
+                "unreachable" => row.reachable = false,
+                "already-active" => groups[2].active = Some("de-hysteria2".into()),
+                "unguarded" => groups[2].policy.egress_guard = None,
+                _ => unreachable!(),
+            }
+            prioritize_initial_guard_admission(&mut planned, &groups, &samples);
+            assert_eq!(
+                planned_groups(&planned)[..2],
+                ["bez-ai-us", "bez-de"],
+                "{case}"
+            );
+        }
     }
 }

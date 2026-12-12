@@ -42,3 +42,24 @@ test("the Windows bootstrap is served only to a request that presents a token", 
   assert.ok(!response.body.includes(MACOS_CONFIG_TOKEN));
   await app.close();
 });
+
+
+test("native Windows provisioning returns only credentialed JSON and rejects URL tokens", async () => {
+  const app = fastify();
+  registerWindowsRoutes(app, {baseUrl: "https://vpn.example.com", pool});
+  try {
+    assert.equal((await app.inject("/install/bez-windows?format=native")).statusCode, 401);
+    assert.equal((await app.inject("/install/bez-windows?format=native&token=" + CLIENT_TOKEN)).statusCode, 401);
+    const response = await app.inject({url: "/install/bez-windows?format=native", headers: {authorization: "Bearer " + CLIENT_TOKEN}});
+    assert.equal(response.statusCode, 200);
+    assert.match(response.headers["content-type"], /application\/json/);
+    assert.match(response.headers["cache-control"], /no-store/);
+    assert.equal(response.headers["referrer-policy"], "no-referrer");
+    const value = response.json();
+    assert.equal(value.schema, "bez.native.provision.v1");
+    assert.equal(value.baseUrl, "https://vpn.example.com");
+    assert.equal(value.configToken, CLIENT_TOKEN);
+    assert.equal(typeof value.version, "string");
+    assert.deepEqual(Object.keys(value).sort(), ["baseUrl", "configToken", "schema", "version"]);
+  } finally { await app.close(); }
+});

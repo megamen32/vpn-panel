@@ -3,6 +3,7 @@ import {readFile,writeFile,mkdir,chmod,copyFile,readdir,stat,rm,lstat} from "nod
 import {createHash} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
+import {buildRuntime,verifyRuntimeFiles,artifactFilename,components} from "./build-native-runtime.mjs";
 import {verifyRelease} from "./bez-release-lib.mjs";
 import path from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
@@ -15,7 +16,7 @@ const ui={title:"Установка Bez",heading:"Bez для вашего ком
 export function parseArgs(args){
  const out={root:sourceRoot,baseUrl:"https://vpn.example.com"};
  for(let i=0;i<args.length;i++){
-  const key=({"--root":"root","--out":"out","--platform":"platform","--base-url":"baseUrl","--commit":"commit","--makensis":"makensis"})[args[i]];
+  const key=({"--root":"root","--out":"out","--platform":"platform","--base-url":"baseUrl","--commit":"commit","--makensis":"makensis","--native-runtime-dir":"nativeRuntimeDir","--cargo-target-dir":"targetDir"})[args[i]];
   if(!key||!args[i+1])throw Error("Usage: build-desktop-installers.mjs --platform macos-arm64|macos-x64|windows-x64|windows-arm64 --out DIR --commit SHA [--root DIR] [--makensis PATH]");
   out[key]=args[++i];
  }
@@ -50,7 +51,7 @@ export async function normalizePayloadModes(root){
  }
 }
 export function renderTemplate(template,values){
- return template.replace(/__(BASE_URL|VERSION|PLATFORM|UI_B64)__/g,(_,key)=>values[key]);
+ return template.replace(/__(BASE_URL|VERSION|PLATFORM|UI_B64|COMMIT)__/g,(_,key)=>values[key]);
 }
 export async function verifyFile(file,expected){
  const data=await readFile(file);
@@ -63,6 +64,62 @@ async function download(asset,dir,name){
  try{await verifyFile(file,asset.sha256);return file}catch{}
  await run("curl",["--fail","--location","--retry","2","--connect-timeout","10","--max-time","180",asset.url,"--output",file],{timeout:200000,maxBuffer:1024*1024});
  await verifyFile(file,asset.sha256);return file;
+}
+export function windowsArchiveExtractionSource(){
+ return "param([string]$Archive,[string]$Destination)\n$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName System.IO.Compression.FileSystem\n[IO.Compression.ZipFile]::ExtractToDirectory($Archive,$Destination)\n";
+}
+export async function prepareWindowsPayload({root,platform,commit,version,work,nativeRuntimeDir,targetDir}){
+ const built=nativeRuntimeDir?{directory:path.resolve(nativeRuntimeDir)}:await buildRuntime({root,out:path.join(work,"native-build"),commit,platform,targetDir});
+ const manifest=await verifyRuntimeFiles(built.directory,{commit,platform,version});
+ const payload=path.join(work,"native");
+ await rm(payload,{recursive:true,force:true});await mkdir(payload,{recursive:true});
+ for(const name of components)await copyFile(path.join(built.directory,artifactFilename(platform,name)),path.join(payload,artifactFilename(platform,name)));
+ await copyFile(path.join(built.directory,"runtime-manifest.json"),path.join(payload,"runtime-manifest.json"));
+ await verifyRuntimeFiles(payload,{commit,platform,version});
+ const pins=JSON.parse(await readFile(path.join(root,"scripts/desktop/dependencies.json"),"utf8")).windows?.[platform.split("-")[1]];
+ if(!pins?.xray)throw Error("Pinned Windows engine is not available for this architecture");
+ const archive=await download(pins.xray,work,"xray.zip"),engine=path.join(work,"xray");
+ await rm(engine,{recursive:true,force:true});await mkdir(engine,{recursive:true});
+ if(process.platform==="win32"){
+  const extract=path.join(work,"extract.ps1");
+  await writeFile(extract,windowsArchiveExtractionSource());
+  await run("powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",extract,archive,engine],{timeout:60000,maxBuffer:1024*1024});
+ }else await run("unzip",["-o","-q",archive,"-d",engine],{timeout:60000});
+ const artifacts={};
+ for(const name of ["xray.exe","geoip.dat","geosite.dat"]){
+  const source=path.join(engine,name);
+  if(!(await lstat(source)).isFile())throw Error("Incomplete pinned Windows engine payload: "+name);
+  await copyFile(source,path.join(payload,name));const bytes=await readFile(path.join(payload,name));
+  artifacts[name]={sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
+ }
+ await writeFile(path.join(payload,"engine-manifest.json"),JSON.stringify({schema:"bez.desktop.engines.v1",platform,xrayArchive:pins.xray,artifacts},null,2)+"\n");
+ await writeFile(path.join(payload,"third-party-notices.txt"),"Xray-core v26.6.1\nLicense: Mozilla Public License 2.0\nSource: https://github.com/XTLS/Xray-core/tree/v26.6.1\nThe upstream engine keeps its own package ownership; native runtime updates preserve it.\n");
+ try{await copyFile(path.join(engine,"LICENSE"),path.join(payload,"LICENSE.Xray.txt"));}catch(error){if(error.code!=="ENOENT")throw error;}
+ return {payload,manifest};
+}
+// Compile-time File/OutFile paths keep native separators and literal dollar bytes.
+function nsisPath(value){return String(value).replaceAll('"','$\\"');}
+export function windowsInstallerSource({artifact,script,core,payload,includeLicense=false}){
+ const files=[...components.map(name=>artifactFilename("windows-x64",name)),"runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json","third-party-notices.txt"];
+ if(includeLicense)files.push("LICENSE.Xray.txt");
+ // Mark the UTF-8 script independently of the Windows ANSI codepage.
+ return "\ufeff"+[
+  "Unicode true","Name \"Bez\"","OutFile \""+nsisPath(artifact)+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
+  "Section","InitPluginsDir","SetOutPath \"$PLUGINSDIR\"","File /oname=setup.ps1 \""+nsisPath(script)+"\"",
+  "File /oname=bez-native-install.ps1 \""+nsisPath(core)+"\"","SetOutPath \"$PLUGINSDIR\\native\"",
+  ...files.map(name=>"File /oname="+name+" \""+nsisPath(path.join(payload,name))+"\""),
+  "SetOutPath \"$PLUGINSDIR\"","StrCpy $0 \"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\"",
+  "IfFileExists \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\" 0 +2",
+  "StrCpy $0 \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\"",
+  // NSIS inherits PowerShell 7's module paths when launched from pwsh. Let
+  // Windows PowerShell rebuild its own defaults before loading native modules.
+  // This changes only the installer process; an already absent variable is valid.
+  "StrCpy $2 error","System::Call 'kernel32::SetEnvironmentVariableW(w \"PSModulePath\", p 0) i.r2 ?e'",
+  "Pop $3","StrCmp $2 error bez_module_path_failed","IntCmp $2 0 0 bez_module_path_ready bez_module_path_ready",
+  "StrCmp $3 203 bez_module_path_ready","bez_module_path_failed:","SetErrorLevel 1","Quit","bez_module_path_ready:",
+  "ExecWait '\"$0\" -NoProfile -ExecutionPolicy Bypass -STA -File \"$PLUGINSDIR\\setup.ps1\" -PayloadDir \"$PLUGINSDIR\\native\" -ActivationPath \"$EXEDIR\\activation.bezactivation\"' $1",
+  "SetErrorLevel $1","SectionEnd",""
+ ].join("\n");
 }
 export async function buildInstaller(options){
  const {root,platform,commit,baseUrl}=options;
@@ -77,24 +134,19 @@ export async function buildInstaller(options){
  const out=path.resolve(options.out),work=path.join(out,".build-"+platform);
  const {BEZ_CLIENT_VERSION:version}=await import(pathToFileURL(path.join(root,"dist/bez-version.js")).href);
  await mkdir(work,{recursive:true});await mkdir(path.join(out,version),{recursive:true});
- const values={BASE_URL:baseUrl,VERSION:version,PLATFORM:platform,UI_B64:Buffer.from(JSON.stringify(ui)).toString("base64")};
+ const values={BASE_URL:baseUrl,VERSION:version,PLATFORM:platform,COMMIT:commit,UI_B64:Buffer.from(JSON.stringify(ui)).toString("base64")};
  let artifact,signing="unsigned";
  if(platform.startsWith("windows")){
   const template=await readFile(path.join(root,"scripts/desktop/bez-setup.ps1.in"),"utf8");
   const script=path.join(work,"setup.ps1");
   await writeFile(script,Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from(renderTemplate(template,values))]));
   artifact=path.join(out,version,"Bez-"+version+"-"+platform+".exe");
-  const nsi=[
-   "Unicode true","Name \"Bez\"","OutFile \""+artifact.replaceAll("\\","/")+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
-   "Section","InitPluginsDir","SetOutPath \"$PLUGINSDIR\"","File /oname=setup.ps1 \""+script.replaceAll("\\","/")+"\"",
-   "StrCpy $0 \"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\"",
-   "IfFileExists \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\" 0 +2",
-   "StrCpy $0 \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\"",
-   "ExecWait '\"$0\" -NoProfile -ExecutionPolicy Bypass -STA -File \"$PLUGINSDIR\\setup.ps1\" -ActivationPath \"$EXEDIR\\activation.bezactivation\"' $1",
-   "SetErrorLevel $1","SectionEnd",""
-  ].join("\n");
+  const {payload}=await prepareWindowsPayload({root,platform,commit,version,work,nativeRuntimeDir:options.nativeRuntimeDir,targetDir:options.targetDir});
+  const core=path.join(root,"scripts/desktop/bez-native-install.ps1");
+  const includeLicense=await lstat(path.join(payload,"LICENSE.Xray.txt")).then(()=>true,()=>false);
+  const nsi=windowsInstallerSource({artifact,script,core,payload,includeLicense});
   const input=path.join(work,"setup.nsi");await writeFile(input,nsi);
-  await run(options.makensis||process.env.MAKENSIS||"makensis",["-V2",input],{timeout:60000,maxBuffer:1024*1024});
+  await run(options.makensis||process.env.MAKENSIS||"makensis",[process.platform==="win32"?"/V2":"-V2",input],{timeout:60000,maxBuffer:1024*1024});
  }else{
   if(process.platform!=="darwin")throw Error("macOS package requires Apple's native toolchain");
   const arch=platform.endsWith("arm64")?"arm64":"x86_64";

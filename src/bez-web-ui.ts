@@ -1,5 +1,6 @@
 import { BEZ_CONFIRMATION_JS } from "./bez-confirmation-ui.js";
 import { BEZ_SUPPORT_BANNER_HTML, BEZ_SUPPORT_HTML, BEZ_SUPPORT_JS } from "./bez-support-ui.js";
+import { BEZ_PLATFORM_UI_JS } from "./bez-platform-ui.js";
 /** The same local dashboard and design primitives on both platforms. */
 export const BEZ_WEB_BASE_CSS = String.raw`    :root {
       color-scheme: dark;
@@ -114,7 +115,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);font-size:12p
 <main><header><h1 id="page-title">Дашборд</h1><span id="client-version" class="header-version"></span></header>
 ${BEZ_SUPPORT_BANNER_HTML}
 <div id="dashboard" data-page>
-<div class="dashboard-hero"><div class="hero-copy"><div class="eyebrow">Главный экран · маршрут</div><h2 id="hero-title">Интернет через лучший маршрут</h2><p id="hero-subtitle">Показываем, где сейчас проходит трафик и насколько стабильно он работает.</p><div class="hero-state"><span id="status-dot" class="dot"></span><span id="status-text" role="status">Загрузка…</span></div></div><div class="route-map" aria-label="Цепочка подключения"><div class="route-node"><small>Устройство</small><strong>Этот Mac</strong></div><span class="route-arrow">→</span><div class="route-node"><small>Выход</small><strong id="fact-endpoint">—</strong></div><span class="route-arrow">→</span><div class="route-node"><small>Интернет</small><strong id="hero-destination">Доступ проверяется</strong></div></div></div>
+<div class="dashboard-hero"><div class="hero-copy"><div class="eyebrow">Главный экран · маршрут</div><h2 id="hero-title">Интернет через лучший маршрут</h2><p id="hero-subtitle">Показываем, где сейчас проходит трафик и насколько стабильно он работает.</p><div class="hero-state"><span id="status-dot" class="dot"></span><span id="status-text" role="status">Загрузка…</span></div></div><div class="route-map" aria-label="Цепочка подключения"><div class="route-node"><small>Устройство</small><strong>Это устройство</strong></div><span class="route-arrow">→</span><div class="route-node"><small>Выход</small><strong id="fact-endpoint">—</strong></div><span class="route-arrow">→</span><div class="route-node"><small>Интернет</small><strong id="hero-destination">Доступ проверяется</strong></div></div></div>
 <div class="signal-grid"><div class="signal-card"><span class="label">Профиль маршрута</span><strong id="fact-profile">—</strong><em id="profile-signal">Автоматический выбор</em></div><div class="signal-card"><span class="label">Область подключения</span><strong id="fact-scope">—</strong><em>Текущее состояние</em></div><div class="signal-card"><span class="label">Задержка</span><strong id="quality-latency">—</strong><em id="latency-signal">Ждём замер</em></div><div class="signal-card"><span class="label">Скорость</span><strong id="quality-speed">—</strong><em id="speed-signal">Ждём замер</em></div></div>
 <div class="dashboard-content"><section id="status"><div class="actions"><button class="primary" id="quick-setup" disabled>Проверить и улучшить</button><button class="secondary" id="check-refresh">Обновить</button></div><p class="notice" id="quick-notice" role="status"></p><div id="quick-results"></div></section>
 <section id="quality"><div class="section-heading"><h2>Стабильность маршрута</h2><a class="details" id="history-link" hidden href="/advanced">Открыть все графики ↗</a></div><div class="visual-quality"><div class="visual-chart"><h3>Задержка за последние проверки</h3><svg id="latency-chart" viewBox="0 0 640 150" role="img" aria-label="График задержки"><defs><linearGradient id="bez-chart-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#4b8dff" stop-opacity=".7"/><stop offset="1" stop-color="#4b8dff" stop-opacity="0"/></linearGradient></defs><path class="chart-grid" d="M0 25H640M0 75H640M0 125H640"/><path id="latency-area" class="chart-area" d=""/><path id="latency-line" class="chart-line" d=""/><g id="latency-points"></g></svg><div class="quality-legend"><span>Недавние проверки</span><span id="quality-hint">Нет сохранённых замеров</span></div></div><div class="visual-chart"><h3>Скорость маршрута</h3><svg id="speed-chart" viewBox="0 0 640 150" role="img" aria-label="График скорости"><defs><linearGradient id="bez-speed-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#65d6b0" stop-opacity=".72"/><stop offset="1" stop-color="#65d6b0" stop-opacity="0"/></linearGradient></defs><path class="chart-grid" d="M0 25H640M0 75H640M0 125H640"/><path id="speed-area" class="chart-area speed-area" d=""/><path id="speed-line" class="chart-line speed-line" d=""/><g id="speed-points"></g></svg><div class="quality-legend"><span>Последние замеры</span><span id="speed-quality-hint">Нет сохранённых замеров</span></div></div><div class="visual-chart"><h3>Маршруты</h3><div class="scenario-grid"><div class="scenario"><strong id="route-count">—</strong><span>кандидатов видно</span></div><div class="scenario"><strong id="route-working">—</strong><span>работают сейчас</span></div><div class="scenario"><strong id="route-active">—</strong><span>выбран активным</span></div></div><div class="table-wrap"><table><thead><tr><th>Маршрут</th><th>Статус</th></tr></thead><tbody id="route-table"></tbody></table></div></div></div></section>
@@ -138,6 +139,7 @@ let csrf="__BEZ_CSRF__", current=null, busy=false, refreshing=false;
 const $=id=>document.getElementById(id);
 const connectionNames={off:"Выключено",local:"Local",global:"Global",vpn:"VPN","smart-dns":"Smart DNS",unknown:"Не определено"};
 const profileNames={smart:"Smart",full:"Full","except-ru":"Кроме РФ",custom:"Мои правила"};
+${BEZ_PLATFORM_UI_JS}
 function showNotice(id,text,error=false){$(id).textContent=text||"";$(id).classList.toggle("error",!!error)}
 ${BEZ_CONFIRMATION_JS}
 async function request(path,body){
@@ -238,6 +240,7 @@ function renderSpeedChart(routes){
 function render(data){
   renderSupport(data.support);
   if(!data||!data.capabilities||!data.routing)return;
+  applyDesktopCapabilities(data);
   current=data;csrf=data.csrfToken||csrf;renderWsl(data);
   $("client-version").textContent="Bez "+(data.clientVersion||"");
   $("status-dot").classList.toggle("running",!!data.running&&data.proxyDiagnostics?.conflict!==true);

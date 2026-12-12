@@ -17,8 +17,12 @@ mod autoheal;
 mod configuration;
 mod egress;
 mod healing;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos_runtime;
 mod route_catalog;
 mod tailscale;
+#[cfg(windows)]
+mod windows;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 const HELPER: &str = "/Library/PrivilegedHelperTools/com.bezrabotnyi.bez";
@@ -26,16 +30,33 @@ const SUPPORT: &str = "/Library/Application Support/BezVPN";
 const LABEL: &str = "com.bezrabotnyi.bez";
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 
+pub(super) fn engine_binary(root: &Path) -> PathBuf {
+    root.join("bin")
+        .join(if cfg!(windows) { "xray.exe" } else { "xray" })
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_network_context() -> Value {
+    windows::network_context()
+}
+
 pub fn available() -> bool {
-    cfg!(target_os = "macos") || std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_some()
+    cfg!(any(target_os = "macos", windows)) || std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_some()
 }
 pub fn state_dir() -> Result<PathBuf> {
+    #[cfg(windows)]
+    return bez_platform::adapters::windows_native::default_state_dir().map_err(Into::into);
     if let Some(path) = std::env::var_os("BEZ_DESKTOP_STATE_DIR") {
         return Ok(path.into());
     }
     Ok(home()?.join("Library/Application Support/BezVPN"))
 }
 fn home() -> Result<PathBuf> {
+    #[cfg(windows)]
+    return std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "USERPROFILE is missing".into());
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is missing".into())
@@ -201,6 +222,9 @@ pub fn quick_group_probe_plan() -> Result<Value> {
     autoheal::quick_group_probe_plan()
 }
 pub fn supports(args: &[String]) -> bool {
+    if cfg!(windows) && !windows_command_supported(args) {
+        return false;
+    }
     if !available() {
         return false;
     }
@@ -250,6 +274,24 @@ pub fn supports(args: &[String]) -> bool {
         _ => false,
     }
 }
+fn windows_command_supported(args: &[String]) -> bool {
+    let parts = args.iter().map(String::as_str).collect::<Vec<_>>();
+    !matches!(
+        parts.as_slice(),
+        ["connection" | "tray-connection", "vpn" | "smart-dns", ..]
+            | ["vpn", "on", ..]
+            | [
+                "hosts"
+                    | "network-services"
+                    | "service-prepare"
+                    | "service-smart-dns"
+                    | "service-dns-restore"
+                    | "smart-dns-health",
+                ..
+            ]
+    )
+}
+
 pub fn execute(args: &[String]) -> Result<String> {
     execute_guarded(args, || true)
 }
@@ -541,7 +583,10 @@ fn help() -> &'static str {
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
+    #[cfg(not(windows))]
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    #[cfg(windows)]
+    bez_platform::adapters::windows_native::random_bytes(&mut bytes)?;
     let mut result = String::with_capacity(64);
     for byte in bytes {
         use std::fmt::Write as FormatWrite;
@@ -561,6 +606,14 @@ fn request_id() -> Result<String> {
     ))
 }
 fn check_stop() -> Result<()> {
+    #[cfg(windows)]
+    {
+        let root = state_dir()?;
+        if root.join("STOP.json").symlink_metadata().is_ok() {
+            return Err("Bez is paused by its STOP guard".into());
+        }
+        return Ok(());
+    }
     let p = home()?.join("Library/Application Support/BezCanary/STOP.json");
     if fs::symlink_metadata(p).is_ok() {
         return Err("подключение остановлено защитой проверки; сначала восстановите управление через watchdog".into());
@@ -584,13 +637,18 @@ extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 fn platform_required() -> Result<()> {
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         Ok(())
     } else {
-        Err("native platform effects require macOS".into())
+        Err("native platform effects require macOS or Windows".into())
     }
 }
 fn read_file(path: &Path, limit: u64, private: bool) -> Result<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        bez_platform::adapters::windows_native::reject_reparse(path)?;
+        let _ = private;
+    }
     let info = fs::symlink_metadata(path)?;
     if !info.is_file() || info.file_type().is_symlink() || info.len() > limit {
         return Err("unsafe or oversized state file".into());
@@ -631,6 +689,8 @@ fn optional_json(path: &Path, fallback: Value) -> Result<Value> {
     }
 }
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(windows)]
+    return bez_platform::adapters::windows_native::atomic_write(path, bytes).map_err(Into::into);
     if let Ok(meta) = fs::symlink_metadata(path) {
         if !meta.is_file() || meta.file_type().is_symlink() {
             return Err("refusing to replace non-regular state".into());
@@ -672,6 +732,19 @@ struct RuntimeLock {
 }
 impl RuntimeLock {
     fn acquire(root: &Path) -> Result<Self> {
+        Self::acquire_with_timeout(root, Duration::from_secs(5))
+    }
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    fn try_acquire(root: &Path) -> Result<Option<Self>> {
+        match Self::acquire_with_timeout(root, Duration::ZERO) {
+            Ok(lock) => Ok(Some(lock)),
+            Err(error) if error.to_string() == "another Bez operation owns the runtime lock" => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn acquire_with_timeout(root: &Path, timeout: Duration) -> Result<Self> {
         let path = root.join("runtime.lock");
         if let Ok(meta) = fs::symlink_metadata(&path) {
             if !meta.is_file() || meta.file_type().is_symlink() {
@@ -689,6 +762,25 @@ impl RuntimeLock {
             #[cfg(not(target_os = "macos"))]
             opts.custom_flags(0x20000);
         }
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.share_mode(0).custom_flags(0x0020_0000);
+            let deadline = Instant::now() + timeout;
+            loop {
+                match opts.open(&path) {
+                    Ok(file) => break file,
+                    Err(error)
+                        if matches!(error.raw_os_error(), Some(32 | 33))
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(30))
+                    }
+                    Err(error) => return Err(format!("Bez runtime lock: {error}").into()),
+                }
+            }
+        };
+        #[cfg(not(windows))]
         let file = opts.open(&path)?;
         #[cfg(unix)]
         {
@@ -708,7 +800,7 @@ impl RuntimeLock {
                     }
                 }
             }
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + timeout;
             loop {
                 if unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0 {
                     break;
@@ -741,7 +833,16 @@ fn run_with_timeout(
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<ProcessResult> {
+    #[cfg(windows)]
+    let args = windows::command_arguments(program, args);
+    #[cfg(windows)]
+    let program = windows::command_path(program)?;
     let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
     command
         .args(args)
         .stdin(if input.is_some() {
@@ -895,6 +996,8 @@ fn root_proxy(action: &str, request: Option<&Value>) -> Result<Value> {
     Ok(v)
 }
 fn apply_proxy(root: &Path, mode: &str) -> Result<()> {
+    #[cfg(windows)]
+    return windows::apply_proxy(root, mode);
     check_stop()?;
     let d = DesktopSnapshot::read(root)?;
     let port = if mode == "http" {
@@ -939,6 +1042,8 @@ fn apply_proxy(root: &Path, mode: &str) -> Result<()> {
     }
 }
 fn restore_proxy(root: &Path) -> Result<()> {
+    #[cfg(windows)]
+    return windows::restore_proxy(root);
     platform_required()?;
     cleanup_steps(vec![
         (
@@ -1033,6 +1138,8 @@ fn launch_target() -> String {
     format!("gui/{}/{LABEL}", uid())
 }
 fn loaded() -> Result<bool> {
+    #[cfg(windows)]
+    return windows::loaded(&state_dir()?);
     platform_required()?;
     Ok(run(
         Path::new("/bin/launchctl"),
@@ -1044,6 +1151,8 @@ fn loaded() -> Result<bool> {
         == 0)
 }
 fn stop_daemon() -> Result<()> {
+    #[cfg(windows)]
+    return windows::stop_daemon(&state_dir()?);
     if loaded()? {
         let r = run(
             Path::new("/bin/launchctl"),
@@ -1065,11 +1174,14 @@ fn stop_daemon() -> Result<()> {
     Ok(())
 }
 fn ensure_guard_supervisor(root: &Path) -> Result<()> {
-    let config: Value =
-        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
-    if !egress::enabled(&config) {
+    #[cfg(windows)]
+    {
+        let _ = root;
         return Ok(());
     }
+    let config: Value =
+        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
+    let guarded = egress::enabled(&config);
     let path = xray_job()?;
     let raw = checked(
         Path::new("/usr/bin/plutil"),
@@ -1087,8 +1199,17 @@ fn ensure_guard_supervisor(root: &Path) -> Result<()> {
     if value["Label"] != LABEL {
         return Err("unexpected Xray launchd label".into());
     }
-    let runner = native_runner()?;
     let args: Vec<String> = serde_json::from_value(value["ProgramArguments"].clone())?;
+    // Off updates leave inactive launchd jobs alone. The next explicit On must
+    // still refresh a native TUN/proxy supervisor, even with the egress guard off.
+    if !guarded
+        && !args
+            .first()
+            .is_some_and(|value| value.ends_with("/bez-native-xray"))
+    {
+        return Ok(());
+    }
+    let runner = native_runner()?;
     if args.first().map(String::as_str) == runner.to_str()
         && args
             .get(1)
@@ -1104,6 +1225,8 @@ fn ensure_guard_supervisor(root: &Path) -> Result<()> {
     Ok(())
 }
 fn ensure_daemon(root: &Path) -> Result<()> {
+    #[cfg(windows)]
+    return windows::ensure_daemon(root);
     check_stop()?;
     ensure_guard_supervisor(root)?;
     if !loaded()? {
@@ -1148,6 +1271,8 @@ fn wait_ports(root: &Path) -> Result<()> {
     }
 }
 fn dns_state_present() -> bool {
+    #[cfg(windows)]
+    return false;
     [
         "/Library/LaunchDaemons/com.bezrabotnyi.bez-smart-dns.plist",
         "/Library/Application Support/BezVPN/smart-dns-network.plist",
@@ -1162,6 +1287,11 @@ fn dns_state_present() -> bool {
     .any(|path| Path::new(path).symlink_metadata().is_ok())
 }
 fn dns_off(root: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = root;
+        return Ok(());
+    }
     if dns_state_present() {
         privileged("dns-off", None, 35)?;
         if dns_state_present() {
@@ -1172,14 +1302,95 @@ fn dns_off(root: &Path) -> Result<()> {
     Ok(())
 }
 pub(crate) fn native_runner() -> Result<PathBuf> {
-    native_runner_at(&std::env::current_exe()?)
+    native_runner_for(
+        &std::env::current_exe()?,
+        &crate::runtime_cli::runtime_root()?,
+    )
 }
+fn native_runner_for(executable: &Path, store: &Path) -> Result<PathBuf> {
+    // An updater can still be the previous immutable executable after the
+    // pointer switched. Resolve the accepted store again on rollback as well.
+    if let Some(directory) = bez_platform::runtime_update::current_directory(store)? {
+        return Ok(bez_platform::runtime_update::artifact_path(
+            &directory,
+            "bez-native-xray",
+        ));
+    }
+    native_runner_at(executable)
+}
+/// Holds the same operation lock used by connection changes while the updater
+/// switches all immutable components. Dropping it releases that exclusion.
+pub struct RuntimeConsumers {
+    #[cfg(any(target_os = "macos", windows))]
+    _lock: RuntimeLock,
+    #[cfg(windows)]
+    xray_running: bool,
+    #[cfg(target_os = "macos")]
+    mac: macos_runtime::Snapshot,
+}
+pub fn capture_runtime_consumers() -> Result<RuntimeConsumers> {
+    #[cfg(windows)]
+    {
+        let root = state_dir()?;
+        let lock = RuntimeLock::acquire(&root)?;
+        return Ok(RuntimeConsumers {
+            _lock: lock,
+            xray_running: windows::loaded(&root)?,
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let root = state_dir()?;
+        let lock = RuntimeLock::acquire(&root)?;
+        return Ok(RuntimeConsumers {
+            _lock: lock,
+            mac: macos_runtime::capture()?,
+        });
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    Ok(RuntimeConsumers {})
+}
+/// Resume only a previously requested local runtime. Existing external system
+/// proxy changes are respected and no proxy setting is changed during login.
+pub fn resume_requested_connection() -> Result<bool> {
+    #[cfg(windows)]
+    {
+        let root = state_dir()?;
+        let _lock = RuntimeLock::acquire(&root)?;
+        return windows::resume_requested(&root);
+    }
+    #[cfg(not(windows))]
+    Ok(false)
+}
+pub fn reload_runtime_consumers(previous: &mut RuntimeConsumers) -> Result<()> {
+    #[cfg(windows)]
+    if previous.xray_running {
+        restart_daemon(&state_dir()?)?;
+    }
+    #[cfg(target_os = "macos")]
+    macos_runtime::reload(&mut previous.mac)?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = previous;
+    Ok(())
+}
+pub fn restore_runtime_consumers(previous: &mut RuntimeConsumers) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos_runtime::restore(&mut previous.mac);
+    #[cfg(not(target_os = "macos"))]
+    reload_runtime_consumers(previous)
+}
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub use macos_runtime::Reconciler as MacRuntimeReconciler;
 fn native_runner_at(executable: &Path) -> Result<PathBuf> {
     let executable = executable.canonicalize()?;
     Ok(executable
         .parent()
         .ok_or("runtime directory is missing")?
-        .join("bez-native-xray"))
+        .join(if cfg!(windows) {
+            "bez-native-xray.exe"
+        } else {
+            "bez-native-xray"
+        }))
 }
 fn xray_job() -> Result<PathBuf> {
     Ok(home()?
@@ -1391,6 +1602,8 @@ fn cleanup_steps(steps: Vec<CleanupStep<'_>>) -> Result<()> {
     }
 }
 fn shutdown(root: &Path) -> Result<()> {
+    #[cfg(windows)]
+    atomic_write(&root.join("connection-requested"), b"off\n")?;
     cleanup_steps(vec![
         (
             "Tailscale Smart restoration",
@@ -1406,6 +1619,11 @@ fn vpn_off(root: &Path) -> Result<()> {
     vpn_off_mode(root, true)
 }
 fn vpn_off_mode(root: &Path, resume_local: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = (root, resume_local);
+        return Ok(());
+    }
     platform_required()?;
     cleanup_steps(vec![
         (
@@ -1657,6 +1875,11 @@ fn connection(root: &Path, mode: &str) -> Result<String> {
         }
         _ => return Err("connection expects off|local|global|http|socks|vpn|smart-dns".into()),
     }
+    #[cfg(windows)]
+    atomic_write(
+        &root.join("connection-requested"),
+        format!("{mode}\n").as_bytes(),
+    )?;
     Ok(format!("bez: connection {mode}\n"))
 }
 fn base_config(root: &Path) -> Result<Value> {
@@ -1791,6 +2014,8 @@ fn change_network_service(root: &Path, p: &Value) -> Result<String> {
     Ok(format!("{observed}\n"))
 }
 fn network_status(brief: bool) -> Result<String> {
+    #[cfg(windows)]
+    return windows::network_status(brief);
     if !cfg!(target_os = "macos") {
         return Ok(if brief {
             "unknown\n"
@@ -2130,7 +2355,7 @@ fn selected_from_info(output: &str) -> Option<String> {
     overridden.or(selected)
 }
 fn active_routes(root: &Path, config: &Value, running: bool) -> Vec<Value> {
-    if !running || !cfg!(target_os = "macos") {
+    if !running || !cfg!(any(target_os = "macos", windows)) {
         return Vec::new();
     }
     let configured = autoheal::configured_groups(config);
@@ -2167,7 +2392,7 @@ fn active_routes(root: &Path, config: &Value, running: bool) -> Vec<Value> {
                 let allowed = &allowed;
                 scope.spawn(move || {
                     let result = run(
-                        &root.join("bin/xray"),
+                        &engine_binary(root),
                         &["api", "bi", "--server=127.0.0.1:28111", "--timeout=1", &tag],
                         None,
                         2,
@@ -2192,6 +2417,8 @@ pub fn snapshot() -> Result<Value> {
     snapshot_at(&state_dir()?)
 }
 fn snapshot_at(root: &Path) -> Result<Value> {
+    #[cfg(windows)]
+    return windows::snapshot(root);
     let d = match DesktopSnapshot::read(root) {
         Ok(value) => value,
         Err(error) => {
@@ -2345,6 +2572,89 @@ fn set_country(root: &Path, profile: &str, country: &str, ai: &str) -> Result<St
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn old_worker_resolves_accepted_native_consumer_and_restored_pointer() {
+        use bez_platform::runtime_update as store;
+        let root = fixture();
+        let runtime = root.join("runtime");
+        let bundle = |id: char| {
+            let directory = root.join(format!("candidate-{id}"));
+            fs::create_dir(&directory).unwrap();
+            let artifacts = store::REQUIRED_FILES
+                .into_iter()
+                .map(|name| {
+                    let bytes = format!("fixture-{id}-{name}").into_bytes();
+                    fs::write(store::artifact_path(&directory, name), &bytes).unwrap();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(
+                            store::artifact_path(&directory, name),
+                            fs::Permissions::from_mode(0o755),
+                        )
+                        .unwrap();
+                    }
+                    (
+                        name.to_owned(),
+                        store::Artifact {
+                            sha256: store::hash_bytes(&bytes),
+                            bytes: bytes.len() as u64,
+                        },
+                    )
+                })
+                .collect();
+            let manifest = store::Manifest {
+                schema: store::SCHEMA.into(),
+                version: "1.4.1".into(),
+                source_commit: id.to_string().repeat(40),
+                platform: store::host_platform().unwrap().into(),
+                artifacts,
+            };
+            fs::write(
+                directory.join(store::MANIFEST),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(
+                    directory.join(store::MANIFEST),
+                    fs::Permissions::from_mode(0o600),
+                )
+                .unwrap();
+            }
+            directory
+        };
+        let a = bundle('a');
+        let b = bundle('b');
+        store::install_bundle(&runtime, &a, None, |_| Ok(())).unwrap();
+        let previous = store::current_directory(&runtime).unwrap().unwrap();
+        let old_worker = store::artifact_path(&previous, "bez");
+        let old_runner = store::artifact_path(&previous, "bez-native-xray");
+        assert_eq!(
+            native_runner_for(&old_worker, &runtime).unwrap(),
+            old_runner
+        );
+        let rejected = store::install_bundle(&runtime, &b, Some(&"a".repeat(40)), |accepted| {
+            let current = native_runner_for(&old_worker, &runtime).unwrap();
+            assert_eq!(current, store::artifact_path(accepted, "bez-native-xray"));
+            assert_ne!(current, old_runner);
+            Err("tray rejected after core adoption".into())
+        });
+        assert!(rejected.is_err());
+        assert_eq!(
+            native_runner_for(&old_worker, &runtime).unwrap(),
+            old_runner
+        );
+        store::install_bundle(&runtime, &b, Some(&"a".repeat(40)), |_| Ok(())).unwrap();
+        assert_ne!(
+            native_runner_for(&old_worker, &runtime).unwrap(),
+            old_runner
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn proxy_supervisor_is_not_a_native_tun_job() {

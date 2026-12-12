@@ -16,8 +16,15 @@ export const macosGroupsHtml = String.raw`<section id="site-groups">
     <p class="hint">Пока пороги соблюдаются, IP сохраняется. Предпочтительная страна учитывается при первом выборе и замене маршрута.</p>
     <label class="group-enabled"><input id="group-system" type="checkbox"> Разрешить проверенный системный маршрут или внешний VPN</label>
     <p class="hint">Bez может использовать текущий системный выход после проверки. При собственном VPN/TUN Bez этот вариант не предлагается.</p>
-    <label class="group-enabled"><input id="group-guard-ru" type="checkbox"> Блокировать российский или непроверенный выход</label>
-    <p class="hint">Защита действует поверх Direct для соединений через Bez: российский или неизвестный результат проверки блокирует группу. Проверяется IPv4 TCP-выход; UDP группы блокируется. Внешний VPN может направлять отдельные домены иначе, чем проверочный запрос: такой отдельный путь этой проверкой не подтверждён.</p>
+    <label class="group-enabled"><input id="group-guard-enabled" type="checkbox" aria-controls="group-guard-fields"> Контролировать фактический выход</label>
+    <div id="group-guard-fields" hidden>
+      <div class="group-fields">
+        <label>Запрещённые страны<textarea id="group-guard-countries" rows="2" spellcheck="false" placeholder="RU&#10;CN"></textarea></label>
+        <label>Запрещённые IP и подсети выхода<textarea id="group-guard-ips" rows="2" spellcheck="false" placeholder="203.0.113.7&#10;198.51.100.0/24&#10;2001:db8::/32"></textarea></label>
+      </div>
+      <p class="hint">Двухбуквенные коды стран и адреса публичного выхода, с которого отправляется запрос. Это не адрес сайта назначения. Разделяйте записи строками, пробелами или запятыми. Совпадение с любым из списков блокирует соединение; списки можно оставить пустыми, чтобы требовать только проверенный выход.</p>
+      <p class="hint">Непроверенный выход блокируется. Защита действует поверх Direct для соединений через Bez. Проверяется IPv4 TCP-выход; UDP группы блокируется. Внешний VPN может направлять отдельные домены иначе, чем проверочный запрос: такой отдельный путь этой проверкой не подтверждён.</p>
+    </div>
     <label>Как выбирать маршрут<select id="group-strategy"><option value="maxspeed">По скорости загрузки</option><option value="leastping">По задержке</option></select></label>
     <label>Проверочный сервис<select id="group-check"><option value="neutral">Нейтральная проверка HTTPS</option></select></label>
     <p class="hint">По желанию Bez дополнительно проверяет известный сервис. Список ваших сайтов не используется для фоновых запросов.</p>
@@ -114,7 +121,12 @@ function renderGroups(data) {
     const parts=[g.enabled===false?"Выключена · основной маршрут":"Включена",g.domains.length+" доменов",groupCountryLabel(data.countries,g.country),g.strategy==="maxspeed"?"По скорости":"По задержке"];
     if(g.selection?.mode==="sticky")parts.push("IP удерживается");
     if(g.selection?.allowSystem)parts.push("Проверенный системный выход разрешён");
-    if(g.egressGuard)parts.push("Запрет выхода: "+(g.egressGuard.denyCountries||[]).join(", ")+"; непроверенный блокируется");
+    if(g.egressGuard){
+      const denied=[];
+      if(g.egressGuard.denyCountries?.length)denied.push("страны "+g.egressGuard.denyCountries.join(", "));
+      if(g.egressGuard.denyIps?.length)denied.push("IP/подсети "+g.egressGuard.denyIps.join(", "));
+      parts.push((denied.length?"Запрет выхода: "+denied.join("; "):"Только проверенный выход")+"; непроверенный блокируется");
+    }
     if(g.maxLatencyMs!=null)parts.push("до "+g.maxLatencyMs+" мс");
     if(g.minSpeedMbps!=null)parts.push("от "+g.minSpeedMbps+" Мбит/с");
     meta.textContent=parts.join(" · ");copy.append(name,meta);
@@ -156,7 +168,10 @@ function openGroup(g) {
   groupEl("group-strategy").value=g?.strategy||"maxspeed";
   groupEl("group-sticky").checked=g?.selection?.mode==="sticky";
   groupEl("group-system").checked=g?.selection?.allowSystem===true;
-  groupEl("group-guard-ru").checked=(g?.egressGuard?.denyCountries||[]).includes("RU");
+  groupEl("group-guard-enabled").checked=!!g?.egressGuard;
+  groupEl("group-guard-countries").value=(g?.egressGuard?.denyCountries||[]).join("\n");
+  groupEl("group-guard-ips").value=(g?.egressGuard?.denyIps||[]).join("\n");
+  groupGuardEditing();
   groupEl("group-check").replaceChildren(...(data.checks||[{id:"neutral",label:"Нейтральная проверка HTTPS"}]).map(c=>new Option(c.label,c.id)));
   groupEl("group-check").value=g?.check||"neutral";
   groupEl("group-latency").value=g?.maxLatencyMs??"";groupEl("group-speed").value=g?.minSpeedMbps??"";
@@ -168,6 +183,13 @@ function groupThreshold(id) {
   if(!input.value.trim())return null;
   if(!Number.isFinite(input.valueAsNumber)||input.valueAsNumber<=0)throw new Error("Укажите положительные пороги или оставьте поля пустыми.");
   return input.valueAsNumber;
+}
+function groupGuardEntries(id,uppercase=false) {
+  const values=groupEl(id).value.split(/[\s,;]+/).filter(Boolean).map(value=>uppercase?value.toUpperCase():value);
+  return [...new Set(values)];
+}
+function groupGuardEditing() {
+  groupEl("group-guard-fields").hidden=!groupEl("group-guard-enabled").checked;
 }
 function groupDraft() {
   const name=groupEl("group-name").value.trim();
@@ -184,12 +206,12 @@ function groupDraft() {
     group.selection={...(previous?.selection||{}),mode:sticky?"sticky":"adaptive",affinity:"egress-ip"};
     if(allowSystem || previous?.selection?.allowSystem!==undefined)group.selection.allowSystem=allowSystem;
   }
-  const guard=previous?.egressGuard, deny=new Set(guard?.denyCountries||[]), blockRu=groupEl("group-guard-ru").checked;
-  if(guard && blockRu===deny.has("RU"))group.egressGuard=guard;
-  else if(guard || blockRu){
-    if(blockRu)deny.add("RU");else deny.delete("RU");
-    group.egressGuard=deny.size?{denyCountries:[...deny].sort(),unknown:"block"}:null;
-  }
+  if(groupEl("group-guard-enabled").checked){
+    const denyCountries=groupGuardEntries("group-guard-countries",true), denyIps=groupGuardEntries("group-guard-ips");
+    if(denyCountries.some(code=>!/^[A-Z]{2}$/.test(code)))throw new Error("Укажите двухбуквенные коды стран, например DE или FI.");
+    group.egressGuard={...(previous?.egressGuard||{}),denyCountries,unknown:"block"};
+    if(denyIps.length)group.egressGuard.denyIps=denyIps;else delete group.egressGuard.denyIps;
+  }else if(previous?.egressGuard)group.egressGuard=null;
   return group;
 }
 async function changeGroup(action) {
@@ -208,6 +230,7 @@ async function changeGroup(action) {
     groupEl("groups-refresh").hidden=false;
   }finally{groupsView.busy=false;for(const control of editor.elements)control.disabled=false;}
 }
+groupEl("group-guard-enabled").addEventListener("change",groupGuardEditing);
 groupEl("group-new").onclick=async()=>{if(!groupsView.data)await loadGroups();if(groupEl("group-editor").hidden)openGroup(null);};
 async function toggleGroup(id) {
   if(groupsView.busy||!groupEl("group-editor").hidden)return;

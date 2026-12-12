@@ -242,11 +242,17 @@ class SafetyTests(unittest.TestCase):
                 if count > 1:
                     import time
                     deadline = time.monotonic() + 2
-                    while not pid_file.exists() and time.monotonic() < deadline:
+                    while time.monotonic() < deadline:
+                        if pid_file.exists() and pid_file.read_text().strip().isdigit():
+                            break
                         time.sleep(0.01)
                     raise CANARY.CanaryError("watchdog_lease_unavailable")
             worker.guard = guard
-            source = "import os,time,pathlib;pathlib.Path({!r}).write_text(str(os.getpid()));time.sleep(30)".format(str(pid_file))
+            # Expose the publication window deterministically: an existing PID
+            # file is not proof that the child has finished writing its PID.
+            source = ("import os,time,pathlib;pid=pathlib.Path({!r});"
+                      "pid.touch();time.sleep(0.1);"
+                      "pid.write_text(str(os.getpid()));time.sleep(30)").format(str(pid_file))
             with self.assertRaisesRegex(CANARY.CanaryError, "watchdog_lease_unavailable"):
                 worker.execute([sys.executable, "-c", source])
             self.assertTrue(pid_file.exists())

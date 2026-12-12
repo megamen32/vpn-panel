@@ -4,6 +4,7 @@ import { macosCanaryLatchShell, macosCanaryActivationCheck } from "./macos-canar
 import { macosPackagedSetupShell } from "./macos-packaged-setup.js";
 import { macosPackageRuntimeGuardShell } from "./macos-package-runtime.js";
 import { BEZ_CONFIRMATION_JS } from "./bez-confirmation-ui.js";
+import { BEZ_PLATFORM_UI_JS } from "./bez-platform-ui.js";
 import { BEZ_SUPPORT_BANNER_HTML, BEZ_SUPPORT_HTML, BEZ_SUPPORT_JS } from "./bez-support-ui.js";
 import { BEZ_DASHBOARD_HTML, BEZ_WEB_BASE_CSS } from "./bez-web-ui.js";
 import { BEZ_PAC_TEMPLATE } from "./bez-pac.js";
@@ -630,7 +631,7 @@ PAGE = r'''<!doctype html>
 <body>
 <div class="shell">
   <aside>
-    <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BEZ</div></a><div class="local">Дополнительные настройки Mac</div></div>
+    <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BEZ</div></a><div class="local">Дополнительные настройки</div></div>
     <nav class="primary-nav" aria-label="Разделы Bez"><a id="dashboard-link" href="#dashboard" aria-current="page">Дашборд</a><a id="settings-link" href="#settings">Настройки</a></nav>
   </aside>
   <main>
@@ -673,7 +674,7 @@ PAGE = r'''<!doctype html>
     ${macosTailscaleSmartHtml}
     </div>
     <div id="advanced" data-page hidden>
-    <div class="advanced-links" role="navigation" aria-label="Расширенные настройки"><a href="#support-settings">Поддержка</a><a href="#profiles">Подключение</a><a href="#app-updates">Обновления</a><a href="#connection-tools">Соединение</a><a href="#networks">Сети Mac</a><a href="#endpoints">Маршруты</a><a href="#diagnostics">История</a><a href="#smart">Правила</a><a href="#hosts">Hosts</a></div>
+    <div class="advanced-links" role="navigation" aria-label="Расширенные настройки"><a href="#support-settings">Поддержка</a><a href="#profiles">Подключение</a><a href="#app-updates">Обновления</a><a href="#connection-tools">Соединение</a><a href="#networks">Сетевые подключения</a><a href="#endpoints">Маршруты</a><a href="#diagnostics">История</a><a href="#smart">Правила</a><a href="#hosts">Hosts</a></div>
     ${BEZ_SUPPORT_HTML}
     <section id="profiles">
       <div class="section-bar">
@@ -685,11 +686,11 @@ PAGE = r'''<!doctype html>
         <div class="recommendation-body"><div class="mini-label">Рекомендуем для повседневного использования</div><strong>Smart + Smart DNS</strong><p>Нужные сайты открываются через Bez без ручной настройки прокси в приложениях. Остальные соединения идут напрямую по правилам Smart.</p></div>
         <span class="recommendation-state" id="mode-recommendation-state">Выберите оба режима ниже</span>
       </div>
-      <div class="control-heading"><span class="step-number">1</span><div><strong>Способ подключения</strong><p>Как приложения на Mac подключаются к Bez</p></div></div>
+      <div class="control-heading"><span class="step-number">1</span><div><strong>Способ подключения</strong><p>Как приложения подключаются к Bez</p></div></div>
       <div class="mode-tabs connection-tabs" role="tablist" aria-label="Способ подключения">
         <button class="mode-tab" data-connection="off" role="tab" aria-selected="false"><span class="mode-name">Off</span><span class="mode-description">Без подключения Bez</span></button>
         <button class="mode-tab" id="mode-local" data-scope="local" data-connection="local" role="tab" aria-selected="false"><span class="mode-name">Local</span><span class="mode-description">Только приложения с настроенным HTTP/SOCKS</span></button>
-        <button class="mode-tab" id="mode-global" data-scope="global" data-connection="global" role="tab" aria-selected="false"><span class="mode-name">Global</span><span class="mode-description">Системный прокси macOS для поддерживающих его приложений</span></button>
+        <button class="mode-tab" id="mode-global" data-scope="global" data-connection="global" role="tab" aria-selected="false"><span class="mode-name">Global</span><span class="mode-description">Системный прокси для поддерживающих его приложений</span></button>
         <button class="mode-tab" id="mode-vpn" data-connection="vpn" role="tab" aria-selected="false"><span class="mode-name">VPN</span><span class="mode-description">Сетевой туннель для приложений</span></button>
         <button class="mode-tab recommended-mode" data-connection="smart-dns" role="tab" aria-selected="false"><span class="mode-name">Smart DNS</span><span class="mode-description">Выбранные домены через Bez, без системного прокси</span></button>
         <button class="mode-tab" id="mode-update" role="tab" aria-selected="false" hidden>Update</button>
@@ -745,7 +746,7 @@ PAGE = r'''<!doctype html>
     </section>
     <section id="connection-tools">
       <h2>Проверка соединения</h2>
-      <p class="hint">Один HTTPS-сайт через Smart DNS и SOCKS. Замер показывает время ответа. Режим подключения сохраняется.</p>
+      <p class="hint" id="connection-compare-hint">Один HTTPS-сайт через Smart DNS и SOCKS. Замер показывает время ответа. Режим подключения сохраняется.</p>
       <div class="smart-actions"><button type="button" class="secondary" id="connection-compare">Сравнить Smart DNS и SOCKS</button></div>
       <div class="notice" id="compare-notice" role="status"></div><div id="compare-output"></div>
       <details class="update-panel" id="smart-dns-health-settings">
@@ -809,7 +810,7 @@ PAGE = r'''<!doctype html>
       <div class="section-bar"><h2>Проверка endpoint</h2><button class="primary" id="diagnostics-run">Проверить все маршруты</button></div>
       <div class="smart-actions"><label for="diagnostics-network">Физическая сеть</label><select id="diagnostics-network" style="width:auto"><option value="current">Текущая сеть</option><option value="all">Все сети</option><option value="unknown">Сеть неизвестна</option></select></div>
       ${macosHistoryHtml}
-      <div class="smart-actions"><label for="diagnostics-history">История на этом Mac</label><select id="diagnostics-history" style="width:auto;max-width:100%"><option value="latest-speed">Последний прогон со скоростью</option><option value="">Последний завершённый прогон</option></select></div>
+      <div class="smart-actions"><label for="diagnostics-history">История на этом устройстве</label><select id="diagnostics-history" style="width:auto;max-width:100%"><option value="latest-speed">Последний прогон со скоростью</option><option value="">Последний завершённый прогон</option></select></div>
       <p class="hint">Отдельные прогоны за 24 часа. Более ранние замеры сводятся по дням и хранятся 30 дней.</p>
       <p class="hint">Auto Speed останавливает загрузку у явно медленных узлов. Для подробной проверки выберите «Замер 4 МиБ» в строке узла.</p>
       <div class="notice" id="diagnostics-notice" role="status"></div>
@@ -834,13 +835,13 @@ PAGE = r'''<!doctype html>
       <h2>Правила маршрутизации</h2>
       <details class="policy-view" id="server" open>
         <summary>Правила VPN Panel</summary>
-        <p class="hint">Политика панели для VPN и DNS. Фактический порядок правил на Mac можно посмотреть в конфигурации Xray ниже.</p>
+        <p class="hint">Политика панели для VPN и DNS. Фактический порядок правил клиента можно посмотреть в конфигурации Xray ниже.</p>
         <div id="server-policy-groups"><div class="hint">Загрузка…</div></div>
         <button class="secondary" id="server-policy-refresh">Обновить список</button>
         <div class="notice" id="server-notice" role="status"></div>
       </details>
       <details class="policy-view" id="xray-policy">
-        <summary>Конфигурация Xray на Mac</summary>
+        <summary>Конфигурация Xray</summary>
         <p class="hint">Просмотр конфигурации. Xray читает правила сверху вниз и использует первое совпадение.</p>
         <div class="notice" id="xray-policy-notice" role="status"></div>
         <div id="xray-policy-rules"></div>
@@ -855,7 +856,7 @@ PAGE = r'''<!doctype html>
         <div class="field"><label for="proxy-domains">Через VPN</label><textarea id="proxy-domains" spellcheck="false" placeholder="chatgpt.com"></textarea></div>
       </div>
       <div class="smart-actions">
-        <button class="secondary" id="smart-save">Сохранить на Mac</button>
+        <button class="secondary" id="smart-save">Сохранить</button>
         <button class="primary" id="smart-apply">Сохранить и применить Custom</button>
       </div>
       <p class="hint">Сохранение обновляет единые правила маршрутизации Xray. «Сохранить и применить Custom» также загружает правила в Xray.</p>
@@ -905,6 +906,7 @@ function setBusy(value) {
     node.disabled = value && !(stop && profilePending && !stopPending);
   });
   if (!value) document.getElementById("update-apply").disabled = updating;
+  applyDesktopCapabilities(undefined, value);
 }
 function notice(message, error) {
   const node = document.getElementById("notice");
@@ -918,6 +920,7 @@ function sectionNotice(id, message, error) {
 }
 ${macosDesktopBrowserSupport()}
 ${BEZ_CONFIRMATION_JS}
+${BEZ_PLATFORM_UI_JS}
 async function request(path, body) {
   const action = desktopActionForRequest(path, body);
   if (action) return desktopLegacyResponse(path, await request("/api/v1/actions", action));
@@ -1055,7 +1058,7 @@ function renderModeGuidance(data, profileKey, connection) {
   recommendation.classList.toggle("is-active", recommended);
   document.getElementById("mode-recommendation-state").textContent = recommended ? "Сейчас включено" : "Выберите Smart DNS и Smart";
   const profileHelp = {
-    smart: "Smart: нужные направления через Bez, остальные напрямую. Smart DNS работает с выбранными доменами, а не со всем трафиком.",
+    smart: "Smart: выбранные сайты через Bez, остальные напрямую. Охват зависит от способа подключения.",
     all: "Full: весь трафик, который выбранный способ подключения передаёт Xray, направляется через прокси согласно правилам Full.",
     ru: "Except RU: российские направления идут напрямую, остальные через Bez. Охват зависит от способа подключения.",
     custom: "Custom: используйте собственные правила исключений и проксирования в разделе «Правила»."
@@ -1136,14 +1139,15 @@ function render(data) {
   renderModeGuidance(data, profileKey, connection);
   document.getElementById("mode-summary").textContent = connectionStatus;
   document.getElementById("mode-help").textContent = connection === "vpn"
-    ? "Весь трафик Mac идёт через VPN, а режим маршрутизации выбирает правила внутри туннеля."
+    ? "Трафик устройства идёт через VPN, а режим маршрутизации выбирает правила внутри туннеля."
     : connection === "global"
       ? (activeProxy === "off" ? "Системный прокси Bez выключен."
-        : activeProxy ? "macOS использует прокси Bez." : "Не удалось определить состояние системного прокси.")
+        : activeProxy ? "Система использует прокси Bez." : "Не удалось определить состояние системного прокси.")
       : connection === "smart-dns" ? "Выбранные домены разрешаются локальным DNS и перенаправляются через Xray. Это не полный VPN для всего трафика."
       : connection === "unknown" ? "Состояние подключения неизвестно. Обновите статус или выключите туннель."
       : connection === "local" ? "HTTP и SOCKS доступны только приложениям, где они настроены вручную." : "Bez не проксирует трафик.";
   renderCustomStatus();
+  applyDesktopCapabilities();
 }
 function renderAutoHeal(data) {
   document.getElementById("auto-heal-toggle").checked = Boolean(data.enabled);
@@ -1215,6 +1219,7 @@ async function refresh() {
   if (changingConnection) return;
   const epoch = statusEpoch;
   try {
+    await loadDesktopCapabilities();
     const data = await request("/api/status");
     if (epoch === statusEpoch) render(data);
   }
@@ -1497,7 +1502,7 @@ function renderCustomStatus() {
 }
 function renderPolicy(policy) {
   [["block-domains", "block"], ["direct-domains", "direct"], ["proxy-domains", "proxy"]].forEach(function (pair) { document.getElementById(pair[0]).value = (policy[pair[1]] || []).join("\n"); });
-  customStatus = "Правила сохранены на Mac.";
+  customStatus = "Правила сохранены на этом устройстве.";
   renderCustomStatus();
 }
 document.querySelectorAll(".smart-grid textarea").forEach(function (field) {
@@ -1767,7 +1772,7 @@ async function refreshXrayPolicy() {
     });
     renderRuleTable(container, ["Совпадение", "Действие"], rows);
     const profile = profileNames[data.profile] || data.profile;
-    sectionNotice("xray-policy-notice", "Файл конфигурации Mac · профиль " + profile + (data.running ? " · Xray запущен" : " · Xray выключен"), false);
+    sectionNotice("xray-policy-notice", "Конфигурация клиента · профиль " + profile + (data.running ? " · Xray запущен" : " · Xray выключен"), false);
   } catch (error) {
     container.replaceChildren(); sectionNotice("xray-policy-notice", error.message, true);
   }
@@ -1796,7 +1801,7 @@ function renderServerPolicy(data) {
         rule.conditions.map(function (condition) { return conditions[condition] || condition; }).join(", ")];
     });
     const protectedRows = (policy.protectedDirectCidrs || []).map(function (cidr) {
-      return [cidr, "Напрямую", "Все профили Bez на Mac"];
+      return [cidr, "Напрямую", "Все профили Bez"];
     });
     renderRuleTable(container, ["Адрес, домен или набор", "Маршрут", "Где действует"], protectedRows.concat(rows));
   } else serverGroupTitles.forEach(function (pair) {
@@ -1903,7 +1908,12 @@ function showPage(scroll) {
   if (switched && next === "dashboard" && current) renderDashboardQuality(current);
   if (switched && advanced) {
     if (current) renderRouteHistory(current);
-    refreshNetworks(); refreshSmartDnsHealth(); refreshDiagnostics(); refreshAutoHeal(); refreshHosts();
+    refreshDiagnostics(); refreshAutoHeal();
+    loadDesktopCapabilities().then(() => {
+      if (bezDesktopState.network?.available !== false) refreshNetworks();
+      if (bezDesktopSupports("connections", "smart-dns")) refreshSmartDnsHealth();
+      if (bezDesktopSupports("actions", "hosts-target")) refreshHosts();
+    }).catch(error => notice(error.message, true));
     if (!advancedLoaded) { advancedLoaded = true; loadPolicy(); refreshServerPolicy(); }
   }
 }
@@ -1913,6 +1923,7 @@ ${macosSiteRulesJs}
 ${macosGroupsJs}
 ${macosTailscaleSmartJs}
 window.addEventListener("hashchange", ()=>showPage(true));
+applyDesktopCapabilities(null);
 showPage(Boolean(location.hash));
 refresh();
 refreshCliUpdate();

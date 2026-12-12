@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod gateway_cli;
 pub mod legacy;
 pub mod native_cli;
 pub mod runtime_cli;
@@ -81,7 +82,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok();
 
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    if cfg!(target_os = "macos") && std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_none() {
+    if let Some(output) = gateway_cli::execute(&arguments).await? {
+        print!("{output}");
+        return Ok(());
+    }
+    if cfg!(any(target_os = "macos", windows))
+        && std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_none()
+    {
         let path = native_cli::state_dir().map_err(|e| -> Box<dyn std::error::Error> { e })?;
         std::env::set_var("BEZ_DESKTOP_STATE_DIR", &path);
     }
@@ -608,6 +615,10 @@ fn print_web_preview() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
+    // Capture the previous updater before binding: its wait_web cannot finish
+    // before this read. Adoption itself runs after that worker has exited.
+    #[cfg(target_os = "macos")]
+    let mut reconciler = native_cli::MacRuntimeReconciler::observe();
     let state = std::sync::Arc::new(tokio::sync::RwLock::new(bootstrap_state(true)));
     let (sender, _commands) = tokio::sync::mpsc::channel(64);
     let csrf = std::env::var("BEZ_WEB_CSRF")
@@ -617,10 +628,41 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     let server = web::WebServer::bind(("127.0.0.1", port), state, sender, csrf).await?;
     println!("local desktop API bound to {}", server.local_addr()?);
     let (_shutdown, receiver) = tokio::sync::oneshot::channel();
+    #[cfg(windows)]
+    let maintenance = tokio::spawn(async {
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            // A previous explicit request is required. This only supervises
+            // our engine; it never rewrites another client's proxy or DNS.
+            let _ = tokio::task::spawn_blocking(native_cli::resume_requested_connection).await;
+        }
+    });
+    #[cfg(target_os = "macos")]
+    let maintenance = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            interval.tick().await;
+            match tokio::task::spawn_blocking(move || {
+                reconciler.poll();
+                reconciler
+            })
+            .await
+            {
+                Ok(value) => reconciler = value,
+                Err(error) => {
+                    eprintln!("native consumer reconciliation failed: {error}");
+                    break;
+                }
+            }
+        }
+    });
     tokio::select! {
         result = server.run(receiver) => result?,
         result = tokio::signal::ctrl_c() => result?,
     }
+    #[cfg(any(target_os = "macos", windows))]
+    maintenance.abort();
     Ok(())
 }
 

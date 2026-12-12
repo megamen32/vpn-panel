@@ -170,7 +170,15 @@ fn stop_latch(_root: &Path) -> bool {
             Err(_) => true,
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        match fs::symlink_metadata(_root.join("STOP.json")) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         false
     }
@@ -198,6 +206,11 @@ pub(super) fn run(binary: &Path, config: &Path) -> Result<i32, String> {
     let runtime: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
     signals()?;
     let mut command = Command::new(binary);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
     command
         .args(["run", "-config"])
         .arg(config)

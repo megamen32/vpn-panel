@@ -3,6 +3,40 @@ use bez_platform::policy::{exit_country as country, site_rules as sites};
 
 mod groups;
 
+// Match the installer receipt bound for binary engine assets. JSON and other
+// desktop state continue to use the separate 8 MiB MAX_FILE limit.
+const MAX_GEO_ASSET: u64 = 256 * 1024 * 1024;
+const GEO_ASSET_PATHS: [(&str, &str); 2] = [
+    ("geoip.dat", "bin/geoip.dat"),
+    ("geosite.dat", "bin/geosite.dat"),
+];
+
+fn profile_saved_paths(assets: &BTreeMap<String, Vec<u8>>) -> Vec<&'static str> {
+    let mut names = vec!["config-base.json", "config.json", "state"];
+    for (name, path) in GEO_ASSET_PATHS {
+        if assets.contains_key(name) {
+            names.push(path);
+        }
+    }
+    names
+}
+
+fn saved_file_limit(name: &str) -> u64 {
+    if GEO_ASSET_PATHS.iter().any(|(_, path)| *path == name) {
+        MAX_GEO_ASSET
+    } else {
+        MAX_FILE
+    }
+}
+
+fn read_geo_asset(path: &Path) -> Result<Vec<u8>> {
+    let bytes = read_file(path, MAX_GEO_ASSET, true)?;
+    if bytes.is_empty() {
+        return Err("empty geo asset".into());
+    }
+    Ok(bytes)
+}
+
 fn decode_country(config: &Value) -> Result<country::ExitPolicyInput> {
     Ok(country::ExitPolicyInput {
         outbounds: serde_json::from_value(config["outbounds"].clone())?,
@@ -398,7 +432,7 @@ fn validate_config(root: &Path, value: &Value) -> Result<()> {
     let stage = root.join(format!(".native-validate-{}.json", secure_token()?));
     atomic_write(&stage, &serde_json::to_vec(value)?)?;
     let r = checked(
-        &root.join("bin/xray"),
+        &engine_binary(root),
         &[
             "run",
             "-test",
@@ -419,6 +453,9 @@ struct SavedFiles {
 }
 impl SavedFiles {
     fn take(root: &Path, names: &[&str]) -> Result<Self> {
+        Self::capture(root, names, loaded()?)
+    }
+    fn capture(root: &Path, names: &[&str], was_loaded: bool) -> Result<Self> {
         let backup = root.join(format!(".native-rollback-{}", secure_token()?));
         fs::create_dir(&backup)?;
         #[cfg(unix)]
@@ -430,7 +467,7 @@ impl SavedFiles {
         for name in names {
             let path = root.join(name);
             let data = if path.exists() {
-                Some(read_file(&path, MAX_FILE, false)?)
+                Some(read_file(&path, saved_file_limit(name), false)?)
             } else {
                 None
             };
@@ -445,7 +482,7 @@ impl SavedFiles {
             root: root.into(),
             backup,
             files,
-            was_loaded: loaded()?,
+            was_loaded,
         })
     }
     fn finish(self, result: Result<String>) -> Result<String> {
@@ -615,7 +652,8 @@ fn download_geo_assets(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     }
     let result = (|| -> Result<BTreeMap<String, Vec<u8>>> {
         let mut files = BTreeMap::new();
-        for name in ["geoip.dat", "geosite.dat"] {
+        let maximum = MAX_GEO_ASSET.to_string();
+        for (name, _) in GEO_ASSET_PATHS {
             let path = stage.join(name);
             atomic_write(&path, b"")?;
             let url = format!(
@@ -638,7 +676,7 @@ fn download_geo_assets(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
                     "--max-time",
                     "30",
                     "--max-filesize",
-                    "8388608",
+                    &maximum,
                     "--output",
                     path.to_str().ok_or("invalid asset path")?,
                     &url,
@@ -646,11 +684,7 @@ fn download_geo_assets(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
                 Some(auth.as_bytes()),
                 33,
             )?;
-            let bytes = read_file(&path, MAX_FILE, true)?;
-            if bytes.is_empty() {
-                return Err("empty geo asset".into());
-            }
-            files.insert(name.into(), bytes);
+            files.insert(name.into(), read_geo_asset(&path)?);
         }
         Ok(files)
     })();
@@ -659,17 +693,9 @@ fn download_geo_assets(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
 }
 fn cache_path(root: &Path, profile: &str) -> Result<PathBuf> {
     let conf = client_configuration()?;
-    let key = checked(
-        Path::new("/usr/bin/shasum"),
-        &["-a", "256"],
-        Some(format!("{}\n{}\n", conf.base_url, conf.config_token).as_bytes()),
-        3,
-    )?;
-    let key = key
-        .split_whitespace()
-        .next()
-        .filter(|k| k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("profile cache key failed")?;
+    let key = bez_platform::runtime_update::hash_bytes(
+        format!("{}\n{}\n", conf.base_url, conf.config_token).as_bytes(),
+    );
     Ok(root.join(format!("profile-cache-{key}-{profile}.json")))
 }
 pub(super) fn change_profile(root: &Path, name: &str, offline: bool) -> Result<String> {
@@ -726,16 +752,7 @@ pub(super) fn change_profile(root: &Path, name: &str, offline: bool) -> Result<S
     }
     let endpoint = text(&root.join("endpoint"))?.trim().to_string();
     let config = materialize(root, &base, profile, &endpoint)?;
-    let saved = SavedFiles::take(
-        root,
-        &[
-            "config-base.json",
-            "config.json",
-            "state",
-            "bin/geoip.dat",
-            "bin/geosite.dat",
-        ],
-    )?;
+    let saved = SavedFiles::take(root, &profile_saved_paths(&assets))?;
     let running = saved.was_loaded;
     let action = (|| -> Result<String> {
         check_stop()?;
@@ -1097,8 +1114,11 @@ fn changed_group_fields(
 pub(super) fn write_site_policy(root: &Path, desired: &Value) -> Result<String> {
     let previous = serde_json::to_value(merged_site_policy(root)?)?;
     let desired = preserve_selection_compat(&previous, desired);
-    let policy: sites::SitePolicy = serde_json::from_value(desired)?;
+    let mut policy: sites::SitePolicy = serde_json::from_value(desired)?;
     sites::validate_site_policy(&policy)?;
+    // Effective policy reads the persisted group map in ID order. Use the same
+    // representation for both no-op imports and committed readback comparisons.
+    policy.groups.sort_by(|left, right| left.id.cmp(&right.id));
     let next = serde_json::to_value(&policy)?;
     let mut legacy_country = optional_json(&root.join("exit-country.json"), json!({}))?;
     let migrate_legacy = legacy_country["ai"]
@@ -1510,6 +1530,155 @@ mod materialization_tests {
         fs::write(root.join("ports"), "socks=28108\nhttp=28109\n").unwrap();
         root
     }
+
+    struct TransactionFixture(PathBuf);
+    impl Drop for TransactionFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn transaction_fixture() -> TransactionFixture {
+        let root = fixture();
+        fs::create_dir(root.join("bin")).unwrap();
+        fs::write(root.join("config-base.json"), b"old base").unwrap();
+        fs::write(root.join("config.json"), b"old config").unwrap();
+        TransactionFixture(root)
+    }
+    fn sized_binary(path: &Path, bytes: u64, marker: u8) {
+        use std::io::{Seek, SeekFrom};
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path).unwrap();
+        file.set_len(bytes).unwrap();
+        if bytes != 0 {
+            file.write_all(&[marker]).unwrap();
+            file.seek(SeekFrom::Start(bytes - 1)).unwrap();
+            file.write_all(&[marker]).unwrap();
+        }
+        file.sync_all().unwrap();
+    }
+    fn assert_binary(path: &Path, bytes: u64, marker: u8) {
+        let data = fs::read(path).unwrap();
+        assert_eq!(data.len() as u64, bytes);
+        assert_eq!(data[0], marker);
+        assert_eq!(data[data.len() - 1], marker);
+        assert!(data[1..data.len() - 1].iter().all(|byte| *byte == 0));
+    }
+    // Actual bundled P asset sizes: both exceed the JSON/state limit.
+    const GEOIP_BYTES: u64 = 19_174_472;
+    const GEOSITE_BYTES: u64 = 10_561_207;
+
+    #[test]
+    fn profile_transaction_does_not_copy_or_modify_unchanged_large_geo_assets() {
+        let state = transaction_fixture();
+        let root = &state.0;
+        let geoip = root.join("bin/geoip.dat");
+        let geosite = root.join("bin/geosite.dat");
+        sized_binary(&geoip, GEOIP_BYTES, 17);
+        sized_binary(&geosite, GEOSITE_BYTES, 29);
+        let before = [
+            fs::metadata(&geoip).unwrap().modified().unwrap(),
+            fs::metadata(&geosite).unwrap().modified().unwrap(),
+        ];
+        let saved =
+            SavedFiles::capture(root, &profile_saved_paths(&BTreeMap::new()), false).unwrap();
+        assert!(
+            !saved.backup.join("bin").exists(),
+            "unchanged engine assets were copied"
+        );
+        atomic_write(&root.join("config.json"), b"new config").unwrap();
+        saved.finish(Ok("profile committed".to_owned())).unwrap();
+        assert_eq!(fs::read(root.join("config.json")).unwrap(), b"new config");
+        assert_binary(&geoip, GEOIP_BYTES, 17);
+        assert_binary(&geosite, GEOSITE_BYTES, 29);
+        assert_eq!(fs::metadata(&geoip).unwrap().modified().unwrap(), before[0]);
+        assert_eq!(
+            fs::metadata(&geosite).unwrap().modified().unwrap(),
+            before[1]
+        );
+    }
+
+    #[test]
+    fn profile_transaction_restores_replaced_large_geo_assets_on_failure() {
+        let state = transaction_fixture();
+        let root = &state.0;
+        let geoip = root.join("bin/geoip.dat");
+        let geosite = root.join("bin/geosite.dat");
+        sized_binary(&geoip, GEOIP_BYTES, 31);
+        sized_binary(&geosite, GEOSITE_BYTES, 43);
+        let assets = BTreeMap::from([
+            ("geoip.dat".to_owned(), b"new geoip".to_vec()),
+            ("geosite.dat".to_owned(), b"new geosite".to_vec()),
+        ]);
+        let saved = SavedFiles::capture(root, &profile_saved_paths(&assets), false).unwrap();
+        let backup = saved.backup.clone();
+        atomic_write(&root.join("config.json"), b"candidate config").unwrap();
+        for (name, bytes) in &assets {
+            atomic_write(&root.join("bin").join(name), bytes).unwrap();
+        }
+        let error = saved.finish(Err("candidate rejected".into())).unwrap_err();
+        assert!(error.to_string().contains("previous state restored"));
+        assert_eq!(fs::read(root.join("config.json")).unwrap(), b"old config");
+        assert_eq!(
+            fs::read(root.join("config-base.json")).unwrap(),
+            b"old base"
+        );
+        assert_eq!(fs::read(root.join("state")).unwrap(), b"mode=smart\n");
+        assert_binary(&geoip, GEOIP_BYTES, 31);
+        assert_binary(&geosite, GEOSITE_BYTES, 43);
+        assert!(
+            !backup.exists(),
+            "successful rollback left a backup directory"
+        );
+    }
+
+    #[test]
+    fn profile_snapshot_binary_limit_does_not_expand_json_or_other_paths() {
+        let state = transaction_fixture();
+        let root = &state.0;
+        fs::remove_file(root.join("config.json")).unwrap();
+        sized_binary(&root.join("config.json"), MAX_FILE + 1, 1);
+        assert!(SavedFiles::capture(root, &["config.json"], false).is_err());
+        sized_binary(&root.join("bin/geoip.dat"), MAX_GEO_ASSET + 1, 2);
+        assert!(SavedFiles::capture(root, &["bin/geoip.dat"], false).is_err());
+        sized_binary(&root.join("bin/other.dat"), MAX_FILE + 1, 3);
+        assert!(SavedFiles::capture(root, &["bin/other.dat"], false).is_err());
+        assert_eq!(
+            fs::metadata(root.join("config.json")).unwrap().len(),
+            MAX_FILE + 1
+        );
+        assert_eq!(
+            fs::metadata(root.join("bin/geoip.dat")).unwrap().len(),
+            MAX_GEO_ASSET + 1
+        );
+    }
+
+    #[test]
+    fn geo_download_reader_accepts_large_binary_and_rejects_empty_or_oversized() {
+        let state = transaction_fixture();
+        let root = &state.0;
+        let asset = root.join("geo-download");
+        sized_binary(&asset, GEOIP_BYTES, 47);
+        let bytes = read_geo_asset(&asset).unwrap();
+        assert_eq!(bytes.len() as u64, GEOIP_BYTES);
+        assert_eq!(bytes[0], 47);
+        assert_eq!(bytes[bytes.len() - 1], 47);
+        fs::remove_file(&asset).unwrap();
+        sized_binary(&asset, 0, 0);
+        assert!(read_geo_asset(&asset)
+            .unwrap_err()
+            .to_string()
+            .contains("empty geo asset"));
+        fs::remove_file(&asset).unwrap();
+        sized_binary(&asset, MAX_GEO_ASSET + 1, 0);
+        assert!(read_geo_asset(&asset).is_err());
+    }
+
     fn base() -> Value {
         json!({
             "inbounds":[{"tag":"socks","listen":"127.0.0.1","port":28108,"protocol":"socks"},{"tag":"http","listen":"127.0.0.1","port":28109,"protocol":"http"}],
@@ -1677,6 +1846,98 @@ mod materialization_tests {
         assert_eq!(route_check(&root, "example.net").unwrap()["route"], "proxy");
         fs::remove_dir_all(root).unwrap();
     }
+    fn import_order_policy() -> Value {
+        json!({
+            "sites":{"exact.example.org":"direct"},
+            "groups":[
+                {"id":"alpha","enabled":true,"name":"Parent","domains":["example.org"],"country":"auto","strategy":"maxspeed",
+                 "selection":{"mode":"sticky","affinity":"egress-ip","allowSystem":true},
+                 "egressGuard":{"denyCountries":["RU"],"unknown":"block"},"maxLatencyMs":2000,"minSpeedMbps":5},
+                {"id":"zulu","enabled":true,"name":"Child","domains":["api.example.org"],"country":"auto","strategy":"leastping"}
+            ]
+        })
+    }
+
+    #[test]
+    fn site_policy_import_accepts_reordered_equivalent_groups_without_runtime_writes() {
+        let root = fixture();
+        let mut config = base();
+        config["routing"]["rules"] =
+            json!([{"type":"field","network":"tcp,udp","balancerTag":"bez-de"}]);
+        let config_bytes = serde_json::to_vec(&config).unwrap();
+        fs::write(root.join("config.json"), &config_bytes).unwrap();
+        fs::write(root.join("config-base.json"), &config_bytes).unwrap();
+        fs::write(
+            root.join("recommended-policy.json"),
+            serde_json::to_vec(&import_order_policy()).unwrap(),
+        )
+        .unwrap();
+        let local_bytes = br#"{ "schema":2, "siteOverrides":{}, "groupOverrides":{} }"#;
+        fs::write(root.join("site-routing.json"), local_bytes).unwrap();
+        let current = serde_json::to_value(merged_site_policy(&root).unwrap()).unwrap();
+        assert_eq!(
+            current["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|group| group["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["alpha", "zulu"]
+        );
+        let mut reordered = current.clone();
+        reordered["groups"].as_array_mut().unwrap().reverse();
+        let result = write_site_policy(&root, &reordered);
+        assert!(
+            result.is_ok(),
+            "an equivalent import must not refresh the runtime: {result:?}"
+        );
+        let returned: Value = serde_json::from_str(&result.unwrap()).unwrap();
+        assert_eq!(
+            returned, current,
+            "readback must use the persisted group order"
+        );
+        assert_eq!(
+            serde_json::to_value(merged_site_policy(&root).unwrap()).unwrap(),
+            current
+        );
+        assert_eq!(fs::read(root.join("config.json")).unwrap(), config_bytes);
+        assert_eq!(
+            fs::read(root.join("site-routing.json")).unwrap(),
+            local_bytes
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn site_policy_import_group_order_preserves_specific_domain_priority() {
+        let root = fixture();
+        let config = site_config(&root, &base()).unwrap();
+        let policy: sites::SitePolicy = serde_json::from_value(import_order_policy()).unwrap();
+        sites::validate_site_policy(&policy).unwrap();
+        let before = sites::site_materialize(&config, &policy, "bez-de", None).unwrap();
+        let mut reordered = policy.clone();
+        reordered.groups.reverse();
+        let after = sites::site_materialize(&config, &reordered, "bez-de", None).unwrap();
+        assert_eq!(
+            serde_json::to_value(&before.overlay).unwrap(),
+            serde_json::to_value(&after.overlay).unwrap(),
+            "group display order must not alter domain matching priority"
+        );
+        assert_eq!(before.overlay[0].domain, ["full:exact.example.org"]);
+        assert_eq!(before.overlay[0].outbound_tag.as_deref(), Some("direct"));
+        assert_eq!(before.overlay[1].domain, ["domain:api.example.org"]);
+        assert_eq!(
+            before.overlay[1].balancer_tag.as_deref(),
+            Some("bez-user-zulu")
+        );
+        assert_eq!(before.overlay[2].domain, ["domain:example.org"]);
+        assert_eq!(
+            before.overlay[2].balancer_tag.as_deref(),
+            Some("bez-user-alpha")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn current_site_overrides_do_not_drop_inherited_policy() {
         let root = fixture();

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub mod macos_reducer;
+pub mod telegram;
 
 pub use macos_reducer::{
     confirm_route, recover_failed_routes, restore_promotion, round, ConfirmInput, Generation,

@@ -736,6 +736,7 @@ fn v1_state(state: &State, csrf_token: &str) -> serde_json::Value {
     };
     serde_json::json!({
         "schema": "bez.desktop.state.v1",
+        "platform": std::env::consts::OS,
         "contractVersion": 1,
         "clientVersion": runtime_release_version(),
         "running": true,
@@ -1276,7 +1277,7 @@ async fn handle_native_legacy(
         }
         "/api/network-services" => {
             if payload["action"] == "authorize" {
-                if !payload.as_object().is_some_and(|object| object.len() == 1) {
+                if payload.as_object().is_none_or(|object| object.len() != 1) {
                     return Some(action_error_response("invalid_value"));
                 }
                 vec!["setup-privileges".into()]

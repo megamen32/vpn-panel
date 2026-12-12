@@ -241,6 +241,8 @@ fn run(program: &str, args: &[&str], input: Option<&str>) -> String {
         .unwrap_or_default()
 }
 pub(super) fn access_network() -> Value {
+    #[cfg(windows)]
+    return crate::native_cli::windows_network_context();
     if !cfg!(target_os = "macos") {
         return json!({"key":"unknown","kind":"unknown","label":"Сеть не определена","evidence":"unknown","path":"unknown"});
     }
@@ -945,8 +947,7 @@ mod tests {
             "results":[{"endpoint":"route-a","reachable":true,"latencyMs":12,
             "checkedAt":"2026-12-08T10:00:00Z","speedMbps":30}]});
         let row = r#"{"samples":100,"succeeded":98,"latencyMs":[1040,100],"speedMbps":[2000,20],"unrelated":["archive",true,null]}"#;
-        let archive = std::iter::repeat(row)
-            .take(65_000)
+        let archive = std::iter::repeat_n(row, 65_000)
             .collect::<Vec<_>>()
             .join(",");
         let bytes = format!("{{\"daily\":{{\"old\":[{archive}]}},\"runs\":[{run}]}}").into_bytes();

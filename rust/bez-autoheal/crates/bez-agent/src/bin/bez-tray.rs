@@ -1,7 +1,11 @@
-//! Native, read-only-on-startup macOS status bar client for the shared Bez API.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+//! Native, read-only-on-startup desktop tray for the shared Bez API.
 //! Network changes happen only after a menu click and through the API owner.
 #[path = "bez_tray/http.rs"]
 mod http;
+#[cfg(windows)]
+#[path = "bez_tray/windows.rs"]
+mod windows;
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -41,9 +45,23 @@ fn main() {
         }
         unsafe { macos::run(client) };
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
-        eprintln!("bez-tray requires macOS (read-only --snapshot is portable)");
+        let result = if arguments == ["--inspect"] {
+            windows::inspect()
+        } else if arguments.is_empty() {
+            windows::run(client)
+        } else {
+            Err("bez-tray: unsupported argument; see --help".into())
+        };
+        if let Err(error) = result {
+            eprintln!("bez-tray: {error}");
+            std::process::exit(1);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        eprintln!("bez-tray requires macOS or Windows (read-only --snapshot is portable)");
         std::process::exit(64);
     }
 }

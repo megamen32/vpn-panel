@@ -471,7 +471,7 @@ fn budget_plan(raw: &Value, now: f64, limit: u64, count: usize) -> Result<Budget
     let admitted =
         count == 0 || limit == 0 || (attempts.len() as u64).saturating_add(count as u64) <= limit;
     if admitted {
-        attempts.extend(std::iter::repeat(now).take(count));
+        attempts.extend(std::iter::repeat_n(now, count));
     }
     let next_slot_at = if limit > 0 && attempts.len() as u64 >= limit {
         Some(attempts[attempts.len() - limit as usize] + 3600.0)
@@ -651,7 +651,10 @@ fn fresh_egress_ip(sample: &Sample, now: u64) -> Option<std::net::IpAddr> {
     }
     sample.egress_ip
 }
-fn observed_egress_admitted(sample: &Sample, denied: &[String]) -> bool {
+fn observed_egress_admitted(
+    sample: &Sample,
+    guard: Option<&bez_platform::policy::site_rules::SiteEgressGuard>,
+) -> bool {
     use bez_platform::policy::egress::{admit, Admission, ObservedEgress};
     let observed = sample
         .egress_ip
@@ -659,7 +662,10 @@ fn observed_egress_admitted(sample: &Sample, denied: &[String]) -> bool {
         .map(|(ip, country)| ObservedEgress { ip, country });
     admit(
         observed.as_ref(),
-        denied,
+        guard
+            .map(|guard| guard.deny_countries.as_slice())
+            .unwrap_or(&[]),
+        guard.map(|guard| guard.deny_ips.as_slice()).unwrap_or(&[]),
         sample.egress_checked_at_unix_ms.unwrap_or(0),
         now_ms(),
         EGRESS_MAX_AGE_MS,
@@ -673,20 +679,13 @@ fn egress_admitted(sample: &Sample, policy: &GroupPolicy) -> bool {
     policy
         .egress_guard
         .as_ref()
-        .map(|guard| observed_egress_admitted(sample, &guard.deny_countries))
+        .map(|guard| observed_egress_admitted(sample, Some(guard)))
         .unwrap_or(true)
 }
 fn candidate_admitted(sample: &Sample, policy: &GroupPolicy) -> bool {
     egress_admitted(sample, policy)
         && (sample.endpoint != bez_platform::policy::system_route::TAG
-            || observed_egress_admitted(
-                sample,
-                policy
-                    .egress_guard
-                    .as_ref()
-                    .map(|guard| guard.deny_countries.as_slice())
-                    .unwrap_or(&[]),
-            ))
+            || observed_egress_admitted(sample, policy.egress_guard.as_ref()))
 }
 fn service_probe_admitted(sample: &Sample, policy: &GroupPolicy, current: bool) -> bool {
     if current
@@ -1681,5 +1680,43 @@ mod sticky_selection_tests {
         );
         row.egress_checked_at_unix_ms = Some(now_ms().saturating_sub(EGRESS_MAX_AGE_MS + 1));
         assert!(!egress_admitted(&row, &p));
+    }
+    #[test]
+    fn generic_guard_checks_exit_ip_before_selection_service_probe_and_sticky_reuse() {
+        let mut p = policy(true);
+        p.country = None;
+        p.allow_system = true;
+        p.egress_guard = Some(serde_json::from_value(json!({
+            "denyCountries": ["JP", "CN"], "denyIps": ["8.8.8.0/24", "2001:4860::/32"], "unknown": "block"
+        })).unwrap());
+        for endpoint in ["de-hysteria2", "bez-system"] {
+            let mut denied = sample(endpoint, 100, Some(50.0));
+            denied.egress_ip = Some("8.8.8.8".parse().unwrap());
+            denied.egress_country = Some("FI".into());
+            denied.egress_checked_at_unix_ms = Some(now_ms());
+            let mut allowed = denied.clone();
+            allowed.endpoint = "fi-allowed".into();
+            allowed.egress_ip = Some("1.1.1.1".parse().unwrap());
+            assert!(!candidate_admitted(&denied, &p), "{endpoint}");
+            assert!(!service_probe_admitted(&denied, &p, false), "{endpoint}");
+            assert!(!service_probe_admitted(&denied, &p, true), "{endpoint}");
+            assert_eq!(
+                initial_target(&[denied.clone(), allowed.clone()], &p).as_deref(),
+                Some("fi-allowed")
+            );
+            assert_eq!(
+                proposed_target(endpoint, &[denied.clone(), allowed.clone()], &p).as_deref(),
+                Some("fi-allowed")
+            );
+            denied.egress_ip = Some("::ffff:8.8.8.8".parse().unwrap());
+            assert!(!candidate_admitted(&denied, &p));
+            denied.egress_ip = Some("2001:4860:1234::1".parse().unwrap());
+            assert!(!candidate_admitted(&denied, &p));
+            denied.egress_ip = Some("1.1.1.1".parse().unwrap());
+            assert!(candidate_admitted(&denied, &p));
+            assert!(service_probe_admitted(&denied, &p, true));
+            denied.egress_country = Some("JP".into());
+            assert!(!candidate_admitted(&denied, &p));
+        }
     }
 }

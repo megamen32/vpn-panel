@@ -109,7 +109,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);font-size:12p
 <main><header><h1 id="page-title">Дашборд</h1><span id="client-version" class="header-version"></span></header>
 <div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>
 <div id="dashboard" data-page>
-<div class="dashboard-hero"><div class="hero-copy"><div class="eyebrow">Главный экран · маршрут</div><h2 id="hero-title">Интернет через лучший маршрут</h2><p id="hero-subtitle">Показываем, где сейчас проходит трафик и насколько стабильно он работает.</p><div class="hero-state"><span id="status-dot" class="dot"></span><span id="status-text" role="status">Загрузка…</span></div></div><div class="route-map" aria-label="Цепочка подключения"><div class="route-node"><small>Устройство</small><strong>Этот Mac</strong></div><span class="route-arrow">→</span><div class="route-node"><small>Выход</small><strong id="fact-endpoint">—</strong></div><span class="route-arrow">→</span><div class="route-node"><small>Интернет</small><strong id="hero-destination">Доступ проверяется</strong></div></div></div>
+<div class="dashboard-hero"><div class="hero-copy"><div class="eyebrow">Главный экран · маршрут</div><h2 id="hero-title">Интернет через лучший маршрут</h2><p id="hero-subtitle">Показываем, где сейчас проходит трафик и насколько стабильно он работает.</p><div class="hero-state"><span id="status-dot" class="dot"></span><span id="status-text" role="status">Загрузка…</span></div></div><div class="route-map" aria-label="Цепочка подключения"><div class="route-node"><small>Устройство</small><strong>Это устройство</strong></div><span class="route-arrow">→</span><div class="route-node"><small>Выход</small><strong id="fact-endpoint">—</strong></div><span class="route-arrow">→</span><div class="route-node"><small>Интернет</small><strong id="hero-destination">Доступ проверяется</strong></div></div></div>
 <div class="signal-grid"><div class="signal-card"><span class="label">Профиль маршрута</span><strong id="fact-profile">—</strong><em id="profile-signal">Автоматический выбор</em></div><div class="signal-card"><span class="label">Область подключения</span><strong id="fact-scope">—</strong><em>Текущее состояние</em></div><div class="signal-card"><span class="label">Задержка</span><strong id="quality-latency">—</strong><em id="latency-signal">Ждём замер</em></div><div class="signal-card"><span class="label">Скорость</span><strong id="quality-speed">—</strong><em id="speed-signal">Ждём замер</em></div></div>
 <div class="dashboard-content"><section id="status"><div class="actions"><button class="primary" id="quick-setup" disabled>Проверить и улучшить</button><button class="secondary" id="check-refresh">Обновить</button></div><p class="notice" id="quick-notice" role="status"></p><div id="quick-results"></div></section>
 <section id="quality"><div class="section-heading"><h2>Стабильность маршрута</h2><a class="details" id="history-link" hidden href="/advanced">Открыть все графики ↗</a></div><div class="visual-quality"><div class="visual-chart"><h3>Задержка за последние проверки</h3><svg id="latency-chart" viewBox="0 0 640 150" role="img" aria-label="График задержки"><defs><linearGradient id="bez-chart-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#4b8dff" stop-opacity=".7"/><stop offset="1" stop-color="#4b8dff" stop-opacity="0"/></linearGradient></defs><path class="chart-grid" d="M0 25H640M0 75H640M0 125H640"/><path id="latency-area" class="chart-area" d=""/><path id="latency-line" class="chart-line" d=""/><g id="latency-points"></g></svg><div class="quality-legend"><span>Недавние проверки</span><span id="quality-hint">Нет сохранённых замеров</span></div></div><div class="visual-chart"><h3>Скорость маршрута</h3><svg id="speed-chart" viewBox="0 0 640 150" role="img" aria-label="График скорости"><defs><linearGradient id="bez-speed-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#65d6b0" stop-opacity=".72"/><stop offset="1" stop-color="#65d6b0" stop-opacity="0"/></linearGradient></defs><path class="chart-grid" d="M0 25H640M0 75H640M0 125H640"/><path id="speed-area" class="chart-area speed-area" d=""/><path id="speed-line" class="chart-line speed-line" d=""/><g id="speed-points"></g></svg><div class="quality-legend"><span>Последние замеры</span><span id="speed-quality-hint">Нет сохранённых замеров</span></div></div><div class="visual-chart"><h3>Маршруты</h3><div class="scenario-grid"><div class="scenario"><strong id="route-count">—</strong><span>кандидатов видно</span></div><div class="scenario"><strong id="route-working">—</strong><span>работают сейчас</span></div><div class="scenario"><strong id="route-active">—</strong><span>выбран активным</span></div></div><div class="table-wrap"><table><thead><tr><th>Маршрут</th><th>Статус</th></tr></thead><tbody id="route-table"></tbody></table></div></div></div></section>
@@ -138,6 +138,57 @@ let csrf="__BEZ_CSRF__", current=null, busy=false, refreshing=false;
 const $=id=>document.getElementById(id);
 const connectionNames={off:"Выключено",local:"Local",global:"Global",vpn:"VPN","smart-dns":"Smart DNS",unknown:"Не определено"};
 const profileNames={smart:"Smart",full:"Full","except-ru":"Кроме РФ",custom:"Мои правила"};
+
+/* shared-desktop-capabilities:start */
+let bezDesktopState = null, bezDesktopBusy = false, bezCapabilitiesLoading = null;
+function bezDesktopSupports(kind, value) {
+  return Array.isArray(bezDesktopState?.capabilities?.[kind]) && bezDesktopState.capabilities[kind].includes(value);
+}
+function applyDesktopCapabilities(data, busy) {
+  if (data !== undefined) {
+    if (data && (!Array.isArray(data.capabilities?.connections) || !Array.isArray(data.capabilities?.actions)))
+      throw new Error("Не удалось определить доступные способы подключения.");
+    bezDesktopState = data;
+  }
+  if (typeof busy === "boolean") bezDesktopBusy = busy;
+  const ready = !!bezDesktopState;
+  for (const button of document.querySelectorAll(".mode-tab[data-connection]")) {
+    const allowed = bezDesktopSupports("connections", button.dataset.connection);
+    button.hidden = !allowed;
+    button.disabled = !allowed || (bezDesktopBusy && button.disabled);
+  }
+  const visible = (id, value) => { const node = document.getElementById(id); if (node) node.hidden = !value; };
+  const smartDns = bezDesktopSupports("connections", "smart-dns");
+  for (const id of ["mode-recommendation", "connection-compare", "connection-compare-hint", "smart-dns-health-settings"])
+    visible(id, smartDns);
+  const hosts = bezDesktopSupports("actions", "hosts-target");
+  visible("hosts", hosts);
+  const networks = ready && bezDesktopState.network?.available !== false;
+  visible("networks", networks);
+  for (const link of document.querySelectorAll('a[href="#hosts"]')) link.hidden = !hosts;
+  for (const link of document.querySelectorAll('a[href="#networks"]')) link.hidden = !networks;
+  if (!bezDesktopSupports("connections", "vpn")) {
+    for (const id of ["vpn-inline", "vpn-on", "vpn-off", "vpn-switch"]) visible(id, false);
+    const fact = document.getElementById("fact-vpn");
+    if (fact) fact.textContent = ready ? "Недоступен на этой платформе" : "Читаем возможности клиента…";
+  }
+  const label = document.getElementById("client-label");
+  if (label && ready) {
+    const platform = String(bezDesktopState.platform || "");
+    const name = platform.startsWith("windows") ? "Windows" : platform.startsWith("macos") ? "macOS" : platform.startsWith("linux") ? "Linux" : "";
+    label.textContent = "Локальный клиент" + (name ? " · " + name : "");
+  }
+}
+async function loadDesktopCapabilities() {
+  if (bezDesktopState) return bezDesktopState;
+  if (!bezCapabilitiesLoading) bezCapabilitiesLoading = request("/api/v1/state").then(data => {
+    applyDesktopCapabilities(data);
+    return data;
+  }).finally(() => { bezCapabilitiesLoading = null; });
+  return bezCapabilitiesLoading;
+}
+/* shared-desktop-capabilities:end */
+
 function showNotice(id,text,error=false){$(id).textContent=text||"";$(id).classList.toggle("error",!!error)}
 
 const bezConfirmationRules = {"profile-cache":{"action":"profile","values":null,"message":"VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."},"hosts-unverified":{"action":"hosts-target","values":["vpn2","vusa","fin","sync"],"message":"Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."}};
@@ -268,6 +319,7 @@ function renderSpeedChart(routes){
 function render(data){
   renderSupport(data.support);
   if(!data||!data.capabilities||!data.routing)return;
+  applyDesktopCapabilities(data);
   current=data;csrf=data.csrfToken||csrf;renderWsl(data);
   $("client-version").textContent="Bez "+(data.clientVersion||"");
   $("status-dot").classList.toggle("running",!!data.running&&data.proxyDiagnostics?.conflict!==true);

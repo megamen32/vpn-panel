@@ -246,7 +246,7 @@ impl Context {
                 ));
             }
         }
-        owned.sort_by(|left, right| right.0.cmp(&left.0));
+        owned.sort_by_key(|row| std::cmp::Reverse(row.0));
         for (_, path) in owned.iter().skip(5) {
             remove(path)?;
         }

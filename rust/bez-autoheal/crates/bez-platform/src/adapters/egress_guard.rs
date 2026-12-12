@@ -206,7 +206,13 @@ fn api_output(
     }
     let file = options.open(&path).map_err(|e| e.to_string())?;
     let result = (|| -> Result<ApiOutput, String> {
-        let mut child = Command::new(binary)
+        let mut command = Command::new(binary);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::from(file))

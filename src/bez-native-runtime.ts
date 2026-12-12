@@ -5,6 +5,9 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 
 export const nativeRuntimeArtifacts = ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"] as const;
+export function nativeRuntimeArtifactFilename(platform: string, name: typeof nativeRuntimeArtifacts[number]): string {
+  return platform.startsWith("windows-") ? name + ".exe" : name;
+}
 const platforms = ["macos-arm64", "macos-x64", "windows-arm64", "windows-x64", "linux-arm64", "linux-x64"] as const;
 const maxBinary = 128 * 1024 * 1024;
 const artifact = z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), bytes: z.number().int().positive().max(maxBinary) }).strict();
@@ -50,7 +53,7 @@ export function registerNativeRuntimeRoutes(app: FastifyInstance, deps: {
     if (manifest.platform !== platform || manifest.sourceCommit !== revision
         || current && JSON.stringify(current) !== JSON.stringify(manifest)) throw Error("release receipt mismatch");
     const facts = await Promise.all(nativeRuntimeArtifacts.map(async name => {
-      const file = join(release, name), stat = await regular(file, maxBinary);
+      const file = join(release, nativeRuntimeArtifactFilename(platform, name)), stat = await regular(file, maxBinary);
       return { file, name, stat, key: [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":") };
     }));
     const fingerprint = JSON.stringify(manifest) + facts.map(f => f.key).join("|");
@@ -87,7 +90,7 @@ export function registerNativeRuntimeRoutes(app: FastifyInstance, deps: {
     if (!input.success) return reply.code(404).send({error: "unknown runtime artifact"});
     try {
       const {manifest, release} = await load(input.data.platform, input.data.commit);
-      const filename = join(release, input.data.artifact);
+      const filename = join(release, nativeRuntimeArtifactFilename(input.data.platform, input.data.artifact));
       // A bounded verified buffer closes the verification/read race and keeps a
       // request independent from any later current.json publication.
       const bytes = await readFile(filename);

@@ -1,0 +1,732 @@
+//! Windows effects for the shared native client. Jobs belong to one user and
+//! are identified by executable and creation time, never by a recycled PID.
+use serde::{Deserialize, Serialize};
+use std::ffi::{c_void, OsStr};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::windows::{
+    ffi::OsStrExt,
+    fs::{MetadataExt, OpenOptionsExt},
+    process::CommandExt,
+};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+type Handle = *mut c_void;
+type Result<T> = std::result::Result<T, String>;
+const REPARSE: u32 = 0x400;
+const QUERY: u32 = 0x1000;
+const SYNCHRONIZE: u32 = 0x0010_0000;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+#[repr(C)]
+#[derive(Default)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+#[repr(C)]
+struct ProcessEntry {
+    size: u32,
+    usage: u32,
+    pid: u32,
+    heap: usize,
+    module: u32,
+    threads: u32,
+    parent: u32,
+    priority: i32,
+    flags: u32,
+    name: [u16; 260],
+}
+#[repr(C)]
+struct TcpRow {
+    state: u32,
+    local_address: u32,
+    local_port: u32,
+    remote_address: u32,
+    remote_port: u32,
+    pid: u32,
+}
+#[repr(C)]
+struct ShellExecuteInfo {
+    size: u32,
+    mask: u32,
+    hwnd: Handle,
+    verb: *const u16,
+    file: *const u16,
+    parameters: *const u16,
+    directory: *const u16,
+    show: i32,
+    instance: Handle,
+    id_list: *mut c_void,
+    class: *const u16,
+    class_key: Handle,
+    hot_key: u32,
+    icon: Handle,
+    process: Handle,
+}
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn ShellExecuteExW(info: *mut ShellExecuteInfo) -> i32;
+}
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    fn GetExtendedTcpTable(
+        table: *mut c_void,
+        bytes: *mut u32,
+        order: i32,
+        family: u32,
+        class: u32,
+        reserved: u32,
+    ) -> u32;
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> Handle;
+    fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    fn CloseHandle(handle: Handle) -> i32;
+    fn LocalFree(pointer: Handle) -> Handle;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn GetProcessTimes(
+        process: Handle,
+        creation: *mut FileTime,
+        exit: *mut FileTime,
+        kernel: *mut FileTime,
+        user: *mut FileTime,
+    ) -> i32;
+    fn QueryFullProcessImageNameW(
+        process: Handle,
+        flags: u32,
+        name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+    fn WaitForSingleObject(handle: Handle, timeout: u32) -> u32;
+    fn TerminateProcess(process: Handle, exit_code: u32) -> i32;
+    fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+    fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+    fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
+    fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
+}
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+    fn GetTokenInformation(
+        token: Handle,
+        class: u32,
+        buffer: *mut c_void,
+        bytes: u32,
+        needed: *mut u32,
+    ) -> i32;
+    fn ConvertSidToStringSidW(sid: Handle, text: *mut *mut u16) -> i32;
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        text: *const u16,
+        revision: u32,
+        descriptor: *mut Handle,
+        size: *mut u32,
+    ) -> i32;
+    fn SetFileSecurityW(path: *const u16, information: u32, descriptor: Handle) -> i32;
+}
+#[link(name = "bcrypt")]
+unsafe extern "system" {
+    fn BCryptGenRandom(algorithm: Handle, bytes: *mut u8, count: u32, flags: u32) -> i32;
+}
+struct OwnedHandle(Handle);
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+fn failure(operation: &str) -> String {
+    format!("{operation}: {}", std::io::Error::last_os_error())
+}
+fn wide(value: &OsStr) -> Result<Vec<u16>> {
+    let mut result = value.encode_wide().collect::<Vec<_>>();
+    if result.contains(&0) {
+        return Err("Windows path contains NUL".into());
+    }
+    result.push(0);
+    Ok(result)
+}
+pub fn random_bytes(bytes: &mut [u8]) -> Result<()> {
+    let count = u32::try_from(bytes.len()).map_err(|_| "random request is too large")?;
+    if unsafe { BCryptGenRandom(ptr::null_mut(), bytes.as_mut_ptr(), count, 2) } < 0 {
+        return Err("Windows secure random generator failed".into());
+    }
+    Ok(())
+}
+pub fn default_state_dir() -> Result<PathBuf> {
+    let path = std::env::var_os("BEZ_DESKTOP_STATE_DIR")
+        .or_else(|| std::env::var_os("BEZ_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|v| PathBuf::from(v).join("BezVPN")))
+        .ok_or("LOCALAPPDATA is unavailable")?;
+    if !path.is_absolute() {
+        return Err("Bez state path must be absolute".into());
+    }
+    Ok(path)
+}
+pub fn system_executable(name: &str) -> Result<PathBuf> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'-' | b'.'))
+    {
+        return Err("invalid Windows system executable".into());
+    }
+    let mut system = vec![0u16; 32768];
+    let length = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
+    if length == 0 || length as usize >= system.len() {
+        return Err(failure("locate Windows system directory"));
+    }
+    let path = PathBuf::from(
+        String::from_utf16(&system[..length as usize])
+            .map_err(|_| "invalid Windows system directory")?,
+    )
+    .join(name);
+    if !path.is_absolute() {
+        return Err("Windows system directory is not absolute".into());
+    }
+    Ok(path)
+}
+fn quote_argument(argument: &str) -> Result<String> {
+    if argument.contains('\0') {
+        return Err("Windows argument contains NUL".into());
+    }
+    let mut result = String::from("\"");
+    let mut slashes = 0;
+    for character in argument.chars() {
+        if character == '\\' {
+            slashes += 1;
+            continue;
+        }
+        result.extend(std::iter::repeat('\\').take(if character == '"' {
+            2 * slashes + 1
+        } else {
+            slashes
+        }));
+        slashes = 0;
+        result.push(character);
+    }
+    result.extend(std::iter::repeat('\\').take(2 * slashes));
+    result.push('"');
+    Ok(result)
+}
+/// UAC is requested only for a fixed explicit DNS apply/restore action. The
+/// result travels through a nonce-bound existing file, never stdout or a shell.
+pub fn run_elevated(executable: &Path, arguments: &[String], directory: &Path) -> Result<u32> {
+    let file = wide(executable.as_os_str())?;
+    let parameters = arguments
+        .iter()
+        .map(|value| quote_argument(value))
+        .collect::<Result<Vec<_>>>()?
+        .join(" ");
+    let parameters = wide(OsStr::new(&parameters))?;
+    let directory = wide(directory.as_os_str())?;
+    let verb = wide(OsStr::new("runas"))?;
+    let mut info: ShellExecuteInfo = unsafe { std::mem::zeroed() };
+    info.size = std::mem::size_of::<ShellExecuteInfo>() as u32;
+    info.mask = 0x40 | 0x100;
+    info.verb = verb.as_ptr();
+    info.file = file.as_ptr();
+    info.parameters = parameters.as_ptr();
+    info.directory = directory.as_ptr();
+    info.show = 0;
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        return Err(failure("Windows administrator confirmation"));
+    }
+    if info.process.is_null() {
+        return Err(
+            "elevated helper returned no process identity; inspect Smart status before retrying"
+                .into(),
+        );
+    }
+    let process = OwnedHandle(info.process);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(125);
+    loop {
+        match unsafe { WaitForSingleObject(process.0, 250) } {
+            0 => {
+                let mut code = 1;
+                if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
+                    return Err(failure("read elevated helper result"));
+                }
+                return Ok(code);
+            }
+            258 if std::time::Instant::now() < deadline => {}
+            258 => {
+                return Err(
+                    "elevated Smart operation is still running; inspect status before retrying"
+                        .into(),
+                )
+            }
+            _ => return Err(failure("wait for elevated Smart operation")),
+        }
+    }
+}
+pub fn reject_reparse(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_attributes() & REPARSE != 0 {
+        return Err("Bez state must not be a reparse point".into());
+    }
+    Ok(())
+}
+fn user_sid() -> Result<String> {
+    let mut token = ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), 8, &mut token) } == 0 {
+        return Err(failure("read user token"));
+    }
+    let token = OwnedHandle(token);
+    let mut needed = 0;
+    unsafe {
+        GetTokenInformation(token.0, 1, ptr::null_mut(), 0, &mut needed);
+    }
+    if needed == 0 || needed > 4096 {
+        return Err("invalid Windows user token".into());
+    }
+    let mut buffer = vec![0u8; needed as usize];
+    if unsafe { GetTokenInformation(token.0, 1, buffer.as_mut_ptr().cast(), needed, &mut needed) }
+        == 0
+    {
+        return Err(failure("read user SID"));
+    }
+    let sid = unsafe { ptr::read_unaligned(buffer.as_ptr().cast::<Handle>()) };
+    let mut text = ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return Err(failure("format user SID"));
+    }
+    let mut len = 0;
+    while len < 192 && unsafe { *text.add(len) } != 0 {
+        len += 1;
+    }
+    let value = String::from_utf16(unsafe { std::slice::from_raw_parts(text, len) })
+        .map_err(|e| e.to_string());
+    unsafe {
+        LocalFree(text.cast());
+    }
+    let value = value?;
+    if !value.starts_with("S-1-")
+        || !value
+            .bytes()
+            .all(|v| v.is_ascii_digit() || matches!(v, b'S' | b'-'))
+    {
+        return Err("invalid Windows user SID".into());
+    }
+    Ok(value)
+}
+pub fn secure_path(path: &Path, directory: bool) -> Result<()> {
+    reject_reparse(path)?;
+    let sid = user_sid()?;
+    let inheritance = if directory { "OICI" } else { "" };
+    let sddl = format!(
+        "O:{sid}D:P(A;{inheritance};FA;;;SY)(A;{inheritance};FA;;;BA)(A;{inheritance};FA;;;{sid})"
+    );
+    let mut descriptor = ptr::null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide(OsStr::new(&sddl))?.as_ptr(),
+            1,
+            &mut descriptor,
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(failure("prepare private Bez ACL"));
+    }
+    let result =
+        if unsafe { SetFileSecurityW(wide(path.as_os_str())?.as_ptr(), 0x8000_0005, descriptor) }
+            == 0
+        {
+            Err(failure("set private Bez ACL"))
+        } else {
+            Ok(())
+        };
+    unsafe {
+        LocalFree(descriptor);
+    }
+    result
+}
+pub fn secure_directory(path: &Path) -> Result<()> {
+    if !path.is_absolute() {
+        return Err("Bez state path must be absolute".into());
+    }
+    fs::create_dir_all(path).map_err(|e| e.to_string())?;
+    if !path.is_dir() {
+        return Err("Bez state path is not a directory".into());
+    }
+    secure_path(path, true)
+}
+pub fn replace_file(from: &Path, to: &Path) -> Result<()> {
+    if unsafe {
+        MoveFileExW(
+            wide(from.as_os_str())?.as_ptr(),
+            wide(to.as_os_str())?.as_ptr(),
+            1 | 8,
+        )
+    } == 0
+    {
+        return Err(failure("replace Bez state"));
+    }
+    Ok(())
+}
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if path.exists() {
+        reject_reparse(path)?;
+    }
+    let root = path.parent().ok_or("state parent missing")?;
+    let temp = root.join(format!(
+        ".windows-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| e.to_string())?;
+        secure_path(&temp, false)?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        drop(file);
+        replace_file(&temp, path)
+    })();
+    let _ = fs::remove_file(temp);
+    result
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProcessRecord {
+    schema: String,
+    pid: u32,
+    executable: PathBuf,
+    created: u64,
+}
+fn process_snapshot(handle: Handle, pid: u32) -> Result<ProcessRecord> {
+    let (mut creation, mut exit, mut kernel, mut user) = (
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+    );
+    if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return Err(failure("read process identity"));
+    }
+    let mut buffer = vec![0u16; 32768];
+    let mut len = buffer.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len) } == 0 {
+        return Err(failure("read process executable"));
+    }
+    let executable =
+        PathBuf::from(String::from_utf16(&buffer[..len as usize]).map_err(|e| e.to_string())?);
+    Ok(ProcessRecord {
+        schema: "bez.windows.process.v1".into(),
+        pid,
+        executable,
+        created: (u64::from(creation.high) << 32) | u64::from(creation.low),
+    })
+}
+fn same_path(left: &Path, right: &Path) -> bool {
+    let normalize = |p: &Path| {
+        p.to_string_lossy()
+            .trim_start_matches("\\\\?\\")
+            .replace('/', "\\")
+            .to_lowercase()
+    };
+    normalize(left) == normalize(right)
+}
+fn process(record: &ProcessRecord, terminate: bool) -> Result<Option<OwnedHandle>> {
+    let handle = unsafe {
+        OpenProcess(
+            QUERY | SYNCHRONIZE | if terminate { 1 } else { 0 },
+            0,
+            record.pid,
+        )
+    };
+    if handle.is_null() {
+        let e = std::io::Error::last_os_error();
+        return if e.raw_os_error() == Some(87) {
+            Ok(None)
+        } else {
+            Err(format!("inspect owned process: {e}"))
+        };
+    }
+    let handle = OwnedHandle(handle);
+    if unsafe { WaitForSingleObject(handle.0, 0) } != 258 {
+        return Ok(None);
+    }
+    let observed = process_snapshot(handle.0, record.pid)?;
+    if observed.created != record.created || !same_path(&observed.executable, &record.executable) {
+        return Ok(None);
+    }
+    Ok(Some(handle))
+}
+fn job_path(root: &Path, label: &str) -> Result<PathBuf> {
+    if label.is_empty()
+        || label.len() > 96
+        || !label
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'.' | b'-' | b'_'))
+    {
+        return Err("invalid managed job label".into());
+    }
+    Ok(root.join("runtime-jobs").join(format!("{label}.json")))
+}
+fn record(path: &Path) -> Result<Option<ProcessRecord>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !meta.is_file() || meta.file_attributes() & REPARSE != 0 || meta.len() > 8192 {
+        return Err("unsafe managed process record".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(8193)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let record: ProcessRecord = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if record.schema != "bez.windows.process.v1"
+        || record.pid == 0
+        || record.created == 0
+        || !record.executable.is_absolute()
+    {
+        return Err("invalid managed process identity".into());
+    }
+    Ok(Some(record))
+}
+fn lock_job(path: &Path) -> Result<File> {
+    let lock = path.with_extension("lock");
+    if lock.exists() {
+        reject_reparse(&lock)?;
+    }
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(lock)
+        .map_err(|e| format!("managed job is busy: {e}"))
+}
+pub fn job_running(root: &Path, label: &str) -> Result<Option<u32>> {
+    let Some(record) = record(&job_path(root, label)?)? else {
+        return Ok(None);
+    };
+    Ok(process(&record, false)?.map(|_| record.pid))
+}
+pub fn job_uses_executable(root: &Path, label: &str, executable: &Path) -> Result<bool> {
+    let Some(record) = record(&job_path(root, label)?)? else {
+        return Ok(false);
+    };
+    Ok(process(&record, false)?.is_some()
+        && same_path(
+            &record.executable,
+            &executable.canonicalize().map_err(|e| e.to_string())?,
+        ))
+}
+pub fn process_running(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let h = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+    if h.is_null() {
+        return false;
+    }
+    let h = OwnedHandle(h);
+    unsafe { WaitForSingleObject(h.0, 0) == 258 }
+}
+pub fn tcp_listeners_owned(pid: u32, ports: &[u16]) -> Result<bool> {
+    let mut needed = 0;
+    unsafe {
+        GetExtendedTcpTable(ptr::null_mut(), &mut needed, 0, 2, 5, 0);
+    }
+    if needed < 4 || needed > 16 * 1024 * 1024 {
+        return Err("invalid Windows TCP ownership table".into());
+    }
+    let mut buffer = vec![0u32; (needed as usize + 3) / 4];
+    let code = unsafe { GetExtendedTcpTable(buffer.as_mut_ptr().cast(), &mut needed, 0, 2, 5, 0) };
+    if code != 0 {
+        return Err(format!("read TCP ownership: {code}"));
+    }
+    let count = buffer[0] as usize;
+    if count > (needed as usize - 4) / std::mem::size_of::<TcpRow>() {
+        return Err("invalid Windows TCP row count".into());
+    }
+    let rows =
+        unsafe { std::slice::from_raw_parts(buffer.as_ptr().add(1).cast::<TcpRow>(), count) };
+    Ok(ports.iter().all(|port| {
+        rows.iter().any(|row| {
+            row.pid == pid
+                && row.state == 2
+                && row.local_address.to_ne_bytes() == [127, 0, 0, 1]
+                && u16::from_be(row.local_port as u16) == *port
+        })
+    }))
+}
+/// Verify that the observed engine is still the actual child of our recorded
+/// supervisor. A state JSON or a matching process name is not sufficient.
+pub fn managed_child(root: &Path, label: &str, pid: u32, executable: &Path) -> Result<bool> {
+    let Some(parent) = record(&job_path(root, label)?)? else {
+        return Ok(false);
+    };
+    if pid == 0 || process(&parent, false)?.is_none() {
+        return Ok(false);
+    }
+    let handle = unsafe { OpenProcess(QUERY | SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return Ok(false);
+    }
+    let handle = OwnedHandle(handle);
+    if unsafe { WaitForSingleObject(handle.0, 0) } != 258 {
+        return Ok(false);
+    }
+    let child = process_snapshot(handle.0, pid)?;
+    if child.created < parent.created
+        || !same_path(
+            &child.executable,
+            &executable.canonicalize().map_err(|e| e.to_string())?,
+        )
+    {
+        return Ok(false);
+    }
+    let snapshot = unsafe { CreateToolhelp32Snapshot(2, 0) };
+    if snapshot as isize == -1 {
+        return Err(failure("inspect process tree"));
+    }
+    let snapshot = OwnedHandle(snapshot);
+    let mut entry: ProcessEntry = unsafe { std::mem::zeroed() };
+    entry.size = std::mem::size_of::<ProcessEntry>() as u32;
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
+    while more {
+        if entry.pid == pid {
+            return Ok(entry.parent == parent.pid && process(&parent, false)?.is_some());
+        }
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
+    }
+    Ok(false)
+}
+pub fn start_job(
+    root: &Path,
+    label: &str,
+    executable: &Path,
+    args: &[String],
+    environment: &[(String, String)],
+) -> Result<u32> {
+    let path = job_path(root, label)?;
+    secure_directory(root)?;
+    secure_directory(path.parent().ok_or("job directory missing")?)?;
+    let _lock = lock_job(&path)?;
+    let executable = executable.canonicalize().map_err(|e| e.to_string())?;
+    reject_reparse(&executable)?;
+    if !executable.is_file() {
+        return Err("managed executable is not a file".into());
+    }
+    if let Some(record) = record(&path)? {
+        if process(&record, false)?.is_some() {
+            if !same_path(&record.executable, &executable) {
+                return Err("managed job still runs another release".into());
+            }
+            return Ok(record.pid);
+        }
+    }
+    let log_path = path.with_extension("stdout.log");
+    let error_path = path.with_extension("stderr.log");
+    for path in [&log_path, &error_path] {
+        if path.exists() {
+            reject_reparse(path)?;
+        }
+    }
+    let stdout = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|e| e.to_string())?;
+    let stderr = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&error_path)
+        .map_err(|e| e.to_string())?;
+    let mut child = Command::new(&executable)
+        .args(args)
+        .envs(environment.iter().map(|(k, v)| (k, v)))
+        .env("BEZ_DESKTOP_STATE_DIR", root)
+        .env("BEZ_HOME", root)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .creation_flags(CREATE_NO_WINDOW | 0x200)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        use std::os::windows::io::AsRawHandle;
+        let record = process_snapshot(child.as_raw_handle(), child.id())?;
+        atomic_write(
+            &path,
+            &serde_json::to_vec(&record).map_err(|e| e.to_string())?,
+        )?;
+        Ok(record.pid)
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+pub fn stop_job(root: &Path, label: &str) -> Result<()> {
+    let path = job_path(root, label)?;
+    if !path.exists() {
+        return Ok(());
+    }
+    let _lock = lock_job(&path)?;
+    if let Some(record) = record(&path)? {
+        if let Some(handle) = process(&record, true)? {
+            if unsafe { TerminateProcess(handle.0, 0) } == 0 {
+                return Err(failure("stop managed job"));
+            }
+            if unsafe { WaitForSingleObject(handle.0, 5000) } != 0 {
+                return Err("managed job did not stop".into());
+            }
+        }
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn process_identity_requires_time_and_executable_not_only_pid() {
+        assert!(same_path(
+            Path::new(r"\\?\C:\Users\Me\Bez.exe"),
+            Path::new(r"c:\users\me\bez.exe")
+        ));
+        assert!(!same_path(
+            Path::new(r"C:\Bez\bez.exe"),
+            Path::new(r"C:\Other\bez.exe")
+        ));
+        assert!(job_path(Path::new(r"C:\Bez"), "../other").is_err());
+    }
+    #[test]
+    fn secure_random_is_not_constant() {
+        let mut first = [0; 32];
+        let mut second = [0; 32];
+        random_bytes(&mut first).unwrap();
+        random_bytes(&mut second).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, [0; 32]);
+    }
+}

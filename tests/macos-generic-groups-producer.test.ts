@@ -30,7 +30,7 @@ test("AI and Telegram are ordinary enabled preset groups in schema2; old clients
   assert.ok(telegram.domains.includes("t.me"));
   const old=legacyBezPublication(publication);
   assert.equal(old.schema,1);
-  assert.deepEqual(old.ai,{country:"us",maxLatencyMs:2000,minSpeedMbps:5});
+  assert.deepEqual(old.ai,{country:"auto",maxLatencyMs:2000,minSpeedMbps:5});
   assert.ok(old.groups.every(g=>/^[a-f0-9]{12}$/.test(g.id) && !("routingTag" in g) && !("enabled" in g)));
 });
 

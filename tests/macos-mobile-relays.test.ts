@@ -64,11 +64,14 @@ function routeForHost(routing: Routing, host: string): string | undefined {
   return rule?.balancerTag ?? rule?.outboundTag;
 }
 
-function publicationWithEquivalentGroup() {
+function publicationWithEquivalentGroup(country: "auto" | "us" = "auto") {
   const publication = structuredClone(embeddedBezPublication());
   const preset = publication.groups.find((group) => group.id === "bez-ai-us");
   assert.ok(preset);
-  assert.equal(preset.country, "us");
+  assert.equal(preset.country, "auto");
+  // These tests can request a country explicitly without coupling the fixture
+  // to the preset's default automatic selection.
+  preset.country = country;
   const ordinary = {...preset, id: "research", name: "Research", domains: ["research.example", "research.google.com"]};
   delete ordinary.routingTag;
   publication.groups.push(ordinary);
@@ -106,8 +109,33 @@ test("macOS Smart Auto retains Finland and Germany for ordinary traffic", () => 
   assert.equal(reality.fingerprint, "safari");
 });
 
+test("AI preset and equivalent groups default to automatic country selection", () => {
+  const {publication, preset, ordinary} = publicationWithEquivalentGroup();
+  assert.equal(preset.country, "auto");
+  assert.equal(ordinary.country, "auto");
+  // Mobile relays are intentionally excluded from automatic selection. Supply
+  // canonical automatic relays for each country covered by this scenario.
+  const automaticBundle = {...bundle, endpoints: [
+    ...bundle.endpoints, relay("smart-de-relay"), relay("smart-us-relay"),
+  ]};
+  const generated = macosXraySubscription(automaticBundle, secure, policy, "smart", publication);
+  const routing = generated.routing as Routing;
+  const ai = routing.balancers.find((balancer) => balancer.tag === "bez-ai-us");
+  const user = routing.balancers.find((balancer) => balancer.tag === "bez-user-research");
+  assert.ok(ai);
+  assert.ok(user);
+  // The historical preset ID must not narrow automatic groups to US routes.
+  assert.deepEqual(ai.selector, ["fi-helsinki-relay", "smart-de-relay", "smart-us-relay"]);
+  assert.equal(ai.fallbackTag, "fi-helsinki-relay");
+  assert.deepEqual(user.selector, ai.selector);
+  assert.equal(user.fallbackTag, ai.fallbackTag);
+  assert.equal(routeForHost(routing, "openai.com"), "bez-ai-us");
+  assert.equal(routeForHost(routing, "research.example"), "bez-user-research");
+  assertGoogleUserExceptions(routing);
+});
+
 test("AI preset and ordinary groups share country fallback and preserve explicit direct exceptions", () => {
-  const {publication} = publicationWithEquivalentGroup();
+  const {publication} = publicationWithEquivalentGroup("us");
   const generated = macosXraySubscription(bundle, secure, policy, "smart", publication);
   const routing = generated.routing as Routing;
   const target = (name: string) => routing.rules.find((r) => r.domain?.includes("domain:" + name))?.balancerTag;
@@ -134,7 +162,7 @@ test("AI preset and ordinary groups share country fallback and preserve explicit
 });
 
 test("enabled groups use the main reserve when their preferred country has no eligible route", () => {
-  const {publication} = publicationWithEquivalentGroup();
+  const {publication} = publicationWithEquivalentGroup("us");
   const withoutUs = {...bundle, endpoints: bundle.endpoints.filter((endpoint) =>
     endpoint.id !== "us-reality" && endpoint.id !== "full-us-relay-mobile")};
   const generated = macosXraySubscription(withoutUs, secure, policy, "smart", publication);

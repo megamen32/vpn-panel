@@ -1,4 +1,6 @@
-//! Native launchd lifecycle and verified complete-client updates.
+//! Native desktop lifecycle and verified complete-client updates.
+#[cfg(windows)]
+mod windows;
 use crate::native_cli::{self, Result};
 use bez_platform::runtime_update::{self, Manifest};
 use serde_json::{json, Value};
@@ -17,16 +19,25 @@ pub fn supports(args: &[String]) -> bool {
     )
 }
 fn home() -> Result<PathBuf> {
-    Ok(std::env::var_os("HOME").ok_or("HOME is missing")?.into())
+    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    Ok(std::env::var_os(key).ok_or("user home is missing")?.into())
 }
 pub fn runtime_root() -> Result<PathBuf> {
-    Ok(std::env::var_os("BEZ_RUNTIME_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or(home()?.join(".local/lib/bez-rust")))
+    if let Some(value) = std::env::var_os("BEZ_RUNTIME_ROOT") {
+        return Ok(value.into());
+    }
+    #[cfg(windows)]
+    {
+        Ok(native_cli::state_dir()?.join("runtime"))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(home()?.join(".local/lib/bez-rust"))
+    }
 }
 fn platform_required() -> Result<()> {
-    if !cfg!(target_os = "macos") {
-        return Err("native desktop service lifecycle requires macOS".into());
+    if !cfg!(any(target_os = "macos", windows)) {
+        return Err("native desktop service lifecycle requires macOS or Windows".into());
     }
     Ok(())
 }
@@ -55,17 +66,32 @@ pub fn execute(args: &[String]) -> Result<String> {
             install(Path::new(directory),if *expected=="none"{None}else{Some(*expected)})
         }
         ["runtime","bootstrap",directory]=>bootstrap(Path::new(directory)),
+        #[cfg(windows)]
+        ["runtime","bootstrap",directory,"--no-desktop"]=>windows::bootstrap(Path::new(directory),false),
         ["runtime","recover"]=>{
             platform_required()?;
-            #[cfg(unix)] {let recovered=runtime_update::recover_interrupted(&runtime_root()?)?;if recovered {reload_loaded_services()?;}
-            Ok(format!("{}\n",json!({"recovered":recovered})))}
-            #[cfg(not(unix))] {Err("native runtime activation requires a platform adapter".into())}
+            let recovered=recover_runtime()?;
+            Ok(format!("{}\n",json!({"recovered":recovered})))
         }
+        ["runtime","start"]=>{
+            platform_required()?;ensure_service(WEB_LABEL,true)?;wait_web(None,Duration::from_secs(15))?;
+            ensure_service(TRAY_LABEL,true)?;
+            #[cfg(windows)] native_cli::resume_requested_connection()?;
+            ensure_service(UPDATE_LABEL,false)?;
+            Ok("Bez: desktop services started\n".into())
+        }
+        ["runtime","stop"]=>{
+            platform_required()?;for label in [UPDATE_LABEL,TRAY_LABEL,WEB_LABEL]{stop_service(label)?;}
+            Ok("Bez: desktop services stopped\n".into())
+        }
+        #[cfg(windows)]
+        ["auto-update","watch"]=>windows::watch_updates(),
         ["setup-privileges"]=>authorize_components(),
         ["web"]=>{
             platform_required()?;ensure_service(WEB_LABEL,true)?;
             wait_web(None,Duration::from_secs(12))?;
-            checked("/usr/bin/open",&["http://127.0.0.1:28110/"],None,5)?;
+            #[cfg(windows)] {ensure_service(TRAY_LABEL,true)?;windows::open_dashboard()?;}
+            #[cfg(not(windows))] checked("/usr/bin/open",&["http://127.0.0.1:28110/"],None,5)?;
             Ok("Bez: http://127.0.0.1:28110/\n".into())
         }
         ["tray"]|["tray","start"]=>{
@@ -73,7 +99,7 @@ pub fn execute(args: &[String]) -> Result<String> {
             ensure_service(TRAY_LABEL,true)?;Ok("Bez: значок в строке меню включён\n".into())
         }
         ["tray","stop"]=>{
-            platform_required()?;let _=run_launch(&["bootout",&job(TRAY_LABEL)?],5)?;
+            platform_required()?;stop_service(TRAY_LABEL)?;
             Ok("Bez: значок скрыт; подключение сохранено\n".into())
         }
         ["tray","status"]=>{
@@ -97,8 +123,10 @@ pub fn execute(args: &[String]) -> Result<String> {
             write_private(&native_cli::state_dir()?.join("auto-update-request"),b"requested\n")?;
             save_update("queued",None,None)?;
             ensure_service(UPDATE_LABEL,false)?;
-            let r=run_launch(&["kickstart",&job(UPDATE_LABEL)?],5)?;
-            if r.status!=0{return Err("cannot start native updater".into());}
+            #[cfg(not(windows))] {
+                let r=run_launch(&["kickstart",&job(UPDATE_LABEL)?],5)?;
+                if r.status!=0{return Err("cannot start native updater".into());}
+            }
             Ok("bez: обновление полного клиента запущено\n".into())
         }
         ["auto-update","reconcile"]=>{
@@ -145,7 +173,7 @@ fn trusted_packaged_file(path: &Path) -> Result<()> {
         Err("root component verification requires macOS".into())
     }
 }
-fn verify_privileged_runtime(manifest: &Manifest) -> Result<()> {
+pub(crate) fn verify_privileged_runtime(manifest: &Manifest) -> Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
@@ -179,36 +207,45 @@ fn privileged_components_match(candidate: &Manifest, installed: &Manifest) -> Re
 }
 
 fn authorize_components() -> Result<String> {
-    platform_required()?;
-    stop_latch()?;
-    let setup = Path::new("/Library/Application Support/BezVPN/runtime/bez-setup-root");
-    trusted_packaged_file(setup)
-        .map_err(|_| "установите актуальный пакет Bez для регистрации системных компонентов")?;
-    // Explicit setup/repair only. This is the fixed root-owned package payload;
-    // normal DNS, VPN and hosts controls stay in native Rust.
-    let script="do shell script \"/bin/bash '/Library/Application Support/BezVPN/runtime/bez-setup-root'\" with administrator privileges with prompt \"Bez: разрешить системные компоненты VPN и DNS\"";
-    checked("/usr/bin/osascript", &["-e", script], None, 180)?;
-    let value: Value = serde_json::from_str(&checked(
-        "/usr/bin/sudo",
-        &[
-            "-n",
-            "/Library/PrivilegedHelperTools/com.bezrabotnyi.bez",
-            "proxy-capabilities",
-        ],
-        None,
-        15,
-    )?)?;
-    let owner: u32 = uid()?.parse()?;
-    if value["schema"] != "bez.proxy-control.v1"
-        || value["ok"] != true
-        || value["durableRestore"] != true
-        || value["uid"].as_u64() != Some(u64::from(owner))
+    #[cfg(windows)]
     {
         return Err(
-            "системные компоненты не подтвердили регистрацию для текущего пользователя".into(),
+            "Windows requests network privileges when the selected network mode needs them".into(),
         );
     }
-    Ok("Bez: системные компоненты настроены и проверены\n".into())
+    #[cfg(not(windows))]
+    {
+        platform_required()?;
+        stop_latch()?;
+        let setup = Path::new("/Library/Application Support/BezVPN/runtime/bez-setup-root");
+        trusted_packaged_file(setup)
+            .map_err(|_| "установите актуальный пакет Bez для регистрации системных компонентов")?;
+        // Explicit setup/repair only. This is the fixed root-owned package payload;
+        // normal DNS, VPN and hosts controls stay in native Rust.
+        let script="do shell script \"/bin/bash '/Library/Application Support/BezVPN/runtime/bez-setup-root'\" with administrator privileges with prompt \"Bez: разрешить системные компоненты VPN и DNS\"";
+        checked("/usr/bin/osascript", &["-e", script], None, 180)?;
+        let value: Value = serde_json::from_str(&checked(
+            "/usr/bin/sudo",
+            &[
+                "-n",
+                "/Library/PrivilegedHelperTools/com.bezrabotnyi.bez",
+                "proxy-capabilities",
+            ],
+            None,
+            15,
+        )?)?;
+        let owner: u32 = uid()?.parse()?;
+        if value["schema"] != "bez.proxy-control.v1"
+            || value["ok"] != true
+            || value["durableRestore"] != true
+            || value["uid"].as_u64() != Some(u64::from(owner))
+        {
+            return Err(
+                "системные компоненты не подтвердили регистрацию для текущего пользователя".into(),
+            );
+        }
+        Ok("Bez: системные компоненты настроены и проверены\n".into())
+    }
 }
 
 fn checked(program: &str, args: &[&str], input: Option<&[u8]>, seconds: u64) -> Result<String> {
@@ -237,21 +274,46 @@ fn plist(label: &str) -> Result<PathBuf> {
         .join("Library/LaunchAgents")
         .join(format!("{label}.plist")))
 }
+#[cfg(not(windows))]
 fn loaded(label: &str) -> Result<bool> {
     Ok(run_launch(&["print", &job(label)?], 4)?.status == 0)
+}
+#[cfg(windows)]
+fn loaded(label: &str) -> Result<bool> {
+    windows::service_loaded(label)
+}
+#[cfg(windows)]
+fn stop_service(label: &str) -> Result<()> {
+    windows::stop_service(label)
+}
+#[cfg(not(windows))]
+fn stop_service(label: &str) -> Result<()> {
+    if loaded(label)? && run_launch(&["bootout", &job(label)?], 8)?.status != 0 {
+        return Err("cannot stop native desktop service".into());
+    }
+    Ok(())
 }
 fn stable_binary(name: &str) -> Result<PathBuf> {
     if !runtime_update::REQUIRED_FILES.contains(&name) {
         return Err("invalid runtime component".into());
     }
     let root = runtime_root()?;
-    if runtime_update::current_manifest(&root)?.is_some() {
-        return Ok(root.join("current").join(name));
+    if let Some(directory) = runtime_update::current_directory(&root)? {
+        #[cfg(windows)]
+        {
+            return Ok(runtime_update::artifact_path(&directory, name));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = directory;
+            return Ok(root.join("current").join(name));
+        }
     }
-    let path = std::env::current_exe()?
+    let executable = std::env::current_exe()?;
+    let directory = executable
         .parent()
-        .ok_or("native executable has no directory")?
-        .join(name);
+        .ok_or("native executable has no directory")?;
+    let path = runtime_update::artifact_path(directory, name);
     if !path.is_file() {
         return Err(format!("native runtime component is missing: {name}").into());
     }
@@ -292,6 +354,7 @@ fn service_plist_with(
     let out = xml(&logs.join(log).to_string_lossy());
     Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{arguments}</array><key>RunAtLoad</key><true/>{extra}<key>ThrottleInterval</key><integer>10</integer><key>EnvironmentVariables</key><dict><key>BEZ_DESKTOP_STATE_DIR</key><string>{}</string><key>BEZ_XRAY_CONFIG</key><string>{}</string></dict><key>StandardOutPath</key><string>{out}</string><key>StandardErrorPath</key><string>{out}</string></dict></plist>",xml(&directory.to_string_lossy()),xml(&directory.join("config.json").to_string_lossy())).into_bytes())
 }
+#[cfg(not(windows))]
 fn ensure_service(label: &str, enable: bool) -> Result<()> {
     stop_latch()?;
     let target = plist(label)?;
@@ -336,13 +399,12 @@ fn ensure_service(label: &str, enable: bool) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(windows)]
+fn ensure_service(label: &str, enable: bool) -> Result<()> {
+    windows::ensure_service(label, enable)
+}
 fn reload_service(label: &str) -> Result<()> {
-    if loaded(label)? {
-        let result = run_launch(&["bootout", &job(label)?], 8)?;
-        if result.status != 0 {
-            return Err("cannot unregister previous native service".into());
-        }
-    }
+    stop_service(label)?;
     // launchd binds an ad-hoc executable's code requirement at registration.
     // Re-register the immutable replacement; kickstart alone can retain the old binding.
     ensure_service(label, true)
@@ -355,11 +417,26 @@ fn reload_loaded_services() -> Result<()> {
     }
     Ok(())
 }
+fn recover_runtime() -> Result<bool> {
+    #[cfg(any(target_os = "macos", windows))]
+    let mut consumers = native_cli::capture_runtime_consumers()?;
+    Ok(runtime_update::recover_interrupted_with(
+        &runtime_root()?,
+        || {
+            (|| -> Result<()> {
+                #[cfg(any(target_os = "macos", windows))]
+                native_cli::reload_runtime_consumers(&mut consumers)?;
+                if cfg!(any(target_os = "macos", windows)) {
+                    reload_loaded_services()?;
+                }
+                Ok(())
+            })()
+            .map_err(|error| error.to_string())
+        },
+    )?)
+}
 fn recover_pending_runtime() -> Result<()> {
-    #[cfg(unix)]
-    if runtime_update::recover_interrupted(&runtime_root()?)? && cfg!(target_os = "macos") {
-        reload_loaded_services()?;
-    }
+    recover_runtime()?;
     Ok(())
 }
 const WEB_STATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -371,48 +448,64 @@ fn api_state_at(url: &str, timeout: Duration) -> Result<Value> {
     let request_timeout = format!("{}.{:03}", milliseconds / 1000, milliseconds % 1000);
     let connect_millis = milliseconds.min(1000);
     let connect_timeout = format!("{}.{:03}", connect_millis / 1000, connect_millis % 1000);
-    // Decimal curl timeouts must use a stable locale (the desktop may use comma decimals).
-    let out = checked(
-        "/usr/bin/env",
-        &[
-            "LC_ALL=C",
-            "/usr/bin/curl",
-            "-q",
-            "--noproxy",
-            "*",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--connect-timeout",
-            &connect_timeout,
-            "--max-time",
-            &request_timeout,
-            url,
-        ],
-        None,
-        milliseconds.div_ceil(1000),
-    )?;
+    let args = [
+        "-q",
+        "--noproxy",
+        "*",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--connect-timeout",
+        &connect_timeout,
+        "--max-time",
+        &request_timeout,
+        url,
+    ];
+    #[cfg(windows)]
+    let out = checked("/usr/bin/curl", &args, None, milliseconds.div_ceil(1000))?;
+    #[cfg(not(windows))]
+    let out = {
+        let mut localized = vec!["LC_ALL=C", "/usr/bin/curl"];
+        localized.extend(args);
+        checked(
+            "/usr/bin/env",
+            &localized,
+            None,
+            milliseconds.div_ceil(1000),
+        )?
+    };
     Ok(serde_json::from_str(&out)?)
 }
 fn api_state(timeout: Duration) -> Result<Value> {
     api_state_at("http://127.0.0.1:28110/api/v1/state", timeout)
+}
+fn tray_renderer() -> &'static str {
+    if cfg!(windows) {
+        "rust-win32"
+    } else {
+        "rust-appkit"
+    }
 }
 fn validate_tray_receipt(output: &str, started: u64) -> Result<()> {
     let receipt: Value = serde_json::from_str(output)?;
     if receipt["statusItemVisible"] != true {
         return Err("tray status item is not visible".into());
     }
-    if receipt["buttonWindowVisible"] != true {
+    if cfg!(windows) {
+        if receipt["nativeIconRegistered"] != true {
+            return Err("Windows notification icon is not registered".into());
+        }
+    } else if receipt["buttonWindowVisible"] != true {
         return Err("tray button window is not visible".into());
     }
-    if !receipt["observedAtMs"]
+    if receipt["observedAtMs"]
         .as_u64()
-        .is_some_and(|observed| observed >= started)
+        .is_none_or(|observed| observed < started)
     {
         return Err("tray receipt predates the native restart".into());
     }
-    if receipt["renderer"] != "rust-appkit" {
-        return Err("tray renderer is not rust-appkit".into());
+    if receipt["renderer"] != tray_renderer() {
+        return Err("tray renderer does not match the native platform".into());
     }
     if receipt["apiConnected"] != true {
         return Err("tray cannot read the native Web API".into());
@@ -490,7 +583,7 @@ fn wait_web(commit: Option<&str>, timeout: Duration) -> Result<()> {
 }
 fn verify_identity(directory: &Path, manifest: &Manifest) -> Result<()> {
     let output = checked(
-        &directory.join("bez").to_string_lossy(),
+        &runtime_update::artifact_path(directory, "bez").to_string_lossy(),
         &["runtime", "identity", "--json"],
         None,
         5,
@@ -504,11 +597,9 @@ fn verify_identity(directory: &Path, manifest: &Manifest) -> Result<()> {
     }
     Ok(())
 }
-#[cfg(unix)]
 fn install(directory: &Path, expected: Option<&str>) -> Result<String> {
     install_with_start(directory, expected, false)
 }
-#[cfg(unix)]
 fn install_with_start(
     directory: &Path,
     expected: Option<&str>,
@@ -518,6 +609,8 @@ fn install_with_start(
     let manifest = runtime_update::verify_bundle(directory)?;
     verify_identity(directory, &manifest)?;
     verify_privileged_runtime(&manifest)?;
+    #[cfg(any(target_os = "macos", windows))]
+    let mut consumers = native_cli::capture_runtime_consumers()?;
     let backups = capture_services()?;
     let web_was_loaded = backups[0].loaded || start_services;
     let tray_was_loaded = backups[1].loaded || start_services;
@@ -526,6 +619,11 @@ fn install_with_start(
         (|| -> Result<()> {
             verify_identity(path, &manifest)?;
             consumers_touched = web_was_loaded || tray_was_loaded;
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                consumers_touched = true;
+                native_cli::reload_runtime_consumers(&mut consumers)?;
+            }
             if web_was_loaded {
                 reload_service(WEB_LABEL)?;
                 wait_web(Some(&manifest.source_commit), Duration::from_secs(15))?;
@@ -539,7 +637,7 @@ fn install_with_start(
                     Duration::from_millis(150),
                     || {
                         checked(
-                            &path.join("bez-tray").to_string_lossy(),
+                            &runtime_update::artifact_path(path, "bez-tray").to_string_lossy(),
                             &["--inspect"],
                             None,
                             3,
@@ -548,6 +646,9 @@ fn install_with_start(
                 )?;
             }
             if start_services {
+                #[cfg(windows)]
+                let output = windows::launcher_identity()?;
+                #[cfg(not(windows))]
                 let output = checked(
                     &home()?.join(".local/bin/bez").to_string_lossy(),
                     &["runtime", "identity"],
@@ -573,19 +674,21 @@ fn install_with_start(
             }
             // Pointer rollback happens under the store's lock; reload exactly the
             // restored pair so long-lived consumers return with it.
-            let restored = restore_services(&backups);
-            if let Err(restore) = restored {
-                return Err(format!("{error}; restored service restart failed: {restore}").into());
+            let mut failures = vec![error];
+            #[cfg(any(target_os = "macos", windows))]
+            if let Err(restore) = native_cli::restore_runtime_consumers(&mut consumers) {
+                failures.push(format!("restored proxy restart failed: {restore}"));
             }
-            Err(error.into())
+            // Restore the previous UI even if a STOP or native consumer failure
+            // prevents restarting the core. Never leave the candidate API alive
+            // merely because an earlier rollback step reported an error.
+            if let Err(restore) = restore_services(&backups) {
+                failures.push(format!("restored service restart failed: {restore}"));
+            }
+            Err(failures.join("; ").into())
         }
     }
 }
-#[cfg(not(unix))]
-fn install(_directory: &Path, _expected: Option<&str>) -> Result<String> {
-    Err("native runtime install needs platform activation adapter".into())
-}
-
 #[derive(Clone)]
 struct ServiceBackup {
     label: &'static str,
@@ -593,6 +696,7 @@ struct ServiceBackup {
     loaded: bool,
     disabled: bool,
 }
+#[cfg(not(windows))]
 fn capture_services() -> Result<Vec<ServiceBackup>> {
     let domain = format!("gui/{}", uid()?);
     let disabled = run_launch(&["print-disabled", &domain], 5)?.stdout;
@@ -616,6 +720,7 @@ fn capture_services() -> Result<Vec<ServiceBackup>> {
         })
         .collect()
 }
+#[cfg(not(windows))]
 fn restore_services(backups: &[ServiceBackup]) -> Result<()> {
     for old in backups {
         if loaded(old.label)? {
@@ -645,6 +750,14 @@ fn restore_services(backups: &[ServiceBackup]) -> Result<()> {
         }
     }
     Ok(())
+}
+#[cfg(windows)]
+fn capture_services() -> Result<Vec<ServiceBackup>> {
+    windows::capture_services()
+}
+#[cfg(windows)]
+fn restore_services(backups: &[ServiceBackup]) -> Result<()> {
+    windows::restore_services(backups)
 }
 #[cfg(unix)]
 fn bootstrap(directory: &Path) -> Result<String> {
@@ -735,11 +848,12 @@ fn bootstrap(directory: &Path) -> Result<String> {
     }
     result
 }
-#[cfg(not(unix))]
-fn bootstrap(_directory: &Path) -> Result<String> {
-    Err("native bootstrap requires platform adapter".into())
+#[cfg(windows)]
+fn bootstrap(directory: &Path) -> Result<String> {
+    windows::bootstrap(directory, true)
 }
 
+#[cfg(not(windows))]
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or("missing native state parent")?;
     fs::create_dir_all(parent)?;
@@ -774,6 +888,12 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     result
 }
+#[cfg(windows)]
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    Ok(bez_platform::adapters::windows_native::atomic_write(
+        path, bytes,
+    )?)
+}
 fn read_small(path: &Path, max: u64) -> Result<Vec<u8>> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() || meta.len() > max {
@@ -807,33 +927,167 @@ pub fn update_status() -> Result<Value> {
     if !status.is_object() {
         status = json!({});
     }
-    status["currentVersion"] = json!(env!("BEZ_RELEASE_VERSION"));
-    status["sourceCommit"] = json!(env!("BEZ_SOURCE_COMMIT"));
+    // A worker can still execute the previous immutable binary immediately
+    // after a successful activation. Report the accepted store, not that image.
+    let installed = runtime_update::current_manifest(&runtime_root()?)?;
+    status["currentVersion"] = json!(installed
+        .as_ref()
+        .map_or(env!("BEZ_RELEASE_VERSION"), |m| m.version.as_str()));
+    status["sourceCommit"] = json!(installed
+        .as_ref()
+        .map_or(env!("BEZ_SOURCE_COMMIT"), |m| m.source_commit.as_str()));
+    refresh_update_available(&mut status);
     status["autoUpdateEnabled"] = json!(update_enabled()?);
     if status.get("state").is_none() {
         status["state"] = json!("idle");
     }
+    #[cfg(target_os = "macos")]
+    {
+        let path = root.join("runtime-consumer-status.json");
+        match read_small(&path, 16 * 1024) {
+            Ok(bytes) => {
+                merge_runtime_consumer_status(&mut status, &serde_json::from_slice(&bytes)?)?
+            }
+            Err(_) if !path.exists() => (),
+            Err(error) => return Err(error),
+        }
+    }
     Ok(status)
+}
+#[cfg(any(target_os = "macos", test))]
+fn merge_runtime_consumer_status(status: &mut Value, consumers: &Value) -> Result<()> {
+    if consumers["schema"] != "bez.runtime.consumers.v1" {
+        return Err("invalid runtime consumer receipt".into());
+    }
+    if consumers["sourceCommit"] != status["sourceCommit"] {
+        return Ok(());
+    }
+    status["consumerState"] = consumers["state"].clone();
+    match consumers["state"].as_str() {
+        Some("ready") => (),
+        Some("pending") => {
+            if status["state"] != "error" {
+                status["state"] = json!("updating");
+            }
+        }
+        Some("error" | "paused") => {
+            status["state"] = json!("error");
+            status["error"] = json!(consumers["error"]
+                .as_str()
+                .ok_or("consumer failure receipt has no reason")?);
+        }
+        _ => return Err("invalid runtime consumer receipt state".into()),
+    }
+    Ok(())
+}
+fn release_update_available(
+    current_version: &str,
+    current_source: &str,
+    latest_version: &str,
+    latest_source: &str,
+) -> bool {
+    let (Ok(current), Ok(latest)) = (
+        bez_platform::persistence::Version::parse(current_version),
+        bez_platform::persistence::Version::parse(latest_version),
+    ) else {
+        return false;
+    };
+    !current_source.is_empty()
+        && !latest_source.is_empty()
+        && latest_source != current_source
+        && latest >= current
+}
+fn refresh_update_available(status: &mut Value) {
+    let available = match (
+        status["currentVersion"].as_str(),
+        status["sourceCommit"].as_str(),
+        status["latestVersion"].as_str(),
+        status["latestSourceCommit"].as_str(),
+    ) {
+        (
+            Some(current_version),
+            Some(current_source),
+            Some(latest_version),
+            Some(latest_source),
+        ) => release_update_available(
+            current_version,
+            current_source,
+            latest_version,
+            latest_source,
+        ),
+        _ => false,
+    };
+    status["updateAvailable"] = json!(available);
+}
+fn validate_update_version(offered: &str, executing: &str, installed: Option<&str>) -> Result<()> {
+    let offered = bez_platform::persistence::Version::parse(offered)?;
+    let executing = bez_platform::persistence::Version::parse(executing)?;
+    let installed = installed
+        .map(bez_platform::persistence::Version::parse)
+        .transpose()?;
+    if offered < executing || installed.is_some_and(|version| offered < version) {
+        return Err("server offered older native client version".into());
+    }
+    Ok(())
+}
+
+fn utc_timestamp(seconds: u64) -> String {
+    // Gregorian civil date from Unix days; keeps update receipts portable.
+    let days = (seconds / 86_400) as i64 + 719468;
+    let era = days / 146097;
+    let doe = days - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let month_part = (5 * doy + 2) / 153;
+    let day = doy - (153 * month_part + 2) / 5 + 1;
+    let month = month_part + if month_part < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    let time = seconds % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        time / 3600,
+        time / 60 % 60,
+        time % 60
+    )
+}
+fn set_release_status(status: &mut Value, latest: Option<&Manifest>) {
+    status["latestVersion"] = json!(latest.map(|m| m.version.as_str()));
+    status["latestSourceCommit"] = json!(latest.map(|m| m.source_commit.as_str()));
+    refresh_update_available(status);
 }
 fn save_update(state: &str, latest: Option<&Manifest>, error: Option<String>) -> Result<()> {
     let mut status = update_status()?;
     status["state"] = json!(state);
-    status["latestVersion"] = json!(latest.map(|m| m.version.as_str()));
-    status["latestSourceCommit"] = json!(latest.map(|m| m.source_commit.as_str()));
-    status["updateAvailable"] =
-        json!(latest.is_some_and(|m| m.source_commit != env!("BEZ_SOURCE_COMMIT")));
+    set_release_status(&mut status, latest);
     status["workerPid"] = if matches!(state, "checking" | "updating") {
         json!(std::process::id())
     } else {
         Value::Null
     };
     status["error"] = json!(error);
-    status["checkedAt"] =
-        json!(checked("/bin/date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"], None, 3)?.trim());
+    status["checkedAt"] = json!(utc_timestamp(
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()
+    ));
     write_private(
         &native_cli::state_dir()?.join("cli-update-status.json"),
         &serde_json::to_vec(&status)?,
     )
+}
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(crate) fn complete_consumer_adoption(manifest: &Manifest, observed: &Value) -> Result<()> {
+    let path = native_cli::state_dir()?.join("cli-update-status.json");
+    let current: Value = serde_json::from_slice(&read_small(&path, 16 * 1024)?)?;
+    if consumer_completion_matches(&current, observed, &manifest.source_commit) {
+        save_update("updated", Some(manifest), None)?;
+    }
+    Ok(())
+}
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn consumer_completion_matches(current: &Value, observed: &Value, source: &str) -> bool {
+    current == observed
+        && current["latestSourceCommit"].as_str() == Some(source)
+        && matches!(current["state"].as_str(), Some("checking" | "updating"))
 }
 fn curl_auth() -> Result<(String, Vec<u8>)> {
     let config = native_cli::client_configuration()?;
@@ -844,7 +1098,7 @@ fn curl_auth() -> Result<(String, Vec<u8>)> {
         format!("header = {header}\n").into_bytes(),
     ))
 }
-fn fetch_manifest() -> Result<Manifest> {
+fn fetch_manifest(installed: Option<&Manifest>) -> Result<Manifest> {
     let (base, auth) = curl_auth()?;
     let platform = runtime_update::host_platform()?;
     let url = format!("{base}/install/bez/runtime/{platform}/manifest.json");
@@ -883,10 +1137,11 @@ fn fetch_manifest() -> Result<Manifest> {
     })();
     let _ = fs::remove_dir_all(tmp);
     let manifest = result?;
-    let installed = bez_platform::persistence::Version::parse(env!("BEZ_RELEASE_VERSION"))?;
-    if bez_platform::persistence::Version::parse(&manifest.version)? < installed {
-        return Err("server offered older native client version".into());
-    }
+    validate_update_version(
+        &manifest.version,
+        env!("BEZ_RELEASE_VERSION"),
+        installed.map(|m| m.version.as_str()),
+    )?;
     Ok(manifest)
 }
 fn check_update() -> Result<String> {
@@ -896,7 +1151,7 @@ fn check_update() -> Result<String> {
         .as_ref()
         .map_or(env!("BEZ_SOURCE_COMMIT"), |m| m.source_commit.as_str());
     save_update("checking", None, None)?;
-    match fetch_manifest() {
+    match fetch_manifest(installed.as_ref()) {
         Ok(manifest) => {
             let available = manifest.source_commit != installed_commit;
             save_update(
@@ -928,16 +1183,22 @@ fn upgrade(_background: bool) -> Result<String> {
     stop_latch()?;
     recover_pending_runtime()?;
     save_update("checking", None, None)?;
+    let mut latest = None;
     let result = (|| -> Result<String> {
         let current = runtime_update::current_manifest(&runtime_root()?)?;
         let installed_commit = current
             .as_ref()
             .map_or(env!("BEZ_SOURCE_COMMIT"), |m| m.source_commit.as_str());
-        let manifest = fetch_manifest()?;
+        let manifest = fetch_manifest(current.as_ref())?;
+        latest = Some(manifest.clone());
         if manifest.source_commit == installed_commit {
             save_update("checked", Some(&manifest), None)?;
             return Ok(format!("bez: актуальная версия {}\n", manifest.version));
         }
+        // The small authenticated manifest already identifies both privileged
+        // helpers. Reject a required macOS package change before downloading any
+        // binaries; the final install repeats the check to close a later race.
+        verify_privileged_runtime(&manifest)?;
         let expected = current.as_ref().map(|m| m.source_commit.as_str());
         let root = runtime_root()?;
         let stage = root.join(format!(
@@ -962,7 +1223,7 @@ fn upgrade(_background: bool) -> Result<String> {
                     "{base}/install/bez/runtime/{}/{}/{name}",
                     manifest.platform, manifest.source_commit
                 );
-                let path = stage.join(name);
+                let path = runtime_update::artifact_path(&stage, name);
                 let output = path.to_string_lossy();
                 checked(
                     "/usr/bin/curl",
@@ -1004,12 +1265,49 @@ fn upgrade(_background: bool) -> Result<String> {
         attempt
     })();
     if let Err(error) = &result {
-        let _ = save_update("error", None, Some(error.to_string()));
+        let _ = save_update("error", latest.as_ref(), Some(error.to_string()));
     }
     result
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn legacy_updated_status_completion_preserves_a_newer_update_attempt() {
+        let observed =
+            json!({"state":"updating","workerPid":42,"latestSourceCommit":"h","checkedAt":"old"});
+        assert!(consumer_completion_matches(&observed, &observed, "h"));
+        for current in [
+            json!({"state":"error","workerPid":null,"latestSourceCommit":"i","error":"newer update failed"}),
+            json!({"state":"updating","workerPid":43,"latestSourceCommit":"i","checkedAt":"new"}),
+            json!({"state":"updated","workerPid":null,"latestSourceCommit":"h"}),
+        ] {
+            assert!(!consumer_completion_matches(&current, &observed, "h"));
+        }
+        assert!(!consumer_completion_matches(&observed, &observed, "other"));
+    }
+
+    #[test]
+    fn legacy_updated_status_cannot_mask_pending_or_failed_native_consumers() {
+        let base = json!({"sourceCommit":"accepted", "state":"updated", "error":null});
+        let mut status = base.clone();
+        merge_runtime_consumer_status(&mut status, &json!({"schema":"bez.runtime.consumers.v1","sourceCommit":"accepted","state":"pending","error":null})).unwrap();
+        assert_eq!(status["state"], "updating");
+        assert_eq!(status["consumerState"], "pending");
+        for state in ["error", "paused"] {
+            let mut status = base.clone();
+            merge_runtime_consumer_status(&mut status, &json!({"schema":"bez.runtime.consumers.v1","sourceCommit":"accepted","state":state,"error":"old consumer restored"})).unwrap();
+            assert_eq!(status["state"], "error");
+            assert_eq!(status["error"], "old consumer restored");
+        }
+        let mut status = base.clone();
+        merge_runtime_consumer_status(&mut status, &json!({"schema":"bez.runtime.consumers.v1","sourceCommit":"rolled-back-candidate","state":"error","error":"obsolete"})).unwrap();
+        assert_eq!(status, base);
+        let mut failed = json!({"sourceCommit":"accepted","state":"error","error":"tray rejected"});
+        merge_runtime_consumer_status(&mut failed, &json!({"schema":"bez.runtime.consumers.v1","sourceCommit":"accepted","state":"pending","error":null})).unwrap();
+        assert_eq!(failed["error"], "tray rejected");
+        assert_eq!(failed["state"], "error");
+    }
     use super::*;
 
     fn rendered_service(label: &str) -> String {
@@ -1181,12 +1479,16 @@ mod tests {
 
     fn ready_tray_receipt(observed: u64) -> Value {
         json!({"statusItemVisible":true,"buttonWindowVisible":true,
-            "observedAtMs":observed,"renderer":"rust-appkit","apiConnected":true})
+            "observedAtMs":observed,"renderer":tray_renderer(),"nativeIconRegistered":true,"apiConnected":true})
     }
     #[test]
     fn native_tray_readiness_retries_inspect_and_parse_errors_before_fresh_receipt() {
         let mut hidden = ready_tray_receipt(1001);
-        hidden["buttonWindowVisible"] = json!(false);
+        hidden[if cfg!(windows) {
+            "nativeIconRegistered"
+        } else {
+            "buttonWindowVisible"
+        }] = json!(false);
         let mut polls = 0;
         wait_native_tray(1000, Duration::from_secs(1), Duration::ZERO, || {
             polls += 1;
@@ -1252,7 +1554,11 @@ mod tests {
         hidden["statusItemVisible"] = json!(false);
         cases.push(hidden);
         let mut hidden = ready_tray_receipt(1001);
-        hidden["buttonWindowVisible"] = json!(false);
+        hidden[if cfg!(windows) {
+            "nativeIconRegistered"
+        } else {
+            "buttonWindowVisible"
+        }] = json!(false);
         cases.push(hidden);
         let mut foreign = ready_tray_receipt(1001);
         foreign["renderer"] = json!("legacy");
@@ -1287,10 +1593,78 @@ mod tests {
     }
 
     #[test]
+    fn update_receipt_compares_latest_to_the_installed_runtime_not_the_old_worker() {
+        let artifact = json!({"sha256":"a".repeat(64),"bytes":10});
+        let latest: Manifest = serde_json::from_value(json!({"schema":"bez.runtime.v1",
+            "sourceCommit":"b".repeat(40),"version":"1.4.1","platform":"windows-x64",
+            "artifacts":{"bez":artifact.clone(),"bez-tray":artifact.clone(),
+                "bez-native-xray":artifact.clone(),"bez-native-dns":artifact}}))
+        .unwrap();
+        let mut receipt = json!({"currentVersion":"1.4.1","sourceCommit":"a".repeat(40)});
+        set_release_status(&mut receipt, Some(&latest));
+        assert_eq!(receipt["updateAvailable"], true);
+        receipt["sourceCommit"] = json!(latest.source_commit);
+        set_release_status(&mut receipt, Some(&latest));
+        assert_eq!(receipt["updateAvailable"], false);
+        assert_eq!(receipt["latestVersion"], "1.4.1");
+    }
+
+    #[test]
+    fn stale_update_metadata_never_offers_an_older_version() {
+        let mut status = json!({
+            "currentVersion":"1.4.1", "sourceCommit":"c".repeat(40),
+            "latestVersion":"1.4.0", "latestSourceCommit":"b".repeat(40),
+            "updateAvailable":true,
+        });
+        refresh_update_available(&mut status);
+        assert_eq!(status["updateAvailable"], false);
+        assert_eq!(status["latestVersion"], "1.4.0");
+        status["latestVersion"] = json!("invalid");
+        refresh_update_available(&mut status);
+        assert_eq!(status["updateAvailable"], false);
+    }
+
+    #[test]
+    fn older_update_worker_cannot_downgrade_the_installed_runtime() {
+        let error = validate_update_version("1.4.0", "1.4.0", Some("1.4.1"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("older native client version"), "{error}");
+        assert!(validate_update_version("1.4.0", "1.4.1", Some("1.4.0")).is_err());
+        assert!(validate_update_version("1.4.1", "1.4.0", Some("invalid")).is_err());
+    }
+
+    #[test]
+    fn equal_version_source_changes_remain_update_candidates() {
+        let mut status = json!({
+            "currentVersion":"1.4.1", "sourceCommit":"b".repeat(40),
+            "latestVersion":"1.4.1", "latestSourceCommit":"d".repeat(40),
+        });
+        refresh_update_available(&mut status);
+        assert_eq!(status["updateAvailable"], true);
+        assert!(validate_update_version("1.4.1", "1.4.0", Some("1.4.1")).is_ok());
+        status["sourceCommit"] = json!("d".repeat(40));
+        refresh_update_available(&mut status);
+        assert_eq!(status["updateAvailable"], false);
+        status["latestVersion"] = json!("1.4.2");
+        refresh_update_available(&mut status);
+        assert_eq!(status["updateAvailable"], false);
+        status["latestSourceCommit"] = json!("e".repeat(40));
+        refresh_update_available(&mut status);
+        assert_eq!(status["updateAvailable"], true);
+    }
+
+    #[test]
     fn runtime_identity_reports_compiled_release() {
         let output = execute(&["runtime".to_owned(), "identity".to_owned()]).unwrap();
         let value: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(value["sourceCommit"], env!("BEZ_SOURCE_COMMIT"));
         assert_ne!(value["version"], "0.1.0");
+    }
+    #[test]
+    fn update_receipts_use_the_same_utc_clock_on_every_platform() {
+        assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_timestamp(951782400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_timestamp(1796819814), "2026-12-09T12:36:54Z");
     }
 }

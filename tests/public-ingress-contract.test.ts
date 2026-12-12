@@ -136,18 +136,27 @@ test("HAOS recovery ACL keeps Cockpit 88 and 44 out of the NanoKVM backend", () 
   assert.ok(remote44Selection < cockpit88Selection && remote44Selection < cockpit44Selection);
 });
 
-test("server-100 deploy is cutover-safe and never mutates router or HAOS", () => {
+test("server-100 deploy preserves current Nginx ownership and delegates a reviewed reload", () => {
   const script = readFileSync(primaryDeployScriptPath, "utf8");
-
+  const helper = readFileSync(new URL("../scripts/reload-server100-public-ingress.py", import.meta.url), "utf8");
   assert.match(script, /deploy\/public-ingress\/topology\.json/);
   assert.match(script, /127\.0\.0\.1:8444/);
-  assert.match(script, /ss -H -ltn/);
-  assert.match(script, /\$4 == "127\.0\.0\.1:8444"/);
-  assert.match(script, /-v port=":\$\{relay_port\}"/);
-  assert.match(script, /nginx still owns public :443/);
-  assert.match(script, /haproxy\.cfg\.bak_/);
+  assert.ok(script.includes("reload-server100-public-ingress.py"));
+  assert.ok(script.includes("--rollback"));
+  assert.ok(helper.includes("live configuration changed (CAS)"));
+  assert.ok(helper.includes('["systemctl", "reload", "haproxy.service"]'));
+  assert.ok(helper.includes("new worker did not acquire the required listeners"));
+  assert.ok(helper.includes("cannot prove ownership for rollback"));
+  assert.doesNotMatch(script, /systemctl (?:restart|stop|enable)/);
   assert.doesNotMatch(script, /uci (set|commit)|\/etc\/init\.d\/firewall/);
   assert.doesNotMatch(script, /ha apps|10\.77\.0\.12/);
+});
+
+test("server-100 reload transaction and real HAProxy regression suite", () => {
+  const result = spawnSync("python3", ["-m", "unittest", "discover", "-s", "tests", "-p", "test_reload_server100*.py"], {
+    cwd: new URL("../", import.meta.url), encoding: "utf8", timeout: 60000,
+  });
+  assert.equal(result.status, 0, String(result.error ?? "") + result.stdout + result.stderr);
 });
 
 test("all HAOS writers reuse the canonical HAOS deploy", () => {

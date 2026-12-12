@@ -1,30 +1,59 @@
 #!/usr/bin/env node
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
-import {readFile,writeFile,mkdir,copyFile,chmod,rename,rm,open} from "node:fs/promises";
+import {readFile,writeFile,mkdir,copyFile,chmod,rename,rm,open,lstat} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import path from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
 const run=promisify(execFile);
 const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
-const components=["bez","bez-tray","bez-native-xray","bez-native-dns"];
+export const components=["bez","bez-tray","bez-native-xray","bez-native-dns"];
 const targets={"macos-arm64":"aarch64-apple-darwin","macos-x64":"x86_64-apple-darwin","linux-x64":"x86_64-unknown-linux-gnu","linux-arm64":"aarch64-unknown-linux-gnu","windows-x64":"x86_64-pc-windows-msvc","windows-arm64":"aarch64-pc-windows-msvc"};
 export function parseArgs(args){
  const result={root:sourceRoot};
- const keys={"--root":"root","--out":"out","--commit":"commit","--platform":"platform","--cargo-target-dir":"targetDir"};
+ const keys={"--root":"root","--out":"out","--commit":"commit","--platform":"platform","--cargo-target-dir":"targetDir","--rust-target":"rustTarget"};
  for(let i=0;i<args.length;i++){const key=keys[args[i]];if(!key||!args[i+1])throw Error("Unknown or incomplete native build option");result[key]=args[++i];}
- if(!result.out||!/^[0-9a-f]{40}$/.test(result.commit||"")||!targets[result.platform])throw Error("Native build requires --out DIR --commit SHA --platform PLATFORM");
+ if(!result.out||!/^[0-9a-f]{40}$/.test(result.commit||"")||!Object.hasOwn(targets,result.platform))throw Error("Native build requires --out DIR --commit SHA --platform PLATFORM");
  return result;
 }
+export function artifactFilename(platform, name) {
+ if(!components.includes(name)||!Object.hasOwn(targets,platform))throw Error("Unknown native runtime artifact/platform");
+ return name+(platform.startsWith("windows-")?".exe":"");
+}
+export function rustTarget(platform, requested) {
+ const expected=Object.hasOwn(targets,platform)?targets[platform]:null;
+ const alternate=platform==="windows-x64"?"x86_64-pc-windows-gnu":null;
+ if(!expected||requested&&requested!==expected&&requested!==alternate)throw Error("Rust target does not match native runtime platform");
+ return requested||expected;
+}
+export async function verifyRuntimeFiles(directory,{commit,platform,version}={}) {
+ if(!(await lstat(directory)).isDirectory())throw Error("Native runtime directory must be regular");
+ const manifestPath=path.join(directory,"runtime-manifest.json");
+ const meta=await lstat(manifestPath);
+ if(!meta.isFile()||meta.size>16384)throw Error("Invalid runtime manifest file");
+ const manifest=JSON.parse(await readFile(manifestPath,"utf8"));
+ if(Object.keys(manifest).sort().join()!==["schema","sourceCommit","version","platform","artifacts"].sort().join()
+   ||manifest.schema!=="bez.runtime.v1"||!/^[0-9a-f]{40}$/.test(manifest.sourceCommit||"")
+   ||!/^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(manifest.version||"")||!Object.hasOwn(targets,manifest.platform)
+   ||commit&&manifest.sourceCommit!==commit||platform&&manifest.platform!==platform||version&&manifest.version!==version
+   ||!manifest.artifacts||Object.keys(manifest.artifacts).sort().join()!==[...components].sort().join())throw Error("Native runtime manifest contract/identity mismatch");
+ for(const name of components){
+  const expected=manifest.artifacts[name],file=path.join(directory,artifactFilename(manifest.platform,name)),stat=await lstat(file);
+  if(!expected||Object.keys(expected).sort().join()!=="bytes,sha256"||!stat.isFile()
+    ||!Number.isInteger(expected.bytes)||expected.bytes<=0||expected.bytes>128*1024*1024||stat.size!==expected.bytes
+    ||!/^[0-9a-f]{64}$/.test(expected.sha256||"")||await sha256(file)!==expected.sha256)throw Error("Native runtime artifact verification failed: "+name);
+ }
+ return manifest;
+}
 async function sha256(file){return createHash("sha256").update(await readFile(file)).digest("hex");}
-export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDir}){
+export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDir,rustTarget:requestedTarget}){
  root=path.resolve(root);out=path.resolve(out);
  const exact=async()=>{const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();if(head!==commit||dirty)throw Error("Native release requires clean exact source commit");};
  await exact();
  const versionSource=await readFile(path.join(root,"src/bez-version.ts"),"utf8");
  const version=versionSource.match(/BEZ_CLIENT_VERSION\s*=\s*["']([0-9]+\.[0-9]+\.[0-9]+)["']/)?.[1];
  if(!version)throw Error("Canonical Bez release version missing");
- const target=targets[platform],cargoTarget=path.resolve(targetDir||path.join(out,".cargo"));
+ const target=rustTarget(platform,requestedTarget),cargoTarget=path.resolve(targetDir||path.join(out,".cargo"));
  await mkdir(cargoTarget,{recursive:true});
  await run("cargo",["build","--offline","--locked","--release","--target",target,"--target-dir",cargoTarget,"-p","bez-agent"],{
   cwd:path.join(root,"rust/bez-autoheal"),timeout:900000,maxBuffer:8*1024*1024,
@@ -38,28 +67,30 @@ export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDi
   const artifacts={};
   for(const name of components){
    const source=path.join(cargoTarget,target,"release",name+(platform.startsWith("windows")?".exe":""));
-   const destination=path.join(stage,name);
+   const destination=path.join(stage,artifactFilename(platform,name));
    await copyFile(source,destination);await chmod(destination,0o755);
-   const handle=await open(destination,"r");try{await handle.sync();}finally{await handle.close();}
+   const handle=await open(destination,"r+");try{await handle.sync();}finally{await handle.close();}
    const bytes=await readFile(destination);artifacts[name]={sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
   }
   const manifest={schema:"bez.runtime.v1",sourceCommit:commit,version,platform,artifacts};
   await writeFile(path.join(stage,"runtime-manifest.json"),JSON.stringify(manifest,null,2)+"\n",{mode:0o600});
   if((process.platform==="darwin"&&platform==="macos-"+(process.arch==="arm64"?"arm64":"x64"))||
-     (process.platform==="linux"&&platform==="linux-"+(process.arch==="arm64"?"arm64":"x64"))){
-   const identity=JSON.parse((await run(path.join(stage,"bez"),["runtime","identity","--json"],{timeout:10000})).stdout);
+     (process.platform==="linux"&&platform==="linux-"+(process.arch==="arm64"?"arm64":"x64"))||
+     (process.platform==="win32"&&platform==="windows-"+(process.arch==="arm64"?"arm64":"x64"))){
+   const identity=JSON.parse((await run(path.join(stage,artifactFilename(platform,"bez")),["runtime","identity","--json"],{timeout:10000})).stdout);
    if(identity.sourceCommit!==commit||identity.version!==version||identity.platform!==platform)throw Error("Compiled executable differs from native release receipt");
-   await run(path.join(stage,"bez"),["runtime","verify",stage],{timeout:10000});
+   await run(path.join(stage,artifactFilename(platform,"bez")),["runtime","verify",stage],{timeout:10000});
   }
   try{
    const existing=JSON.parse(await readFile(path.join(directory,"runtime-manifest.json"),"utf8"));
    if(JSON.stringify(existing)!==JSON.stringify(manifest))throw Error("Immutable native release already exists with different binaries");
-   for(const name of components){if(await sha256(path.join(directory,name))!==artifacts[name].sha256)throw Error("Existing native release was changed");}
+   for(const name of components){if(await sha256(path.join(directory,artifactFilename(platform,name)))!==artifacts[name].sha256)throw Error("Existing native release was changed");}
    await rm(stage,{recursive:true});published=true;
   }catch(error){
    if(error.code!=="ENOENT")throw error;
    await rename(stage,directory);published=true;
   }
+  await verifyRuntimeFiles(directory,{commit,platform,version});
   return {directory,...manifest};
  }finally{if(!published)await rm(stage,{recursive:true,force:true});}
 }

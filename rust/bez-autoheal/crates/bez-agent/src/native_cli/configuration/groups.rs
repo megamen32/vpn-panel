@@ -159,8 +159,15 @@ fn legacy_defaults(recommended: &Value, base: &Value) -> Result<Vec<Value>> {
         if domains.is_empty() {
             continue;
         }
+        // An absent legacy preference must not pin a new AI group to the US.
+        // Explicit old preferences and Telegram's historical migration stay intact.
+        let country = if id == LEGACY_AI_ID && !recommended["ai"].is_object() {
+            country::AiCountry::Auto
+        } else {
+            prefs.country
+        };
         groups.push(json!({"id":id,"routingTag":tag,"name":name,"enabled":true,
-            "domains":domains,"country":prefs.country,"strategy":"maxspeed","check":check,
+            "domains":domains,"country":country,"strategy":"maxspeed","check":check,
             "maxLatencyMs":prefs.max_latency_ms,"minSpeedMbps":(prefs.min_speed_mbps > 0.0).then_some(prefs.min_speed_mbps)}));
     }
     Ok(groups)
@@ -1059,6 +1066,61 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["local.example.org"]
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn fallback_without_explicit_ai_preference_has_no_preferred_country() {
+        let defaults = merge_defaults(&json!({}), &base()).unwrap();
+        let ai = defaults
+            .groups
+            .iter()
+            .find(|group| group.id == LEGACY_AI_ID)
+            .unwrap();
+        assert_eq!(ai.country.as_str(), "auto");
+        assert_eq!(ai.strategy, sites::SiteGroupStrategy::MaxSpeed);
+        let telegram = defaults
+            .groups
+            .iter()
+            .find(|group| group.id == TELEGRAM_ID)
+            .unwrap();
+        assert_eq!(telegram.country.as_str(), "us");
+        let explicit = merge_defaults(
+            &json!({
+                "ai":{"country":"us", "maxLatencyMs":850, "minSpeedMbps":5}
+            }),
+            &base(),
+        )
+        .unwrap();
+        assert_eq!(
+            explicit
+                .groups
+                .iter()
+                .find(|group| group.id == LEGACY_AI_ID)
+                .unwrap()
+                .country
+                .as_str(),
+            "us"
+        );
+
+        let root = fixture();
+        write(&root, "config-base.json", &base());
+        write(
+            &root,
+            "site-routing.json",
+            &json!({
+                "schema":2, "siteOverrides":{}, "groupOverrides":{
+                    "bez-ai-us":{"owned":false, "values":{"country":"fi", "strategy":"leastping"}}
+                }
+            }),
+        );
+        let preserved = effective(&root, None).unwrap();
+        let ai = preserved
+            .groups
+            .iter()
+            .find(|group| group.id == LEGACY_AI_ID)
+            .unwrap();
+        assert_eq!(ai.country.as_str(), "fi");
+        assert_eq!(ai.strategy, sites::SiteGroupStrategy::LeastPing);
         fs::remove_dir_all(root).unwrap();
     }
 }

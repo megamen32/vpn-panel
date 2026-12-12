@@ -519,7 +519,7 @@
 <body>
 <div class="shell">
   <aside>
-    <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BEZ</div></a><div class="local">Дополнительные настройки Mac</div></div>
+    <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BEZ</div></a><div class="local">Дополнительные настройки</div></div>
     <nav class="primary-nav" aria-label="Разделы Bez"><a id="dashboard-link" href="#dashboard" aria-current="page">Дашборд</a><a id="settings-link" href="#settings">Настройки</a></nav>
   </aside>
   <main>
@@ -592,8 +592,15 @@
     <p class="hint">Пока пороги соблюдаются, IP сохраняется. Предпочтительная страна учитывается при первом выборе и замене маршрута.</p>
     <label class="group-enabled"><input id="group-system" type="checkbox"> Разрешить проверенный системный маршрут или внешний VPN</label>
     <p class="hint">Bez может использовать текущий системный выход после проверки. При собственном VPN/TUN Bez этот вариант не предлагается.</p>
-    <label class="group-enabled"><input id="group-guard-ru" type="checkbox"> Блокировать российский или непроверенный выход</label>
-    <p class="hint">Защита действует поверх Direct для соединений через Bez: российский или неизвестный результат проверки блокирует группу. Проверяется IPv4 TCP-выход; UDP группы блокируется. Внешний VPN может направлять отдельные домены иначе, чем проверочный запрос: такой отдельный путь этой проверкой не подтверждён.</p>
+    <label class="group-enabled"><input id="group-guard-enabled" type="checkbox" aria-controls="group-guard-fields"> Контролировать фактический выход</label>
+    <div id="group-guard-fields" hidden>
+      <div class="group-fields">
+        <label>Запрещённые страны<textarea id="group-guard-countries" rows="2" spellcheck="false" placeholder="RU&#10;CN"></textarea></label>
+        <label>Запрещённые IP и подсети выхода<textarea id="group-guard-ips" rows="2" spellcheck="false" placeholder="203.0.113.7&#10;198.51.100.0/24&#10;2001:db8::/32"></textarea></label>
+      </div>
+      <p class="hint">Двухбуквенные коды стран и адреса публичного выхода, с которого отправляется запрос. Это не адрес сайта назначения. Разделяйте записи строками, пробелами или запятыми. Совпадение с любым из списков блокирует соединение; списки можно оставить пустыми, чтобы требовать только проверенный выход.</p>
+      <p class="hint">Непроверенный выход блокируется. Защита действует поверх Direct для соединений через Bez. Проверяется IPv4 TCP-выход; UDP группы блокируется. Внешний VPN может направлять отдельные домены иначе, чем проверочный запрос: такой отдельный путь этой проверкой не подтверждён.</p>
+    </div>
     <label>Как выбирать маршрут<select id="group-strategy"><option value="maxspeed">По скорости загрузки</option><option value="leastping">По задержке</option></select></label>
     <label>Проверочный сервис<select id="group-check"><option value="neutral">Нейтральная проверка HTTPS</option></select></label>
     <p class="hint">По желанию Bez дополнительно проверяет известный сервис. Список ваших сайтов не используется для фоновых запросов.</p>
@@ -628,7 +635,7 @@
 </section>
     </div>
     <div id="advanced" data-page hidden>
-    <div class="advanced-links" role="navigation" aria-label="Расширенные настройки"><a href="#support-settings">Поддержка</a><a href="#profiles">Подключение</a><a href="#app-updates">Обновления</a><a href="#connection-tools">Соединение</a><a href="#networks">Сети Mac</a><a href="#endpoints">Маршруты</a><a href="#diagnostics">История</a><a href="#smart">Правила</a><a href="#hosts">Hosts</a></div>
+    <div class="advanced-links" role="navigation" aria-label="Расширенные настройки"><a href="#support-settings">Поддержка</a><a href="#profiles">Подключение</a><a href="#app-updates">Обновления</a><a href="#connection-tools">Соединение</a><a href="#networks">Сетевые подключения</a><a href="#endpoints">Маршруты</a><a href="#diagnostics">История</a><a href="#smart">Правила</a><a href="#hosts">Hosts</a></div>
     <section id="support-settings"><h2>Телеметрия и удалённая помощь</h2>
 <p class="hint">Телеметрия передаёт версию Bez, режим подключения и результаты сетевых проверок. История сайтов, содержимое файлов и ключи доступа не передаются.</p>
 <div class="actions"><button type="button" class="secondary" id="support-telemetry">Телеметрия</button><span id="support-telemetry-state" role="status"></span></div>
@@ -645,11 +652,11 @@
         <div class="recommendation-body"><div class="mini-label">Рекомендуем для повседневного использования</div><strong>Smart + Smart DNS</strong><p>Нужные сайты открываются через Bez без ручной настройки прокси в приложениях. Остальные соединения идут напрямую по правилам Smart.</p></div>
         <span class="recommendation-state" id="mode-recommendation-state">Выберите оба режима ниже</span>
       </div>
-      <div class="control-heading"><span class="step-number">1</span><div><strong>Способ подключения</strong><p>Как приложения на Mac подключаются к Bez</p></div></div>
+      <div class="control-heading"><span class="step-number">1</span><div><strong>Способ подключения</strong><p>Как приложения подключаются к Bez</p></div></div>
       <div class="mode-tabs connection-tabs" role="tablist" aria-label="Способ подключения">
         <button class="mode-tab" data-connection="off" role="tab" aria-selected="false"><span class="mode-name">Off</span><span class="mode-description">Без подключения Bez</span></button>
         <button class="mode-tab" id="mode-local" data-scope="local" data-connection="local" role="tab" aria-selected="false"><span class="mode-name">Local</span><span class="mode-description">Только приложения с настроенным HTTP/SOCKS</span></button>
-        <button class="mode-tab" id="mode-global" data-scope="global" data-connection="global" role="tab" aria-selected="false"><span class="mode-name">Global</span><span class="mode-description">Системный прокси macOS для поддерживающих его приложений</span></button>
+        <button class="mode-tab" id="mode-global" data-scope="global" data-connection="global" role="tab" aria-selected="false"><span class="mode-name">Global</span><span class="mode-description">Системный прокси для поддерживающих его приложений</span></button>
         <button class="mode-tab" id="mode-vpn" data-connection="vpn" role="tab" aria-selected="false"><span class="mode-name">VPN</span><span class="mode-description">Сетевой туннель для приложений</span></button>
         <button class="mode-tab recommended-mode" data-connection="smart-dns" role="tab" aria-selected="false"><span class="mode-name">Smart DNS</span><span class="mode-description">Выбранные домены через Bez, без системного прокси</span></button>
         <button class="mode-tab" id="mode-update" role="tab" aria-selected="false" hidden>Update</button>
@@ -705,7 +712,7 @@
     </section>
     <section id="connection-tools">
       <h2>Проверка соединения</h2>
-      <p class="hint">Один HTTPS-сайт через Smart DNS и SOCKS. Замер показывает время ответа. Режим подключения сохраняется.</p>
+      <p class="hint" id="connection-compare-hint">Один HTTPS-сайт через Smart DNS и SOCKS. Замер показывает время ответа. Режим подключения сохраняется.</p>
       <div class="smart-actions"><button type="button" class="secondary" id="connection-compare">Сравнить Smart DNS и SOCKS</button></div>
       <div class="notice" id="compare-notice" role="status"></div><div id="compare-output"></div>
       <details class="update-panel" id="smart-dns-health-settings">
@@ -811,7 +818,7 @@
     </div>
   </div>
 </details>
-      <div class="smart-actions"><label for="diagnostics-history">История на этом Mac</label><select id="diagnostics-history" style="width:auto;max-width:100%"><option value="latest-speed">Последний прогон со скоростью</option><option value="">Последний завершённый прогон</option></select></div>
+      <div class="smart-actions"><label for="diagnostics-history">История на этом устройстве</label><select id="diagnostics-history" style="width:auto;max-width:100%"><option value="latest-speed">Последний прогон со скоростью</option><option value="">Последний завершённый прогон</option></select></div>
       <p class="hint">Отдельные прогоны за 24 часа. Более ранние замеры сводятся по дням и хранятся 30 дней.</p>
       <p class="hint">Auto Speed останавливает загрузку у явно медленных узлов. Для подробной проверки выберите «Замер 4 МиБ» в строке узла.</p>
       <div class="notice" id="diagnostics-notice" role="status"></div>
@@ -836,13 +843,13 @@
       <h2>Правила маршрутизации</h2>
       <details class="policy-view" id="server" open>
         <summary>Правила VPN Panel</summary>
-        <p class="hint">Политика панели для VPN и DNS. Фактический порядок правил на Mac можно посмотреть в конфигурации Xray ниже.</p>
+        <p class="hint">Политика панели для VPN и DNS. Фактический порядок правил клиента можно посмотреть в конфигурации Xray ниже.</p>
         <div id="server-policy-groups"><div class="hint">Загрузка…</div></div>
         <button class="secondary" id="server-policy-refresh">Обновить список</button>
         <div class="notice" id="server-notice" role="status"></div>
       </details>
       <details class="policy-view" id="xray-policy">
-        <summary>Конфигурация Xray на Mac</summary>
+        <summary>Конфигурация Xray</summary>
         <p class="hint">Просмотр конфигурации. Xray читает правила сверху вниз и использует первое совпадение.</p>
         <div class="notice" id="xray-policy-notice" role="status"></div>
         <div id="xray-policy-rules"></div>
@@ -857,7 +864,7 @@
         <div class="field"><label for="proxy-domains">Через VPN</label><textarea id="proxy-domains" spellcheck="false" placeholder="chatgpt.com"></textarea></div>
       </div>
       <div class="smart-actions">
-        <button class="secondary" id="smart-save">Сохранить на Mac</button>
+        <button class="secondary" id="smart-save">Сохранить</button>
         <button class="primary" id="smart-apply">Сохранить и применить Custom</button>
       </div>
       <p class="hint">Сохранение обновляет единые правила маршрутизации Xray. «Сохранить и применить Custom» также загружает правила в Xray.</p>
@@ -907,6 +914,7 @@ function setBusy(value) {
     node.disabled = value && !(stop && profilePending && !stopPending);
   });
   if (!value) document.getElementById("update-apply").disabled = updating;
+  applyDesktopCapabilities(undefined, value);
 }
 function notice(message, error) {
   const node = document.getElementById("notice");
@@ -919,7 +927,7 @@ function sectionNotice(id, message, error) {
   node.classList.toggle("error", Boolean(error));
 }
 
-const desktopContract = {"schema":"bez.desktop.contract.v1","stateSchema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.0","profiles":[{"id":"smart","label":"Smart","aliases":["smart"],"default":"direct"},{"id":"full","label":"Full","aliases":["full","all"],"default":"proxy"},{"id":"except-ru","label":"Кроме РФ","aliases":["except-ru","ru","accept-rule"],"default":"proxy"},{"id":"custom","label":"Мои правила","aliases":["custom"],"default":null}],"connections":[{"id":"off","label":"Выключено","aliases":["off"]},{"id":"local","label":"Локальный proxy","aliases":["local"]},{"id":"global","label":"Системный proxy","aliases":["global","http","socks"]},{"id":"vpn","label":"VPN","aliases":["vpn"]},{"id":"smart-dns","label":"Smart DNS","aliases":["smart-dns"]}],"transports":[{"id":"http","label":"HTTP / HTTPS"},{"id":"socks","label":"SOCKS"}],"hostsGroups":[{"id":"all","label":"Все записи"},{"id":"openai","label":"OpenAI"},{"id":"proton","label":"Proton"},{"id":"claude","label":"Claude"}],"hostActions":{"off":"Выключить hosts","sync":"Синхронизировать hosts"},"statusLabels":{"ready":"Bez: подключено","off":"Bez: выключено","degraded":"Bez: проверьте соединение","unknown":"Bez: состояние неизвестно"},"confirmationUi":{"title":"Предупреждение","cancel":"Отмена","proceed":"Продолжить всё равно"},"confirmations":{"profile-cache":{"action":"profile","values":null,"message":"VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."},"hosts-unverified":{"action":"hosts-target","values":["vpn2","vusa","fin","sync"],"message":"Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."}},"actions":{"profile":{"value":"profile"},"connection":{"value":"connection"},"endpoint":{"value":"endpoint","requiresRunning":true},"endpoint-auto-ping":{"value":"none","requiresRunning":true},"endpoint-auto-speed":{"value":"none","requiresRunning":true},"update":{"value":"none"},"upgrade":{"value":"none"},"auto-update":{"value":"boolean"},"check":{"value":"none","requiresRunning":true},"route-check":{"value":"hostname"},"hosts-target":{"value":"hosts-target"},"wsl-integration":{"value":"boolean"},"hosts-group":{"value":"hosts-group","enabled":true},"stop-active-tunnel":{"value":"active-tunnel"},"stop-all-bez-tunnels":{"value":"none"},"off":{"value":"none"}},"menu":[{"id":"status","kind":"status","labelPath":"statusLabel"},{"id":"release","kind":"status","labelPath":"clientVersion","labelPrefix":"Bez "},{"id":"update-state","kind":"status","labelPath":"update.label","omitEmpty":true},{"id":"network","kind":"status","labelPath":"network.label","labelPrefix":"Сеть: ","omitEmpty":true},{"id":"connection-state","kind":"status","labelPath":"connectionStatus"},{"id":"open","kind":"action","label":"Открыть Bez","local":"open"},{"id":"routing","kind":"submenu","label":"Маршрутизация","children":[{"id":"profile","kind":"repeat","registry":"profiles","capability":"profiles","action":"profile","selectedPath":"routing.mode"}]},{"id":"connection","kind":"submenu","label":"Подключение","children":[{"id":"connection-mode","kind":"repeat","registry":"connections","capability":"connections","action":"connection","selectedPath":"connection"},{"id":"connection-transport","kind":"repeat","registry":"transports","capability":"transports","action":"connection","payloadValue":"global","transportValue":true,"selectedPath":"transport","checkedConnection":"global"}]},{"id":"endpoint","kind":"submenu","label":"Выход","children":[{"id":"endpoint-status","kind":"status","labelPath":"endpoint.statusLabel","omitEmpty":true},{"id":"auto-ping","kind":"action","label":"Авто: задержка","action":"endpoint-auto-ping","selectedPath":"endpoint.strategy","selectedValue":"leastping"},{"id":"auto-speed","kind":"action","label":"Авто: скорость","action":"endpoint-auto-speed","selectedPath":"endpoint.strategy","selectedValue":"maxspeed"},{"id":"endpoint-item","kind":"repeat","sourcePath":"endpoint.candidates","action":"endpoint","selectedPath":"endpoint.selected"}]},{"id":"hosts","kind":"submenu","label":"Hosts","children":[{"id":"hosts-target","kind":"repeat","sourcePath":"hosts.targets","action":"hosts-target","itemChecked":true},{"id":"hosts-group","kind":"repeat","sourcePath":"hosts.groups","action":"hosts-group","itemChecked":true,"toggleEnabled":true}]},{"id":"active-tunnels","kind":"submenu","label":"Активные туннели","children":[{"id":"active-tunnel","kind":"repeat","sourcePath":"activeTunnels","action":"stop-active-tunnel"},{"id":"stop-all-bez-tunnels","kind":"action","label":"Остановить все туннели Bez","action":"stop-all-bez-tunnels"}]},{"id":"update","kind":"action","label":"Обновить конфигурацию","action":"update"},{"id":"upgrade","kind":"action","label":"Обновить Bez","action":"upgrade"},{"id":"auto-update","kind":"action","label":"Автообновление","action":"auto-update","togglePath":"update.automatic"},{"id":"off","kind":"action","label":"Выключить","action":"off"},{"id":"separator","kind":"separator","label":""},{"id":"quit","kind":"action","label":"Закрыть трей","local":"quit"}]};
+const desktopContract = {"schema":"bez.desktop.contract.v1","stateSchema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.1","profiles":[{"id":"smart","label":"Smart","aliases":["smart"],"default":"direct"},{"id":"full","label":"Full","aliases":["full","all"],"default":"proxy"},{"id":"except-ru","label":"Кроме РФ","aliases":["except-ru","ru","accept-rule"],"default":"proxy"},{"id":"custom","label":"Мои правила","aliases":["custom"],"default":null}],"connections":[{"id":"off","label":"Выключено","aliases":["off"]},{"id":"local","label":"Локальный proxy","aliases":["local"]},{"id":"global","label":"Системный proxy","aliases":["global","http","socks"]},{"id":"vpn","label":"VPN","aliases":["vpn"]},{"id":"smart-dns","label":"Smart DNS","aliases":["smart-dns"]}],"transports":[{"id":"http","label":"HTTP / HTTPS"},{"id":"socks","label":"SOCKS"}],"hostsGroups":[{"id":"all","label":"Все записи"},{"id":"openai","label":"OpenAI"},{"id":"proton","label":"Proton"},{"id":"claude","label":"Claude"}],"hostActions":{"off":"Выключить hosts","sync":"Синхронизировать hosts"},"statusLabels":{"ready":"Bez: подключено","off":"Bez: выключено","degraded":"Bez: проверьте соединение","unknown":"Bez: состояние неизвестно"},"confirmationUi":{"title":"Предупреждение","cancel":"Отмена","proceed":"Продолжить всё равно"},"confirmations":{"profile-cache":{"action":"profile","values":null,"message":"VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."},"hosts-unverified":{"action":"hosts-target","values":["vpn2","vusa","fin","sync"],"message":"Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."}},"actions":{"profile":{"value":"profile"},"connection":{"value":"connection"},"endpoint":{"value":"endpoint","requiresRunning":true},"endpoint-auto-ping":{"value":"none","requiresRunning":true},"endpoint-auto-speed":{"value":"none","requiresRunning":true},"update":{"value":"none"},"upgrade":{"value":"none"},"auto-update":{"value":"boolean"},"check":{"value":"none","requiresRunning":true},"route-check":{"value":"hostname"},"hosts-target":{"value":"hosts-target"},"wsl-integration":{"value":"boolean"},"hosts-group":{"value":"hosts-group","enabled":true},"stop-active-tunnel":{"value":"active-tunnel"},"stop-all-bez-tunnels":{"value":"none"},"off":{"value":"none"}},"menu":[{"id":"status","kind":"status","labelPath":"statusLabel"},{"id":"release","kind":"status","labelPath":"clientVersion","labelPrefix":"Bez "},{"id":"update-state","kind":"status","labelPath":"update.label","omitEmpty":true},{"id":"network","kind":"status","labelPath":"network.label","labelPrefix":"Сеть: ","omitEmpty":true},{"id":"connection-state","kind":"status","labelPath":"connectionStatus"},{"id":"open","kind":"action","label":"Открыть Bez","local":"open"},{"id":"routing","kind":"submenu","label":"Маршрутизация","children":[{"id":"profile","kind":"repeat","registry":"profiles","capability":"profiles","action":"profile","selectedPath":"routing.mode"}]},{"id":"connection","kind":"submenu","label":"Подключение","children":[{"id":"connection-mode","kind":"repeat","registry":"connections","capability":"connections","action":"connection","selectedPath":"connection"},{"id":"connection-transport","kind":"repeat","registry":"transports","capability":"transports","action":"connection","payloadValue":"global","transportValue":true,"selectedPath":"transport","checkedConnection":"global"}]},{"id":"endpoint","kind":"submenu","label":"Выход","children":[{"id":"endpoint-status","kind":"status","labelPath":"endpoint.statusLabel","omitEmpty":true},{"id":"auto-ping","kind":"action","label":"Авто: задержка","action":"endpoint-auto-ping","selectedPath":"endpoint.strategy","selectedValue":"leastping"},{"id":"auto-speed","kind":"action","label":"Авто: скорость","action":"endpoint-auto-speed","selectedPath":"endpoint.strategy","selectedValue":"maxspeed"},{"id":"endpoint-item","kind":"repeat","sourcePath":"endpoint.candidates","action":"endpoint","selectedPath":"endpoint.selected"}]},{"id":"hosts","kind":"submenu","label":"Hosts","children":[{"id":"hosts-target","kind":"repeat","sourcePath":"hosts.targets","action":"hosts-target","itemChecked":true},{"id":"hosts-group","kind":"repeat","sourcePath":"hosts.groups","action":"hosts-group","itemChecked":true,"toggleEnabled":true}]},{"id":"active-tunnels","kind":"submenu","label":"Активные туннели","children":[{"id":"active-tunnel","kind":"repeat","sourcePath":"activeTunnels","action":"stop-active-tunnel"},{"id":"stop-all-bez-tunnels","kind":"action","label":"Остановить все туннели Bez","action":"stop-all-bez-tunnels"}]},{"id":"update","kind":"action","label":"Обновить конфигурацию","action":"update"},{"id":"upgrade","kind":"action","label":"Обновить Bez","action":"upgrade"},{"id":"auto-update","kind":"action","label":"Автообновление","action":"auto-update","togglePath":"update.automatic"},{"id":"off","kind":"action","label":"Выключить","action":"off"},{"id":"separator","kind":"separator","label":""},{"id":"quit","kind":"action","label":"Закрыть трей","local":"quit"}]};
 function desktopActionForRequest(path, body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   const only = (...keys) => Object.keys(body).every(key => keys.includes(key));
@@ -994,6 +1002,57 @@ function bezConfirmable(path,body,response,data) {
   const rule=bezConfirmationRules[data.confirmation];
   return body.action===rule.action&&(rule.values===null||rule.values.includes(body.value));
 }
+
+
+/* shared-desktop-capabilities:start */
+let bezDesktopState = null, bezDesktopBusy = false, bezCapabilitiesLoading = null;
+function bezDesktopSupports(kind, value) {
+  return Array.isArray(bezDesktopState?.capabilities?.[kind]) && bezDesktopState.capabilities[kind].includes(value);
+}
+function applyDesktopCapabilities(data, busy) {
+  if (data !== undefined) {
+    if (data && (!Array.isArray(data.capabilities?.connections) || !Array.isArray(data.capabilities?.actions)))
+      throw new Error("Не удалось определить доступные способы подключения.");
+    bezDesktopState = data;
+  }
+  if (typeof busy === "boolean") bezDesktopBusy = busy;
+  const ready = !!bezDesktopState;
+  for (const button of document.querySelectorAll(".mode-tab[data-connection]")) {
+    const allowed = bezDesktopSupports("connections", button.dataset.connection);
+    button.hidden = !allowed;
+    button.disabled = !allowed || (bezDesktopBusy && button.disabled);
+  }
+  const visible = (id, value) => { const node = document.getElementById(id); if (node) node.hidden = !value; };
+  const smartDns = bezDesktopSupports("connections", "smart-dns");
+  for (const id of ["mode-recommendation", "connection-compare", "connection-compare-hint", "smart-dns-health-settings"])
+    visible(id, smartDns);
+  const hosts = bezDesktopSupports("actions", "hosts-target");
+  visible("hosts", hosts);
+  const networks = ready && bezDesktopState.network?.available !== false;
+  visible("networks", networks);
+  for (const link of document.querySelectorAll('a[href="#hosts"]')) link.hidden = !hosts;
+  for (const link of document.querySelectorAll('a[href="#networks"]')) link.hidden = !networks;
+  if (!bezDesktopSupports("connections", "vpn")) {
+    for (const id of ["vpn-inline", "vpn-on", "vpn-off", "vpn-switch"]) visible(id, false);
+    const fact = document.getElementById("fact-vpn");
+    if (fact) fact.textContent = ready ? "Недоступен на этой платформе" : "Читаем возможности клиента…";
+  }
+  const label = document.getElementById("client-label");
+  if (label && ready) {
+    const platform = String(bezDesktopState.platform || "");
+    const name = platform.startsWith("windows") ? "Windows" : platform.startsWith("macos") ? "macOS" : platform.startsWith("linux") ? "Linux" : "";
+    label.textContent = "Локальный клиент" + (name ? " · " + name : "");
+  }
+}
+async function loadDesktopCapabilities() {
+  if (bezDesktopState) return bezDesktopState;
+  if (!bezCapabilitiesLoading) bezCapabilitiesLoading = request("/api/v1/state").then(data => {
+    applyDesktopCapabilities(data);
+    return data;
+  }).finally(() => { bezCapabilitiesLoading = null; });
+  return bezCapabilitiesLoading;
+}
+/* shared-desktop-capabilities:end */
 
 async function request(path, body) {
   const action = desktopActionForRequest(path, body);
@@ -1571,7 +1630,7 @@ function renderModeGuidance(data, profileKey, connection) {
   recommendation.classList.toggle("is-active", recommended);
   document.getElementById("mode-recommendation-state").textContent = recommended ? "Сейчас включено" : "Выберите Smart DNS и Smart";
   const profileHelp = {
-    smart: "Smart: нужные направления через Bez, остальные напрямую. Smart DNS работает с выбранными доменами, а не со всем трафиком.",
+    smart: "Smart: выбранные сайты через Bez, остальные напрямую. Охват зависит от способа подключения.",
     all: "Full: весь трафик, который выбранный способ подключения передаёт Xray, направляется через прокси согласно правилам Full.",
     ru: "Except RU: российские направления идут напрямую, остальные через Bez. Охват зависит от способа подключения.",
     custom: "Custom: используйте собственные правила исключений и проксирования в разделе «Правила»."
@@ -1685,14 +1744,15 @@ function render(data) {
   renderModeGuidance(data, profileKey, connection);
   document.getElementById("mode-summary").textContent = connectionStatus;
   document.getElementById("mode-help").textContent = connection === "vpn"
-    ? "Весь трафик Mac идёт через VPN, а режим маршрутизации выбирает правила внутри туннеля."
+    ? "Трафик устройства идёт через VPN, а режим маршрутизации выбирает правила внутри туннеля."
     : connection === "global"
       ? (activeProxy === "off" ? "Системный прокси Bez выключен."
-        : activeProxy ? "macOS использует прокси Bez." : "Не удалось определить состояние системного прокси.")
+        : activeProxy ? "Система использует прокси Bez." : "Не удалось определить состояние системного прокси.")
       : connection === "smart-dns" ? "Выбранные домены разрешаются локальным DNS и перенаправляются через Xray. Это не полный VPN для всего трафика."
       : connection === "unknown" ? "Состояние подключения неизвестно. Обновите статус или выключите туннель."
       : connection === "local" ? "HTTP и SOCKS доступны только приложениям, где они настроены вручную." : "Bez не проксирует трафик.";
   renderCustomStatus();
+  applyDesktopCapabilities();
 }
 function renderAutoHeal(data) {
   document.getElementById("auto-heal-toggle").checked = Boolean(data.enabled);
@@ -1764,6 +1824,7 @@ async function refresh() {
   if (changingConnection) return;
   const epoch = statusEpoch;
   try {
+    await loadDesktopCapabilities();
     const data = await request("/api/status");
     if (epoch === statusEpoch) render(data);
   }
@@ -2046,7 +2107,7 @@ function renderCustomStatus() {
 }
 function renderPolicy(policy) {
   [["block-domains", "block"], ["direct-domains", "direct"], ["proxy-domains", "proxy"]].forEach(function (pair) { document.getElementById(pair[0]).value = (policy[pair[1]] || []).join("\n"); });
-  customStatus = "Правила сохранены на Mac.";
+  customStatus = "Правила сохранены на этом устройстве.";
   renderCustomStatus();
 }
 document.querySelectorAll(".smart-grid textarea").forEach(function (field) {
@@ -2316,7 +2377,7 @@ async function refreshXrayPolicy() {
     });
     renderRuleTable(container, ["Совпадение", "Действие"], rows);
     const profile = profileNames[data.profile] || data.profile;
-    sectionNotice("xray-policy-notice", "Файл конфигурации Mac · профиль " + profile + (data.running ? " · Xray запущен" : " · Xray выключен"), false);
+    sectionNotice("xray-policy-notice", "Конфигурация клиента · профиль " + profile + (data.running ? " · Xray запущен" : " · Xray выключен"), false);
   } catch (error) {
     container.replaceChildren(); sectionNotice("xray-policy-notice", error.message, true);
   }
@@ -2345,7 +2406,7 @@ function renderServerPolicy(data) {
         rule.conditions.map(function (condition) { return conditions[condition] || condition; }).join(", ")];
     });
     const protectedRows = (policy.protectedDirectCidrs || []).map(function (cidr) {
-      return [cidr, "Напрямую", "Все профили Bez на Mac"];
+      return [cidr, "Напрямую", "Все профили Bez"];
     });
     renderRuleTable(container, ["Адрес, домен или набор", "Маршрут", "Где действует"], protectedRows.concat(rows));
   } else serverGroupTitles.forEach(function (pair) {
@@ -2489,7 +2550,12 @@ function showPage(scroll) {
   if (switched && next === "dashboard" && current) renderDashboardQuality(current);
   if (switched && advanced) {
     if (current) renderRouteHistory(current);
-    refreshNetworks(); refreshSmartDnsHealth(); refreshDiagnostics(); refreshAutoHeal(); refreshHosts();
+    refreshDiagnostics(); refreshAutoHeal();
+    loadDesktopCapabilities().then(() => {
+      if (bezDesktopState.network?.available !== false) refreshNetworks();
+      if (bezDesktopSupports("connections", "smart-dns")) refreshSmartDnsHealth();
+      if (bezDesktopSupports("actions", "hosts-target")) refreshHosts();
+    }).catch(error => notice(error.message, true));
     if (!advancedLoaded) { advancedLoaded = true; loadPolicy(); refreshServerPolicy(); }
   }
 }
@@ -2698,7 +2764,12 @@ function renderGroups(data) {
     const parts=[g.enabled===false?"Выключена · основной маршрут":"Включена",g.domains.length+" доменов",groupCountryLabel(data.countries,g.country),g.strategy==="maxspeed"?"По скорости":"По задержке"];
     if(g.selection?.mode==="sticky")parts.push("IP удерживается");
     if(g.selection?.allowSystem)parts.push("Проверенный системный выход разрешён");
-    if(g.egressGuard)parts.push("Запрет выхода: "+(g.egressGuard.denyCountries||[]).join(", ")+"; непроверенный блокируется");
+    if(g.egressGuard){
+      const denied=[];
+      if(g.egressGuard.denyCountries?.length)denied.push("страны "+g.egressGuard.denyCountries.join(", "));
+      if(g.egressGuard.denyIps?.length)denied.push("IP/подсети "+g.egressGuard.denyIps.join(", "));
+      parts.push((denied.length?"Запрет выхода: "+denied.join("; "):"Только проверенный выход")+"; непроверенный блокируется");
+    }
     if(g.maxLatencyMs!=null)parts.push("до "+g.maxLatencyMs+" мс");
     if(g.minSpeedMbps!=null)parts.push("от "+g.minSpeedMbps+" Мбит/с");
     meta.textContent=parts.join(" · ");copy.append(name,meta);
@@ -2740,7 +2811,10 @@ function openGroup(g) {
   groupEl("group-strategy").value=g?.strategy||"maxspeed";
   groupEl("group-sticky").checked=g?.selection?.mode==="sticky";
   groupEl("group-system").checked=g?.selection?.allowSystem===true;
-  groupEl("group-guard-ru").checked=(g?.egressGuard?.denyCountries||[]).includes("RU");
+  groupEl("group-guard-enabled").checked=!!g?.egressGuard;
+  groupEl("group-guard-countries").value=(g?.egressGuard?.denyCountries||[]).join("\n");
+  groupEl("group-guard-ips").value=(g?.egressGuard?.denyIps||[]).join("\n");
+  groupGuardEditing();
   groupEl("group-check").replaceChildren(...(data.checks||[{id:"neutral",label:"Нейтральная проверка HTTPS"}]).map(c=>new Option(c.label,c.id)));
   groupEl("group-check").value=g?.check||"neutral";
   groupEl("group-latency").value=g?.maxLatencyMs??"";groupEl("group-speed").value=g?.minSpeedMbps??"";
@@ -2752,6 +2826,13 @@ function groupThreshold(id) {
   if(!input.value.trim())return null;
   if(!Number.isFinite(input.valueAsNumber)||input.valueAsNumber<=0)throw new Error("Укажите положительные пороги или оставьте поля пустыми.");
   return input.valueAsNumber;
+}
+function groupGuardEntries(id,uppercase=false) {
+  const values=groupEl(id).value.split(/[\s,;]+/).filter(Boolean).map(value=>uppercase?value.toUpperCase():value);
+  return [...new Set(values)];
+}
+function groupGuardEditing() {
+  groupEl("group-guard-fields").hidden=!groupEl("group-guard-enabled").checked;
 }
 function groupDraft() {
   const name=groupEl("group-name").value.trim();
@@ -2768,12 +2849,12 @@ function groupDraft() {
     group.selection={...(previous?.selection||{}),mode:sticky?"sticky":"adaptive",affinity:"egress-ip"};
     if(allowSystem || previous?.selection?.allowSystem!==undefined)group.selection.allowSystem=allowSystem;
   }
-  const guard=previous?.egressGuard, deny=new Set(guard?.denyCountries||[]), blockRu=groupEl("group-guard-ru").checked;
-  if(guard && blockRu===deny.has("RU"))group.egressGuard=guard;
-  else if(guard || blockRu){
-    if(blockRu)deny.add("RU");else deny.delete("RU");
-    group.egressGuard=deny.size?{denyCountries:[...deny].sort(),unknown:"block"}:null;
-  }
+  if(groupEl("group-guard-enabled").checked){
+    const denyCountries=groupGuardEntries("group-guard-countries",true), denyIps=groupGuardEntries("group-guard-ips");
+    if(denyCountries.some(code=>!/^[A-Z]{2}$/.test(code)))throw new Error("Укажите двухбуквенные коды стран, например DE или FI.");
+    group.egressGuard={...(previous?.egressGuard||{}),denyCountries,unknown:"block"};
+    if(denyIps.length)group.egressGuard.denyIps=denyIps;else delete group.egressGuard.denyIps;
+  }else if(previous?.egressGuard)group.egressGuard=null;
   return group;
 }
 async function changeGroup(action) {
@@ -2792,6 +2873,7 @@ async function changeGroup(action) {
     groupEl("groups-refresh").hidden=false;
   }finally{groupsView.busy=false;for(const control of editor.elements)control.disabled=false;}
 }
+groupEl("group-guard-enabled").addEventListener("change",groupGuardEditing);
 groupEl("group-new").onclick=async()=>{if(!groupsView.data)await loadGroups();if(groupEl("group-editor").hidden)openGroup(null);};
 async function toggleGroup(id) {
   if(groupsView.busy||!groupEl("group-editor").hidden)return;
@@ -2874,6 +2956,7 @@ tailscaleSmartEl("tailscale-smart-restore").onclick=()=>changeTailscaleSmart("re
 // end tailscale smart controls
 
 window.addEventListener("hashchange", ()=>showPage(true));
+applyDesktopCapabilities(null);
 showPage(Boolean(location.hash));
 refresh();
 refreshCliUpdate();

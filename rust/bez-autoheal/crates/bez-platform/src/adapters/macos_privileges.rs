@@ -651,9 +651,7 @@ fn valid_account_id(value: &str) -> bool {
         && value.len() <= 19
         && value.as_bytes()[0] != b'0'
         && value.bytes().all(|byte| byte.is_ascii_digit())
-        && value
-            .parse::<u64>()
-            .map_or(false, |id| id <= MAX_ACCOUNT_ID)
+        && value.parse::<u64>().is_ok_and(|id| id <= MAX_ACCOUNT_ID)
 }
 
 fn valid_nonce(value: &str) -> bool {

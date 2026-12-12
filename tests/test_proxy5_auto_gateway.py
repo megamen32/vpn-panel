@@ -167,6 +167,39 @@ class TestGateway(TestCase):
             self.assertFalse(restored.status()["groups"]["US"]["ready"])
             self.assertEqual(restored.status()["groups"]["FI"]["selected"], "c")
 
+    def test_persistence_error_preserves_live_scores_and_recovers(self):
+        state = gateway.GeoState()
+        candidate = {"id": "a", "type": "vps", "country": "US", "host": "127.0.0.1", "port": 21200}
+        state.set_candidates([candidate])
+        with patch.object(state, "save", side_effect=OSError(28, "disk full")):
+            with self.assertLogs(level="ERROR"):
+                state.record("a", gateway.ProbeResult(True, 100, "US", "8.8.8.8"))
+            self.assertTrue(state.status()["groups"]["US"]["ready"])
+            self.assertEqual(state.status()["persistenceError"], "OSError: 28")
+        state.record("a", gateway.ProbeResult(True, 100, "US", "8.8.8.8"))
+        self.assertIsNone(state.status()["persistenceError"])
+
+    def test_refresh_worker_retries_and_heartbeats_only_after_success(self):
+        state = gateway.GeoState()
+        with patch.object(state, "refresh", side_effect=[RuntimeError("boom"), 1]) as refresh, \
+             patch.object(gateway.time, "sleep", side_effect=[None, None, KeyboardInterrupt]), \
+             patch.object(gateway, "notify_watchdog") as notify, self.assertLogs(level="ERROR"):
+            with self.assertRaises(KeyboardInterrupt):
+                gateway.refresh_forever(state, "config.json")
+        self.assertEqual(refresh.call_count, 2)
+        notify.assert_called_once_with()
+        self.assertIsNone(state.refresh_error)
+
+    def test_watchdog_notification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "notify")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+                receiver.bind(path)
+                receiver.settimeout(1)
+                with patch.dict(gateway.os.environ, {"NOTIFY_SOCKET": path}):
+                    gateway.notify_watchdog()
+                self.assertEqual(receiver.recv(64), b"WATCHDOG=1")
+
     def test_catalog_excludes_unknown_and_ru_before_probe(self):
         snapshot = self.pool(now=time.time())
         snapshot["addresses"].append({"ip": "1.1.1.1", "port": 8080, "protocol": "http", "present": True, "country": "SC", "last_seen": snapshot["last_sync_at"]})
@@ -324,6 +357,216 @@ class TestGateway(TestCase):
             thread.join(2)
             worker.join(2)
 
+
+
+class TestGatewayRecovery(TestCase):
+    def cached_pair(self):
+        now = time.time()
+        candidates = [
+            {"id": ident, "type": "vps", "country": "US",
+             "host": "127.0.0.1", "port": 21200 + index}
+            for index, ident in enumerate(("good", "damaged"))
+        ]
+        scores = {
+            item["id"]: {"history": [1], "last_success": now,
+                         "last_checked": now, "latency_ms": 100,
+                         "country": "US", "ok": True}
+            for item in candidates
+        }
+        return {"version": 1, "candidates": candidates, "scores": scores,
+                "selected": {"US": "damaged"}, "updated": now}
+
+    def test_bad_cache_score_is_discarded_without_losing_valid_neighbor(self):
+        corruptions = [
+            ("last_success", "invalid"), ("last_success", True),
+            ("last_success", float("nan")), ("last_success", float("inf")),
+            ("last_checked", []), ("last_checked", -1),
+            ("latency_ms", "slow"), ("latency_ms", float("inf")),
+            ("history", [1, None]), ("history", "1"),
+            ("ok", "true"), ("country", ["US"]),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            for field, value in corruptions:
+                with self.subTest(field=field, value=value):
+                    snapshot = self.cached_pair()
+                    snapshot["scores"]["damaged"][field] = value
+                    path.write_text(json.dumps(snapshot))
+                    state = gateway.GeoState(state_file=str(path))
+                    self.assertEqual([x["id"] for x in state.choices()], ["good"])
+                    self.assertTrue(state.status()["ready"])
+                    state.set_candidates(snapshot["candidates"])
+                    state.record("damaged", gateway.ProbeResult(True, 10, "US", "1.1.1.1"))
+                    self.assertEqual({x["id"] for x in state.choices()}, {"good", "damaged"})
+
+    def test_bad_cache_candidates_and_selection_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            for field, value in [("port", "21201"), ("host", "192.168.1.1"),
+                                 ("country", ["US"]), ("failoverTier", "first"),
+                                 ("type", "other")]:
+                with self.subTest(field=field):
+                    snapshot = self.cached_pair()
+                    snapshot["candidates"][1][field] = value
+                    snapshot["candidates"].append(None)
+                    snapshot["selected"] = {"US": ["damaged"], "WORLD": {}}
+                    path.write_text(json.dumps(snapshot))
+                    state = gateway.GeoState(state_file=str(path))
+                    self.assertEqual([x["id"] for x in state.choices()], ["good"])
+                    self.assertTrue(state.status()["ready"])
+
+    def test_bad_cache_envelope_does_not_restore_unverified_routes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            for field, value in [("scores", []), ("candidates", {}),
+                                 ("version", 2), ("updated", float("nan"))]:
+                with self.subTest(field=field):
+                    snapshot = self.cached_pair()
+                    snapshot[field] = value
+                    path.write_text(json.dumps(snapshot))
+                    state = gateway.GeoState(state_file=str(path))
+                    status = state.status()
+                    self.assertIsNone(status["updatedAt"])
+                    self.assertEqual(state.choices(), [])
+                    json.dumps(status, allow_nan=False)
+
+    def test_socks_connect_success_is_sent_once_after_relay_failure(self):
+        self.check_connect_attempts(
+            [b"HTTP/1.1 200 OK\r\n\r\n", b"HTTP/1.1 200 OK\r\n\r\n"],
+            OSError("relay stopped"), expected_attempts=1,
+        )
+
+    def test_socks_may_retry_before_connect_success(self):
+        self.check_connect_attempts(
+            [b"HTTP/1.1 502 Bad Gateway\r\n\r\n", b"HTTP/1.1 200 OK\r\n\r\n"],
+            None, expected_attempts=2,
+        )
+
+    def check_connect_attempts(self, replies, relay_error, expected_attempts):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            client, request = socket.socketpair()
+            stack.enter_context(client)
+            stack.enter_context(request)
+            upstreams = []
+            for reply in replies:
+                upstream, peer = socket.socketpair()
+                stack.enter_context(upstream)
+                stack.enter_context(peer)
+                peer.sendall(reply)
+                upstreams.append(upstream)
+            client.settimeout(1)
+            client.sendall(b"\x05\x01\x00\x05\x01\x00\x03\x0bexample.com\x01\xbb")
+            state = gateway.GeoState()
+            candidates = [
+                {"id": str(i), "type": "proxy5", "country": "US",
+                 "host": "1.1.1.1", "port": 8080 + i}
+                for i in range(len(upstreams))
+            ]
+            handler = gateway.SocksHandler.__new__(gateway.SocksHandler)
+            handler.request = request
+            handler.server = SimpleNamespace(state=state, group="US")
+            with patch.object(state, "choices", return_value=candidates), \
+                 patch.object(gateway.socket, "create_connection", side_effect=upstreams) as connect, \
+                 patch.object(handler, "relay", side_effect=relay_error) as relay:
+                handler._handle()
+            request.shutdown(socket.SHUT_WR)
+            received = bytearray()
+            while True:
+                data = client.recv(128)
+                if not data:
+                    break
+                received.extend(data)
+            self.assertEqual(bytes(received),
+                             b"\x05\x00" + b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+            self.assertEqual(connect.call_count, expected_attempts)
+            self.assertEqual(relay.call_count, 1)
+
+    def test_relay_drains_request_half_close_and_delivers_response(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            client, request = socket.socketpair()
+            upstream, peer = socket.socketpair()
+            for sock in (client, request, upstream, peer):
+                stack.enter_context(sock)
+                sock.settimeout(0.7)
+            handler = gateway.SocksHandler.__new__(gateway.SocksHandler)
+            handler.request = request
+            errors = []
+            def transfer():
+                try:
+                    handler.relay(upstream)
+                except OSError as exc:
+                    errors.append(exc)
+            worker = threading.Thread(target=transfer, daemon=True)
+            worker.start()
+            try:
+                client.sendall(b"request")
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(peer.recv(7), b"request")
+                self.assertEqual(peer.recv(1), b"")
+                peer.sendall(b"response")
+                peer.shutdown(socket.SHUT_WR)
+                self.assertEqual(client.recv(8), b"response")
+                self.assertEqual(client.recv(1), b"")
+                worker.join(1)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(errors, [])
+            finally:
+                for sock in (client, request, upstream, peer):
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                worker.join(1)
+
+    def test_stalled_receiver_has_bounded_lifetime_and_keeps_reverse_flow(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            client, request = socket.socketpair()
+            upstream, peer = socket.socketpair()
+            for sock in (client, request, upstream, peer):
+                stack.enter_context(sock)
+                sock.settimeout(0.7)
+            upstream.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            handler = gateway.SocksHandler.__new__(gateway.SocksHandler)
+            handler.request = request
+            done = threading.Event()
+            errors = []
+            def transfer():
+                try:
+                    handler.relay(upstream)
+                except OSError as exc:
+                    errors.append(exc)
+                finally:
+                    done.set()
+            def flood():
+                try:
+                    client.sendall(b"x" * (1024 * 1024))
+                except OSError:
+                    pass
+            with patch.object(gateway, "RELAY_WRITE_TIMEOUT", 0.2, create=True), \
+                 patch.object(gateway, "RELAY_IDLE_TIMEOUT", 1.0, create=True):
+                worker = threading.Thread(target=transfer, daemon=True)
+                writer = threading.Thread(target=flood, daemon=True)
+                worker.start()
+                writer.start()
+                try:
+                    # Let one direction fill its local socket buffers.
+                    time.sleep(0.03)
+                    peer.sendall(b"reverse")
+                    self.assertEqual(client.recv(7), b"reverse")
+                    self.assertTrue(done.wait(0.6))
+                    self.assertEqual(errors, [])
+                finally:
+                    for sock in (client, request, upstream, peer):
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                    worker.join(1)
+                    writer.join(1)
 
 if __name__ == "__main__":
     main()

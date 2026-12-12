@@ -982,7 +982,7 @@ pub fn receive_tun_fd(
         if length < prefix
             || offset
                 .checked_add(length)
-                .map_or(true, |end| end > message.msg_controllen as usize)
+                .is_none_or(|end| end > message.msg_controllen as usize)
         {
             invalid = true;
             break;

@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import { z } from "zod";
 import { bezDefaultGroups } from "./bez-group-presets.js";
 
 /** Portable server recommendations. All service groups use the same schema. */
 export const bezRecommendedPolicy = {
-  revision: "2026-12-09.2",
+  revision: "2026-12-09.3",
   sites: {},
   groups: bezDefaultGroups,
   probeProfiles: {
@@ -25,9 +26,20 @@ const routingTag = groupId.refine(tag => tag.startsWith("bez-") && !reservedTags
 const selectionSchema = z.object({
   mode:z.enum(["adaptive","sticky"]),affinity:z.literal("egress-ip"),allowSystem:z.boolean().optional().default(false),
 }).strict();
+function validEgressIpFilter(value: string): boolean {
+  const parts=value.split("/"), address=parts[0], family=isIP(address);
+  if(parts.length>2 || !family || address.includes("%"))return false;
+  if(parts.length===1)return true;
+  if(!/^[0-9]{1,3}$/.test(parts[1]))return false;
+  const prefix=Number(parts[1]);
+  if(prefix>(family===4?32:128))return false;
+  return family!==6 || prefix>=96 || !new URL("http://["+address+"]/").hostname.startsWith("[::ffff:");
+}
 const egressGuardSchema = z.object({
   denyCountries:z.array(z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/)).max(249)
     .refine(countries=>new Set(countries).size===countries.length,"duplicate country"),
+  denyIps:z.array(z.string().trim().refine(validEgressIpFilter,"invalid egress IP/CIDR")).max(256)
+    .refine(ips=>new Set(ips).size===ips.length,"duplicate egress IP/CIDR").optional(),
   unknown:z.literal("block"),
 }).strict();
 const groupSchema = z.object({
@@ -118,6 +130,7 @@ export const macosRecommendedPolicyPython = String.raw`BEZ_RECOMMENDED_POLICY = 
 import copy
 import re
 import math
+import ipaddress
 
 # Only the packaged recovery controller consumes this old lookup. Derive it
 # from ordinary group/check data; normal installed control is native Rust.
@@ -137,6 +150,18 @@ def bez_publication_revision(value):
         raise ValueError("Некорректная ревизия рекомендаций")
     date,number=value.rsplit(".",1)
     return date,int(number)
+
+def bez_egress_ip_valid(value):
+    if not isinstance(value,str):return False
+    parts=value.strip().split("/")
+    if len(parts)>2 or "%" in parts[0]:return False
+    try:address=ipaddress.ip_address(parts[0])
+    except ValueError:return False
+    if len(parts)==1:return True
+    if not re.fullmatch(r"[0-9]{1,3}",parts[1]):return False
+    prefix=int(parts[1])
+    if prefix>address.max_prefixlen:return False
+    return address.version!=6 or address.ipv4_mapped is None or prefix>=96
 
 def bez_publication_validate(data):
     if not isinstance(data,dict) or type(data.get("schema")) is not int or data["schema"] not in (1,2):
@@ -182,10 +207,13 @@ def bez_publication_validate(data):
             raise ValueError("Некорректный выбор маршрута")
         guard=g.get("egressGuard")
         if guard is not None:
-            if not isinstance(guard,dict) or set(guard)!={"denyCountries","unknown"} or guard["unknown"]!="block" or not isinstance(guard["denyCountries"],list) or len(guard["denyCountries"])>249:
+            if not isinstance(guard,dict) or not {"denyCountries","unknown"}<=set(guard) or set(guard)-{"denyCountries","denyIps","unknown"} or guard["unknown"]!="block" or not isinstance(guard["denyCountries"],list) or len(guard["denyCountries"])>249:
                 raise ValueError("Некорректный запрет стран")
             if any(not isinstance(country,str) or not re.fullmatch(r"[A-Z]{2}",country) for country in guard["denyCountries"]) or len(set(guard["denyCountries"]))!=len(guard["denyCountries"]):
                 raise ValueError("Некорректные страны выхода")
+            ips=guard.get("denyIps",[])
+            if not isinstance(ips,list) or len(ips)>256 or any(not bez_egress_ip_valid(ip) for ip in ips) or len({ip.strip() for ip in ips})!=len(ips):
+                raise ValueError("Некорректный или повторный IP/CIDR выхода")
             if g.get("enabled",True):
                 raise ValueError("This recovery controller cannot enforce egress guards; use native Bez")
         for field,maximum in (("maxLatencyMs",60000),("minSpeedMbps",100000)):

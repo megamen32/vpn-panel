@@ -1,7 +1,8 @@
-//! Verified, atomic installation of the native client pair.
+//! Verified, atomic installation of the complete native client.
 //!
-//! Go engines and privileged OS components keep their own package ownership.
-//! This store changes the CLI and tray together and never changes user settings.
+//! CLI, tray, proxy and DNS use one immutable manifest and switch together.
+//! The store never changes user settings. Windows uses a regular pointer file
+//! so updates need neither symlink privileges nor replacement of running EXEs.
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -80,9 +81,29 @@ fn is_hash(value: &str, len: usize) -> bool {
             .bytes()
             .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
 }
+/// Artifact keys are identical across platforms; Windows executable suffixes
+/// belong to the filesystem adapter, not to the distribution protocol.
+pub fn artifact_path(directory: &Path, name: &str) -> PathBuf {
+    directory.join(if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    })
+}
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
 fn regular(path: &Path) -> Result<fs::Metadata, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| format!("runtime artifact metadata: {e}"))?;
-    if !meta.file_type().is_file() {
+    if !meta.file_type().is_file() || is_reparse_point(&meta) {
         return Err("runtime artifact must be a regular file".to_owned());
     }
     #[cfg(unix)]
@@ -160,17 +181,17 @@ fn file_hash(path: &Path) -> Result<(u64, String), String> {
 }
 pub fn verify_bundle(directory: &Path) -> Result<Manifest, String> {
     let metadata = fs::symlink_metadata(directory).map_err(|e| e.to_string())?;
-    if !metadata.file_type().is_dir() {
+    if !metadata.file_type().is_dir() || is_reparse_point(&metadata) {
         return Err("runtime directory must not be a symlink".to_owned());
     }
     let manifest = read_manifest(directory)?;
     for (name, expected) in &manifest.artifacts {
-        let (bytes, sha256) = file_hash(&directory.join(name))?;
+        let (bytes, sha256) = file_hash(&artifact_path(directory, name))?;
         if bytes != expected.bytes || sha256 != expected.sha256 {
             return Err(format!("runtime artifact verification failed: {name}"));
         }
         #[cfg(unix)]
-        if regular(&directory.join(name))?.mode() & 0o111 == 0 {
+        if regular(&artifact_path(directory, name))?.mode() & 0o111 == 0 {
             return Err(format!("runtime artifact is not executable: {name}"));
         }
     }
@@ -180,6 +201,7 @@ fn valid_pointer(pointer: &Path) -> bool {
     let parts = pointer.components().collect::<Vec<_>>();
     matches!(parts.as_slice(),[Component::Normal(parent),Component::Normal(name)] if *parent=="releases" && name.to_string_lossy().bytes().all(|c|c.is_ascii_alphanumeric() || c==b'-') && !name.is_empty())
 }
+#[cfg(unix)]
 fn pointer(root: &Path) -> Result<Option<PathBuf>, String> {
     match fs::symlink_metadata(root.join("current")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -196,6 +218,40 @@ fn pointer(root: &Path) -> Result<Option<PathBuf>, String> {
         }
     }
 }
+#[cfg(windows)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowsPointer {
+    schema: String,
+    target: PathBuf,
+}
+#[cfg(windows)]
+fn pointer(root: &Path) -> Result<Option<PathBuf>, String> {
+    let path = root.join("current.json");
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+        Ok(_) => {
+            let receipt: WindowsPointer = serde_json::from_slice(&bounded(&path, 4096)?)
+                .map_err(|e| format!("runtime current pointer: {e}"))?;
+            if receipt.schema != "bez.runtime.pointer.v1" || !valid_pointer(&receipt.target) {
+                return Err("runtime current pointer escapes release store".to_owned());
+            }
+            Ok(Some(receipt.target))
+        }
+    }
+}
+/// Resolve the same immutable directory on every OS. Never construct
+/// `root/current` at call sites: Windows does not require symlink privileges.
+pub fn current_directory(root: &Path) -> Result<Option<PathBuf>, String> {
+    pointer(root)?
+        .map(|p| {
+            let directory = root.join(p);
+            verify_bundle(&directory)?;
+            Ok(directory)
+        })
+        .transpose()
+}
 pub fn current_manifest(root: &Path) -> Result<Option<Manifest>, String> {
     pointer(root)?
         .map(|p| verify_bundle(&root.join(p)))
@@ -208,7 +264,7 @@ fn ensure_directory(path: &Path) -> Result<(), String> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     }
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if !meta.file_type().is_dir() {
+    if !meta.file_type().is_dir() || is_reparse_point(&meta) {
         return Err("runtime store directory is not a directory".to_owned());
     }
     #[cfg(unix)]
@@ -222,10 +278,44 @@ fn ensure_directory(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(unix)]
 fn sync_directory(path: &Path) -> Result<(), String> {
     File::open(path)
         .and_then(|f| f.sync_all())
         .map_err(|e| e.to_string())
+}
+#[cfg(windows)]
+fn sync_directory(_path: &Path) -> Result<(), String> {
+    // Windows has no supported directory fsync. Every written file is flushed
+    // before publication, and atomic_rename requests a write-through rename.
+    Ok(())
+}
+#[cfg(unix)]
+fn atomic_rename(from: &Path, to: &Path) -> Result<(), String> {
+    fs::rename(from, to).map_err(|e| e.to_string())
+}
+#[cfg(windows)]
+fn atomic_rename(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
+    }
+    let from = from
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let to = to
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH; never COPY_ALLOWED.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0x1 | 0x8) } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(())
 }
 fn temporary(parent: &Path, kind: &str) -> PathBuf {
     parent.join(format!(
@@ -250,7 +340,8 @@ fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
         file.write_all(b"\n")
             .and_then(|_| file.sync_all())
             .map_err(|e| e.to_string())?;
-        fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        drop(file);
+        atomic_rename(&tmp, path)?;
         sync_directory(parent)
     })();
     if result.is_err() {
@@ -296,6 +387,52 @@ impl Drop for StoreLock {
         let _ = unsafe { flock(self.0.as_raw_fd(), 8) };
     }
 }
+#[cfg(windows)]
+struct StoreLock {
+    _file: File,
+}
+#[cfg(windows)]
+impl StoreLock {
+    fn acquire(root: &Path) -> Result<Self, String> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = root.join("update.lock");
+        if fs::symlink_metadata(&path).is_ok() {
+            regular(&path)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(&path)
+            .map_err(|e| format!("native runtime update lock unavailable: {e}"))?;
+        Ok(Self { _file: file })
+    }
+}
+#[cfg(windows)]
+fn set_pointer(root: &Path, target: Option<&Path>) -> Result<(), String> {
+    let current = root.join("current.json");
+    if let Some(target) = target {
+        if !valid_pointer(target) {
+            return Err("runtime pointer is invalid".to_owned());
+        }
+        if fs::symlink_metadata(&current).is_ok() {
+            regular(&current)?;
+        }
+        atomic_json(
+            &current,
+            &WindowsPointer {
+                schema: "bez.runtime.pointer.v1".to_owned(),
+                target: target.to_owned(),
+            },
+        )?;
+    } else if fs::symlink_metadata(&current).is_ok() {
+        regular(&current)?;
+        fs::remove_file(current).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 #[cfg(unix)]
 fn set_pointer(root: &Path, target: Option<&Path>) -> Result<(), String> {
     let current = root.join("current");
@@ -314,17 +451,61 @@ fn set_pointer(root: &Path, target: Option<&Path>) -> Result<(), String> {
     }
     sync_directory(root)
 }
-/// Rolls back an interrupted activation only while its exact pointer is current.
+/// Run a consumer-only handoff under the real store fence after a complete
+/// activation committed. Callers acquire their native operation lock first.
+/// A busy writer, a rolled-back journal, or another revision causes no effect.
 #[cfg(unix)]
+pub fn with_committed_current<T>(
+    root: &Path,
+    expected: &str,
+    accept: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    if !root.exists() {
+        return Ok(None);
+    }
+    ensure_directory(root)?;
+    let _lock = match StoreLock::acquire(root) {
+        Ok(lock) => lock,
+        Err(error) if error == "another native runtime update is active" => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Some(current) = pointer(root)? else {
+        return Ok(None);
+    };
+    let manifest = verify_bundle(&root.join(&current))?;
+    if manifest.source_commit != expected {
+        return Ok(None);
+    }
+    let journal: Journal =
+        serde_json::from_slice(&bounded(&root.join("update-journal.json"), 4096)?)
+            .map_err(|error| format!("runtime update journal: {error}"))?;
+    if journal.phase != "committed" || journal.next != current {
+        return Ok(None);
+    }
+    accept(&root.join(current)).map(Some)
+}
+
+/// Rolls back an interrupted activation only while its exact pointer is current.
 pub fn recover_interrupted(root: &Path) -> Result<bool, String> {
+    recover_interrupted_with(root, || Ok(()))
+}
+/// Restore consumers before releasing the same fence that restored the pointer.
+/// Callers with an OS operation lock must acquire it before entering this call.
+pub fn recover_interrupted_with(
+    root: &Path,
+    restored: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
     if !root.exists() {
         return Ok(false);
     }
     ensure_directory(root)?;
     let _lock = StoreLock::acquire(root)?;
-    recover_locked(root)
+    let recovered = recover_locked(root)?;
+    if recovered {
+        restored()?;
+    }
+    Ok(recovered)
 }
-#[cfg(unix)]
 fn recover_locked(root: &Path) -> Result<bool, String> {
     let path = root.join("update-journal.json");
     if !path.exists() {
@@ -359,7 +540,6 @@ fn recover_locked(root: &Path) -> Result<bool, String> {
     atomic_json(&path, &journal)?;
     Ok(true)
 }
-#[cfg(unix)]
 pub fn install_bundle<F>(
     root: &Path,
     source: &Path,
@@ -390,12 +570,14 @@ where
     } else {
         let stage = temporary(&releases, "stage");
         fs::create_dir(&stage).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
         fs::set_permissions(&stage, fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
         let staged = (|| {
             for name in REQUIRED_FILES {
-                let mut input = File::open(source.join(name)).map_err(|e| e.to_string())?;
-                let output = stage.join(name);
+                let mut input =
+                    File::open(artifact_path(source, name)).map_err(|e| e.to_string())?;
+                let output = artifact_path(&stage, name);
                 let mut file = OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -409,6 +591,7 @@ where
                 if copied > MAX_FILE_BYTES {
                     return Err("runtime artifact exceeds staging bound".to_owned());
                 }
+                #[cfg(unix)]
                 fs::set_permissions(&output, fs::Permissions::from_mode(0o755))
                     .map_err(|e| e.to_string())?;
                 file.sync_all().map_err(|e| e.to_string())?;
@@ -418,7 +601,7 @@ where
                 return Err("staged runtime verification failed".to_owned());
             }
             sync_directory(&stage)?;
-            fs::rename(&stage, &destination).map_err(|e| e.to_string())?;
+            atomic_rename(&stage, &destination)?;
             sync_directory(&releases)
         })();
         if let Err(error) = staged {
@@ -463,8 +646,119 @@ where
     Ok(receipt)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn committed_consumer_fence_covers_interrupted_recovery_callback() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        let b = f.bundle('b');
+        let old = "a".repeat(40);
+        let next = "b".repeat(40);
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        let previous = pointer(&root).unwrap();
+        install_bundle(&root, &b, Some(&old), |_| Ok(())).unwrap();
+        let journal = Journal {
+            phase: "activating".into(),
+            next: pointer(&root).unwrap().unwrap(),
+            previous,
+        };
+        atomic_json(&root.join("update-journal.json"), &journal).unwrap();
+        assert!(recover_interrupted_with(&root, || {
+            assert_eq!(current_manifest(&root)?.unwrap().source_commit, old);
+            assert!(install_bundle(&root, &b, Some(&old), |_| Ok(())).is_err());
+            Ok(())
+        })
+        .unwrap());
+        assert_eq!(current_manifest(&root).unwrap().unwrap().source_commit, old);
+        assert!(
+            !recover_interrupted_with(&root, || Err("must not run without recovery".into()))
+                .unwrap()
+        );
+        assert!(with_committed_current(&root, &next, |_| Ok(()))
+            .unwrap()
+            .is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn committed_consumer_fence_defers_active_writer_and_late_rollback() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        let b = f.bundle('b');
+        let old = "a".repeat(40);
+        let next = "b".repeat(40);
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        let failed = install_bundle(&root, &b, Some(&old), |_| {
+            let accepted = with_committed_current(&root, &next, |_| -> Result<(), String> {
+                panic!("an active old updater must fence out background adoption")
+            })?;
+            assert!(accepted.is_none());
+            Err("late legacy tray failure".into())
+        });
+        assert!(failed.is_err());
+        assert_eq!(current_manifest(&root).unwrap().unwrap().source_commit, old);
+        assert!(
+            with_committed_current(&root, &next, |_| -> Result<(), String> {
+                panic!("a rolled-back candidate must never adopt consumers")
+            })
+            .unwrap()
+            .is_none()
+        );
+        install_bundle(&root, &b, Some(&old), |_| Ok(())).unwrap();
+        let accepted = with_committed_current(&root, &next, |directory| {
+            assert_eq!(verify_bundle(directory)?.source_commit, next);
+            let concurrent = install_bundle(&root, &a, Some(&next), |_| Ok(()));
+            assert!(
+                concurrent.is_err(),
+                "consumer adoption must hold the real writer fence"
+            );
+            Ok(directory.to_owned())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(Some(accepted), current_directory(&root).unwrap());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn committed_consumer_fence_rejects_uncommitted_or_mismatched_journal() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        let source = "a".repeat(40);
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        let mut journal: Journal =
+            serde_json::from_slice(&bounded(&root.join("update-journal.json"), 4096).unwrap())
+                .unwrap();
+        for phase in ["activating", "rolledBack", "unknown"] {
+            journal.phase = phase.into();
+            atomic_json(&root.join("update-journal.json"), &journal).unwrap();
+            assert!(
+                with_committed_current(&root, &source, |_| -> Result<(), String> {
+                    panic!("not committed")
+                })
+                .unwrap()
+                .is_none()
+            );
+        }
+        journal.phase = "committed".into();
+        journal.next = PathBuf::from(format!(
+            "releases/{}-{}",
+            "b".repeat(40),
+            host_platform().unwrap()
+        ));
+        atomic_json(&root.join("update-journal.json"), &journal).unwrap();
+        assert!(
+            with_committed_current(&root, &source, |_| -> Result<(), String> {
+                panic!("foreign journal target")
+            })
+            .unwrap()
+            .is_none()
+        );
+    }
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -485,8 +779,10 @@ mod tests {
             let mut artifacts = BTreeMap::new();
             for name in REQUIRED_FILES {
                 let bytes = format!("native-{id}-{name}\n").into_bytes();
-                fs::write(dir.join(name), &bytes).unwrap();
-                fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+                fs::write(artifact_path(&dir, name), &bytes).unwrap();
+                #[cfg(unix)]
+                fs::set_permissions(artifact_path(&dir, name), fs::Permissions::from_mode(0o755))
+                    .unwrap();
                 artifacts.insert(
                     name.to_string(),
                     Artifact {
@@ -503,6 +799,7 @@ mod tests {
                 artifacts,
             };
             fs::write(dir.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+            #[cfg(unix)]
             fs::set_permissions(dir.join(MANIFEST), fs::Permissions::from_mode(0o600)).unwrap();
             dir
         }
@@ -513,13 +810,15 @@ mod tests {
         }
     }
     #[test]
-    fn both_binaries_activate_together_and_failed_acceptance_rolls_back() {
+    fn all_components_activate_together_and_failed_acceptance_rolls_back() {
         let f = Fixture::new();
         let root = f.0.join("runtime");
         let a = f.bundle('a');
         let b = f.bundle('b');
         let receipt = install_bundle(&root, &a, None, |path| {
-            assert!(path.join("bez-tray").is_file());
+            for name in REQUIRED_FILES {
+                assert!(artifact_path(path, name).is_file());
+            }
             Ok(())
         })
         .unwrap();
@@ -533,14 +832,13 @@ mod tests {
             current_manifest(&root).unwrap().unwrap().source_commit,
             "a".repeat(40)
         );
-        assert_eq!(
-            fs::read(root.join("current/bez")).unwrap(),
-            fs::read(a.join("bez")).unwrap()
-        );
-        assert_eq!(
-            fs::read(root.join("current/bez-tray")).unwrap(),
-            fs::read(a.join("bez-tray")).unwrap()
-        );
+        let current = current_directory(&root).unwrap().unwrap();
+        for name in REQUIRED_FILES {
+            assert_eq!(
+                fs::read(artifact_path(&current, name)).unwrap(),
+                fs::read(artifact_path(&a, name)).unwrap()
+            );
+        }
     }
     #[test]
     fn stale_revision_and_corrupt_tray_never_replace_current() {
@@ -552,7 +850,7 @@ mod tests {
         assert!(install_bundle(&root, &b, None, |_| Ok(()))
             .unwrap_err()
             .contains("revision changed"));
-        fs::write(b.join("bez-tray"), b"corrupt").unwrap();
+        fs::write(artifact_path(&b, "bez-tray"), b"corrupt").unwrap();
         assert!(install_bundle(&root, &b, Some(&"a".repeat(40)), |_| Ok(()))
             .unwrap_err()
             .contains("artifact"));
@@ -562,6 +860,7 @@ mod tests {
         );
     }
     #[test]
+    #[cfg(unix)]
     fn symlink_artifact_and_escape_pointer_are_rejected() {
         let f = Fixture::new();
         let root = f.0.join("runtime");
@@ -605,7 +904,69 @@ mod tests {
         let root = f.0.join("runtime");
         let a = f.bundle('a');
         install_bundle(&root, &a, None, |_| Ok(())).unwrap();
-        fs::write(root.join("current/bez-tray"), b"tamper").unwrap();
+        let current = current_directory(&root).unwrap().unwrap();
+        fs::write(artifact_path(&current, "bez-tray"), b"tamper").unwrap();
         assert!(install_bundle(&root, &a, Some(&"a".repeat(40)), |_| Ok(())).is_err());
+    }
+    #[test]
+    fn rejected_first_activation_preserves_user_state_and_has_no_current_release() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let settings = f.0.join("settings.json");
+        fs::write(&settings, b"personal settings").unwrap();
+        let a = f.bundle('a');
+        assert!(
+            install_bundle(&root, &a, None, |_| Err("startup refused".to_owned()))
+                .unwrap_err()
+                .contains("rolled back")
+        );
+        assert_eq!(current_directory(&root).unwrap(), None);
+        assert_eq!(fs::read(&settings).unwrap(), b"personal settings");
+        assert!(!recover_interrupted(&root).unwrap());
+    }
+    #[test]
+    fn runtime_lock_is_exclusive_and_released_by_drop() {
+        let f = Fixture::new();
+        let first = StoreLock::acquire(&f.0).unwrap();
+        assert!(StoreLock::acquire(&f.0).is_err());
+        drop(first);
+        assert!(StoreLock::acquire(&f.0).is_ok());
+    }
+    #[test]
+    fn pointer_requires_one_immutable_release_and_artifact_uses_native_suffix() {
+        let f = Fixture::new();
+        for invalid in [
+            "../escape",
+            "releases/../escape",
+            "releases/a/extra",
+            "/releases/a",
+        ] {
+            assert!(
+                set_pointer(&f.0, Some(Path::new(invalid))).is_err(),
+                "{invalid}"
+            );
+        }
+        let filename = artifact_path(&f.0, "bez");
+        assert_eq!(
+            filename.file_name().unwrap(),
+            if cfg!(windows) { "bez.exe" } else { "bez" }
+        );
+    }
+    #[test]
+    #[cfg(windows)]
+    fn windows_pointer_is_regular_and_rejects_escape_json() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        assert!(fs::symlink_metadata(root.join("current.json"))
+            .unwrap()
+            .is_file());
+        fs::write(
+            root.join("current.json"),
+            br#"{"schema":"bez.runtime.pointer.v1","target":"../escape"}"#,
+        )
+        .unwrap();
+        assert!(current_directory(&root).unwrap_err().contains("pointer"));
     }
 }

@@ -379,7 +379,33 @@ pub enum SiteUnknownEgressAction {
 pub struct SiteEgressGuard {
     #[serde(deserialize_with = "deserialize_egress_countries")]
     pub deny_countries: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_egress_ips",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub deny_ips: Vec<String>,
     pub unknown: SiteUnknownEgressAction,
+}
+fn deserialize_egress_ips<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let ips = Vec::<String>::deserialize(deserializer)?
+        .into_iter()
+        .map(|ip| ip.trim().to_owned())
+        .collect::<Vec<_>>();
+    if !super::egress::valid_ip_filters(&ips) {
+        return Err(serde::de::Error::custom(
+            "invalid or duplicate egress IP/CIDR",
+        ));
+    }
+    Ok(ips)
+}
+
+fn valid_egress_guard(guard: &SiteEgressGuard) -> bool {
+    valid_egress_countries(&guard.deny_countries)
+        && super::egress::valid_ip_filters(&guard.deny_ips)
 }
 fn deserialize_egress_countries<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
@@ -570,9 +596,7 @@ pub fn valid_group_check(check: &str) -> bool {
 }
 
 fn valid_threshold(value: Option<f64>, maximum: f64) -> bool {
-    value.map_or(true, |value| {
-        value.is_finite() && value > 0.0 && value <= maximum
-    })
+    value.is_none_or(|value| value.is_finite() && value > 0.0 && value <= maximum)
 }
 
 /// Validate and normalize one group using the routes currently available to
@@ -622,7 +646,7 @@ pub fn normalize_site_group(
     if input
         .egress_guard
         .as_ref()
-        .is_some_and(|guard| !valid_egress_countries(&guard.deny_countries))
+        .is_some_and(|guard| !valid_egress_guard(guard))
     {
         return Err(SitePolicyError::InvalidEgressGuard);
     }
@@ -698,7 +722,7 @@ pub fn validate_site_policy(policy: &SitePolicy) -> Result<(), SitePolicyError> 
         if group
             .egress_guard
             .as_ref()
-            .is_some_and(|guard| !valid_egress_countries(&guard.deny_countries))
+            .is_some_and(|guard| !valid_egress_guard(guard))
         {
             return Err(SitePolicyError::InvalidEgressGuard);
         }
@@ -933,7 +957,7 @@ pub fn site_decision(
             || rule
                 .target
                 .as_deref()
-                .map_or(true, |target| target == "bez-api")
+                .is_none_or(|target| target == "bez-api")
         {
             continue;
         }
@@ -1381,5 +1405,115 @@ mod sticky_group_schema_tests {
             json!({"mode":"sticky","affinity":"egress-ip","allowSystem":"true"})
         )
         .is_err());
+    }
+    #[test]
+    fn generic_exit_ip_filters_roundtrip_without_rewriting_rule_order() {
+        let input = json!({
+            "denyCountries": [" fi ", "DE"],
+            "denyIps": [" 8.8.8.8 ", "2001:4860:abcd::1/32", "::ffff:1.1.1.1/128"],
+            "unknown": "block"
+        });
+        let guard: SiteEgressGuard = serde_json::from_value(input).unwrap();
+        assert_eq!(
+            serde_json::to_value(guard).unwrap(),
+            json!({
+                "denyCountries": ["FI", "DE"],
+                "denyIps": ["8.8.8.8", "2001:4860:abcd::1/32", "::ffff:1.1.1.1/128"],
+                "unknown": "block"
+            })
+        );
+    }
+
+    #[test]
+    fn verified_exit_guard_accepts_empty_denial_lists_without_disabling_it() {
+        let guard: SiteEgressGuard = serde_json::from_value(json!({
+            "denyCountries": [], "denyIps": [], "unknown": "block"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(guard).unwrap(),
+            json!({
+                "denyCountries": [], "unknown": "block"
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_exit_ip_rules_are_rejected_instead_of_silently_removed() {
+        for rule in [
+            "",
+            "example.org",
+            "8.8.8.8:443",
+            "[2001:4860::1]",
+            "8.8.8.8/33",
+            "2001:4860::1/129",
+            "8.8.8.8/-1",
+            "8.8.8.8/+24",
+            "8.8.8.8/ 24",
+            "8.8.8.8/24/25",
+            "8.8.8.8/",
+            "8.8.8.8/24.0",
+            "8.8.08.8",
+            "fe80::1%en0",
+            "::ffff:8.8.8.8/80",
+        ] {
+            let input = json!({"denyCountries": [], "denyIps": [rule], "unknown": "block"});
+            assert!(
+                serde_json::from_value::<SiteEgressGuard>(input).is_err(),
+                "{rule}"
+            );
+        }
+        for ips in [
+            json!(["8.8.8.8", " 8.8.8.8 "]),
+            json!((0..257)
+                .map(|i| format!("10.0.{}.{}", i / 256, i % 256))
+                .collect::<Vec<_>>()),
+            serde_json::Value::Null,
+            json!("8.8.8.8"),
+        ] {
+            assert!(serde_json::from_value::<SiteEgressGuard>(json!({
+                "denyCountries": [], "denyIps": ips, "unknown": "block"
+            }))
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn in_memory_guard_validation_cannot_bypass_ip_filters() {
+        let mut group: SiteGroup = serde_json::from_value(json!({
+            "id":"work", "name":"Work", "domains":["example.org"], "country":"auto", "strategy":"maxspeed",
+            "egressGuard":{"denyCountries":[], "denyIps":["8.8.8.8"], "unknown":"block"}
+        })).unwrap();
+        group
+            .egress_guard
+            .as_mut()
+            .unwrap()
+            .deny_ips
+            .push("8.8.8.8/33".into());
+        assert_eq!(
+            validate_site_policy(&SitePolicy {
+                sites: BTreeMap::new(),
+                groups: vec![group.clone()]
+            }),
+            Err(SitePolicyError::InvalidEgressGuard)
+        );
+        let input = SiteGroupInput {
+            id: Some(group.id),
+            enabled: group.enabled,
+            routing_tag: group.routing_tag,
+            name: group.name,
+            domains: vec!["example.org".into()],
+            country: "auto".into(),
+            strategy: group.strategy,
+            selection: group.selection,
+            egress_guard: group.egress_guard,
+            check: group.check,
+            max_latency_ms: group.max_latency_ms,
+            min_speed_mbps: group.min_speed_mbps,
+        };
+        assert_eq!(
+            normalize_site_group(&input, None, &BTreeSet::new()),
+            Err(SitePolicyError::InvalidEgressGuard)
+        );
     }
 }

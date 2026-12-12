@@ -598,20 +598,15 @@ pub fn recovery_action(journal: &Journal) -> Result<RecoveryAction, PersistenceE
     })
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum AutoHealStatus {
+    #[default]
     Idle,
     Disabled,
     Checking,
     Healthy,
     Error,
     Custom(String),
-}
-
-impl Default for AutoHealStatus {
-    fn default() -> Self {
-        Self::Idle
-    }
 }
 
 impl Serialize for AutoHealStatus {

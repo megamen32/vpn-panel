@@ -7,7 +7,7 @@ import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {existsSync} from "node:fs";
 import {copyDesktopInstallers} from "../scripts/desktop-installer-artifacts.mjs";
-import {parseArgs,renderTemplate,verifyFile,macosNativeComponentSource} from "../scripts/build-desktop-installers.mjs";
+import {parseArgs,renderTemplate,verifyFile,macosNativeComponentSource,windowsInstallerSource,windowsArchiveExtractionSource} from "../scripts/build-desktop-installers.mjs";
 const sha="a".repeat(40),version="1.3.0";
 test("installer packaging requires HTTPS origin and pinned source",()=>{
  assert.throws(()=>parseArgs(["--platform","windows-x64","--out","out","--commit",sha,"--base-url","http://example.com"]));
@@ -37,8 +37,10 @@ test("Windows setup form parses as PowerShell without executing setup", {skip:!p
  try{
   const harness=path.join(dir,"parse.ps1");
   await writeFile(harness, "param([string]$Source)\n$tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors);if($errors.Count){$errors|ForEach-Object {$_.Message};exit 1}");
-  const result=spawnSync(process.env.BEZ_PWSH||"powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-File",harness,path.resolve("scripts/desktop/bez-setup.ps1.in")],{encoding:"utf8",timeout:10000});
-  assert.equal(result.status,0,result.stdout+result.stderr);
+  for(const file of ["scripts/desktop/bez-setup.ps1.in","scripts/desktop/bez-native-install.ps1"]){
+   const result=spawnSync(process.env.BEZ_PWSH||"powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-File",harness,path.resolve(file)],{encoding:"utf8",timeout:10000});
+   assert.equal(result.status,0,file+"\n"+result.stdout+result.stderr);
+  }
  }finally{await rm(dir,{recursive:true,force:true})}
 });
 
@@ -64,4 +66,57 @@ test("packaged Swift sources match the exact generated CLI heredoc bytes", () =>
     assert.equal(macosNativeComponentSource(name,source),staged,name);
   }
   assert.throws(()=>macosNativeComponentSource("unknown",""),/Unknown/);
+});
+
+
+test("Windows installer embeds the complete shared native client and pinned engine without personal files", () => {
+ const source=windowsInstallerSource({artifact:"out/Bez.exe",script:"work/setup.ps1",core:"scripts/desktop/bez-native-install.ps1",payload:"work/native"});
+ for(const name of ["bez.exe","bez-tray.exe","bez-native-xray.exe","bez-native-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json"]){
+  assert.ok(source.includes("File /oname="+name+" "), "missing complete payload component "+name);
+ }
+ assert.match(source,/RequestExecutionLevel user/);
+ assert.match(source,/File \/oname=bez-native-install.ps1/);
+ assert.doesNotMatch(source,/File \/r|File \/oname=(?:native-client|config|state|activation)\./);
+ assert.equal(renderTemplate("__COMMIT__",{COMMIT:sha}),sha);
+});
+
+
+const archivePowerShell=process.env.BEZ_PWSH||(process.platform==="win32"?"powershell.exe":existsSync("/usr/bin/pwsh")?"/usr/bin/pwsh":"");
+test("Windows engine ZIP extraction is independent of Archive module discovery", {skip:!archivePowerShell},async(t)=>{
+ const dir=await mkdtemp(path.join(tmpdir(),"bez-archive [literal] space-"));
+ try{
+  const source=path.join(dir,"extract.ps1");
+  // Keep the generated PS5 script ASCII; all literal paths travel through argv.
+  await writeFile(source,windowsArchiveExtractionSource());
+  const fixture=path.resolve("tests/fixtures/windows-archive-extraction.ps1");
+  const result=spawnSync(archivePowerShell,["-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",fixture,source,dir],{encoding:"utf8",timeout:30000,maxBuffer:1024*1024});
+  assert.equal(result.status,0,result.stdout+result.stderr);
+  const receipt=JSON.parse(result.stdout.trim());
+  assert.equal(receipt.schema,"bez.windows.archive.extraction.v1");
+  for(const key of ["moduleAutoloadDisabled","binaryBytesPreserved","nestedUnicodeBytesPreserved","literalPathsPassed","overwriteRejected","corruptArchiveRejected","traversalRejected"]){assert.equal(receipt[key],true,key)}
+  t.diagnostic(JSON.stringify(receipt));
+ }finally{await rm(dir,{recursive:true,force:true})}
+});
+
+
+test("NSIS compile-time paths retain Windows separators and literal dollars",()=>{
+ const artifact=String.raw`D:\native space Ω $TEMP $$\Bez.exe`;
+ const script=String.raw`D:\native space Ω $TEMP $$\setup.ps1`;
+ const core=String.raw`D:\native space Ω $TEMP $$\core.ps1`;
+ const source=windowsInstallerSource({artifact,script,core,payload:"fixture/native"});
+ assert.ok(source.includes('OutFile "'+artifact+'"'));
+ assert.ok(source.includes('File /oname=setup.ps1 "'+script+'"'));
+ assert.ok(source.includes('File /oname=bez-native-install.ps1 "'+core+'"'));
+});
+
+import {verifyWindowsInstallerCompiler} from "../scripts/test-windows-installer-compiler.mjs";
+const nativeCompiler=process.env.MAKENSIS||(process.platform==="win32"?"makensis":existsSync("/usr/bin/makensis")?"/usr/bin/makensis":"");
+test("NSIS compiles the generated installer with native literal paths",{skip:!nativeCompiler},async(t)=>{
+ const receipt=await verifyWindowsInstallerCompiler(nativeCompiler);
+ assert.ok(receipt.cases.length>=1);
+ for(const result of receipt.cases){
+  assert.equal(result.compiled,true);assert.equal(result.exactOutputPath,true);
+  assert.equal(result.embeddedFiles,13);assert.equal(result.missingSourceRejected,true);
+ }
+ t.diagnostic(JSON.stringify(receipt));
 });

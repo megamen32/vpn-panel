@@ -1,5 +1,103 @@
 //! Measured Internet egress evidence. Inventory declarations never authorize traffic.
+use std::collections::BTreeSet;
 use std::net::IpAddr;
+
+#[derive(Clone, Copy, Debug)]
+enum IpFilter {
+    V4 { network: u32, mask: u32 },
+    V6 { network: u128, mask: u128 },
+}
+
+impl IpFilter {
+    fn parse(value: &str) -> Option<Self> {
+        let (address, prefix) = match value.split_once('/') {
+            Some((address, prefix)) => {
+                if prefix.is_empty()
+                    || prefix.len() > 3
+                    || !prefix.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return None;
+                }
+                (address, Some(prefix.parse::<u8>().ok()?))
+            }
+            None => (value, None),
+        };
+        match address.parse::<IpAddr>().ok()? {
+            IpAddr::V4(address) => {
+                let prefix = prefix.unwrap_or(32);
+                if prefix > 32 {
+                    return None;
+                }
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - prefix)
+                };
+                Some(Self::V4 {
+                    network: u32::from(address) & mask,
+                    mask,
+                })
+            }
+            IpAddr::V6(address) => {
+                let prefix = prefix.unwrap_or(128);
+                if prefix > 128 {
+                    return None;
+                }
+                // Mapped addresses represent the same exit as their IPv4 spelling.
+                // A wider mapped prefix is ambiguous across address families.
+                if let Some(address) = address.to_ipv4_mapped() {
+                    let prefix = prefix.checked_sub(96)?;
+                    let mask = if prefix == 0 {
+                        0
+                    } else {
+                        u32::MAX << (32 - prefix)
+                    };
+                    return Some(Self::V4 {
+                        network: u32::from(address) & mask,
+                        mask,
+                    });
+                }
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - prefix)
+                };
+                Some(Self::V6 {
+                    network: u128::from(address) & mask,
+                    mask,
+                })
+            }
+        }
+    }
+
+    fn contains(self, address: IpAddr) -> bool {
+        let address = match address {
+            IpAddr::V6(value) => value.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(address),
+            _ => address,
+        };
+        match (self, address) {
+            (Self::V4 { network, mask }, IpAddr::V4(address)) => {
+                u32::from(address) & mask == network
+            }
+            (Self::V6 { network, mask }, IpAddr::V6(address)) => {
+                u128::from(address) & mask == network
+            }
+            _ => false,
+        }
+    }
+}
+
+fn parse_ip_filters(rules: &[String]) -> Option<Vec<IpFilter>> {
+    if rules.len() > 256 || rules.iter().collect::<BTreeSet<_>>().len() != rules.len() {
+        return None;
+    }
+    rules.iter().map(|rule| IpFilter::parse(rule)).collect()
+}
+
+/// Validate exact IPs and CIDRs without rewriting the user's list or spelling.
+pub fn valid_ip_filters(rules: &[String]) -> bool {
+    parse_ip_filters(rules).is_some()
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservedEgress {
@@ -83,7 +181,8 @@ fn public_ip(ip: IpAddr) -> bool {
 }
 pub fn admit(
     observation: Option<&ObservedEgress>,
-    denied: &[String],
+    denied_countries: &[String],
+    denied_ips: &[String],
     checked_at: u64,
     now: u64,
     max_age_ms: u64,
@@ -102,9 +201,13 @@ pub fn admit(
     {
         return Admission::Unknown;
     }
-    if denied
+    let Some(ip_filters) = parse_ip_filters(denied_ips) else {
+        return Admission::Unknown;
+    };
+    if denied_countries
         .iter()
         .any(|code| code.eq_ignore_ascii_case(&observation.country))
+        || ip_filters.iter().any(|rule| rule.contains(observation.ip))
     {
         Admission::Denied
     } else {
@@ -140,19 +243,19 @@ mod tests {
         let ru = parse_trace("ip=1.1.1.1\nloc=RU\n").unwrap();
         let denied = vec!["RU".into()];
         assert_eq!(
-            admit(Some(&foreign), &denied, 1000, 2000, 2000, true),
+            admit(Some(&foreign), &denied, &[], 1000, 2000, 2000, true),
             Admission::Allowed
         );
         assert_eq!(
-            admit(Some(&ru), &denied, 1000, 2000, 2000, true),
+            admit(Some(&ru), &denied, &[], 1000, 2000, 2000, true),
             Admission::Denied
         );
         assert_eq!(
-            admit(None, &denied, 1000, 2000, 2000, true),
+            admit(None, &denied, &[], 1000, 2000, 2000, true),
             Admission::Unknown
         );
         assert_eq!(
-            admit(Some(&foreign), &denied, 1000, 3000, 2000, true),
+            admit(Some(&foreign), &denied, &[], 1000, 3000, 2000, true),
             Admission::Unknown
         );
         let invalid = ObservedEgress {
@@ -160,7 +263,7 @@ mod tests {
             country: "US".into(),
         };
         assert_eq!(
-            admit(Some(&invalid), &denied, 1000, 2000, 2000, true),
+            admit(Some(&invalid), &denied, &[], 1000, 2000, 2000, true),
             Admission::Unknown
         );
         let unknown = ObservedEgress {
@@ -168,19 +271,147 @@ mod tests {
             country: "ZZ".into(),
         };
         assert_eq!(
-            admit(Some(&unknown), &denied, 1000, 2000, 2000, true),
+            admit(Some(&unknown), &denied, &[], 1000, 2000, 2000, true),
             Admission::Unknown
         );
         assert_eq!(
-            admit(Some(&foreign), &denied, 1000, 3001, 2000, true),
+            admit(Some(&foreign), &denied, &[], 1000, 3001, 2000, true),
             Admission::Unknown
         );
         assert_eq!(
-            admit(Some(&foreign), &denied, 1000, 2000, 2000, false),
+            admit(Some(&foreign), &denied, &[], 1000, 2000, 2000, false),
             Admission::Unknown
         );
         assert_eq!(
-            admit(Some(&foreign), &denied, 3000, 2000, 2000, true),
+            admit(Some(&foreign), &denied, &[], 3000, 2000, 2000, true),
+            Admission::Unknown
+        );
+    }
+    #[test]
+    fn exact_ips_cidrs_and_countries_restrict_measured_public_egress() {
+        for (ip, rule, expected) in [
+            ("8.8.8.8", "8.8.8.8", Admission::Denied),
+            ("8.8.4.4", "8.8.8.8", Admission::Allowed),
+            ("8.8.8.255", "8.8.8.9/24", Admission::Denied),
+            ("8.8.9.0", "8.8.8.9/24", Admission::Allowed),
+            ("1.1.1.1", "0.0.0.0/0", Admission::Denied),
+            ("8.8.8.9", "8.8.8.8/32", Admission::Allowed),
+            ("2001:4860:abcd::1", "2001:4860::1/32", Admission::Denied),
+            ("2001:4861::1", "2001:4860::1/32", Admission::Allowed),
+            (
+                "2606:4700:4700::1111",
+                "2606:4700:4700::1111/128",
+                Admission::Denied,
+            ),
+            (
+                "2606:4700:4700::1112",
+                "2606:4700:4700::1111",
+                Admission::Allowed,
+            ),
+            ("2606:4700:4700::1111", "::/0", Admission::Denied),
+            ("8.8.8.8", "::/0", Admission::Allowed),
+            ("2606:4700:4700::1111", "0.0.0.0/0", Admission::Allowed),
+            ("::ffff:8.8.8.8", "8.8.8.0/24", Admission::Denied),
+            ("8.8.8.8", "::ffff:8.8.8.0/120", Admission::Denied),
+            ("::ffff:8.8.8.8", "::ffff:8.8.8.8", Admission::Denied),
+            ("8.8.4.4", "::ffff:8.8.8.8/128", Admission::Allowed),
+            ("1.1.1.1", "::ffff:8.8.8.8/96", Admission::Denied),
+            (
+                "2606:4700:4700::1111",
+                "::ffff:8.8.8.8/96",
+                Admission::Allowed,
+            ),
+        ] {
+            let observation = ObservedEgress {
+                ip: ip.parse().unwrap(),
+                country: "FI".into(),
+            };
+            assert_eq!(
+                admit(
+                    Some(&observation),
+                    &[],
+                    &[rule.into()],
+                    1000,
+                    2000,
+                    2000,
+                    true
+                ),
+                expected,
+                "{ip} / {rule}"
+            );
+        }
+        let observation = ObservedEgress {
+            ip: "8.8.8.8".parse().unwrap(),
+            country: "JP".into(),
+        };
+        assert_eq!(
+            admit(
+                Some(&observation),
+                &["FI".into(), "JP".into()],
+                &[],
+                1000,
+                2000,
+                2000,
+                true
+            ),
+            Admission::Denied
+        );
+        assert_eq!(
+            admit(
+                Some(&observation),
+                &["FI".into()],
+                &["1.1.1.1".into()],
+                1000,
+                2000,
+                2000,
+                true
+            ),
+            Admission::Allowed
+        );
+    }
+
+    #[test]
+    fn malformed_ip_filters_cannot_grant_admission_when_model_validation_is_bypassed() {
+        let observation = ObservedEgress {
+            ip: "8.8.8.8".parse().unwrap(),
+            country: "FI".into(),
+        };
+        for rules in [
+            vec!["8.8.8.8/33".into()],
+            vec!["example.org".into()],
+            vec!["::ffff:8.8.8.8/80".into()],
+            vec!["1.1.1.1".into(), "1.1.1.1".into()],
+            (0..257)
+                .map(|i| format!("10.0.{}.{}", i / 256, i % 256))
+                .collect(),
+        ] {
+            assert_eq!(
+                admit(Some(&observation), &[], &rules, 1000, 2000, 2000, true),
+                Admission::Unknown
+            );
+        }
+    }
+
+    #[test]
+    fn empty_denial_lists_still_require_a_fresh_verified_exit() {
+        let observation = ObservedEgress {
+            ip: "8.8.8.8".parse().unwrap(),
+            country: "FI".into(),
+        };
+        assert_eq!(
+            admit(Some(&observation), &[], &[], 1000, 2000, 2000, true),
+            Admission::Allowed
+        );
+        assert_eq!(
+            admit(None, &[], &[], 1000, 2000, 2000, true),
+            Admission::Unknown
+        );
+        assert_eq!(
+            admit(Some(&observation), &[], &[], 1000, 3000, 2000, true),
+            Admission::Unknown
+        );
+        assert_eq!(
+            admit(Some(&observation), &[], &[], 1000, 2000, 2000, false),
             Admission::Unknown
         );
     }

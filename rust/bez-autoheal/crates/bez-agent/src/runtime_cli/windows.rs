@@ -1,0 +1,308 @@
+//! Per-user Windows desktop lifecycle. Policy and update transactions stay shared.
+use super::*;
+use bez_platform::adapters::windows_native as os;
+
+pub(super) fn service_loaded(label: &str) -> Result<bool> {
+    Ok(os::job_running(&native_cli::state_dir()?, label)?.is_some())
+}
+pub(super) fn stop_service(label: &str) -> Result<()> {
+    Ok(os::stop_job(&native_cli::state_dir()?, label)?)
+}
+pub(super) fn ensure_service(label: &str, _enable: bool) -> Result<()> {
+    stop_latch()?;
+    let (binary, args): (&str, &[&str]) = match label {
+        WEB_LABEL => ("bez", &["serve", "--port", "28110"]),
+        TRAY_LABEL => ("bez-tray", &[]),
+        UPDATE_LABEL => ("bez", &["auto-update", "watch"]),
+        _ => return Err("invalid Windows desktop job".into()),
+    };
+    let root = native_cli::state_dir()?;
+    os::secure_directory(&root)?;
+    let environment = vec![
+        (
+            "BEZ_DESKTOP_STATE_DIR".to_owned(),
+            root.to_string_lossy().into_owned(),
+        ),
+        (
+            "BEZ_XRAY_CONFIG".to_owned(),
+            root.join("config.json").to_string_lossy().into_owned(),
+        ),
+        (
+            "BEZ_RUNTIME_ROOT".to_owned(),
+            runtime_root()?.to_string_lossy().into_owned(),
+        ),
+    ];
+    os::start_job(
+        &root,
+        label,
+        &stable_binary(binary)?,
+        &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        &environment,
+    )?;
+    Ok(())
+}
+pub(super) fn capture_services() -> Result<Vec<ServiceBackup>> {
+    [WEB_LABEL, TRAY_LABEL]
+        .into_iter()
+        .map(|label| {
+            Ok(ServiceBackup {
+                label,
+                bytes: None,
+                loaded: service_loaded(label)?,
+                disabled: false,
+            })
+        })
+        .collect()
+}
+pub(super) fn restore_services(backups: &[ServiceBackup]) -> Result<()> {
+    for old in backups {
+        stop_service(old.label)?;
+        if old.loaded {
+            ensure_service(old.label, true)?;
+        }
+    }
+    Ok(())
+}
+pub(super) fn open_dashboard() -> Result<()> {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            window: *mut std::ffi::c_void,
+            verb: *const u16,
+            file: *const u16,
+            args: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let verb = "open\0".encode_utf16().collect::<Vec<_>>();
+    let url = "http://127.0.0.1:28110/\0"
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    if unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            url.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    } <= 32
+    {
+        return Err("Windows could not open the Bez dashboard".into());
+    }
+    Ok(())
+}
+fn powershell() -> Result<PathBuf> {
+    Ok(os::system_executable("cmd.exe")?
+        .parent()
+        .ok_or("Windows system directory absent")?
+        .join("WindowsPowerShell/v1.0/powershell.exe"))
+}
+fn quote_ps(value: &Path) -> String {
+    value.to_string_lossy().replace('\'', "''")
+}
+pub(super) fn launcher() -> Result<PathBuf> {
+    Ok(native_cli::state_dir()?.join("bin/bez.ps1"))
+}
+fn launcher_source(root: &Path, runtime: &Path) -> Vec<u8> {
+    let body = format!(
+        r#"$ErrorActionPreference='Stop'
+$Root='{}'
+$Runtime='{}'
+$Pointer=Join-Path $Runtime 'current.json'
+if((Get-Item -LiteralPath $Pointer).Attributes -band [IO.FileAttributes]::ReparsePoint){{throw 'Invalid native runtime pointer'}}
+$Current=[IO.File]::ReadAllText($Pointer)|ConvertFrom-Json
+if($Current.schema -cne 'bez.runtime.pointer.v1' -or [string]$Current.target -cnotmatch '^releases[\\/][0-9a-f]{{40}}-windows-(x64|arm64)$'){{throw 'Invalid native runtime pointer'}}
+$Binary=Join-Path (Join-Path $Runtime $Current.target) 'bez.exe'
+$env:BEZ_DESKTOP_STATE_DIR=$Root
+$env:BEZ_XRAY_CONFIG=Join-Path $Root 'config.json'
+$env:BEZ_RUNTIME_ROOT=$Runtime
+& $Binary @args
+exit $LASTEXITCODE
+"#,
+        quote_ps(root),
+        quote_ps(runtime)
+    );
+    // Windows PowerShell 5 decodes a BOM-less script as the legacy ANSI code
+    // page. Preserve non-ASCII Windows user profiles with explicit UTF-8 BOM.
+    let mut bytes = vec![0xef, 0xbb, 0xbf];
+    bytes.extend_from_slice(body.as_bytes());
+    bytes
+}
+pub(super) fn launcher_identity() -> Result<String> {
+    checked(
+        &powershell()?.to_string_lossy(),
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &launcher()?.to_string_lossy(),
+            "runtime",
+            "identity",
+            "--json",
+        ],
+        None,
+        10,
+    )
+}
+fn register_startup() -> Result<()> {
+    let command = format!("\"{}\" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\" runtime start",
+        powershell()?.display(), launcher()?.display());
+    checked(
+        &os::system_executable("reg.exe")?.to_string_lossy(),
+        &[
+            "add",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "Bez",
+            "/t",
+            "REG_SZ",
+            "/d",
+            &command,
+            "/f",
+        ],
+        None,
+        10,
+    )?;
+    let root = native_cli::state_dir()?;
+    let script = format!(
+        r#"$ErrorActionPreference='Stop'
+$Bin='{}'
+$Programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+$Directory=Join-Path $Programs 'Bez'
+[void][IO.Directory]::CreateDirectory($Directory)
+$Shell=New-Object -ComObject WScript.Shell
+$Shortcut=$Shell.CreateShortcut((Join-Path $Directory 'Bez.lnk'))
+$Shortcut.TargetPath='{}'
+$Shortcut.Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{}" web'
+$Shortcut.WorkingDirectory='{}'
+$Shortcut.WindowStyle=7
+$Shortcut.Save()
+$Existing=[Environment]::GetEnvironmentVariable('Path','User')
+$Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.TrimEnd('\')}})
+[Environment]::SetEnvironmentVariable('Path',(@($Bin)+$Rest -join ';'),'User')
+"#,
+        quote_ps(&root.join("bin")),
+        quote_ps(&powershell()?),
+        quote_ps(&launcher()?),
+        quote_ps(&root)
+    );
+    // A BOM-bearing file preserves Unicode profiles even with PowerShell 5's
+    // legacy console input codepage. No credential is embedded in this helper.
+    let registration = root.join(".desktop-registration.ps1");
+    let mut bytes = vec![0xef, 0xbb, 0xbf];
+    bytes.extend_from_slice(script.as_bytes());
+    write_private(&registration, &bytes)?;
+    let registered = checked(
+        &powershell()?.to_string_lossy(),
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &registration.to_string_lossy(),
+        ],
+        None,
+        15,
+    );
+    let _ = fs::remove_file(registration);
+    registered?;
+    Ok(())
+}
+pub(super) fn bootstrap(directory: &Path, start_desktop: bool) -> Result<String> {
+    platform_required()?;
+    stop_latch()?;
+    native_cli::client_configuration()?;
+    let manifest = runtime_update::verify_bundle(directory)?;
+    verify_identity(directory, &manifest)?;
+    let root = native_cli::state_dir()?;
+    os::secure_directory(&root)?;
+    let runtime = runtime_root()?;
+    let previous = runtime_update::current_manifest(&runtime)?;
+    let launcher = launcher()?;
+    os::secure_directory(launcher.parent().ok_or("launcher directory absent")?)?;
+    let old = if launcher.exists() {
+        Some(read_small(&launcher, 64 * 1024)?)
+    } else {
+        None
+    };
+    let bytes = launcher_source(&root, &runtime);
+    write_private(&launcher, &bytes)?;
+    let result = install_with_start(
+        directory,
+        previous.as_ref().map(|m| m.source_commit.as_str()),
+        start_desktop,
+    );
+    if let Err(error) = result {
+        if fs::read(&launcher).ok().as_deref() != Some(bytes.as_slice()) {
+            return Err(format!("{error}; concurrently changed launcher preserved").into());
+        }
+        if let Some(old) = old {
+            write_private(&launcher, &old)?;
+        } else {
+            fs::remove_file(&launcher)?;
+        }
+        return Err(error);
+    }
+    let command = r#"@"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0bez.ps1" %*
+"#;
+    write_private(&root.join("bin/bez.cmd"), command.as_bytes())?;
+    if start_desktop {
+        register_startup()?;
+    }
+    result
+}
+pub(super) fn watch_updates() -> Result<String> {
+    let mut next = Instant::now();
+    let mut last_request = None;
+    loop {
+        let request = fs::metadata(native_cli::state_dir()?.join("auto-update-request"))
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let requested = request.is_some();
+        if request.is_some() && request != last_request || Instant::now() >= next {
+            last_request = request;
+            // Resolve again after every activation; an old watcher never pins the
+            // next update to its own executable. The child owns the store lock.
+            if requested || update_enabled()? {
+                let result = checked(
+                    &stable_binary("bez")?.to_string_lossy(),
+                    &["auto-update", "run"],
+                    None,
+                    600,
+                );
+                if let Err(error) = result {
+                    let _ = save_update("error", None, Some(error.to_string()));
+                }
+            }
+            next = Instant::now() + Duration::from_secs(900);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn launcher_keeps_unicode_profiles_and_quotes_literal_paths() {
+        let bytes = launcher_source(
+            Path::new(r"C:\Users\Тест\O'Brien\BezVPN"),
+            Path::new(r"C:\Users\Тест\runtime"),
+        );
+        assert_eq!(&bytes[..3], &[0xef, 0xbb, 0xbf]);
+        let body = std::str::from_utf8(&bytes[3..]).unwrap();
+        assert!(body.contains("Тест"));
+        assert!(body.contains("O''Brien"));
+        assert!(body.contains("current.json"));
+        assert!(body.contains("& $Binary @args"));
+        assert!(!body.contains("configToken"));
+    }
+}

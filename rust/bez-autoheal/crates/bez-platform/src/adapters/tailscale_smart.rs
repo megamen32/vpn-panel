@@ -17,6 +17,12 @@ const OWNER: &str = "Bez Tailscale Smart";
 const JOURNAL: &str = "tailscale-smart-state.json";
 const RESOLVER_PREFIX: &str = "/etc/resolver/bez-tailscale-";
 const MAX_CAPTURE: u64 = 8 * 1024 * 1024;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+// Read-only NRPT provider work stays below the Windows status/plan 45s caller cap.
+const NRPT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+// Native ARM64 NRPT reads already take about 20s; mutations also change rules
+// and flush the cache. Keep their finite budget separate from ordinary CLI calls.
+const NRPT_MUTATION_TIMEOUT: Duration = Duration::from_secs(45);
 fn default_prefixes() -> Vec<String> {
     vec!["203.0.113.1/32".into()]
 }
@@ -431,7 +437,21 @@ impl TailscaleCli {
 }
 
 fn capture(program: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
-    let mut child = Command::new(program)
+    capture_with_timeout(program, args, input, COMMAND_TIMEOUT)
+}
+fn capture_with_timeout(
+    program: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let child = command
         .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -442,6 +462,15 @@ fn capture(program: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+    capture_child(child, program, args, input, timeout)
+}
+fn capture_child(
+    mut child: std::process::Child,
+    program: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<String, String> {
     let stdout = child.stdout.take().ok_or("cannot capture command output")?;
     let stderr = child.stderr.take().ok_or("cannot capture command errors")?;
     let out = thread::spawn(move || {
@@ -459,7 +488,7 @@ fn capture(program: &Path, args: &[&str], input: Option<&[u8]>) -> Result<String
             stdin.write_all(input).map_err(|e| e.to_string())?;
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
@@ -658,14 +687,21 @@ foreach($dir in @($root,$state)){
 }
 
 fn powershell(script: &str, data: &Value) -> Result<Value, String> {
-    let output = capture(
+    powershell_with_timeout(script, data, COMMAND_TIMEOUT)
+}
+fn powershell_with_timeout(script: &str, data: &Value, timeout: Duration) -> Result<Value, String> {
+    // Windows PowerShell 5 otherwise decodes redirected UTF-8 using the OEM
+    // code page, corrupting non-ASCII user and installation paths.
+    let script = format!("[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);{script}");
+    let output = capture_with_timeout(
         &powershell_executable()?,
-        &["-NoProfile", "-NonInteractive", "-Command", script],
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
         Some(
             serde_json::to_string(data)
                 .map_err(|e| e.to_string())?
                 .as_bytes(),
         ),
+        timeout,
     )?;
     if output.trim().is_empty() {
         Ok(Value::Null)
@@ -674,9 +710,43 @@ fn powershell(script: &str, data: &Value) -> Result<Value, String> {
             .map_err(|e| e.to_string())
     }
 }
-fn nrpt_read() -> Result<Vec<Value>, String> {
-    let value=powershell("$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; $r=@(Get-DnsClientNrptRule | Where-Object {$_.Comment -eq $p.owner} | ForEach-Object {[ordered]@{name=$_.Name;namespace=@($_.Namespace);servers=@($_.NameServers);comment=$_.Comment}}); ConvertTo-Json -InputObject $r -Depth 5 -Compress",&json!({"owner":OWNER}))?;
-    let mut rules = value.as_array().cloned().unwrap_or_default();
+const NRPT_READ_SCRIPT: &str = r#"$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; $r=@(Get-DnsClientNrptRule | Where-Object {$_.Comment -eq $p.owner} | ForEach-Object {[ordered]@{name=$_.Name;namespace=@($_.Namespace);servers=@($_.NameServers|ForEach-Object {[Net.IPAddress]::Parse([string]$_).ToString()});comment=$_.Comment}}); ConvertTo-Json -InputObject $r -Depth 5 -Compress"#;
+
+fn normalize_nrpt_rules(value: Value) -> Result<Vec<Value>, String> {
+    let mut rules = value
+        .as_array()
+        .cloned()
+        .ok_or("NRPT readback must be an array")?;
+    for rule in &mut rules {
+        let rule = rule.as_object_mut().ok_or("NRPT rule must be an object")?;
+        let namespaces = rule
+            .get("namespace")
+            .and_then(Value::as_array)
+            .ok_or("NRPT namespace list must be an array")?;
+        if namespaces.iter().any(|name| !name.is_string()) {
+            return Err("NRPT namespace entries must be strings".into());
+        }
+        let servers = rule
+            .get("servers")
+            .and_then(Value::as_array)
+            .ok_or("NRPT server list must be an array")?;
+        let servers = servers
+            .iter()
+            .map(|server| {
+                // Windows PowerShell can serialize NameServers as IPAddress
+                // objects. Preserve every entry and fail closed on bad data.
+                let address = server
+                    .as_str()
+                    .or_else(|| server.get("IPAddressToString").and_then(Value::as_str))
+                    .ok_or("NRPT server must be an IP string or IPAddress object")?;
+                let address = address
+                    .parse::<IpAddr>()
+                    .map_err(|_| "NRPT server is not a valid IP address".to_owned())?;
+                Ok(Value::String(address.to_string()))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        rule.insert("servers".into(), Value::Array(servers));
+    }
     rules.sort_by_key(|r| {
         r.get("name")
             .and_then(Value::as_str)
@@ -685,14 +755,20 @@ fn nrpt_read() -> Result<Vec<Value>, String> {
     });
     Ok(rules)
 }
+
+fn nrpt_read() -> Result<Vec<Value>, String> {
+    let value =
+        powershell_with_timeout(NRPT_READ_SCRIPT, &json!({"owner":OWNER}), NRPT_READ_TIMEOUT)?;
+    normalize_nrpt_rules(value)
+}
 fn nrpt_apply(plan: &ClientPlan) -> Result<Vec<Value>, String> {
-    powershell("$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; foreach($n in $p.namespaces){ Add-DnsClientNrptRule -Namespace $n -NameServers $p.gateway -Comment $p.owner -ErrorAction Stop | Out-Null }; Clear-DnsClientCache",
-        &json!({"owner":OWNER,"namespaces":plan.nrpt_namespaces,"gateway":plan.gateway}))?;
+    powershell_with_timeout("$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; foreach($n in $p.namespaces){ Add-DnsClientNrptRule -Namespace $n -NameServers $p.gateway -Comment $p.owner -ErrorAction Stop | Out-Null }; Clear-DnsClientCache",
+        &json!({"owner":OWNER,"namespaces":plan.nrpt_namespaces,"gateway":plan.gateway}), NRPT_MUTATION_TIMEOUT)?;
     nrpt_read()
 }
 fn nrpt_remove(rules: &[Value]) -> Result<(), String> {
-    powershell("$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; foreach($n in $p.names){ $r=Get-DnsClientNrptRule -Name $n -ErrorAction SilentlyContinue; if($r -and $r.Comment -eq $p.owner){Remove-DnsClientNrptRule -Name $n -Force -ErrorAction Stop} }; Clear-DnsClientCache",
-        &json!({"owner":OWNER,"names":rules.iter().filter_map(|v|v.get("name").and_then(Value::as_str)).collect::<Vec<_>>()}))?;
+    powershell_with_timeout("$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; foreach($n in $p.names){ $r=Get-DnsClientNrptRule -Name $n -ErrorAction SilentlyContinue; if($r -and $r.Comment -eq $p.owner){Remove-DnsClientNrptRule -Name $n -Force -ErrorAction Stop} }; Clear-DnsClientCache",
+        &json!({"owner":OWNER,"names":rules.iter().filter_map(|v|v.get("name").and_then(Value::as_str)).collect::<Vec<_>>()}), NRPT_MUTATION_TIMEOUT)?;
     Ok(())
 }
 fn flush_dns(platform: ClientPlatform) {
@@ -736,7 +812,12 @@ fn validate_journal(journal: &ClientJournal) -> Result<(), String> {
 fn load_journal(path: &Path) -> Result<Option<ClientJournal>, String> {
     match fs::read(path) {
         Ok(bytes) => {
-            let j: ClientJournal = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let mut j: ClientJournal = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if j.platform == ClientPlatform::Windows {
+                // Canonicalize historical PowerShell IPAddress representation in memory.
+                // The journal file is untouched until the existing validated transaction.
+                j.nrpt_rules = normalize_nrpt_rules(Value::Array(j.nrpt_rules))?;
+            }
             validate_journal(&j)?;
             Ok(Some(j))
         }
@@ -905,39 +986,236 @@ fn macos_route_matches_prefix(output: &str, prefix: &str) -> bool {
     )
 }
 
+fn macos_routes_owned_by_tailscale(
+    plan: &ClientPlan,
+    mut lookup: impl FnMut(&str) -> Result<String, String>,
+) -> Result<(), String> {
+    let mut route = |ip: &str| -> Result<(String, String), String> {
+        let output = lookup(ip)?;
+        let interface = output
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("interface:")
+                    .map(|s| s.trim().to_owned())
+            })
+            .ok_or_else(|| format!("no OS route interface for {ip}"))?;
+        Ok((interface, output))
+    };
+    let (gateway_interface, _) = route(&plan.gateway)?;
+    if !gateway_interface.starts_with("utun") {
+        return Err("gateway OS route is not a Tailscale tunnel; preserve existing routes".into());
+    }
+    for prefix in &plan.prefixes {
+        // Darwin's route utility can treat the network address as a
+        // network lookup and return the default route despite an installed
+        // /15. Probe an interior host, then verify the exact prefix/mask.
+        let address = if prefix == "198.18.0.0/15" {
+            "198.18.0.1"
+        } else {
+            prefix.split('/').next().ok_or("invalid synthetic prefix")?
+        };
+        let (interface, details) = route(address)?;
+        if interface != gateway_interface || !macos_route_matches_prefix(&details, prefix) {
+            return Err(format!("Smart subnet route {prefix} is not installed on the selected Tailscale interface; preserve other route owners"));
+        }
+    }
+
+    Ok(())
+}
+
 fn routes_owned_by_tailscale(plan: &ClientPlan, platform: ClientPlatform) -> Result<(), String> {
     if platform == ClientPlatform::Macos {
-        let route = |ip: &str| -> Result<(String, String), String> {
-            let output = capture(Path::new("/sbin/route"), &["-n", "get", ip], None)?;
-            let interface = output
-                .lines()
-                .find_map(|line| {
-                    line.trim()
-                        .strip_prefix("interface:")
-                        .map(|s| s.trim().to_owned())
-                })
-                .ok_or_else(|| format!("no OS route interface for {ip}"))?;
-            Ok((interface, output))
-        };
-        let (gateway_interface, _) = route(&plan.gateway)?;
-        if !gateway_interface.starts_with("utun") {
-            return Err(
-                "gateway OS route is not a Tailscale tunnel; preserve existing routes".into(),
-            );
-        }
-        for prefix in &plan.prefixes {
-            let address = prefix.split('/').next().ok_or("invalid synthetic prefix")?;
-            let (interface, details) = route(address)?;
-            if interface != gateway_interface || !macos_route_matches_prefix(&details, prefix) {
-                return Err(format!("Smart subnet route {prefix} is not installed on the selected Tailscale interface; preserve other route owners"));
-            }
-        }
+        macos_routes_owned_by_tailscale(plan, |ip| {
+            capture(Path::new("/sbin/route"), &["-n", "get", ip], None)
+        })?;
     } else if platform == ClientPlatform::Windows {
         powershell("$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; function IndexFor($ip){ $r=@(Find-NetRoute -RemoteIPAddress $ip -ErrorAction Stop); $i=@($r|Where-Object {$null -ne $_.InterfaceIndex}|Select-Object -ExpandProperty InterfaceIndex -Unique); if($i.Count -ne 1){throw 'Ambiguous route ownership'}; return $i[0] }; $g=IndexFor $p.gateway; foreach($row in $p.routes){$r=@(Find-NetRoute -RemoteIPAddress $row.address -ErrorAction Stop); $exact=@($r|Where-Object {$_.DestinationPrefix -eq $row.prefix}); if((IndexFor $row.address) -ne $g -or $exact.Count -ne 1){throw 'Smart subnet route is not installed on the selected Tailscale interface'}}; '{\"verified\":true}'",
             &json!({"gateway":plan.gateway,"routes":plan.prefixes.iter().filter_map(|s|s.split('/').next().map(|address|json!({"address":address,"prefix":s}))).collect::<Vec<_>>()}))?;
     }
     Ok(())
 }
+// A tiny read-only checkpoint exposes only whether privileged recovery is
+// pending. The authoritative journal remains protected to Administrators/SYSTEM.
+#[cfg(windows)]
+fn windows_observation_directory(create: bool) -> Result<PathBuf, String> {
+    let result = powershell(
+        r#"
+$ErrorActionPreference='Stop'
+$p=[Console]::In.ReadToEnd()|ConvertFrom-Json
+$base=[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+$dir=Join-Path $base 'BezVPN-observation'
+if(-not (Test-Path -LiteralPath $dir)){
+  if(-not $p.create){[ordered]@{path=$dir}|ConvertTo-Json -Compress; exit}
+  $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+  if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Administrator permission is required'}
+  $acl=[Security.AccessControl.DirectorySecurity]::new()
+  $acl.SetAccessRuleProtection($true,$false)
+  $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+  foreach($sid in @('S-1-5-18','S-1-5-32-544','S-1-5-32-545')){
+    $rights=if($sid -eq 'S-1-5-32-545'){[Security.AccessControl.FileSystemRights]::ReadAndExecute}else{[Security.AccessControl.FileSystemRights]::FullControl}
+    $rule=[Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),$rights,([Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit),[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
+    $acl.AddAccessRule($rule)
+  }
+  [IO.Directory]::CreateDirectory($dir,$acl)|Out-Null
+}
+$item=Get-Item -LiteralPath $dir -Force
+if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Untrusted Smart observation path'}
+$items=@($dir)
+$status=Join-Path $dir 'tailscale-smart.json'
+if(Test-Path -LiteralPath $status){$items+=@($status)}
+foreach($path in $items){
+  if((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Untrusted Smart observation link'}
+  $acl=Get-Acl -LiteralPath $path
+  if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @('S-1-5-18','S-1-5-32-544') -or -not $acl.AreAccessRulesProtected){throw 'Untrusted Smart observation owner'}
+  foreach($rule in $acl.Access){
+    if($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow){continue}
+    $sid=$rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+    if($sid -in @('S-1-5-18','S-1-5-32-544')){continue}
+    if($sid -ne 'S-1-5-32-545' -or (([int]$rule.FileSystemRights -band -bnot [int]([Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [Security.AccessControl.FileSystemRights]::Synchronize)) -ne 0)){throw 'Smart observation is writable by another account'}
+  }
+}
+[ordered]@{path=$dir}|ConvertTo-Json -Compress
+"#,
+        &json!({"create":create}),
+    )?;
+    let path = PathBuf::from(
+        result["path"]
+            .as_str()
+            .ok_or("Smart observation directory missing")?,
+    );
+    if !path.is_absolute() {
+        return Err("invalid Smart observation path".into());
+    }
+    Ok(path)
+}
+#[cfg(windows)]
+pub fn windows_smart_checkpoint(configured: bool, phase: &str) -> Result<(), String> {
+    if !matches!(phase, "changing" | "active" | "off") {
+        return Err("invalid Smart checkpoint phase".into());
+    }
+    let directory = windows_observation_directory(true)?;
+    powershell(
+        r#"
+$ErrorActionPreference='Stop'
+$p=[Console]::In.ReadToEnd()|ConvertFrom-Json
+$security=[Security.AccessControl.FileSecurity]::new()
+$security.SetAccessRuleProtection($true,$false)
+$security.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+foreach($sid in @('S-1-5-18','S-1-5-32-544','S-1-5-32-545')){
+  $rights=if($sid -eq 'S-1-5-32-545'){[Security.AccessControl.FileSystemRights]::Read}else{[Security.AccessControl.FileSystemRights]::FullControl}
+  $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),$rights,[Security.AccessControl.AccessControlType]::Allow))
+}
+$target=Join-Path $p.directory 'tailscale-smart.json'
+$temp=Join-Path $p.directory ('.checkpoint-'+[Guid]::NewGuid().ToString('N')+'.json')
+$bytes=[Text.Encoding]::UTF8.GetBytes(([ordered]@{schema='bez.tailscale-smart.observation.v1';configured=[bool]$p.configured;phase=$p.phase}|ConvertTo-Json -Compress))
+try{
+  $file=[IO.FileStream]::new($temp,[IO.FileMode]::CreateNew,[Security.AccessControl.FileSystemRights]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::WriteThrough,$security)
+  try{$file.Write($bytes,0,$bytes.Length);$file.Flush($true)}finally{$file.Dispose()}
+  if(Test-Path -LiteralPath $target){[IO.File]::Replace($temp,$target,[System.Management.Automation.Language.NullString]::Value)}else{[IO.File]::Move($temp,$target)}
+}finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Force}}
+"#,
+        &json!({"directory":directory,"configured":configured,"phase":phase}),
+    )?;
+    Ok(())
+}
+#[cfg(windows)]
+fn windows_smart_checkpoint_read() -> Result<(bool, bool), String> {
+    let directory = windows_observation_directory(false)?;
+    let path = directory.join("tailscale-smart.json");
+    match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            use std::os::windows::fs::MetadataExt;
+            if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || meta.len() > 4096 {
+                return Err("unsafe Smart observation file".into());
+            }
+            let value: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            if value["schema"] != "bez.tailscale-smart.observation.v1"
+                || !value["configured"].is_boolean()
+                || !matches!(value["phase"].as_str(), Some("changing" | "active" | "off"))
+                || (value["configured"] == false) != (value["phase"] == "off")
+            {
+                return Err("invalid Smart observation".into());
+            }
+            Ok((value["configured"] == true, value["phase"] == "changing"))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let legacy = directory
+                .parent()
+                .ok_or("Smart observation parent missing")?
+                .join("BezVPN/tailscale-smart");
+            // Old protected journals require one explicit elevated reconcile;
+            // an access error must not be interpreted as positive absence.
+            let legacy = match fs::symlink_metadata(legacy) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                _ => true,
+            };
+            Ok((legacy, legacy))
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+#[cfg(any(windows, test))]
+fn nrpt_scope_matches(rules: &[Value], plan: &ClientPlan) -> bool {
+    !rules.is_empty()
+        && rules.iter().all(|rule| nrpt_rule_allowed(rule, plan))
+        && rules
+            .iter()
+            .flat_map(|rule| strings(rule.get("namespace")))
+            .collect::<BTreeSet<_>>()
+            == plan
+                .nrpt_namespaces
+                .iter()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+}
+/// A dashboard read never requests elevation and never opens the privileged
+/// journal. Live NRPT, Tailscale identity, and routes prove the active scope.
+#[cfg(windows)]
+pub fn observe_windows_client(
+    action: &str,
+    config: Option<&ClientConfig>,
+) -> Result<Value, String> {
+    if !matches!(action, "status" | "plan") {
+        return Err("Windows observation is read-only".into());
+    }
+    let rules = nrpt_read()?;
+    let (checkpoint, pending) = windows_smart_checkpoint_read()?;
+    let configured = checkpoint || !rules.is_empty();
+    let Some(config) = config else {
+        return Ok(
+            json!({"configured":configured,"active":false,"pending":pending,"capability":"configuration-required"}),
+        );
+    };
+    let binary = TailscaleCli {
+        path: executable()?,
+        owner_uid: None,
+    };
+    let (observation, _) = observe(&binary)?;
+    let mut plan = client_plan(config, &observation, ClientPlatform::Windows)?;
+    let matches = nrpt_scope_matches(&rules, &plan);
+    if pending {
+        plan.ready = false;
+        plan.blockers
+            .push("a privileged Smart transaction needs explicit restore/reconciliation".into());
+    }
+    if !rules.is_empty() && !matches {
+        plan.ready = false;
+        plan.blockers
+            .push("a different Smart DNS scope is installed; restore it first".into());
+    }
+    let active = configured
+        && !pending
+        && matches
+        && plan.ready
+        && observation.accept_routes
+        && routes_owned_by_tailscale(&plan, ClientPlatform::Windows).is_ok();
+    Ok(
+        json!({"plan":plan,"active":active,"configured":configured,"pending":pending,"backendState":observation.backend_state,"acceptRoutes":observation.accept_routes,"configurationMatches":!configured||matches}),
+    )
+}
+
 /// Native CLI entry point. The state directory belongs to this application.
 /// Apply/restore require OS administrator privileges for scoped DNS.
 pub fn run_client(
@@ -1124,6 +1402,436 @@ fn run_client_with_owner(
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    fn nrpt_fixture_plan(gateway: &str) -> ClientPlan {
+        ClientPlan {
+            ready: false,
+            blockers: vec![],
+            gateway: gateway.into(),
+            gateway_id: String::new(),
+            connection_type: "isolated-nrpt-regression".into(),
+            prefixes: vec![],
+            domains: vec!["bez-nrpt-regression.invalid".into()],
+            enable_route_acceptance: false,
+            resolvers: vec![],
+            nrpt_namespaces: vec![
+                "bez-nrpt-regression.invalid".into(),
+                ".bez-nrpt-regression.invalid".into(),
+            ],
+            scope: "isolated NRPT regression".into(),
+        }
+    }
+
+    fn serialized_ipaddress_rules() -> Value {
+        // IPAddress object fields were observed in native Windows F run
+        // 48397887559. Rule IDs and namespaces are deterministic fixtures.
+        serde_json::from_str(include_str!("../../tests/fixtures/nrpt-ipaddress.json")).unwrap()
+    }
+
+    #[test]
+    fn nrpt_readback_normalizes_real_ipaddress_objects() {
+        let rules = normalize_nrpt_rules(serialized_ipaddress_rules()).unwrap();
+        assert_eq!(rules.len(), 2);
+        for rule in &rules {
+            assert_eq!(rule["servers"], json!(["127.0.0.1"]));
+        }
+        assert!(nrpt_scope_matches(&rules, &nrpt_fixture_plan("127.0.0.1")));
+    }
+
+    #[test]
+    fn nrpt_readback_canonicalizes_strings_and_legacy_journal_objects() {
+        let objects = normalize_nrpt_rules(serialized_ipaddress_rules()).unwrap();
+        let mut strings = serialized_ipaddress_rules();
+        for rule in strings.as_array_mut().unwrap() {
+            rule["servers"] = json!(["127.0.0.1"]);
+        }
+        // The same strict conversion runs when loading a saved journal, so
+        // representation changes do not weaken whole-rule equality.
+        assert_eq!(objects, normalize_nrpt_rules(strings).unwrap());
+        let mut ipv6 = serialized_ipaddress_rules();
+        ipv6[0]["servers"] = json!(["2001:0db8:0:0:0:0:0:1"]);
+        ipv6[1]["servers"] = json!([{"IPAddressToString":"2001:db8::1"}]);
+        let ipv6 = normalize_nrpt_rules(ipv6).unwrap();
+        assert!(ipv6
+            .iter()
+            .all(|rule| rule["servers"] == json!(["2001:db8::1"])));
+        assert!(nrpt_scope_matches(&ipv6, &nrpt_fixture_plan("2001:db8::1")));
+    }
+
+    #[test]
+    fn nrpt_readback_rejects_malformed_and_mixed_server_entries() {
+        for malformed in [
+            Value::Null,
+            json!(42),
+            json!({}),
+            json!({"IPAddressToString":false}),
+            json!({"IPAddressToString":"not-an-ip"}),
+            json!("not-an-ip"),
+        ] {
+            let mut rules = serialized_ipaddress_rules();
+            rules[0]["servers"] = json!(["127.0.0.1", malformed]);
+            assert!(normalize_nrpt_rules(rules).is_err());
+        }
+        for invalid in [Value::Null, json!({}), json!([null])] {
+            assert!(normalize_nrpt_rules(invalid).is_err());
+        }
+        let mut missing = serialized_ipaddress_rules();
+        missing[0].as_object_mut().unwrap().remove("servers");
+        assert!(normalize_nrpt_rules(missing).is_err());
+        for namespace in [
+            json!("bez-nrpt-regression.invalid"),
+            json!(["bez-nrpt-regression.invalid", null]),
+        ] {
+            let mut rules = serialized_ipaddress_rules();
+            rules[0]["namespace"] = namespace;
+            assert!(normalize_nrpt_rules(rules).is_err());
+        }
+    }
+
+    #[test]
+    fn nrpt_normalized_readback_still_rejects_foreign_or_changed_scope() {
+        let plan = nrpt_fixture_plan("127.0.0.1");
+        for (field, value) in [
+            ("comment", json!("another owner")),
+            ("namespace", json!(["unrelated.invalid"])),
+            (
+                "namespace",
+                json!(["bez-nrpt-regression.invalid", ".unrelated.invalid"]),
+            ),
+            ("servers", json!([{"IPAddressToString":"100.64.77.10"}])),
+            ("servers", json!(["127.0.0.1", "100.64.77.10"])),
+            ("name", json!("")),
+        ] {
+            let mut rules = serialized_ipaddress_rules();
+            rules[0][field] = value;
+            assert!(!nrpt_scope_matches(
+                &normalize_nrpt_rules(rules).unwrap(),
+                &plan
+            ));
+        }
+        let mut incomplete = serialized_ipaddress_rules();
+        incomplete.as_array_mut().unwrap().pop();
+        assert!(!nrpt_scope_matches(
+            &normalize_nrpt_rules(incomplete).unwrap(),
+            &plan
+        ));
+    }
+
+    #[test]
+    fn nrpt_normalization_keeps_the_existing_gateway_allowlist() {
+        let observation = Observation {
+            backend_state: String::new(),
+            accept_routes: false,
+            peers: vec![],
+            self_id: String::new(),
+        };
+        let mut config = ClientConfig {
+            gateway: "100.64.77.10".into(),
+            prefixes: vec!["203.0.113.1/32".into()],
+            domains: vec!["bez-nrpt-regression.invalid".into()],
+        };
+        let plan = client_plan(&config, &observation, ClientPlatform::Windows).unwrap();
+        assert_eq!(plan.gateway, "100.64.77.10");
+        let mut raw = serialized_ipaddress_rules();
+        for rule in raw.as_array_mut().unwrap() {
+            rule["servers"] = json!([{"IPAddressToString":"100.64.77.10"}]);
+        }
+        assert!(nrpt_scope_matches(
+            &normalize_nrpt_rules(raw).unwrap(),
+            &plan
+        ));
+        for rejected in [
+            "fd7a:115c:a1e0::1",
+            "127.0.0.1",
+            "192.168.1.1",
+            "100.064.0.1",
+        ] {
+            config.gateway = rejected.into();
+            assert!(client_plan(&config, &observation, ClientPlatform::Windows).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nrpt_read_capture_deadline_kills_and_reaps_the_child() {
+        let program = Path::new("/bin/sleep");
+        let child = Command::new(program)
+            .arg("5")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let started = Instant::now();
+        let result = capture_child(child, program, &["5"], None, Duration::from_millis(300));
+        let elapsed = started.elapsed();
+        assert!(result.unwrap_err().contains("command timed out"));
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "read deadline was not bounded: {elapsed:?}"
+        );
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            -1,
+            "timed-out child is still alive"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        let mut status = 0;
+        assert_eq!(
+            unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+    }
+
+    #[cfg(windows)]
+    fn nrpt_stage<T>(
+        stage: &str,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let started = Instant::now();
+        let result = operation();
+        eprintln!(
+            "{}",
+            json!({"schema":"bez.windows.nrpt.stage.v1","stage":stage,"elapsedMs":started.elapsed().as_millis(),"ok":result.is_ok(),"readDeadlineMs":NRPT_READ_TIMEOUT.as_millis(),"mutationDeadlineMs":NRPT_MUTATION_TIMEOUT.as_millis()})
+        );
+        result
+    }
+
+    #[cfg(windows)]
+    fn verify_native_legacy_nrpt_journal_load() -> Result<(), String> {
+        let mut rules = serialized_ipaddress_rules().as_array().unwrap().clone();
+        for rule in &mut rules {
+            rule["servers"][0]["IPAddressToString"] = json!("100.64.77.10");
+            rule["servers"][0]["Address"] = json!(u32::from_le_bytes([100, 109, 149, 33]));
+        }
+        let journal = ClientJournal {
+            schema: 1,
+            phase: "active".into(),
+            self_id: "isolated-journal-fixture".into(),
+            platform: ClientPlatform::Windows,
+            config: ClientConfig {
+                gateway: "100.64.77.10".into(),
+                prefixes: vec!["203.0.113.1/32".into()],
+                domains: vec!["bez-nrpt-regression.invalid".into()],
+            },
+            previous_accept_routes: false,
+            previous_prefs_hash: "fixture-before".into(),
+            applied_prefs_hash: Some("fixture-after".into()),
+            resolvers: vec![],
+            nrpt_rules: rules,
+        };
+        let path = std::env::temp_dir().join(format!(
+            "bez-nrpt-journal-{}-{}.json",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        struct OwnedJournal(PathBuf);
+        impl Drop for OwnedJournal {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = OwnedJournal(path.clone());
+        let original = serde_json::to_vec(&journal).map_err(|e| e.to_string())?;
+        file.write_all(&original).map_err(|e| e.to_string())?;
+        drop(file);
+        let loaded = load_journal(&path)?.ok_or("fixture journal disappeared")?;
+        let expected = normalize_nrpt_rules(Value::Array(journal.nrpt_rules.clone()))?;
+        if loaded.nrpt_rules != expected || fs::read(&path).map_err(|e| e.to_string())? != original
+        {
+            return Err("legacy journal normalization changed its file or rule identity".into());
+        }
+        for (field, forged) in [
+            ("comment", json!("another owner")),
+            ("namespace", json!(["unrelated.invalid"])),
+            ("servers", json!([{"IPAddressToString":"100.109.149.34"}])),
+            ("servers", json!(["100.64.77.10", null])),
+        ] {
+            let mut invalid = serde_json::to_value(&journal).map_err(|e| e.to_string())?;
+            invalid["nrptRules"][0][field] = forged;
+            let bytes = serde_json::to_vec(&invalid).map_err(|e| e.to_string())?;
+            fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+            if load_journal(&path).is_ok() || fs::read(&path).map_err(|e| e.to_string())? != bytes {
+                return Err(
+                    "forged legacy NRPT journal was accepted or changed during read".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn verify_native_ipaddress_serialization() -> Result<(), String> {
+        let stub = "function Get-DnsClientNrptRule { [pscustomobject]@{Name='serialization-fixture';Namespace=@($p.namespaces);NameServers=@([Net.IPAddress]::Parse($p.gateway));Comment=$p.owner} };";
+        let projected = powershell(
+            &format!("{stub}{NRPT_READ_SCRIPT}"),
+            &json!({"owner":OWNER,"gateway":"127.0.0.1","namespaces":["bez-nrpt-regression.invalid",".bez-nrpt-regression.invalid"]}),
+        )?;
+        if !nrpt_scope_matches(
+            &normalize_nrpt_rules(projected)?,
+            &nrpt_fixture_plan("127.0.0.1"),
+        ) {
+            return Err(
+                "actual IPAddress serialization did not preserve the exact NRPT scope".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Real Windows NRPT effects only. This deliberately does not fabricate a
+    /// Tailscale peer, approved route, or claim the full Smart transaction passed.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "changes DNS policy on an isolated elevated Windows runner"]
+    fn windows_nrpt_real_apply_readback_and_restore() {
+        assert_eq!(
+            std::env::var("BEZ_WINDOWS_NRPT_ACCEPTANCE").as_deref(),
+            Ok("1"),
+            "native NRPT acceptance requires explicit isolated-runner opt-in"
+        );
+        assert!(
+            nrpt_stage("initial-read", nrpt_read)
+                .expect("read existing Bez NRPT rules")
+                .is_empty(),
+            "an existing Bez Smart deployment must not be used as a fixture"
+        );
+        let all_rules = || {
+            powershell_with_timeout(
+                "$ErrorActionPreference='Stop'; $r=@(Get-DnsClientNrptRule | Sort-Object Name | ForEach-Object {[ordered]@{name=$_.Name;namespace=@($_.Namespace);servers=@($_.NameServers);comment=$_.Comment}}); ConvertTo-Json -InputObject $r -Depth 5 -Compress",
+                &json!({}),
+                NRPT_READ_TIMEOUT,
+            )
+        };
+        nrpt_stage(
+            "ipaddress-serialization",
+            verify_native_ipaddress_serialization,
+        )
+        .expect("verify actual IPAddress serialization before changing DNS policy");
+        nrpt_stage(
+            "legacy-journal-load",
+            verify_native_legacy_nrpt_journal_load,
+        )
+        .expect("verify legacy journal read-only normalization and scope rejection");
+        let previous =
+            nrpt_stage("snapshot-all-rules", all_rules).expect("snapshot existing NRPT policy");
+        let unique = format!(
+            "bez-nrpt-{}-{}.invalid",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let plan = ClientPlan {
+            ready: false, // Only the leaf DNS effect is under test.
+            blockers: vec![],
+            gateway: "127.0.0.1".into(),
+            gateway_id: String::new(),
+            connection_type: "isolated-nrpt-effect".into(),
+            prefixes: vec![],
+            domains: vec![unique.clone()],
+            enable_route_acceptance: false,
+            resolvers: vec![],
+            nrpt_namespaces: vec![unique.clone(), format!(".{unique}")],
+            scope: "isolated OS adapter acceptance".into(),
+        };
+        struct Cleanup(ClientPlan);
+        impl Cleanup {
+            fn restore(&self) -> Result<(), String> {
+                let rules = nrpt_read()?
+                    .into_iter()
+                    .filter(|rule| nrpt_rule_allowed(rule, &self.0))
+                    .collect::<Vec<_>>();
+                nrpt_remove(&rules)
+            }
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Err(error) = self.restore() {
+                    eprintln!("native NRPT fixture cleanup requires attention: {error}");
+                }
+            }
+        }
+        let cleanup = Cleanup(plan.clone());
+        let applied = (|| -> Result<(), String> {
+            let created = nrpt_stage("apply-and-readback", || nrpt_apply(&plan))?;
+            if created.len() != 2 || !nrpt_scope_matches(&created, &plan) {
+                return Err("native NRPT readback omitted the exact or suffix scope".into());
+            }
+            if nrpt_stage("verify-readback", nrpt_read)? != created {
+                return Err("native NRPT readback changed after activation".into());
+            }
+            Ok(())
+        })();
+        let restored = nrpt_stage("restore-fixture", || cleanup.restore());
+        let current = nrpt_stage("restored-all-rules", all_rules);
+        assert!(restored.is_ok(), "native NRPT cleanup failed: {restored:?}");
+        assert_eq!(
+            current.expect("read restored NRPT policy"),
+            previous,
+            "native NRPT acceptance changed unrelated DNS policy"
+        );
+        assert!(
+            applied.is_ok(),
+            "native NRPT acceptance failed: {applied:?}"
+        );
+        eprintln!(
+            "{}",
+            json!({"schema":"bez.windows.nrpt.acceptance.v1","appliedExactAndSuffix":true,"readbackVerified":true,"restored":true,"unrelatedRulesPreserved":true,"tailscaleTransportVerified":false})
+        );
+    }
+    #[test]
+    fn windows_readonly_scope_requires_every_exact_and_suffix_namespace() {
+        let config = ClientConfig {
+            gateway: "100.64.77.10".into(),
+            prefixes: vec!["203.0.113.1/32".into()],
+            domains: vec!["claude.ai".into()],
+        };
+        let observation = Observation {
+            backend_state: "Unknown".into(),
+            accept_routes: false,
+            peers: vec![],
+            self_id: String::new(),
+        };
+        let plan = client_plan(&config, &observation, ClientPlatform::Windows).unwrap();
+        let rule = |namespace: Vec<&str>, gateway: &str| json!({"namespace":namespace,"servers":[gateway],"comment":OWNER,"name":"owned"});
+        assert!(!nrpt_scope_matches(&[], &plan));
+        assert!(!nrpt_scope_matches(
+            &[rule(vec!["claude.ai"], "100.64.77.10")],
+            &plan
+        ));
+        assert!(nrpt_scope_matches(
+            &[rule(vec!["claude.ai", ".claude.ai"], "100.64.77.10")],
+            &plan
+        ));
+        assert!(!nrpt_scope_matches(
+            &[rule(vec!["claude.ai", ".claude.ai"], "100.1.1.1")],
+            &plan
+        ));
+        assert!(!nrpt_scope_matches(
+            &[rule(
+                vec!["claude.ai", ".claude.ai", ".example.org"],
+                "100.64.77.10"
+            )],
+            &plan
+        ));
+    }
     #[test]
     fn requested_scope_must_match_the_active_journal_after_normalization() {
         let config = ClientConfig {
@@ -1156,6 +1864,69 @@ mod lifecycle_tests {
             "destination: 198.18.0.0\nmask: 255.255.0.0\ninterface: utun5\n",
             "198.18.0.0/15"
         ));
+    }
+
+    fn macos_route_plan() -> ClientPlan {
+        ClientPlan {
+            ready: true,
+            blockers: vec![],
+            gateway: "100.64.77.10".into(),
+            gateway_id: "gateway".into(),
+            connection_type: "direct".into(),
+            prefixes: vec!["198.18.0.0/15".into(), "203.0.113.1/32".into()],
+            domains: vec![],
+            enable_route_acceptance: false,
+            resolvers: vec![],
+            nrpt_namespaces: vec![],
+            scope: String::new(),
+        }
+    }
+
+    #[test]
+    fn macos_network_address_lookup_does_not_hide_an_installed_smart_subnet() {
+        // Observed on macOS with Tailscale: route get of the network address
+        // selects the default route, while a host lookup proves the exact /15.
+        let result = macos_routes_owned_by_tailscale(&macos_route_plan(), |address| {
+            Ok(match address {
+                "100.64.77.10" => "destination: 100.64.0.0\nmask: 255.192.0.0\ninterface: utun5\n",
+                "198.18.0.0" => {
+                    "destination: default\nmask: default\ngateway: 10.77.0.10\ninterface: en0\n"
+                }
+                "198.18.0.1" => "destination: 198.18.0.0\nmask: 255.254.0.0\ninterface: utun5\n",
+                "203.0.113.1" => {
+                    "destination: 203.0.113.1\nmask: 255.255.255.255\ninterface: utun5\n"
+                }
+                _ => return Err(format!("unexpected route lookup: {address}")),
+            }
+            .into())
+        });
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn macos_host_probe_keeps_exact_subnet_and_interface_ownership_checks() {
+        for rejected in [
+            "destination: default\nmask: default\ninterface: utun5\n",
+            "destination: 198.18.0.0\nmask: 255.254.0.0\ninterface: utun4\n",
+            "destination: 198.18.0.0\nmask: 255.255.0.0\ninterface: utun5\n",
+            "destination: 198.18.0.1\ninterface: utun5\n",
+        ] {
+            let result = macos_routes_owned_by_tailscale(&macos_route_plan(), |address| {
+                Ok(match address {
+                    "100.64.77.10" => {
+                        "destination: 100.64.0.0\nmask: 255.192.0.0\ninterface: utun5\n"
+                    }
+                    "198.18.0.0" | "198.18.0.1" => rejected,
+                    "203.0.113.1" => "destination: 203.0.113.1\ninterface: utun5\n",
+                    _ => return Err(format!("unexpected route lookup: {address}")),
+                }
+                .into())
+            });
+            assert!(
+                result.is_err(),
+                "accepted foreign/default route: {rejected}"
+            );
+        }
     }
 
     #[test]

@@ -318,6 +318,8 @@ def site_groups_payload():
 def site_group_input(raw, existing, countries):
     if not isinstance(raw,dict):
         raise ValueError("Проверьте параметры группы.")
+    if raw.get("egressGuard") is not None:
+        raise ValueError("Контроллер восстановления не поддерживает ограничения выходного IP. Откройте Rust-клиент Bez.")
     name = raw.get("name")
     if not isinstance(name,str) or not name.strip() or len(name.strip())>80:
         raise ValueError("Укажите название группы до 80 символов.")
@@ -407,7 +409,7 @@ def site_groups_edit(payload):
         data["groups"].pop(idx)
     elif action=="save":
         if idx is not None:
-            raw={**{field:data["groups"][idx][field] for field in ("enabled","routingTag") if field in data["groups"][idx]},**raw}
+            raw={**{field:data["groups"][idx][field] for field in ("enabled","routingTag","egressGuard") if field in data["groups"][idx]},**raw}
         group=site_group_input(raw,key,site_available_countries())
         others=[g for g in data["groups"] if g["id"]!=group["id"]]
         if any(site_group_tag(group)==site_group_tag(g) or set(group["domains"]).intersection(g["domains"]) for g in others):

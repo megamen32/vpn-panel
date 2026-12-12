@@ -36,7 +36,7 @@ test("main country is per profile; AI thresholds are strict input data with inde
   verify(`
 with tempfile.TemporaryDirectory() as d:
     APP_DIR=Path(d)
-    assert ai_country_preferences()=={"country":"us","maxLatencyMs":2000,"minSpeedMbps":5}
+    assert ai_country_preferences()=={"country":"auto","maxLatencyMs":2000,"minSpeedMbps":5}
     p=APP_DIR/"exit-country.json"
     p.write_text(json.dumps({"profiles":{"smart":"fi","all":"de"},"ai":{"country":"auto","maxLatencyMs":550,"minSpeedMbps":12.5}}))
     assert stored_main_country(APP_DIR,"smart")=="fi" and stored_main_country(APP_DIR,"all")=="de"

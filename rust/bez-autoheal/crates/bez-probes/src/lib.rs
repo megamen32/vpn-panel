@@ -17,6 +17,7 @@ use url::Url;
 use webpki_roots::TLS_SERVER_ROOTS;
 
 pub mod macos_plan;
+pub mod telegram_mtproto;
 pub mod xray_config;
 
 pub use macos_plan::{
@@ -166,16 +167,34 @@ impl SocksProbeExecutor {
         .map_err(|_| ProbeError::Timeout)?
     }
 
-    async fn connect_target(&self, candidate: &str, target: &Url) -> Result<TcpStream, ProbeError> {
+    fn candidate_endpoint(&self, candidate: &str) -> Result<SocketAddr, ProbeError> {
         // Xray allocates new canary ports whenever its config is rebuilt.
         // Resolve the actual route before every probe instead of retaining a
         // potentially stale address which may now belong to another listener.
-        let proxy = if let Some(path) = &self.xray_config {
+        if let Some(path) = &self.xray_config {
             xray_config::read_probe_map(path)?.get(candidate).copied()
         } else {
             self.endpoints.get(candidate).copied()
         }
-        .ok_or(ProbeError::Unavailable)?;
+        .ok_or(ProbeError::Unavailable)
+    }
+
+    /// Both reviewed Telegram DCs through one candidate, under one deadline.
+    pub async fn probe_telegram(
+        &self,
+        candidate: &str,
+        timeout_ms: u64,
+    ) -> Result<u32, ProbeError> {
+        telegram_mtproto::probe_proxy(
+            self.candidate_endpoint(candidate)?,
+            telegram_mtproto::ProxyProtocol::Socks5,
+            timeout_ms,
+        )
+        .await
+    }
+
+    async fn connect_target(&self, candidate: &str, target: &Url) -> Result<TcpStream, ProbeError> {
+        let proxy = self.candidate_endpoint(candidate)?;
         let stream = TcpStream::connect(proxy).await.map_err(classify_io_error)?;
         let host = target
             .host_str()
@@ -227,11 +246,11 @@ impl SocksProbeExecutor {
 #[async_trait]
 impl ProbeExecutor for SocksProbeExecutor {
     async fn execute(&self, request: ProbeRequest) -> Result<ProbeObservation, ProbeError> {
-        let target = Url::parse(&request.spec.target)
-            .map_err(|_| ProbeError::Failed(ErrorClass::Protocol))?;
         let started = std::time::Instant::now();
         let ok = match request.spec.kind {
             ProbeKind::Tcp => {
+                let target = Url::parse(&request.spec.target)
+                    .map_err(|_| ProbeError::Failed(ErrorClass::Protocol))?;
                 let _ = self
                     .connect_target(&request.spec.candidate, &target)
                     .await?;
@@ -242,7 +261,12 @@ impl ProbeExecutor for SocksProbeExecutor {
                 matches!(status, 200..=499)
             }
             ProbeKind::TelegramMtproto => {
-                return Err(ProbeError::Unavailable);
+                if request.spec.target != "telegram" {
+                    return Err(ProbeError::Failed(ErrorClass::Protocol));
+                }
+                self.probe_telegram(&request.spec.candidate, request.spec.timeout_ms)
+                    .await?;
+                true
             }
         };
         Ok(ProbeObservation {

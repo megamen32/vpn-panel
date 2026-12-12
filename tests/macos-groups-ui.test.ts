@@ -152,7 +152,8 @@ for(const [name,source] of sources){
     ui.model.checks.push({id:"claude",label:"Claude"});
     ui.api.renderGroups(clone(ui.model));ui.api.openGroup(ui.api.state().data.groups[0]);
     assert.equal(ui.get("group-sticky").checked,true);
-    assert.equal(ui.get("group-guard-ru").checked,true);
+    assert.equal(ui.get("group-guard-enabled").checked,true);
+    assert.equal(ui.get("group-guard-countries").value,"RU\nCN");
     assert.equal(ui.get("group-check").value,"claude");
     ui.get("group-name").value="Работа с Claude";
     await ui.api.changeGroup("save");
@@ -161,15 +162,68 @@ for(const [name,source] of sources){
     assert.equal(ui.writes.at(-1).group.check,"claude");
     assert.match(content(ui.get("group-list")),/IP удерживается/);
   });
-  test(name+" can turn sticky off and remove only the RU guard while retaining other country bans",async()=>{
+  test(name+" can turn sticky off and edit country restrictions independently",async()=>{
     const ui=groupRuntime(source), current=ui.model.groups[0];
     current.selection={mode:"sticky",affinity:"egress-ip"};
     current.egressGuard={denyCountries:["RU","CN"],unknown:"block"};
     ui.api.renderGroups(clone(ui.model));ui.api.openGroup(ui.api.state().data.groups[0]);
-    ui.get("group-sticky").checked=false;ui.get("group-guard-ru").checked=false;
+    ui.get("group-sticky").checked=false;ui.get("group-guard-countries").value="CN";
     await ui.api.changeGroup("save");
     assert.deepEqual(ui.writes.at(-1).group.selection,{mode:"adaptive",affinity:"egress-ip"});
     assert.deepEqual(ui.writes.at(-1).group.egressGuard,{denyCountries:["CN"],unknown:"block"});
+  });
+}
+
+for(const [name,source] of sources){
+  test(name+" edits arbitrary country and exit IP restrictions independently",async()=>{
+    const ui=groupRuntime(source), current=ui.model.groups[0];
+    current.egressGuard={denyCountries:["CN"],denyIps:["203.0.113.7"],unknown:"block"};
+    ui.api.renderGroups(clone(ui.model));ui.api.openGroup(ui.api.state().data.groups[0]);
+    assert.equal(ui.get("group-guard-enabled").checked,true);
+    assert.equal(ui.get("group-guard-countries").value,"CN");
+    assert.equal(ui.get("group-guard-ips").value,"203.0.113.7");
+    assert.equal(ui.get("group-guard-fields").hidden,false);
+    ui.get("group-guard-countries").value="fi, DE\nCN;fi";
+    ui.get("group-guard-ips").value="2001:db8::7\n198.51.100.0/24, 2001:db8::7";
+    await ui.api.changeGroup("save");
+    const expected={denyCountries:["FI","DE","CN"],denyIps:["2001:db8::7","198.51.100.0/24"],unknown:"block"};
+    assert.deepEqual(ui.writes.at(-1).group.egressGuard,expected);
+    await ui.api.loadGroups(true);ui.api.openGroup(ui.api.state().data.groups[0]);
+    assert.equal(ui.get("group-guard-countries").value,"FI\nDE\nCN");
+    assert.equal(ui.get("group-guard-ips").value,"2001:db8::7\n198.51.100.0/24");
+    assert.match(content(ui.get("group-list")),/198\.51\.100\.0\/24/);
+  });
+  test(name+" preserves restrictions on rename and supports IP-only, verified-only, and disabled guards",async()=>{
+    const ui=groupRuntime(source), current=ui.model.groups[0];
+    const original={denyCountries:["RU","CN"],denyIps:["203.0.113.7","2001:db8::/32"],unknown:"block"};
+    current.egressGuard=clone(original);
+    ui.api.renderGroups(clone(ui.model));ui.api.openGroup(ui.api.state().data.groups[0]);
+    ui.get("group-name").value="Проверенный выход";
+    await ui.api.changeGroup("save");
+    assert.deepEqual(ui.writes.at(-1).group.egressGuard,original);
+    ui.api.openGroup(ui.api.state().data.groups[0]);ui.get("group-guard-countries").value="";
+    await ui.api.changeGroup("save");
+    assert.deepEqual(ui.writes.at(-1).group.egressGuard,{...original,denyCountries:[]});
+    ui.api.openGroup(ui.api.state().data.groups[0]);ui.get("group-guard-ips").value="";
+    await ui.api.changeGroup("save");
+    assert.deepEqual(ui.writes.at(-1).group.egressGuard,{denyCountries:[],unknown:"block"});
+    ui.api.openGroup(ui.api.state().data.groups[0]);ui.get("group-guard-enabled").checked=false;
+    await ui.api.changeGroup("save");
+    assert.equal(ui.writes.at(-1).group.egressGuard,null);
+    ui.api.openGroup(ui.api.state().data.groups[0]);
+    assert.equal(ui.get("group-guard-enabled").checked,false);
+    assert.equal(ui.get("group-guard-fields").hidden,true);
+  });
+  test(name+" rejects malformed country codes without changing saved restrictions",async()=>{
+    const ui=groupRuntime(source), current=ui.model.groups[0];
+    current.egressGuard={denyCountries:["CN"],denyIps:["203.0.113.7"],unknown:"block"};
+    const before=clone(ui.model);
+    ui.api.renderGroups(clone(ui.model));ui.api.openGroup(ui.api.state().data.groups[0]);
+    ui.get("group-guard-countries").value="DE, USA";
+    await ui.api.changeGroup("save");
+    assert.equal(ui.writes.length,0);
+    assert.deepEqual(ui.model,before);
+    assert.match(ui.get("group-error").textContent,/двухбуквенные коды стран/);
   });
 }
 

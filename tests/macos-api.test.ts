@@ -143,7 +143,7 @@ test("macOS policy endpoint serves the live Smart policy to the local dashboard"
   assert.deepEqual(body.vusaProxySuffixes, policy.vusaProxySuffixes);
   assert.deepEqual(body.directSuffixes, policy.directSuffixes);
   assert.equal(body.bezRecommendations.schema,1);
-  assert.deepEqual(body.bezRecommendations.ai,{country:"us",maxLatencyMs:2000,minSpeedMbps:5});
+  assert.deepEqual(body.bezRecommendations.ai,{country:"auto",maxLatencyMs:2000,minSpeedMbps:5});
   assert.deepEqual(Object.keys(body.bezRecommendations).sort(),["ai","groups","revision","schema","sites"]);
   assert.doesNotMatch(response.body, new RegExp(MACOS_CONFIG_TOKEN));
   const shared = await app.inject({ method: "GET", url: "/api/user/client-policy", headers: { authorization: auth } });
