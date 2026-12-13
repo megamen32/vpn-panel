@@ -47,14 +47,14 @@ client_canary() {
   local chatgpt_answer direct_answer code
   chatgpt_answer="$(nslookup chatgpt.com "$router_ip" 2>/dev/null | dns_a_answers)" || return 1
   grep -Fxq "$router_ip" <<<"$chatgpt_answer" || grep -Fxq "$public_edge_ip" <<<"$chatgpt_answer" || return 1
-  direct_answer="$(nslookup example.com "$router_ip" 2>/dev/null | dns_a_answers)" || return 1
+  direct_answer="$(nslookup www.apple.com "$router_ip" 2>/dev/null | dns_a_answers)" || return 1
   [[ -n "$direct_answer" ]] || return 1
   ! grep -Fxq "$public_edge_ip" <<<"$direct_answer" || return 1
   code="$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' \
     --connect-timeout 3 --max-time 12 \
     --resolve chatgpt.com:443:"$router_ip" https://chatgpt.com/ 2>/dev/null || true)"
   case "$code" in 200|301|302|303|307|308|403) ;; *) return 1 ;; esac
-  [[ "$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 12 https://example.com/ 2>/dev/null || true)" = 200 ]] || return 1
+  [[ "$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 12 https://www.apple.com/library/test/success.html 2>/dev/null || true)" = 200 ]] || return 1
   [[ "$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 12 https://account.minimax.io/ 2>/dev/null || true)" = 200 ]] || return 1
   [[ "$(curl -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 12 --proxy "http://$router_ip:3125" https://www.gstatic.com/generate_204 2>/dev/null || true)" = 204 ]] || return 1
   [[ "$(curl -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 12 --proxy "http://$router_ip:3126" https://www.gstatic.com/generate_204 2>/dev/null || true)" = 204 ]] || return 1

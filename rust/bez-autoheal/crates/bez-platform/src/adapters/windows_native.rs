@@ -1,16 +1,14 @@
 //! Windows effects for the shared native client. Jobs belong to one user and
 //! are identified by executable and creation time, never by a recycled PID.
 use serde::{Deserialize, Serialize};
-use std::ffi::{c_void, OsStr};
+use std::ffi::{c_void, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::{
     ffi::OsStrExt,
     fs::{MetadataExt, OpenOptionsExt},
-    process::CommandExt,
 };
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -68,6 +66,39 @@ struct ShellExecuteInfo {
     icon: Handle,
     process: Handle,
 }
+#[repr(C)]
+struct StartupInfo {
+    size: u32,
+    reserved: *mut u16,
+    desktop: *mut u16,
+    title: *mut u16,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    columns: u32,
+    rows: u32,
+    fill: u32,
+    flags: u32,
+    show: u16,
+    reserved_bytes: u16,
+    reserved_data: *mut u8,
+    stdin: Handle,
+    stdout: Handle,
+    stderr: Handle,
+}
+#[repr(C)]
+struct StartupInfoEx {
+    startup: StartupInfo,
+    attributes: *mut c_void,
+}
+#[repr(C)]
+struct ProcessInformation {
+    process: Handle,
+    thread: Handle,
+    pid: u32,
+    tid: u32,
+}
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn ShellExecuteExW(info: *mut ShellExecuteInfo) -> i32;
@@ -86,6 +117,54 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcess() -> Handle;
+    fn GetStdHandle(kind: u32) -> Handle;
+    fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
+    #[cfg(test)]
+    fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
+    fn DuplicateHandle(
+        source_process: Handle,
+        source: Handle,
+        target_process: Handle,
+        target: *mut Handle,
+        access: u32,
+        inherit: i32,
+        options: u32,
+    ) -> i32;
+    fn InitializeProcThreadAttributeList(
+        list: *mut c_void,
+        count: u32,
+        flags: u32,
+        bytes: *mut usize,
+    ) -> i32;
+    fn UpdateProcThreadAttribute(
+        list: *mut c_void,
+        flags: u32,
+        attribute: usize,
+        value: *mut c_void,
+        bytes: usize,
+        previous: *mut c_void,
+        returned_bytes: *mut usize,
+    ) -> i32;
+    fn DeleteProcThreadAttributeList(list: *mut c_void);
+    fn CreateProcessW(
+        application: *const u16,
+        command_line: *mut u16,
+        process_security: *mut c_void,
+        thread_security: *mut c_void,
+        inherit_handles: i32,
+        flags: u32,
+        environment: *mut c_void,
+        directory: *const u16,
+        startup: *mut StartupInfo,
+        information: *mut ProcessInformation,
+    ) -> i32;
+    fn CompareStringOrdinal(
+        first: *const u16,
+        first_length: i32,
+        second: *const u16,
+        second_length: i32,
+        ignore_case: i32,
+    ) -> i32;
     fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
     fn CloseHandle(handle: Handle) -> i32;
     fn LocalFree(pointer: Handle) -> Handle;
@@ -614,6 +693,206 @@ pub fn managed_child(root: &Path, label: &str, pid: u32, executable: &Path) -> R
     }
     Ok(false)
 }
+fn isolate_inherited_standard_handles() -> Result<()> {
+    // Rust creates inheritable duplicates for explicitly requested Stdio. An
+    // already inherited installer pipe is a different handle: leaving it
+    // inheritable also passes that unused pipe to every long-lived job, so the
+    // installer's output reader never reaches EOF after this command exits.
+    // Keep the original handles and current I/O intact; only remove inheritance.
+    for kind in [-10i32, -11, -12] {
+        let handle = unsafe { GetStdHandle(kind as u32) };
+        if !handle.is_null()
+            && handle as isize != -1
+            && unsafe { SetHandleInformation(handle, 1, 0) } == 0
+        {
+            return Err(failure("isolate managed job standard handles"));
+        }
+    }
+    Ok(())
+}
+
+fn inheritable_duplicate(handle: Handle) -> Result<OwnedHandle> {
+    let process = unsafe { GetCurrentProcess() };
+    let mut duplicate = ptr::null_mut();
+    if unsafe { DuplicateHandle(process, handle, process, &mut duplicate, 0, 1, 2) } == 0 {
+        return Err(failure("duplicate managed job I/O handle"));
+    }
+    Ok(OwnedHandle(duplicate))
+}
+
+struct ProcessAttributes<'a>(Vec<u128>, std::marker::PhantomData<&'a mut [Handle; 3]>);
+impl<'a> ProcessAttributes<'a> {
+    fn for_handles(handles: &'a mut [Handle; 3]) -> Result<Self> {
+        let mut bytes = 0;
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes) };
+        if bytes == 0 || bytes > 65_536 {
+            return Err("invalid managed process attribute size".into());
+        }
+        // HeapAlloc's Windows 64-bit alignment is 16. The backing allocation
+        // stays in place until after CreateProcessW and attribute cleanup.
+        let mut storage = vec![0u128; (bytes + 15) / 16];
+        if unsafe {
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut bytes)
+        } == 0
+        {
+            return Err(failure("initialize managed process attributes"));
+        }
+        let mut list = Self(storage, std::marker::PhantomData);
+        // PROC_THREAD_ATTRIBUTE_HANDLE_LIST excludes every unrelated inherited
+        // handle, including outer installer pipe aliases that are not STD_*.
+        if unsafe {
+            UpdateProcThreadAttribute(
+                list.0.as_mut_ptr().cast(),
+                0,
+                0x0002_0002,
+                handles.as_mut_ptr().cast(),
+                std::mem::size_of_val(handles),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(failure("restrict managed process inherited handles"));
+        }
+        Ok(list)
+    }
+}
+impl Drop for ProcessAttributes<'_> {
+    fn drop(&mut self) {
+        unsafe { DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast()) };
+    }
+}
+
+fn environment_name_order(first: &[u16], second: &[u16]) -> std::cmp::Ordering {
+    // Both names have already been bounded by managed_environment. Windows
+    // environment keys use ordinal, case-insensitive ordering, not a locale.
+    match unsafe {
+        CompareStringOrdinal(
+            first.as_ptr(),
+            first.len() as i32,
+            second.as_ptr(),
+            second.len() as i32,
+            1,
+        )
+    } {
+        1 => std::cmp::Ordering::Less,
+        2 => std::cmp::Ordering::Equal,
+        3 => std::cmp::Ordering::Greater,
+        _ => unreachable!("bounded environment names are valid ordinal strings"),
+    }
+}
+
+fn managed_environment(root: &Path, overrides: &[(String, String)]) -> Result<Vec<u16>> {
+    let mut entries: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
+    let additions = overrides
+        .iter()
+        .map(|(key, value)| {
+            if key.is_empty() || key.contains('=') {
+                return Err("invalid managed environment name".into());
+            }
+            Ok((OsString::from(key), OsString::from(value)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (key, value) in std::env::vars_os().chain(additions).chain([
+        (
+            OsString::from("BEZ_DESKTOP_STATE_DIR"),
+            root.as_os_str().to_owned(),
+        ),
+        (OsString::from("BEZ_HOME"), root.as_os_str().to_owned()),
+    ]) {
+        let mut key = wide(&key)?;
+        key.pop();
+        let mut value = wide(&value)?;
+        value.pop();
+        if key.is_empty() || key.len() > 32_767 || value.len() > 32_767 {
+            return Err("invalid managed environment entry size".into());
+        }
+        if let Some(entry) = entries
+            .iter_mut()
+            .find(|entry| environment_name_order(&entry.0, &key).is_eq())
+        {
+            *entry = (key, value);
+        } else {
+            entries.push((key, value));
+        }
+    }
+    entries.sort_unstable_by(|first, second| environment_name_order(&first.0, &second.0));
+    let mut block = Vec::new();
+    for (key, value) in entries {
+        block.extend(key);
+        block.push(b'=' as u16);
+        block.extend(value);
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+fn spawn_managed_process(
+    executable: &Path,
+    args: &[String],
+    root: &Path,
+    environment: &[(String, String)],
+    stdout: &File,
+    stderr: &File,
+) -> Result<(OwnedHandle, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    let application = wide(executable.as_os_str())?;
+    // The executable path is passed separately and may contain Unicode. Windows
+    // filenames cannot contain a quote; reject one rather than reinterpret it.
+    if application.contains(&(b'"' as u16)) {
+        return Err("invalid managed executable name".into());
+    }
+    let mut command_line = vec![b'"' as u16];
+    command_line.extend_from_slice(&application[..application.len() - 1]);
+    command_line.push(b'"' as u16);
+    for argument in args {
+        command_line.push(b' ' as u16);
+        command_line.extend(quote_argument(argument)?.encode_utf16());
+    }
+    command_line.push(0);
+    if command_line.len() > 32_767 {
+        return Err("managed Windows command line is too long".into());
+    }
+    let directory = wide(root.as_os_str())?;
+    let mut environment = managed_environment(root, environment)?;
+    let stdin = File::open("NUL").map_err(|error| error.to_string())?;
+    let stdin = inheritable_duplicate(stdin.as_raw_handle())?;
+    let stdout = inheritable_duplicate(stdout.as_raw_handle())?;
+    let stderr = inheritable_duplicate(stderr.as_raw_handle())?;
+    let mut handles = [stdin.0, stdout.0, stderr.0];
+    let mut attributes = ProcessAttributes::for_handles(&mut handles)?;
+    let mut startup: StartupInfoEx = unsafe { std::mem::zeroed() };
+    startup.startup.size = std::mem::size_of::<StartupInfoEx>() as u32;
+    startup.startup.flags = 0x100; // STARTF_USESTDHANDLES
+    startup.startup.stdin = stdin.0;
+    startup.startup.stdout = stdout.0;
+    startup.startup.stderr = stderr.0;
+    startup.attributes = attributes.0.as_mut_ptr().cast();
+    let mut information: ProcessInformation = unsafe { std::mem::zeroed() };
+    // Rust's stable Command API cannot supply an explicit handle list. Keep the
+    // narrow native boundary here instead of changing every parent pipe handle.
+    if unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            command_line.as_mut_ptr(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            1,
+            CREATE_NO_WINDOW | 0x200 | 0x400 | 0x0008_0000,
+            environment.as_mut_ptr().cast(),
+            directory.as_ptr(),
+            &mut startup.startup,
+            &mut information,
+        )
+    } == 0
+    {
+        return Err(failure("start isolated managed process"));
+    }
+    let _thread = OwnedHandle(information.thread);
+    Ok((OwnedHandle(information.process), information.pid))
+}
+
 pub fn start_job(
     root: &Path,
     label: &str,
@@ -655,21 +934,11 @@ pub fn start_job(
         .append(true)
         .open(&error_path)
         .map_err(|e| e.to_string())?;
-    let mut child = Command::new(&executable)
-        .args(args)
-        .envs(environment.iter().map(|(k, v)| (k, v)))
-        .env("BEZ_DESKTOP_STATE_DIR", root)
-        .env("BEZ_HOME", root)
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
-        .creation_flags(CREATE_NO_WINDOW | 0x200)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    isolate_inherited_standard_handles()?;
+    let (child, pid) =
+        spawn_managed_process(&executable, args, root, environment, &stdout, &stderr)?;
     let result = (|| {
-        use std::os::windows::io::AsRawHandle;
-        let record = process_snapshot(child.as_raw_handle(), child.id())?;
+        let record = process_snapshot(child.0, pid)?;
         atomic_write(
             &path,
             &serde_json::to_vec(&record).map_err(|e| e.to_string())?,
@@ -677,8 +946,10 @@ pub fn start_job(
         Ok(record.pid)
     })();
     if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+        unsafe {
+            TerminateProcess(child.0, 1);
+            WaitForSingleObject(child.0, 5000);
+        }
     }
     result
 }
@@ -708,6 +979,262 @@ pub fn stop_job(root: &Path, label: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    const CAPTURE_FIXTURE: &str = "adapters::windows_native::tests::managed_job_child_fixture";
+    const CAPTURE_JOB: &str = "owned-captured-launcher-fixture";
+    const QUOTED_ARGUMENT: &str = "not-this-fixture: пробел \"quoted\" trailing\\";
+
+    fn fixture_arguments() -> Vec<String> {
+        [
+            "--exact",
+            CAPTURE_FIXTURE,
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+            "--skip",
+            QUOTED_ARGUMENT,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    #[test]
+    #[ignore = "owned subprocess entrypoint, executed by the managed-job regression"]
+    fn managed_job_child_fixture() {
+        let root = PathBuf::from(std::env::var_os("BEZ_TEST_JOB_ROOT").unwrap());
+        match std::env::var("BEZ_TEST_JOB_MODE").unwrap().as_str() {
+            "worker" => {
+                assert_eq!(std::env::current_dir().unwrap(), root);
+                assert_eq!(PathBuf::from(std::env::var_os("BEZ_HOME").unwrap()), root);
+                assert_eq!(
+                    PathBuf::from(std::env::var_os("BEZ_DESKTOP_STATE_DIR").unwrap()),
+                    root
+                );
+                assert_eq!(std::env::var("BEZ_TEST_CASE").unwrap(), QUOTED_ARGUMENT);
+                assert_eq!(
+                    std::env::vars_os()
+                        .filter(|(key, _)| key
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case("BEZ_TEST_CASE"))
+                        .count(),
+                    1
+                );
+                assert!(std::env::args().any(|arg| arg == QUOTED_ARGUMENT));
+                assert_eq!(std::io::stdin().read(&mut [0u8; 1]).unwrap(), 0);
+                println!("managed-worker-log");
+                eprintln!("managed-worker-error-log");
+                fs::write(root.join("worker-ready"), b"exact worker fixture").unwrap();
+                // The parent normally stops the identity-bound job immediately;
+                // this fallback also bounds a failed test's lifetime.
+                thread::sleep(Duration::from_secs(20));
+            }
+            "echo" => {
+                println!("explicit-inherited-stdout");
+                eprintln!("explicit-inherited-stderr");
+            }
+            mode @ ("launcher" | "launcher-extra-aliases") => {
+                let handles = [-10i32, -11, -12].map(|kind| unsafe {
+                    let handle = GetStdHandle(kind as u32);
+                    assert!(!handle.is_null() && handle as isize != -1);
+                    // Model the inheritable standard handles supplied by the
+                    // real PowerShell installer without changing our parent.
+                    assert_ne!(SetHandleInformation(handle, 1, 1), 0);
+                    handle
+                });
+                // Nested capture can leave additional inheritable aliases to
+                // the outer installer's pipes. They are intentionally NOT any
+                // GetStdHandle value and must remain usable by this launcher.
+                let aliases = if mode == "launcher-extra-aliases" {
+                    handles[1..]
+                        .iter()
+                        .map(|&handle| inheritable_duplicate(handle).unwrap())
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                for alias in &aliases {
+                    assert!(!handles.contains(&alias.0));
+                }
+                start_job(
+                    &root,
+                    CAPTURE_JOB,
+                    &std::env::current_exe().unwrap(),
+                    &fixture_arguments(),
+                    &[
+                        ("BEZ_TEST_JOB_MODE".into(), "worker".into()),
+                        ("Bez_Test_Case".into(), "superseded".into()),
+                        ("BEZ_TEST_CASE".into(), QUOTED_ARGUMENT.into()),
+                    ],
+                )
+                .unwrap();
+                for (kind, expected) in [-10i32, -11, -12].into_iter().zip(handles) {
+                    let actual = unsafe { GetStdHandle(kind as u32) };
+                    assert_eq!(actual, expected, "standard handle value changed");
+                    let mut flags = 0;
+                    assert_ne!(unsafe { GetHandleInformation(actual, &mut flags) }, 0);
+                    assert_eq!(flags & 1, 0, "installer handle remained inheritable");
+                }
+                for alias in &aliases {
+                    let mut flags = 0;
+                    assert_ne!(unsafe { GetHandleInformation(alias.0, &mut flags) }, 0);
+                    assert_eq!(flags & 1, 1, "unrelated launcher handle was changed");
+                }
+                let echo = Command::new(std::env::current_exe().unwrap())
+                    .args(fixture_arguments())
+                    .env("BEZ_TEST_JOB_MODE", "echo")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit())
+                    .status()
+                    .unwrap();
+                assert!(echo.success(), "explicit Stdio inheritance stopped working");
+                println!("managed-launcher-complete");
+            }
+            other => panic!("unexpected owned fixture mode: {other}"),
+        }
+    }
+
+    #[test]
+    fn managed_job_outlives_launcher_without_retaining_captured_pipes() {
+        assert_managed_job_releases_capture("launcher");
+    }
+
+    #[test]
+    fn managed_job_outlives_launcher_without_retaining_unrelated_pipe_aliases() {
+        assert_managed_job_releases_capture("launcher-extra-aliases");
+    }
+
+    fn assert_managed_job_releases_capture(mode: &str) {
+        let root = std::env::temp_dir().join(format!(
+            "bez managed capture Юникод-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut launcher = Command::new(std::env::current_exe().unwrap())
+            .args(fixture_arguments())
+            .env("BEZ_TEST_JOB_ROOT", &root)
+            .env("BEZ_TEST_JOB_MODE", mode)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let stdout = launcher.stdout.take().unwrap();
+        let stderr = launcher.stderr.take().unwrap();
+        let readers = [
+            ("stdout", Box::new(stdout) as Box<dyn Read + Send>),
+            ("stderr", Box::new(stderr) as Box<dyn Read + Send>),
+        ]
+        .into_iter()
+        .map(|(name, stream)| {
+            let sender = sender.clone();
+            thread::spawn(move || {
+                let mut bytes = vec![];
+                let result = stream.take(65_537).read_to_end(&mut bytes);
+                let _ = sender.send((name, result, bytes));
+            })
+        })
+        .collect::<Vec<_>>();
+        drop(sender);
+        let result = (|| -> Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(7);
+            loop {
+                if let Some(status) = launcher.try_wait().map_err(|e| e.to_string())? {
+                    if !status.success() {
+                        return Err(format!("owned launcher failed: {status}"));
+                    }
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err("owned launcher exceeded its deadline".into());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            for _ in 0..2 {
+                let (name, read, bytes) = receiver
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|_| "live managed job retained a launcher output pipe".to_owned())?;
+                read.map_err(|e| e.to_string())?;
+                if bytes.len() > 65_536 {
+                    return Err("owned fixture output exceeded its bound".into());
+                }
+                let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+                if name == "stdout" {
+                    stdout = text;
+                } else {
+                    stderr = text;
+                }
+            }
+            if !stdout.contains("managed-launcher-complete")
+                || !stdout.contains("explicit-inherited-stdout")
+                || !stderr.contains("explicit-inherited-stderr")
+            {
+                return Err(format!(
+                    "fixture entrypoint or explicit I/O failed: {stdout}; {stderr}"
+                ));
+            }
+            loop {
+                if job_running(&root, CAPTURE_JOB)?.is_none() {
+                    return Err("managed worker did not survive successful launcher exit".into());
+                }
+                if fs::read(root.join("worker-ready")).ok().as_deref()
+                    == Some(b"exact worker fixture")
+                {
+                    let job = job_path(&root, CAPTURE_JOB)?;
+                    if !fs::read_to_string(job.with_extension("stdout.log"))
+                        .map_err(|error| error.to_string())?
+                        .contains("managed-worker-log")
+                        || !fs::read_to_string(job.with_extension("stderr.log"))
+                            .map_err(|error| error.to_string())?
+                            .contains("managed-worker-error-log")
+                    {
+                        return Err("managed worker lost its explicitly allowed log handles".into());
+                    }
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err("exact managed worker did not execute".into());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Ok(())
+        })();
+        // Clean up before reporting a regression, using the existing creation-
+        // time/executable admission instead of terminating a process by PID.
+        let cleanup = stop_job(&root, CAPTURE_JOB);
+        if launcher.try_wait().unwrap().is_none() {
+            let _ = launcher.kill();
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        while (launcher.try_wait().unwrap().is_none() || readers.iter().any(|r| !r.is_finished()))
+            && Instant::now() < until
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let drained = readers.iter().all(|r| r.is_finished());
+        for reader in readers {
+            if reader.is_finished() {
+                reader.join().unwrap();
+            }
+        }
+        cleanup.unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(drained, "owned fixture pipes did not close after cleanup");
+        result.unwrap();
+    }
+
     #[test]
     fn process_identity_requires_time_and_executable_not_only_pid() {
         assert!(same_path(

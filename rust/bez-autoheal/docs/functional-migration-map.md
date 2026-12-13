@@ -102,3 +102,7 @@ P22 и P23 подключены к установленному entrypoint. Па
 В policy, model, reducer, protocol и UI view model запрещены прямые вызовы `std::process::Command`, файловой системы, сети, системного DNS и macOS API. Эти операции принадлежат только adapter-модулям. Adapter получает готовый план и возвращает результат применения. Решение о том, что именно применять, принимается чистым кодом до вызова adapter.
 
 В Rust-модулях не должно быть глобального изменяемого состояния. Состояние передаётся явно, а новый snapshot возвращается из функции. Ошибки являются типами результата. Время, случайность и чтение окружения передаются через входные значения или узкие runtime boundaries.
+
+## Active shared autoheal policy owners
+
+See [shared-autoheal-owners.md](shared-autoheal-owners.md) for active decision/effect boundaries, retained inactive recovery assets, and exact-source deployment admission.

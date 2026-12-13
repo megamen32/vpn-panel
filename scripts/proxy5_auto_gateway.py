@@ -342,7 +342,7 @@ def load_vps(path: str | None) -> list[dict]:
 
 
 def failover_tier(candidate: dict) -> int:
-    """One policy for every VPS: verified public, same-VPS Tailnet, other transport."""
+    """Legacy compatibility helper; active GeoState receives tiers from Rust."""
     explicit = candidate.get("failoverTier")
     if explicit is not None:
         return explicit
@@ -458,22 +458,55 @@ def restore_geo_cache(data, now):
 class GeoState:
     GROUPS = ("US", "DE", "FI", "WORLD")
 
-    def __init__(self, *, state_file: str | None = None, sample_size: int = 24, telegram=None):
+    def __init__(self, *, state_file: str | None = None, sample_size: int = 24,
+                 telegram=None, engine=None, clock=None):
+        from geo_gateway_adapter import GeoGatewayAdapter, legacy_state, milliseconds, valid_state
         self.lock = threading.RLock()
-        self.telegram = telegram
+        self.failure_event = threading.Event()
+        self.telegram, self.clock = telegram, clock or time.time
         self.state_file, self.sample_size = state_file, sample_size
         self.candidates, self.scores, self.selected = {}, {}, {}
         self.cursor, self.updated, self.source_stale = 0, 0.0, True
         self.last_error = "not_checked"
         self.persistence_error = None
         self.refresh_error = None
+        restored = None
         if state_file:
             try:
                 with open(state_file, encoding="utf-8") as source:
-                    data = json.load(source)
-                self.candidates, self.scores, self.selected, self.updated = restore_geo_cache(data, time.time())
+                    # The cache is a bounded local wire record, not a second database.
+                    encoded = source.read(4 * 1024 * 1024 + 1)
+                if len(encoded.encode()) > 4 * 1024 * 1024:
+                    raise ValueError("geographic cache exceeds limit")
+                data = json.loads(encoded)
+                now = self.clock()
+                self.candidates, scores, selected, updated = restore_geo_cache(data, now)
+                if "geo_core_state" not in data:
+                    restored = legacy_state(self.candidates, scores, selected, updated)
+                elif valid_state(data["geo_core_state"]):
+                    saved_at = data["geo_core_state"].get("updated_ms")
+                    if saved_at is None or saved_at <= milliseconds(now):
+                        restored = data["geo_core_state"]
             except (OSError, ValueError, TypeError, KeyError, AttributeError, json.JSONDecodeError):
                 pass
+        engine = engine or os.environ.get("BEZ_AUTOHEAL_ENGINE", "/usr/local/lib/vpn-panel/bez-autoheal")
+        self.planner = GeoGatewayAdapter(engine, state=restored)
+        self.planner.set_candidates(self.candidates)
+        self._plan("view")
+
+    def _plan(self, operation, observations=()):
+        from geo_gateway_adapter import milliseconds, score_projection
+        plan = self.planner.plan(operation, milliseconds(self.clock()), self.sample_size, observations)
+        if plan is not None:
+            self.scores = score_projection(plan["state"])
+            self.selected = dict(plan["state"]["selected"])
+            self.updated = (plan["state"]["updated_ms"] or 0) / 1000
+            self.cursor = plan["state"]["cursor"]
+        return plan
+
+    def _view(self, now=None):
+        from geo_gateway_adapter import milliseconds
+        return self.planner.cached_view(milliseconds(self.clock() if now is None else now))
 
     def save(self):
         if not self.state_file:
@@ -483,8 +516,10 @@ class GeoState:
         fd, path = tempfile.mkstemp(prefix=".autoheal-", dir=directory)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as output:
+                # v1 is a projection for safe rollback; the shared core state is authoritative.
                 json.dump({"version": 1, "scores": self.scores, "selected": self.selected,
-                           "candidates": list(self.candidates.values()), "updated": self.updated}, output)
+                           "candidates": list(self.candidates.values()), "updated": self.updated,
+                           "geo_core_state": self.planner.state}, output, allow_nan=False)
                 output.flush()
                 os.fsync(output.fileno())
             os.replace(path, self.state_file)
@@ -494,107 +529,119 @@ class GeoState:
 
     def set_candidates(self, candidates):
         with self.lock:
-            incoming = {item["id"]: item for item in candidates}
-            self.scores = {key: value for key, value in self.scores.items()
-                           if key in incoming and self.candidates.get(key) == incoming[key]}
+            incoming = {item["id"]: dict(item) for item in candidates}
+            self.planner.set_candidates(incoming)
             self.candidates = incoming
+            self._plan("view")
+
+    def _observation(self, candidate, result, now=None, *, sample_id=None):
+        from geo_gateway_adapter import fingerprint, milliseconds, finite
+        return {"id": candidate["id"], "fingerprint": fingerprint(candidate),
+                "ok": bool(result.ok),
+                "country": result.country if isinstance(result.country, str) else None,
+                "latency_ms": result.latency_ms if finite(result.latency_ms) else None,
+                "observed_at_ms": milliseconds(self.clock() if now is None else now),
+                "sample_id": sample_id if sample_id is not None else self.planner.next_sample_id()}
+
+    def _record(self, observations):
+        plan = self._plan("record", observations)
+        if plan is None or self.planner.error:
+            return False
+        # A full disk must not discard the accepted in-memory Rust decision.
+        try:
+            self.save()
+        except OSError as exc:
+            error = f"{type(exc).__name__}: {exc.errno}"
+            if self.persistence_error != error:
+                logging.exception("Cannot persist geo gateway state; keeping live scores")
+            self.persistence_error = error
+        else:
+            if self.persistence_error:
+                logging.info("Geo gateway state persistence recovered")
+            self.persistence_error = None
+        return True
 
     def record(self, ident, result, now=None):
-        now = time.time() if now is None else now
         with self.lock:
             if ident not in self.candidates:
-                return
-            score = self.scores.setdefault(ident, {"history": [], "last_success": 0, "latency_ms": None, "country": None, "ok": False})
-            ok = bool(result.ok and isinstance(result.country, str) and result.country in COUNTRIES
-                      and result.country != "RU" and isinstance(result.latency_ms, (int, float))
-                      and math.isfinite(result.latency_ms) and result.latency_ms >= 0)
-            score["history"] = (score.get("history", []) + [1 if ok else 0])[-20:]
-            score["ok"], score["last_checked"] = ok, now
-            if result.country:
-                score["country"] = result.country
-            if ok:
-                old = score.get("latency_ms")
-                score["latency_ms"] = result.latency_ms if old is None or result.latency_ms is None else old * 0.7 + result.latency_ms * 0.3
-                score["last_success"] = now
-            self.updated = now
-            self._groups(now)
-            # A full disk or temporary state-file I/O failure must not stop
-            # live route selection or kill the background refresh worker.
-            try:
-                self.save()
-            except OSError as exc:
-                error = f"{type(exc).__name__}: {exc.errno}"
-                if self.persistence_error != error:
-                    logging.exception("Cannot persist geo gateway state; keeping live scores")
-                self.persistence_error = error
-            else:
-                if self.persistence_error:
-                    logging.info("Geo gateway state persistence recovered")
-                self.persistence_error = None
+                return False
+            return self._record([self._observation(self.candidates[ident], result, now)])
 
     def _groups(self, now):
-        groups = {}
-        for group in self.GROUPS:
-            entries = []
-            for ident, candidate in sorted(self.candidates.items()):
-                score = self.scores.get(ident, {})
-                country, history = score.get("country"), score.get("history", [])
-                stability = sum(history) / len(history) if history else 0.0
-                fresh = 0 <= now - score.get("last_success", 0) <= MAX_VERIFIED_AGE
-                ok = bool(score.get("ok") and fresh and country and country not in ("RU", "XX", "ZZ") and (group == "WORLD" or country == group))
-                if group != "WORLD" and (country or candidate["country"]) != group:
-                    continue
-                entries.append({"id": ident, "type": candidate["type"], "country": country,
-                                "latency_ms": score.get("latency_ms"), "stability": round(stability, 3),
-                                "failoverTier": failover_tier(candidate),
-                                "last_success": score.get("last_success") or None, "eligible": ok})
-            available = [item for item in entries if item["eligible"] and item["latency_ms"] is not None]
-            def cost(item):
-                return item["latency_ms"] + 500 * (1 - item["stability"])
-            available.sort(key=lambda item: (item["failoverTier"], cost(item), item["id"]))
-            best = available[0] if available else None
-            current = next((item for item in available if item["id"] == self.selected.get(group)), None)
-            if (current and best and current["failoverTier"] == best["failoverTier"]
-                    and cost(current) <= cost(best) * 1.15 + 10):
-                best = current
-            self.selected[group] = best["id"] if best else None
-            groups[group] = {"ready": bool(best), "selected": self.selected[group], "candidates": entries}
-        return groups
+        plan = self._view(now)
+        if plan is None:
+            return {group: {"ready": False, "selected": None, "candidates": []} for group in self.GROUPS}
+        denied = self.planner.revoked
+        if not denied:
+            return plan["groups"]
+        return {name: {**group,
+                       "ready": group["ready"] and group["selected"] not in denied,
+                       "selected": group["selected"] if group["selected"] not in denied else None,
+                       "candidates": [{**item, "eligible": False} if item["id"] in denied else item
+                                      for item in group["candidates"]]}
+                for name, group in plan["groups"].items()}
+
+    def _admitted_candidates(self):
+        # Admission can only subtract identities from an existing Rust order.
+        return {ident: item for ident, item in self.candidates.items() if ident not in self.planner.revoked} \
+            if self.planner.revoked else self.candidates
 
     def status(self):
         with self.lock:
-            now = time.time()
+            now = self.clock()
+            plan = self._view(now)
             groups = self._groups(now)
-            us = groups["US"]
-            chosen = next((item for item in us["candidates"] if item["id"] == us["selected"]), None)
             best = None
-            if chosen:
-                candidate = self.candidates[chosen["id"]]
-                best = {"ip": candidate["host"], "port": candidate["port"], "latency_ms": chosen["latency_ms"], "stability": chosen["stability"]}
-            last = max((score.get("last_success", 0) for score in self.scores.values()), default=0)
-            return {"schemaVersion": 1, "mode": "geo-auto", "updatedAt": self.updated or None,
-                    "stale": self.source_stale or not last or now - last > MAX_VERIFIED_AGE, "groups": groups,
-                    "ready": us["ready"], "verified_us_exits": sum(item["eligible"] for item in us["candidates"]),
-                    "eligible_candidates": len(self.candidates), "checked_candidates": len(self.scores), "best": best,
-                    "last_verified_seconds_ago": round(now - last) if last else None, "error": self.last_error,
+            if plan:
+                summary = dict(plan["summary"])
+                summary["ready"] = groups["US"]["ready"]
+                summary["verified_us_exits"] = sum(item["eligible"] for item in groups["US"]["candidates"])
+                if summary["last_verified_seconds_ago"] is not None:
+                    # Presentation only; Rust's expiry controls admission and staleness.
+                    elapsed = now - self.planner.planned_at_ms / 1000
+                    summary["last_verified_seconds_ago"] += max(0, round(elapsed))
+                if plan["best_id"] and plan["best_id"] not in self.planner.revoked:
+                    candidate = self.candidates[plan["best_id"]]
+                    entry = next(item for item in groups["US"]["candidates"] if item["id"] == plan["best_id"])
+                    best = {"ip": candidate["host"], "port": candidate["port"],
+                            "latency_ms": entry["latency_ms"], "stability": entry["stability"]}
+            else:
+                summary = {"schemaVersion": 1, "mode": "geo-auto", "updatedAt": self.updated or None,
+                           "stale": True, "ready": False, "verified_us_exits": 0,
+                           "eligible_candidates": len(self.candidates), "checked_candidates": len(self.scores),
+                           "last_verified_seconds_ago": None}
+            summary["stale"] = summary["stale"] or self.source_stale
+            return {**summary, "groups": groups, "best": best, "error": self.last_error,
                     "persistenceError": self.persistence_error, "refreshError": self.refresh_error,
-                    "telegram": self.telegram.status(self.candidates, self.scores) if self.telegram else {"enabled": False}}
+                    "geoEngine": {"engine": "bez-domain", "ready": plan is not None,
+                                  "pendingDecision": bool(self.planner.pending or self.planner.revoked),
+                                  "blockedCandidates": len(self.planner.revoked),
+                                  "error": self.planner.error or (None if plan else "plan_expired")},
+                    "telegram": self.telegram.status(self._admitted_candidates(), self.scores if plan else {})
+                    if self.telegram else {"enabled": False}}
 
     def choices(self, group="US", *, host=None):
         with self.lock:
-            if self.telegram and host is not None and self.telegram.handles(host):
-                return self.telegram.choices(self.candidates, self.scores)
-            selected = self._groups(time.time())[group]["selected"]
-            if not selected:
+            plan = self._view()
+            if plan is None:
                 return []
-            entries = self._groups(time.time())[group]["candidates"]
-            reserves = sorted((item for item in entries if item["eligible"] and item["id"] != selected),
-                              key=lambda item: (item["failoverTier"],
-                                                item["latency_ms"] + 500 * (1 - item["stability"]), item["id"]))
-            return [self.candidates[ident] for ident in [selected] + [item["id"] for item in reserves[:MAX_CHOICES - 1]]]
+            if self.telegram and host is not None and self.telegram.handles(host):
+                return self.telegram.choices(self._admitted_candidates(), self.scores)
+            return [self.candidates[ident] for ident in plan["choices"][group] if ident not in self.planner.revoked]
 
     def mark_failed(self, candidate):
-        self.record(candidate["id"], ProbeResult(False, None, None, None))
+        with self.lock:
+            # Bind to the actual attempted endpoint, even if the catalogue changed in flight.
+            queued = self.planner.queue_observations([
+                self._observation(candidate, ProbeResult(False, None, None, None))])
+            if queued:
+                self.failure_event.set()
+            return queued
+
+    def drain_failures(self):
+        """Only the existing refresh owner performs failure-driven planner I/O."""
+        with self.lock:
+            return self._record([]) if self.planner.pending else True
 
     def refresh(self, vps_config=None):
         stale = False
@@ -607,7 +654,7 @@ class GeoState:
             with urllib.request.urlopen(REGISTRY, timeout=5) as response:
                 snapshot = json.load(response)
             synced = snapshot.get("last_sync_at")
-            if not isinstance(synced, (int, float)) or isinstance(synced, bool) or not -300 <= time.time() - synced <= MAX_SOURCE_AGE:
+            if not isinstance(synced, (int, float)) or isinstance(synced, bool) or not -300 <= self.clock() - synced <= MAX_SOURCE_AGE:
                 raise ValueError("stale catalogue")
             proxies = non_ru_candidates(snapshot)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
@@ -617,29 +664,22 @@ class GeoState:
         if not stale:
             self.last_error = ""
         self.set_candidates(vps + proxies)
-        candidates = sorted(self.candidates)
-        if not candidates:
-            self.refresh_telegram(vps_config)
-            return 0
         with self.lock:
-            groups = self._groups(time.time())
-            active = [item["id"] for item in self.candidates.values() if item["type"] == "vps"]
-            for group in groups.values():
-                if group["selected"]:
-                    active.append(group["selected"])
-                reserves = sorted((item for item in group["candidates"] if item["eligible"] and item["id"] != group["selected"]),
-                                  key=lambda item: (item["failoverTier"],
-                                                    item["latency_ms"] + 500 * (1 - item["stability"]), item["id"]))
-                active.extend(item["id"] for item in reserves[:5])
-            discovery = [ident for ident in candidates if self.candidates[ident]["type"] == "proxy5"]
-            count = min(self.sample_size, len(discovery))
-            sample = list(dict.fromkeys(active + [discovery[(self.cursor + i) % len(discovery)] for i in range(count)]))
-            if discovery:
-                self.cursor = (self.cursor + count) % len(discovery)
+            plan = self._plan("sample")
+            if plan is None or self.planner.error:
+                raise RuntimeError("Geographic Rust sample plan unavailable")
+            # Capture identity and ordering before probes start. A late old endpoint
+            # result cannot qualify its replacement or overwrite a newer failure.
+            attempts = [(dict(self.candidates[ident]), self.planner.next_sample_id()) for ident in plan["probes"]]
+        def measure(attempt):
+            candidate, sample_id = attempt
+            result = probe_candidate(candidate)
+            return self._observation(candidate, result, sample_id=sample_id)
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-            results = list(executor.map(probe_candidate, [self.candidates[ident] for ident in sample]))
-        for ident, result in zip(sample, results):
-            self.record(ident, result)
+            observations = list(executor.map(measure, attempts))
+        with self.lock:
+            if not self._record(observations):
+                raise RuntimeError("Geographic Rust observation record unavailable")
         self.refresh_telegram(vps_config)
         return sum(group["ready"] for group in self.status()["groups"].values())
 
@@ -648,15 +688,14 @@ class GeoState:
             return
         from telegram_gateway_adapter import context_signature
         with self.lock:
-            candidates = {ident: dict(candidate) for ident, candidate in self.candidates.items()}
+            plan = self._view()
+            if plan is None:
+                raise RuntimeError("Geographic Rust admission unavailable")
+            candidates = {ident: dict(candidate) for ident, candidate in self._admitted_candidates().items()}
             scores = {ident: dict(score) for ident, score in self.scores.items()}
-            ranked = sorted((item for item in self._groups(time.time())["WORLD"]["candidates"]
-                             if item["eligible"] and item["latency_ms"] is not None),
-                            key=lambda item: (item["failoverTier"], item["latency_ms"], item["id"]))
-        self.telegram.refresh(candidates, scores, [item["id"] for item in ranked],
-                              context=context_signature(vps_config),
-                              tiers={ident: failover_tier(candidate) for ident, candidate in candidates.items()})
-
+            ranked = list(plan["telegram_probe_order"])
+            tiers = {item["id"]: item["failoverTier"] for item in plan["groups"]["WORLD"]["candidates"]}
+        self.telegram.refresh(candidates, scores, ranked, context=context_signature(vps_config), tiers=tiers)
 
 class Gateway(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
@@ -861,8 +900,21 @@ def notify_watchdog() -> None:
 
 
 def refresh_forever(state: GeoState, vps_config: str | None = None) -> None:
+    next_refresh = time.monotonic() + 30
+    drain_allowed = True
     while True:
-        time.sleep(30)
+        state.failure_event.wait(max(0, next_refresh - time.monotonic()))
+        state.failure_event.clear()
+        if drain_allowed:
+            try:
+                # Coalesce failed connects before slow catalogue/probe I/O. This
+                # is not a completed refresh and must never feed the watchdog.
+                drain_allowed = state.drain_failures()
+            except Exception:
+                logging.exception("Geo gateway failure drain failed; retrying on periodic refresh")
+                drain_allowed = False
+        if time.monotonic() < next_refresh:
+            continue
         try:
             state.refresh(vps_config)
         except Exception as exc:
@@ -871,9 +923,14 @@ def refresh_forever(state: GeoState, vps_config: str | None = None) -> None:
             # heartbeat, so systemd eventually replaces the whole process.
             state.refresh_error = type(exc).__name__
             logging.exception("Geo gateway refresh failed; retrying")
-            continue
-        state.refresh_error = None
-        notify_watchdog()
+        else:
+            state.refresh_error = None
+            notify_watchdog()
+        finally:
+            # Failure events do not accelerate network probes or starve their
+            # existing cadence. An unavailable engine is retried by this owner.
+            next_refresh = time.monotonic() + 30
+            drain_allowed = True
 
 
 def run(state: GeoState, vps_config: str | None = None) -> None:
@@ -921,7 +978,8 @@ def main() -> None:
     parser.add_argument("--sample-size", type=int, default=24)
     parser.add_argument("--vps-config")
     parser.add_argument("--state-file")
-    parser.add_argument("--autoheal-engine", help="absolute path to the shared Rust bez engine")
+    parser.add_argument("--autoheal-engine", default=os.environ.get("BEZ_AUTOHEAL_ENGINE", "/usr/local/lib/vpn-panel/bez-autoheal"),
+                        help="absolute path to the shared Rust bez engine")
     parser.add_argument("--telegram-catalog", help="canonical Telegram lane JSON address catalog")
     args = parser.parse_args()
     if not 1 <= args.sample_size <= 64:
@@ -929,14 +987,10 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     state_file = args.state_file or (None if args.check else "/var/lib/vpn-panel-autoheal/state.json")
     telegram = None
-    if args.autoheal_engine:
-        if not args.telegram_catalog:
-            parser.error("--autoheal-engine requires --telegram-catalog")
+    if args.telegram_catalog:
         from telegram_gateway_adapter import TelegramGatewayAdapter
         telegram = TelegramGatewayAdapter(args.autoheal_engine, args.telegram_catalog)
-    elif args.telegram_catalog:
-        parser.error("--telegram-catalog requires --autoheal-engine")
-    state = GeoState(sample_size=args.sample_size, state_file=state_file, telegram=telegram)
+    state = GeoState(sample_size=args.sample_size, state_file=state_file, telegram=telegram, engine=args.autoheal_engine)
     state.refresh(args.vps_config)
     if args.check:
         print(json.dumps(state.status()))

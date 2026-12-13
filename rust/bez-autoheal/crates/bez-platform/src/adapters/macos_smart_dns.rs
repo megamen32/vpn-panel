@@ -410,7 +410,7 @@ impl MacosSmartDnsAdapter {
         validate_apply_plan(plan)?;
         #[cfg(target_os = "macos")]
         {
-            return apply_macos(plan);
+            apply_macos(plan)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -426,7 +426,7 @@ impl MacosSmartDnsAdapter {
         validate_restore_plan(plan)?;
         #[cfg(target_os = "macos")]
         {
-            return restore_macos(plan);
+            restore_macos(plan)
         }
         #[cfg(not(target_os = "macos"))]
         {

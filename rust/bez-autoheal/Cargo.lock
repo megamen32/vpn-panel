@@ -130,6 +130,7 @@ name = "bez-agent"
 version = "0.1.0"
 dependencies = [
  "bez-domain",
+ "bez-plan",
  "bez-platform",
  "bez-probes",
  "bez-runtime",
@@ -159,6 +160,15 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "bez-plan"
+version = "0.1.0"
+dependencies = [
+ "bez-domain",
+ "libc",
+ "serde_json",
 ]
 
 [[package]]

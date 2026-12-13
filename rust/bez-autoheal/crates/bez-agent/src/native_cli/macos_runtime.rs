@@ -197,6 +197,21 @@ fn rollback(control: &mut impl Control, snapshot: &mut Snapshot) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn desktop_service_process(output: &str) -> Result<Option<Value>> {
+    let Some(process) = parse_process(output)? else {
+        return Ok(None);
+    };
+    let identity = process_identity(process.pid)?.ok_or("native GUI process disappeared")?;
+    let executable = process_executable(process.pid)?;
+    if process_identity(process.pid)?.as_ref() != Some(&identity) {
+        return Err("native GUI process identity changed during observation".into());
+    }
+    Ok(Some(
+        json!({"pid":process.pid,"identity":identity,"executable":executable,
+        "program":process.program,"arguments":process.arguments}),
+    ))
+}
+
 fn parse_process(output: &str) -> Result<Option<Process>> {
     let mut program = None;
     let mut pid = None;
@@ -361,10 +376,10 @@ impl Control for NativeControl {
         } else {
             None
         };
-        let disabled = self
-            .launch(&["print-disabled", &format!("gui/{}", uid())])?
-            .lines()
-            .any(|line| line.trim().trim_end_matches(',') == format!("\"{LABEL}\" => true"));
+        let disabled = desktop_service_disabled(
+            &self.launch(&["print-disabled", &format!("gui/{}", uid())])?,
+            LABEL,
+        )?;
         Ok(Some(Job {
             bytes,
             document,
@@ -796,6 +811,24 @@ impl Reconciler {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn desktop_gui_process_observation_binds_actual_identity_and_executable() {
+        let pid = std::process::id();
+        let executable = process_executable(pid).unwrap();
+        let text = format!(
+            "gui/501/fixture = {{\n state = running\n program = {}\n arguments = {{\n {}\n }}\n pid = {pid}\n}}\n",
+            executable.display(), executable.display()
+        );
+        let observed = desktop_service_process(&text).unwrap().unwrap();
+        assert_eq!(observed["pid"], pid);
+        assert_eq!(
+            observed["identity"],
+            process_identity(pid).unwrap().unwrap()
+        );
+        assert_eq!(observed["executable"], json!(executable));
+        assert_eq!(observed["arguments"], json!([executable]));
+        assert!(desktop_service_process("state = running\npid = 0\n").is_err());
+    }
     use super::*;
     fn paths() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
         let root = PathBuf::from("/Users/test/Library/Application Support/BezVPN");

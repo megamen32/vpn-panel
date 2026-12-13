@@ -262,3 +262,9 @@ test("deploy wrapper preserves the client DNS address and automatically rolls ba
   assert.match(source, /remote_run --rollback "\$backup"/);
   assert.doesNotMatch(source, /haproxy|watchdog/i);
 });
+
+test("router deploy canary preserves required service rollback without example HTTP dependence", { timeout: 20_000 }, async () => {
+  await execFileAsync("python3", ["-B", "tests/test_smartdns_deploy_contract.py", "RouterCanary"], {
+    cwd: root, timeout: 15_000,
+  });
+});

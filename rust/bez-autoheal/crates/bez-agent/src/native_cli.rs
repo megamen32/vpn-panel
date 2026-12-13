@@ -17,8 +17,14 @@ mod autoheal;
 mod configuration;
 mod egress;
 mod healing;
+#[cfg(not(windows))]
+mod launchctl_state;
+#[cfg(not(windows))]
+pub(crate) use launchctl_state::disabled as desktop_service_disabled;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod macos_runtime;
+#[cfg(windows)]
+mod process_capture;
 mod route_catalog;
 mod tailscale;
 #[cfg(windows)]
@@ -727,7 +733,7 @@ fn remove_if_exists(path: &Path) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
-struct RuntimeLock {
+pub(crate) struct RuntimeLock {
     _file: File,
 }
 impl RuntimeLock {
@@ -744,7 +750,30 @@ impl RuntimeLock {
             Err(error) => Err(error),
         }
     }
+    #[cfg(unix)]
+    fn inherited_file() -> Option<File> {
+        use std::os::fd::FromRawFd;
+        let fd = std::env::var("BEZ_RUNTIME_LOCK_FD")
+            .ok()?
+            .parse::<i32>()
+            .ok()?;
+        if fd < 3 {
+            return None;
+        }
+        // The syscall rejects invalid descriptors without constructing an invalid
+        // BorrowedFd. Only the successful, close-on-exec duplicate becomes ours.
+        let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+        if duplicate < 0 {
+            None
+        } else {
+            Some(unsafe { File::from_raw_fd(duplicate) })
+        }
+    }
     fn acquire_with_timeout(root: &Path, timeout: Duration) -> Result<Self> {
+        // Capture before opening anything: a stale descriptor number must not be
+        // recycled by our own open and mistaken for an inherited lock.
+        #[cfg(unix)]
+        let inherited = Self::inherited_file();
         let path = root.join("runtime.lock");
         if let Ok(meta) = fs::symlink_metadata(&path) {
             if !meta.is_file() || meta.file_type().is_symlink() {
@@ -789,15 +818,16 @@ impl RuntimeLock {
             if meta.uid() != uid() || meta.mode() & 0o022 != 0 {
                 return Err("unsafe runtime lock owner".into());
             }
-            // A legacy installer may already hold this exact lock through an inherited fd.
-            if let Ok(fd) = std::env::var("BEZ_RUNTIME_LOCK_FD") {
-                if let Ok(fd) = fd.parse::<i32>() {
-                    if fd >= 3 {
-                        let inherited = fs::metadata(format!("/dev/fd/{fd}"));
-                        if inherited.is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino()) {
-                            return Ok(Self { _file: file });
-                        }
-                    }
+            // macOS /dev/fd path metadata can report a different device from
+            // fstat. Check the actual owned descriptor, including flock ownership;
+            // matching an inode alone does not exclude another open description.
+            if let Some(inherited) = inherited {
+                if inherited
+                    .metadata()
+                    .is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
+                    && unsafe { flock(inherited.as_raw_fd(), 2 | 4) } == 0
+                {
+                    return Ok(Self { _file: inherited });
                 }
             }
             let deadline = Instant::now() + timeout;
@@ -814,6 +844,189 @@ impl RuntimeLock {
         Ok(Self { _file: file })
     }
 }
+#[cfg(all(test, unix))]
+mod runtime_lock_tests {
+    use super::*;
+    use std::os::unix::{fs::DirBuilderExt, io::AsRawFd, process::CommandExt};
+
+    fn fixture() -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bez-runtime-lock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::write(root.join("probe"), b"owned descriptor fixture").unwrap();
+        root
+    }
+
+    fn child(root: &Path, case: &str, inherited: Option<i32>) {
+        let output = root.join(format!("{case}.out"));
+        let errors = root.join(format!("{case}.err"));
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "native_cli::runtime_lock_tests::runtime_lock_child_fixture",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("BEZ_TEST_RUNTIME_LOCK_ROOT", root)
+            .env("BEZ_TEST_RUNTIME_LOCK_CASE", case)
+            .env_remove("BEZ_RUNTIME_LOCK_FD")
+            .stdin(Stdio::null())
+            .stdout(File::create(&output).unwrap())
+            .stderr(File::create(&errors).unwrap());
+        if let Some(fd) = inherited {
+            command.env("BEZ_RUNTIME_LOCK_FD", fd.to_string());
+            // Change inheritance only in this owned child, never in the test
+            // process where another parallel test may launch a subprocess.
+            unsafe {
+                command.pre_exec(move || {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let mut process = command.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = process.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = process.kill();
+                let cleanup = Instant::now() + Duration::from_secs(1);
+                while process.try_wait().unwrap().is_none() && Instant::now() < cleanup {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                panic!("owned runtime-lock fixture exceeded its deadline");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(fs::metadata(&output).unwrap().len() < 65_536);
+        assert!(fs::metadata(&errors).unwrap().len() < 65_536);
+        let output = fs::read_to_string(output).unwrap();
+        let errors = fs::read_to_string(errors).unwrap();
+        assert!(status.success(), "{case}: {status}; {output}; {errors}");
+        assert!(output.contains(&format!("runtime-lock-fixture-complete:{case}")));
+    }
+
+    #[test]
+    #[ignore = "owned subprocess entrypoint, executed by the runtime-lock regressions"]
+    fn runtime_lock_child_fixture() {
+        let root = PathBuf::from(std::env::var_os("BEZ_TEST_RUNTIME_LOCK_ROOT").unwrap());
+        let case = std::env::var("BEZ_TEST_RUNTIME_LOCK_CASE").unwrap();
+        // Environment mutation is confined to this exact single-test child.
+        match case.as_str() {
+            "invalid" => std::env::set_var("BEZ_RUNTIME_LOCK_FD", i32::MAX.to_string()),
+            "malformed" => std::env::set_var("BEZ_RUNTIME_LOCK_FD", "not-a-descriptor"),
+            "closed" => {
+                let file = File::open(root.join("probe")).unwrap();
+                std::env::set_var("BEZ_RUNTIME_LOCK_FD", file.as_raw_fd().to_string());
+                drop(file);
+            }
+            _ => {}
+        }
+        let result = RuntimeLock::acquire_with_timeout(&root, Duration::ZERO);
+        if case == "inherited" {
+            let original = std::env::var("BEZ_RUNTIME_LOCK_FD")
+                .unwrap()
+                .parse::<i32>()
+                .unwrap();
+            let guard = result.expect("the actual inherited locked description must be accepted");
+            assert_ne!(guard._file.as_raw_fd(), original);
+            assert_ne!(
+                unsafe { libc::fcntl(guard._file.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC,
+                0
+            );
+            drop(guard);
+            assert!(
+                unsafe { libc::fcntl(original, libc::F_GETFD) } >= 0,
+                "original descriptor was closed"
+            );
+            let contender = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(root.join("runtime.lock"))
+                .unwrap();
+            assert_ne!(
+                unsafe { flock(contender.as_raw_fd(), 2 | 4) },
+                0,
+                "dropping a duplicate released the inherited lock"
+            );
+        } else {
+            let error = result
+                .err()
+                .expect("an unrelated or invalid descriptor cannot bypass the held lock");
+            assert_eq!(
+                error.to_string(),
+                "another Bez operation owns the runtime lock"
+            );
+        }
+        println!("runtime-lock-fixture-complete:{case}");
+    }
+
+    #[test]
+    fn runtime_lock_accepts_actual_inherited_description_without_closing_original() {
+        let root = fixture();
+        let owner = RuntimeLock::acquire_with_timeout(&root, Duration::ZERO).unwrap();
+        child(&root, "inherited", Some(owner._file.as_raw_fd()));
+        drop(owner);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_lock_refuses_same_inode_unlocked_and_mismatched_descriptions() {
+        let root = fixture();
+        let owner = RuntimeLock::acquire_with_timeout(&root, Duration::ZERO).unwrap();
+        let same = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(root.join("runtime.lock"))
+            .unwrap();
+        let other = File::open(root.join("probe")).unwrap();
+        child(&root, "same-inode-unlocked", Some(same.as_raw_fd()));
+        child(&root, "mismatched", Some(other.as_raw_fd()));
+        drop((owner, same, other));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_lock_refuses_invalid_malformed_and_recycled_descriptors() {
+        let root = fixture();
+        let owner = RuntimeLock::acquire_with_timeout(&root, Duration::ZERO).unwrap();
+        for case in ["invalid", "malformed", "closed"] {
+            child(&root, case, None);
+        }
+        drop(owner);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn desktop_operation_lock() -> Result<RuntimeLock> {
+    RuntimeLock::acquire(&state_dir()?)
+}
+#[cfg(not(windows))]
+pub(crate) fn desktop_service_process(output: &str) -> Result<Option<Value>> {
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    {
+        macos_runtime::desktop_service_process(output)
+    }
+    #[cfg(not(any(target_os = "macos", all(test, unix))))]
+    {
+        let _ = output;
+        Err("native GUI process observation requires macOS".into())
+    }
+}
 pub struct ProcessResult {
     pub status: i32,
     pub stdout: String,
@@ -827,22 +1040,28 @@ pub fn run(
 ) -> Result<ProcessResult> {
     run_with_timeout(program, args, input, Duration::from_secs(seconds))
 }
+#[cfg(windows)]
 fn run_with_timeout(
     program: &Path,
     args: &[&str],
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<ProcessResult> {
-    #[cfg(windows)]
-    let args = windows::command_arguments(program, args);
-    #[cfg(windows)]
-    let program = windows::command_path(program)?;
+    process_capture::run(
+        &windows::command_path(program)?,
+        windows::command_arguments(program, args),
+        input,
+        timeout,
+    )
+}
+#[cfg(not(windows))]
+fn run_with_timeout(
+    program: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<ProcessResult> {
     let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
     command
         .args(args)
         .stdin(if input.is_some() {

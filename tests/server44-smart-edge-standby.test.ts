@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 test('standby ports cannot collide with legacy server44 services or each other', () => {
@@ -24,7 +26,8 @@ test('standby release uses archived source, immutable image ID and target-owned 
   const script = readFileSync(new URL('../scripts/deploy-server44-smart-edge-standby.sh', import.meta.url), 'utf8');
   const dockerfile = readFileSync(new URL('../deploy/server-44/smart-edge-standby/Dockerfile', import.meta.url), 'utf8');
   const gate = readFileSync(new URL('../deploy/server-44/smart-edge-standby/check-runtime.py', import.meta.url), 'utf8');
-  assert.match(script, /git -C "\$root" archive "\$source_commit"/);
+  assert.match(script, /source_repo="\$\{SMART_EDGE_STANDBY_SOURCE_REPOSITORY:-\$root\}"/);
+  assert.match(script, /git -C "\$source_repo" archive "\$source_commit"/);
   assert.match(script, /standby_container=vpn-smart-edge-standby/);
   assert.match(script, /existing.*direct_dns_host|direct_dns_host.*existing/);
   assert.match(script, /project-smartdns-config\.py/);
@@ -48,4 +51,13 @@ test('standby release uses archived source, immutable image ID and target-owned 
   assert.match(dockerfile, /org\.opencontainers\.image\.revision/);
   assert.match(dockerfile, /build-receipt\.json/);
   assert.doesNotMatch(script, /cat \/usr\/local\/bin\/sing-box/);
+});
+
+test('standby runtime and release transactions preserve exact container ownership', () => {
+  const result = spawnSync('python3', [fileURLToPath(new URL('./test_standby_runtime_gate.py', import.meta.url))], {
+    encoding: 'utf8', timeout: 60_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stderr, /Ran [1-9][0-9]* tests/);
 });

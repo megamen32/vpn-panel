@@ -559,7 +559,7 @@ impl MacosXrayAdapter {
 
         #[cfg(target_os = "macos")]
         {
-            return apply_macos(plan);
+            apply_macos(plan)
         }
 
         #[cfg(not(target_os = "macos"))]
@@ -576,7 +576,7 @@ impl MacosXrayAdapter {
     ) -> Result<XrayStatus, MacosXrayError> {
         #[cfg(target_os = "macos")]
         {
-            return status_macos(state_path, service_label);
+            status_macos(state_path, service_label)
         }
 
         #[cfg(not(target_os = "macos"))]

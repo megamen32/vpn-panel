@@ -49,6 +49,24 @@ function Write-SetupFailure($Failure,$NativeFailure){
   }finally{if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}}
  }catch{}
 }
+function Write-SetupProgress([ValidateSet('native-started','native-exited','native-output-drained','install-returned')][string]$Phase,[int]$NativePid,[bool]$StdoutCompleted,[bool]$StderrCompleted){
+ # One bounded metadata record distinguishes child execution from pipe EOF.
+ # Never record captured output, credentials, command lines or provisioning.
+ try{
+  if(-not [IO.Directory]::Exists($AppDir) -or ((Get-Item -LiteralPath $AppDir).Attributes -band [IO.FileAttributes]::ReparsePoint)){return}
+  $path=Join-Path $AppDir 'setup-progress.json'
+  if(Test-Path -LiteralPath $path){
+   $item=Get-Item -LiteralPath $path
+   if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return}
+  }
+  $record=[ordered]@{schema='bez.windows.setup.progress.v1';sourceCommit=$ExpectedCommit;platform=$Platform;phase=$Phase;processId=$PID;nativeProcessId=$NativePid;stdoutCompleted=$StdoutCompleted;stderrCompleted=$StderrCompleted}
+  $temporary=Join-Path $AppDir ('.setup-progress-'+[Guid]::NewGuid().ToString('N'))
+  try{
+   [IO.File]::WriteAllText($temporary,($record|ConvertTo-Json -Compress),(New-Object Text.UTF8Encoding($false)))
+   if([IO.File]::Exists($path)){[IO.File]::Replace($temporary,$path,[System.Management.Automation.Language.NullString]::Value)}else{[IO.File]::Move($temporary,$path)}
+  }finally{if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}}
+ }catch{}
+}
 function Install-Client([string]$Grant){
  if($Grant -cnotmatch '^bezwin1\.'){throw 'Invalid activation credential'}
  [void][IO.Directory]::CreateDirectory($AppDir)
@@ -77,8 +95,11 @@ function Install-Client([string]$Grant){
   $process=[Diagnostics.Process]::Start($start)
   $stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
   try {
+   Write-SetupProgress 'native-started' $process.Id $stdout.IsCompleted $stderr.IsCompleted
    while(-not $process.WaitForExit(100)){[Windows.Forms.Application]::DoEvents()}
+   Write-SetupProgress 'native-exited' $process.Id $stdout.IsCompleted $stderr.IsCompleted
    $stdout.Wait();$stderr.Wait()
+   Write-SetupProgress 'native-output-drained' $process.Id $stdout.IsCompleted $stderr.IsCompleted
    if($process.ExitCode -ne 0){
     $script:NativeFailure=Read-NativeFailure $stderr.Result
     throw 'Native installation failed; retry or open local Bez diagnostics.'
@@ -124,6 +145,7 @@ $button.add_Click({
   }
   $password.Clear()
   Install-Client $grant
+  Write-SetupProgress 'install-returned' 0 $true $true
   $script:Succeeded=$true;$script:Installing=$false;$script:Grant=$null
   $status.Text=$Ui.complete
   Start-Process 'http://127.0.0.1:28110/'

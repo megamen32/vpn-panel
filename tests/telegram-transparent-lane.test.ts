@@ -153,11 +153,15 @@ test("Telegram lane watchdog is procd-supervised and retries a failed startup", 
   assert.match(init, /stop_service\(\)/);
   assert.match(lane, /probe_edge\(\)/);
   assert.match(lane, /if probe_edge; then/);
-  assert.match(lane, /if ! lane_active; then/);
+  assert.match(lane, /if lane_active; then policy_ok=true/);
+  assert.match(lane, /bez_plan_call local_repair/);
+  assert.match(lane, /repair:router_telegram_lane/);
   assert.match(lane, /LIVE_APPLY=1 apply/);
   assert.match(lane, /lane_configured\(\)/);
-  assert.match(lane, /elif lane_configured; then/);
+  assert.match(lane, /\[ "\$edge_ok" = false \] && lane_configured/);
   assert.match(lane, /leaving Telegram steering unchanged/);
+  assert.match(lane, /flock -n 9/);
+  assert.match(lane, /kill -KILL "\$probe_pid"/);
 });
 
 test("Telegram lane init gives procd the watchdog command and respawn policy", () => {

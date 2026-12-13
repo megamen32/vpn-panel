@@ -10,12 +10,13 @@ mode="${1:---check}"
 upstream_profile="${SMART_EDGE_STANDBY_UPSTREAM_PROFILE:-preserve}"
 case "$upstream_profile" in preserve|independent) ;; *) echo 'invalid standby upstream profile: use preserve or independent' >&2; exit 2 ;; esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source_repo="${SMART_EDGE_STANDBY_SOURCE_REPOSITORY:-$root}"
 target="${SMART_EDGE_STANDBY_REMOTE:-vpnuser@10.77.0.40}"
 haos="${SMART_EDGE_STANDBY_HAOS:-root@10.77.0.12}"
 haos_container=app_00000000_bezrabotnyi_transparent_smart_edge
 standby_container=vpn-smart-edge-standby
-source_commit="$(git -C "$root" rev-parse --verify "${SMART_EDGE_STANDBY_SOURCE_REF:-HEAD}^{commit}")"
-source_tree="$(git -C "$root" rev-parse "$source_commit:deploy/haos/transparent-smart-edge-addon")"
+source_commit="$(git -C "$source_repo" rev-parse --verify "${SMART_EDGE_STANDBY_SOURCE_REF:-HEAD}^{commit}")"
+source_tree="$(git -C "$source_repo" rev-parse "$source_commit:deploy/haos/transparent-smart-edge-addon")"
 [[ "$source_commit" =~ ^[0-9a-f]{40}$ && "$source_tree" =~ ^[0-9a-f]{40}$ ]] || exit 2
 stamp="$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM"
 image="local/vpn-smart-edge-standby:${source_commit:0:12}-$stamp"
@@ -33,18 +34,20 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$work/bin" "$work/data" "$work/source"
-git -C "$root" archive "$source_commit" deploy/haos/transparent-smart-edge-addon deploy/server-44/smart-edge-standby | tar -C "$work/source" -xf -
+git -C "$source_repo" archive "$source_commit" deploy/haos/transparent-smart-edge-addon deploy/server-44/smart-edge-standby scripts/stage-infrastructure-planner.py | tar -C "$work/source" -xf -
 addon="$work/source/deploy/haos/transparent-smart-edge-addon"
 standby="$work/source/deploy/server-44/smart-edge-standby"
 source_version="$(python3 -c 'import sys; print(next(line.split(":",1)[1].strip().strip(chr(34)+chr(39)) for line in open(sys.argv[1]) if line.startswith("version:")))' "$addon/config.yaml")"
 [[ -n "$source_version" && -s "$addon/rootfs/usr/bin/apply-smartdns-policy.py" && -s "$addon/rootfs/usr/bin/project-smartdns-config.py" && -s "$standby/check-runtime.py" ]] || { echo 'selected source commit lacks the supported policy/upstream/runtime helpers' >&2; exit 1; }
 cp -a "$addon/rootfs" "$work/rootfs"
 cp "$standby/Dockerfile" "$work/Dockerfile"
+python3 "$work/source/scripts/stage-infrastructure-planner.py" \
+  --source "$source_repo" --revision "$source_commit" --output "$work/shared-autoheal"
 # Private per-target data and raw source are not Docker build inputs.
 printf 'data/\nsource/\ncanonical-policy.json\n' > "$work/.dockerignore"
 phase build-binaries
-for binary in smartdns smart-edge route-probe; do
-  case "$binary" in smartdns) module=smartdns; package=.;; smart-edge) module=smartedge; package=.;; route-probe) module=smartedge; package=./cmd/route-probe;; esac
+for binary in smartdns smart-edge route-probe codex-route-health; do
+  case "$binary" in smartdns) module=smartdns; package=.;; smart-edge) module=smartedge; package=.;; route-probe) module=smartedge; package=./cmd/route-probe;; codex-route-health) module=smartedge; package=./cmd/codex-route-health;; esac
   (cd "$addon/$module" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags '-s -w' -o "$work/bin/$binary" "$package")
 done
 
@@ -53,13 +56,17 @@ umask 077
 phase snapshot-target
 exec {apply_lock_fd}>"$root/.tmp/smart-dns-apply.lock"
 flock -w 20 "$apply_lock_fd" || { echo 'another Smart Edge apply is running' >&2; exit 1; }
-old_image="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "test \"\$(hostname)\" = server-44 && { sudo -n docker inspect '$standby_container' --format '{{.Image}}' 2>/dev/null || true; }")"
-[[ -z "$old_image" || "$old_image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+old_identity="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "test \"\$(hostname)\" = server-44 && { sudo -n docker inspect '$standby_container' --format '{{.Id}} {{.Image}}' 2>/dev/null || true; }")"
+old_id= old_image=
+if [[ -n "$old_identity" ]]; then
+  read -r old_id old_image <<<"$old_identity"
+  [[ "$old_id" =~ ^[0-9a-f]{64}$ && "$old_image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+fi
 if [[ -n "$old_image" ]]; then
   for file in config.json singbox.json proxy-users.json options.json; do
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n docker exec '$standby_container' cat '/data/$file'" > "$work/data/$file"
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n docker exec '$old_id' cat '/data/$file'" > "$work/data/$file"
   done
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n docker exec '$standby_container' cat /usr/bin/sing-box" > "$work/bin/sing-box"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n docker exec '$old_id' cat /usr/bin/sing-box" > "$work/bin/sing-box"
 else
   for file in config.json singbox.json proxy-users.json options.json; do
     ssh -o BatchMode=yes -o ConnectTimeout=10 -p 2228 "$haos" "docker exec '$haos_container' cat '/data/$file'" > "$work/data/$file"
@@ -133,7 +140,7 @@ image_id="$(docker image inspect "$image" --format '{{.Id}}')"
 [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
 docker run --rm -v "$work/data:/data" --entrypoint /usr/bin/sing-box "$image_id" check -c /data/singbox.json
 phase isolated-runtime
-python3 "$standby/check-runtime.py" --isolated --image "$image_id" --data "$work/data" --expected-revision "$policy_revision" --diagnostics "$root/.tmp/standby-runtime-$stamp"
+python3 "$standby/check-runtime.py" --isolated --image "$image_id" --data "$work/data" --expected-revision "$policy_revision" --expected-source-revision "$source_commit" --diagnostics "$root/.tmp/standby-runtime-$stamp"
 assert_current_policy_revision
 if [[ "$mode" == --check ]]; then printf 'validated revision=%s tree=%s version=%s image=%s policy_revision=%s upstream_profile=%s\n' "$source_commit" "$source_tree" "$source_version" "$image_id" "$policy_revision" "$upstream_profile"; exit 0; fi
 phase transfer-candidate
@@ -141,9 +148,9 @@ docker save "$image" | ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" 'sudo
 tar -C "$work/data" -cf - . | ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "set -eu; sudo -n install -d -m 0700 /etc/vpn-panel/smart-edge-standby/incoming-$stamp; sudo -n tar -C /etc/vpn-panel/smart-edge-standby/incoming-$stamp -xf -"
 assert_current_policy_revision
 phase target-transaction
-ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n bash -s -- '$stamp' '$image_id' '$old_image' '$source_commit' '$source_tree' '$policy_revision' '$upstream_profile'" <<'REMOTE'
+ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n bash -s -- '$stamp' '$image_id' '$old_image' '$old_id' '$source_commit' '$source_tree' '$policy_revision' '$upstream_profile'" <<'REMOTE'
 set -euo pipefail
-stamp="$1" image_id="$2" expected_old="$3" source_commit="$4" source_tree="$5" expected_revision="$6" upstream_profile="$7"
+stamp="$1" image_id="$2" expected_old="$3" expected_old_id="$4" source_commit="$5" source_tree="$6" expected_revision="$7" upstream_profile="$8"
 base=/etc/vpn-panel/smart-edge-standby
 name=vpn-smart-edge-standby
 old="$name-backup-$stamp"
@@ -152,12 +159,42 @@ phase() { phase="$1"; printf 'STANDBY_PHASE %s\n' "$phase" >&2; }
 umask 077
 diagnostics="$base/diagnostics-$stamp"
 mkdir -m 0700 "$diagnostics"
+candidate_id=
+candidate_cidfile="$diagnostics/candidate.cid"
+docker_bounded() { timeout --kill-after=3s 30s docker "$@"; }
+identity_of() { docker_bounded inspect "$1" --format '{{.Id}} {{.Image}}' 2>/dev/null; }
+assert_expected_current() {
+  local current
+  current="$(identity_of "$name" || true)"
+  [[ "$current" = "${expected_old_id:+$expected_old_id $expected_old}" ]] || {
+    echo 'standby identity changed after the private snapshot; refusing stale deployment' >&2
+    return 1
+  }
+}
+claim_candidate() {
+  local reference="$name" recorded= proof= observed_id=
+  if [[ -f "$candidate_cidfile" && ! -L "$candidate_cidfile" ]]; then
+    recorded="$(head -c 65 "$candidate_cidfile")"
+    [[ "$recorded" =~ ^[0-9a-f]{64}$ ]] && reference="$recorded"
+  fi
+  proof="$(docker_bounded inspect "$reference" --format '{{.Id}}|{{.Image}}|{{.Name}}|{{index .Config.Labels "io.bezrabotnyi.owner"}}|{{index .Config.Labels "io.bezrabotnyi.release"}}|{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Source}}{{end}}{{end}}' 2>/dev/null)" || return 1
+  observed_id="${proof%%|*}"
+  [[ "$observed_id" =~ ^[0-9a-f]{64}$ ]] || return 1
+  [[ ! "$recorded" =~ ^[0-9a-f]{64}$ || "$recorded" = "$observed_id" ]] || return 1
+  [[ "$proof" = "$observed_id|$image_id|/$name|vpn-panel-smart-edge-standby|$stamp|bind:$base/incoming-$stamp" ]] || return 1
+  candidate_id="$observed_id"
+  replacement_started=1
+}
 exec 8>"$base/install.lock"
 flock -w 20 8 || { echo 'another standby installation is running' >&2; exit 1; }
-actual_old="$(docker inspect "$name" --format '{{.Image}}' 2>/dev/null || true)"
-[[ "$actual_old" = "$expected_old" ]] || { echo 'standby image changed after the private snapshot; refusing stale deployment' >&2; exit 1; }
-[[ "$(docker image inspect "$image_id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$source_commit" ]]
-[[ "$(docker image inspect "$image_id" --format '{{index .Config.Labels "io.bezrabotnyi.source-tree"}}')" = "$source_tree" ]]
+assert_expected_current
+actual_old="$expected_old"
+old_was_running=false
+if [[ -n "$expected_old_id" ]]; then
+  old_was_running="$(docker_bounded inspect "$expected_old_id" --format '{{.State.Running}}')"
+fi
+[[ "$(docker_bounded image inspect "$image_id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$source_commit" ]]
+[[ "$(docker_bounded image inspect "$image_id" --format '{{index .Config.Labels "io.bezrabotnyi.source-tree"}}')" = "$source_tree" ]]
 for file in config.json runtime-config.json; do
   jq -e --arg revision "$expected_revision" '.policyRevision == $revision' "$base/incoming-$stamp/$file" >/dev/null
 done
@@ -169,22 +206,36 @@ rollback() {
   trap - EXIT
   if [[ "$rc" != 0 ]]; then
     printf 'STANDBY_FAILURE phase=%s exit=%s diagnostics=%s\n' "$phase" "$rc" "$diagnostics" >&2
-    # Keep private evidence before rollback removes the rejected container.
-    docker inspect "$name" >"$diagnostics/failed-inspect.json" 2>&1 || true
-    docker logs --tail 250 "$name" >"$diagnostics/failed-container.log" 2>&1 || true
-    printf '{"phase":"%s","exit":%s}\n' "$phase" "$rc" >"$diagnostics/failure.json"
-    if [[ "$replacement_started" = 1 ]]; then docker rm -f "$name" >/dev/null 2>&1 || true; fi
-    if [[ "$had_old" = 1 ]]; then
-      docker rename "$old" "$name" && docker start "$name" >/dev/null || true
-    elif [[ "$old_stopped" = 1 ]]; then
-      docker start "$name" >/dev/null || true
+    # A cidfile may exist even when docker run timed out or lost its reply.
+    # Its ID is only eligible after the immutable owner/mount/image proof.
+    if claim_candidate; then
+      docker_bounded inspect "$candidate_id" >"$diagnostics/failed-inspect.json" 2>&1 || true
+      docker_bounded logs --tail 250 "$candidate_id" >"$diagnostics/failed-container.log" 2>&1 || true
+      docker_bounded rm -f "$candidate_id" >/dev/null 2>&1 || true
     fi
-    if [[ -n "$actual_old" ]]; then
-      restored="$(docker inspect "$name" --format '{{.Image}}' 2>/dev/null || true)"
-      if [[ "$restored" = "$expected_old" ]]; then
-        printf 'STANDBY_ROLLBACK restored_image=%s\n' "$restored" >&2
+    printf '{"phase":"%s","exit":%s}\n' "$phase" "$rc" >"$diagnostics/failure.json"
+    if [[ -n "$expected_old_id" && "$old_stopped" = 1 ]]; then
+      original="$(identity_of "$expected_old_id" || true)"
+      current="$(identity_of "$name" || true)"
+      if [[ "$original" = "$expected_old_id $expected_old" && ( -z "$current" || "$current" = "$original" ) ]]; then
+        if [[ -z "$current" ]]; then
+          docker_bounded rename "$expected_old_id" "$name" || true
+        fi
+        current="$(identity_of "$name" || true)"
+        if [[ "$current" = "$original" && "$old_was_running" = true ]]; then
+          docker_bounded start "$expected_old_id" >/dev/null || true
+        fi
       else
-        printf 'STANDBY_ROLLBACK_FAILED expected_image=%s\n' "$expected_old" >&2
+        echo 'STANDBY_ROLLBACK_BLOCKED current name or original identity changed; preserved containers require reconciliation' >&2
+      fi
+    fi
+    if [[ -n "$expected_old_id" ]]; then
+      restored="$(identity_of "$name" || true)"
+      running="$(docker_bounded inspect "$expected_old_id" --format '{{.State.Running}}' 2>/dev/null || true)"
+      if [[ "$restored" = "$expected_old_id $expected_old" && "$running" = "$old_was_running" ]]; then
+        printf 'STANDBY_ROLLBACK restored_id=%s restored_image=%s\n' "$expected_old_id" "$expected_old" >&2
+      else
+        printf 'STANDBY_ROLLBACK_FAILED expected_id=%s expected_image=%s\n' "$expected_old_id" "$expected_old" >&2
       fi
     fi
   fi
@@ -192,30 +243,34 @@ rollback() {
 }
 trap rollback EXIT
 phase target-isolated-runtime
-python3 "$base/incoming-$stamp/check-runtime.py" --isolated --image "$image_id" --data "$base/incoming-$stamp" --expected-revision "$expected_revision" --diagnostics "$diagnostics/isolated"
+python3 "$base/incoming-$stamp/check-runtime.py" --isolated --image "$image_id" --data "$base/incoming-$stamp" --expected-revision "$expected_revision" --expected-source-revision "$source_commit" --diagnostics "$diagnostics/isolated"
 phase replace-container
+assert_expected_current
 if [[ -n "$actual_old" ]]; then
-  docker stop "$name" >/dev/null
+  # Reserve rollback intent before the bounded command: its acknowledgement
+  # can be lost after Docker has already stopped or renamed the original.
   old_stopped=1
-  docker rename "$name" "$old"
+  docker_bounded stop --time 10 "$expected_old_id" >/dev/null
+  docker_bounded rename "$expected_old_id" "$old"
   had_old=1
 fi
-replacement_started=1
-docker run -d --name "$name" --network host --restart unless-stopped --memory 2g --memory-swap 2g --cpus 4 --pids-limit 256 \
+docker_bounded run -d --cidfile "$candidate_cidfile" --name "$name" --network host --restart unless-stopped --memory 2g --memory-swap 2g --cpus 4 --pids-limit 256 \
   --label io.bezrabotnyi.owner=vpn-panel-smart-edge-standby \
+  --label "io.bezrabotnyi.release=$stamp" \
   -v "$base/incoming-$stamp:/data" "$image_id" >/dev/null
+claim_candidate || { echo 'candidate ownership was not established; refusing live acceptance' >&2; exit 1; }
 phase live-runtime
-python3 "$base/incoming-$stamp/check-runtime.py" --container "$name" --image "$image_id" --expected-revision "$expected_revision" --diagnostics "$diagnostics/live"
+python3 "$base/incoming-$stamp/check-runtime.py" --container "$candidate_id" --image "$image_id" --expected-revision "$expected_revision" --expected-source-revision "$source_commit" --diagnostics "$diagnostics/live"
 options="$base/incoming-$stamp/options.json"
 dns_host="$(jq -er '.dns_listen_host' "$options")" dns_port="$(jq -er '.dns_port' "$options")"
 edge_host="$(jq -er '.edge_listen_host' "$options")" edge_port="$(jq -er '.edge_port' "$options")"
 phase final-identity
-[[ "$(docker inspect "$name" --format '{{.Image}}')" = "$image_id" ]]
+claim_candidate
 trap - EXIT
-printf 'STANDBY_RECEIPT revision=%s tree=%s image=%s policy_revision=%s upstream_profile=%s dns=%s:%s edge=%s:%s\n' "$source_commit" "$source_tree" "$image_id" "$expected_revision" "$upstream_profile" "$dns_host" "$dns_port" "$edge_host" "$edge_port"
+printf 'STANDBY_RECEIPT revision=%s tree=%s image=%s container_id=%s policy_revision=%s upstream_profile=%s dns=%s:%s edge=%s:%s\n' "$source_commit" "$source_tree" "$image_id" "$candidate_id" "$expected_revision" "$upstream_profile" "$dns_host" "$dns_port" "$edge_host" "$edge_port"
 if [[ "$had_old" = 1 ]]; then
-  printf 'rollback: sudo docker rm -f %s; sudo docker rename %s %s; sudo docker start %s\n' "$name" "$old" "$name" "$name"
+  printf 'rollback identities: candidate=%s preserved=%s release=%s; verify current ownership before removal or rename\n' "$candidate_id" "$expected_old_id" "$stamp"
 else
-  printf 'rollback: sudo docker rm -f %s\n' "$name"
+  printf 'rollback identity: candidate=%s release=%s; verify current ownership before removal\n' "$candidate_id" "$stamp"
 fi
 REMOTE

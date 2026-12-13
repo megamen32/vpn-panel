@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { once } from "node:events";
+import { plannerBinary } from "./helpers/bez-plan.ts";
 
 const script = path.join(process.cwd(), "deploy/router/transparent-smart-edge/failover.sh");
 const regions = { world: "125", fi: "126", us: "127", de: "128", ru: "130" };
@@ -19,6 +20,11 @@ def cfg(package):
  p=r/'config'/package
  pending=r/(package+'.pending')
  return load(pending if pending.exists() else p)
+if command=='date':
+ if args==['+%s']:
+  clock=r/'clock'; now=int(clock.read_text()) if clock.exists() else 1800000000
+  clock.write_text(str(now+10)); print(now); sys.exit(0)
+ os.execv('/bin/date',['date',*args])
 if command=='probe':
  p=r/'egress' if len(args)>1 and args[1]=='egress' and (r/'egress').exists() else r/'health'
  sys.exit(0 if load(p)[args[0]] else 1)
@@ -72,7 +78,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   for (const dir of ["bin", "config", "init.d"]) await mkdir(path.join(root, dir));
   const program = path.join(root, "mock.py");
   await writeFile(program, mock);
-  for (const command of ["uci", "ip", "fw4", "nft", "probe", "dnsmasq", "curl", "nc", "nslookup"]) {
+  for (const command of ["uci", "ip", "fw4", "nft", "probe", "dnsmasq", "curl", "nc", "nslookup", "date"]) {
     const destination = path.join(root, command === "dnsmasq" ? "init.d" : "bin", command);
     await writeFile(destination, `#!/bin/sh\nexec python3 "$FAILOVER_TEST_ROOT/mock.py" ${command} "$@"\n`, { mode: 0o700 });
   }
@@ -103,6 +109,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   }
   await health(true, true);
   let probeCommand = `${root}/bin/probe`;
+  let plannerCommand = plannerBinary();
   async function realProbes(answer: string) {
     probeCommand = "";
     await writeFile(path.join(root, "dns-answer"), answer);
@@ -117,6 +124,8 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
       SMART_EDGE_FAILOVER_STATE_DIR: `${root}/state`,
       SMART_EDGE_FAILOVER_BACKUP_ROOT: `${root}/backups`,
       SMART_EDGE_FAILOVER_PROBE_COMMAND: probeCommand,
+      BEZ_PLAN_BIN: plannerCommand,
+      BEZ_PLAN_ADAPTER: path.join(process.cwd(), "deploy/shared/bez-plan-adapter.sh"),
     } });
   }
   function success(...args: string[]) {
@@ -126,8 +135,41 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   }
   async function read(name: string) { return JSON.parse(await readFile(path.join(root, name), "utf8")); }
   async function calls(): Promise<string[][]> { return (await readFile(path.join(root, "calls"), "utf8")).trim().split("\n").map((line) => JSON.parse(line)); }
-  return { root, firewall, dhcp, run, success, health, realProbes, read, calls };
+  return { root, firewall, dhcp, run, success, health, realProbes, read, calls,
+    planner(command: string) { plannerCommand = command; } };
 }
+
+test("failed active backup returns to measured primary after two rounds", async (t) => {
+  const f = await fixture(t);
+  f.success("--force", "backup");
+  await f.health(true, false);
+  f.success("--once");
+  assert.match(f.success("--status"), /^active=backup\n/);
+  f.success("--once");
+  assert.match(f.success("--status"), /^active=primary\n/);
+});
+
+test("shared egress outage cannot accumulate backup to primary recovery", async (t) => {
+  const f = await fixture(t);
+  f.success("--force", "backup");
+  await writeFile(path.join(f.root, "egress"), JSON.stringify({ primary: false, backup: false }));
+  for (let i = 0; i < 13; i++) f.success("--once");
+  assert.match(f.success("--status"), /^active=backup\n/);
+});
+
+test("missing planner preserves routes and never falls back to shell policy", async (t) => {
+  const f = await fixture(t);
+  f.planner(path.join(f.root, "missing-planner"));
+  assert.equal(f.run("--force", "backup").status, 1);
+  assert.deepEqual(await f.read("config/firewall"), f.firewall);
+});
+
+test("failed planner state reservation withholds the switch", async (t) => {
+  const f = await fixture(t);
+  await mkdir(path.join(f.root, "state/planner.json"), { recursive: true });
+  assert.equal(f.run("--force", "backup").status, 1);
+  assert.deepEqual(await f.read("config/firewall"), f.firewall);
+});
 
 test("two failed primary cycles switch paths without DNS reload; twelve healthy cycles restore", async (t) => {
   const f = await fixture(t);
