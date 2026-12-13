@@ -193,6 +193,32 @@ std::vector<LONG> runtimeId(const Variant& value) {
 std::string array(const std::vector<LONG>& values) {
     std::ostringstream s; s << '['; for (size_t i = 0; i < values.size(); ++i) { if (i) s << ','; s << values[i]; } s << ']'; return s.str();
 }
+std::string boundedNavigationText(const Variant& value) {
+    if (FAILED(value.hr) || value.v.vt != VT_BSTR || value.v.bstrVal == nullptr) return "{\"status\":\"unavailable\"}";
+    const UINT length = SysStringLen(value.v.bstrVal);
+    if (length > 64) return "{\"status\":\"rejected_length\"}";
+    if (length == 0) return "{\"status\":\"empty\",\"text\":\"\"}";
+    const std::wstring text(value.v.bstrVal, length);
+    for (size_t i = 0; i < text.size(); ++i) {
+        const wchar_t c = text[i];
+        if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x061c || (c >= 0x200b && c <= 0x200f)
+            || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff)
+            return "{\"status\":\"rejected_control\"}";
+        if (c == L'@' || c == L':' || c == L'/' || c == L'\\' || c == L'%' || c == L'?' || c == L'#')
+            return "{\"status\":\"rejected_address\"}";
+    }
+    for (size_t i = 1; i + 1 < text.size(); ++i)
+        if ((text[i] == L'.' || text[i] == 0x3002 || text[i] == 0xff0e || text[i] == 0xff61)
+            && IsCharAlphaNumericW(text[i - 1]) && IsCharAlphaNumericW(text[i + 1]))
+            return "{\"status\":\"rejected_address\"}";
+    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (size <= 0 || size > 256) return "{\"status\":\"rejected_encoding\"}";
+    std::string utf8(static_cast<size_t>(size), '\0');
+    need(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), &utf8[0], size, nullptr, nullptr) == size, "navigation_utf8");
+    std::string escaped;
+    for (const char c : utf8) { if (c == '\\' || c == '"') escaped += '\\'; escaped += c; }
+    return "{\"status\":\"bounded\",\"text\":\"" + escaped + "\"}";
+}
 struct Item { Com<IUIAutomationElement> element; unsigned depth; int parent; };
 void scan(Writer& writer, Identity& identity, ULONGLONG start) {
     const auto admission = [&]() { if (GetTickCount64() - start >= DeadlineMs) throw Failure{"elapsed_limit", HRESULT_FROM_WIN32(ERROR_TIMEOUT)}; identity.guard(); };
@@ -220,6 +246,8 @@ void scan(Writer& writer, Identity& identity, ULONGLONG start) {
     std::vector<std::vector<LONG>> seen; unsigned nodes = 0, headingCount = 0, duplicates = 0, blockedOwners = 0;
     bool depthBound = false, nodeBound = false;
     unsigned blockedPassword = 0, unsupportedContainerWalks = 0, firstChildCalls = 0, nextSiblingCalls = 0;
+    unsigned visibleTextHeadings = 0, headingIndex = 0;
+    std::vector<unsigned> navigationCandidates;
     for (size_t cursor = 0; cursor < queue.size(); ++cursor) {
         admission(); auto& item = queue[cursor]; auto* element = item.element.p;
         Variant pid(element, UIA_ProcessIdPropertyId), id(element, UIA_RuntimeIdPropertyId), name(element, UIA_NamePropertyId),
@@ -244,6 +272,14 @@ void scan(Writer& writer, Identity& identity, ULONGLONG start) {
         const bool readOnlyChildrenAllowed = explicitNonPassword || unsupportedContainer;
         const char* label = password.boolean() && password.v.boolVal == VARIANT_FALSE ? publicName(name) : "[redacted]";
         if (strcmp(label, "Choose privacy settings for your device") == 0) ++headingCount;
+        const bool visibleSafe = !duplicate && sameOwner && explicitNonPassword && enabled.boolean() && enabled.v.boolVal != VARIANT_FALSE
+            && offscreen.boolean() && offscreen.v.boolVal == VARIANT_FALSE;
+        if (visibleSafe && type.integer() && type.v.lVal == UIA_TextControlTypeId && strcmp(label, "Choose privacy settings for your device") == 0) {
+            ++visibleTextHeadings; headingIndex = static_cast<unsigned>(cursor);
+        }
+        if (visibleSafe && type.integer() && type.v.lVal == UIA_ButtonControlTypeId && invoke.boolean() && invoke.v.boolVal != VARIANT_FALSE
+            && !(toggle.boolean() && toggle.v.boolVal != VARIANT_FALSE) && strcmp(label, "[redacted]") == 0)
+            navigationCandidates.push_back(static_cast<unsigned>(cursor));
         std::ostringstream s;
         s << "{\"event\":\"node\",\"index\":" << cursor << ",\"parent\":" << item.parent << ",\"depth\":" << item.depth
           << ",\"runtimeId\":" << array(runtime) << ",\"duplicate\":" << (duplicate ? "true" : "false")
@@ -276,12 +312,75 @@ void scan(Writer& writer, Identity& identity, ULONGLONG start) {
             check(walker->GetNextSiblingElementBuildCache(queue.back().element.p, cache.p, child.out()), "next_sibling_build_cache");
         }
     }
+    // Focused disclosure only after the independently observed, unique visible
+    // Text heading. Unknown buttons are never treated as Next/Accept actions.
+    need(visibleTextHeadings == 1 && !depthBound && !nodeBound && blockedOwners == 0, "navigation_disclosure_admission");
+    const int paneIndex = queue[headingIndex].parent;
+    need(paneIndex >= 0, "privacy_heading_parent");
+    const size_t candidatesBeforePaneFilter = navigationCandidates.size();
+    navigationCandidates.erase(std::remove_if(navigationCandidates.begin(), navigationCandidates.end(),
+        [&](unsigned index) { return queue[index].parent != paneIndex; }), navigationCandidates.end());
+    need(navigationCandidates.size() <= 2, "navigation_disclosure_bound");
+    const auto refresh = [&](IUIAutomationElement* element) {
+        Com<IUIAutomationElement> updated; admission();
+        check(element->BuildUpdatedCache(cache.p, updated.out()), "navigation_refresh_cache");
+        need(updated.p != nullptr, "navigation_refreshed_element"); return updated;
+    };
+    const auto pinnedRuntime = [](IUIAutomationElement* element) {
+        Variant value(element, UIA_RuntimeIdPropertyId); const auto id = runtimeId(value);
+        need(!id.empty(), "navigation_pinned_runtime"); return id;
+    };
+    const auto validateFresh = [&](IUIAutomationElement* element, CONTROLTYPEID expectedType, const std::vector<LONG>& expectedRuntime, bool heading) {
+        Variant type(element, UIA_ControlTypePropertyId), pid(element, UIA_ProcessIdPropertyId), enabled(element, UIA_IsEnabledPropertyId),
+            offscreen(element, UIA_IsOffscreenPropertyId), password(element, UIA_IsPasswordPropertyId), name(element, UIA_NamePropertyId);
+        need(type.integer() && type.v.lVal == expectedType && pid.integer() && static_cast<DWORD>(pid.v.lVal) == identity.pid
+            && enabled.boolean() && enabled.v.boolVal != VARIANT_FALSE && offscreen.boolean() && offscreen.v.boolVal == VARIANT_FALSE
+            && password.boolean() && password.v.boolVal == VARIANT_FALSE && pinnedRuntime(element) == expectedRuntime, "fresh_privacy_element");
+        if (heading) need(strcmp(publicName(name), "Choose privacy settings for your device") == 0, "fresh_privacy_text_heading");
+    };
+    const auto headingRuntime = pinnedRuntime(queue[headingIndex].element.p);
+    const auto paneRuntime = pinnedRuntime(queue[static_cast<size_t>(paneIndex)].element.p);
+    for (const unsigned index : navigationCandidates) {
+        auto* heading = queue[headingIndex].element.p; auto* pane = queue[static_cast<size_t>(paneIndex)].element.p;
+        auto* candidate = queue[index].element.p;
+        const auto candidateRuntime = pinnedRuntime(candidate);
+        auto currentPane = refresh(pane); auto currentHeading = refresh(heading); auto currentButton = refresh(candidate);
+        validateFresh(currentPane.p, UIA_PaneControlTypeId, paneRuntime, false);
+        validateFresh(currentHeading.p, UIA_TextControlTypeId, headingRuntime, true);
+        validateFresh(currentButton.p, UIA_ButtonControlTypeId, candidateRuntime, false);
+        Variant cn(currentButton.p, UIA_NamePropertyId), ca(currentButton.p, UIA_AutomationIdPropertyId);
+        const auto currentName = boundedNavigationText(cn), currentId = boundedNavigationText(ca);
+        // Reconfirm both typed parents and a refreshed page/control identity
+        // after reading labels. A recycled HWND/PID alone is insufficient.
+        Com<IUIAutomationElement> headingParent, buttonParent;
+        admission(); check(walker->GetParentElementBuildCache(heading, cache.p, headingParent.out()), "navigation_heading_parent");
+        admission(); check(walker->GetParentElementBuildCache(candidate, cache.p, buttonParent.out()), "navigation_button_parent");
+        need(headingParent.p && buttonParent.p, "navigation_parent_presence");
+        validateFresh(headingParent.p, UIA_PaneControlTypeId, paneRuntime, false);
+        validateFresh(buttonParent.p, UIA_PaneControlTypeId, paneRuntime, false);
+        auto afterPane = refresh(pane); auto afterHeading = refresh(heading); auto afterButton = refresh(candidate);
+        validateFresh(afterPane.p, UIA_PaneControlTypeId, paneRuntime, false);
+        validateFresh(afterHeading.p, UIA_TextControlTypeId, headingRuntime, true);
+        validateFresh(afterButton.p, UIA_ButtonControlTypeId, candidateRuntime, false);
+        Variant afterName(afterButton.p, UIA_NamePropertyId), afterId(afterButton.p, UIA_AutomationIdPropertyId);
+        need(currentName == boundedNavigationText(afterName) && currentId == boundedNavigationText(afterId), "navigation_labels_stable");
+        Variant cachedName(candidate, UIA_NamePropertyId), cachedId(candidate, UIA_AutomationIdPropertyId);
+        identity.guard();
+        writer.line(std::string("{\"event\":\"bounded_navigation_disclosure\",\"readOnly\":true,\"nodeIndex\":") + std::to_string(index)
+            + ",\"headingIndex\":" + std::to_string(headingIndex) + ",\"paneIndex\":" + std::to_string(paneIndex)
+            + ",\"runtimeId\":" + array(candidateRuntime) + ",\"headingRuntimeId\":" + array(headingRuntime)
+            + ",\"readMethod\":\"BuildUpdatedCache\",\"postReadGuards\":true,\"currentName\":" + currentName
+            + ",\"cachedName\":" + boundedNavigationText(cachedName) + ",\"currentAutomationId\":" + currentId
+            + ",\"cachedAutomationId\":" + boundedNavigationText(cachedId) + "}");
+    }
     identity.guard();
     std::ostringstream final;
     final << "{\"event\":\"complete\",\"releaseAcceptance\":false,\"readOnly\":true,\"nodes\":" << nodes << ",\"headingCount\":" << headingCount
         << ",\"duplicates\":" << duplicates << ",\"blockedOwners\":" << blockedOwners
         << ",\"blockedPassword\":" << blockedPassword << ",\"unsupportedContainerWalks\":" << unsupportedContainerWalks
         << ",\"firstChildCalls\":" << firstChildCalls << ",\"nextSiblingCalls\":" << nextSiblingCalls
+        << ",\"visibleTextHeadings\":" << visibleTextHeadings << ",\"navigationDisclosures\":" << navigationCandidates.size()
+        << ",\"navigationExcludedOutsidePane\":" << candidatesBeforePaneFilter - navigationCandidates.size()
         << ",\"nodeBound\":" << (nodeBound ? "true" : "false")
         << ",\"depthBound\":" << (depthBound ? "true" : "false") << ",\"finalIdentityGuard\":true,\"elapsedMs\":" << GetTickCount64() - start << '}';
     writer.line(final.str());
