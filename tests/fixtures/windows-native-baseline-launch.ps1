@@ -30,8 +30,11 @@ $ErrorActionPreference='Stop'
 $info=[Diagnostics.ProcessStartInfo]::new()
 $info.FileName=Join-Path $PSHOME 'pwsh.exe';$info.UseShellExecute=$false;$info.CreateNoWindow=$true
 foreach($argument in @('-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $Owned 'child.ps1'),'-Root',$Root,'-Owned',$Owned)){[void]$info.ArgumentList.Add($argument)}
-# No redirected pipes. The child must prove it inherited real disk handles.
+# Redirect only stdin so .NET supplies all three startup standard handles.
+# stdout/stderr stay inherited disk handles; neither becomes an output pipe.
+$info.RedirectStandardInput=$true
 $child=[Diagnostics.Process]::Start($info)
+$child.StandardInput.Close()
 $until=[DateTime]::UtcNow.AddSeconds(8)
 while(-not [IO.File]::Exists((Join-Path $Owned 'child-ready.json'))){
  if($child.HasExited -or [DateTime]::UtcNow -gt $until){throw 'Owned disk-handle child did not become ready'}
