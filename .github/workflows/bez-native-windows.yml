@@ -1,4 +1,4 @@
-name: Bez Windows Shell diagnostic
+name: Bez Windows privacy Shell A-B diagnostic
 
 on:
   workflow_dispatch:
@@ -7,23 +7,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: bez-windows-shell-diagnostic-${{ github.ref }}
+  group: bez-windows-privacy-shell-ab-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   shell:
     if: github.event.repository.private == false && github.event_name == 'workflow_dispatch'
-    name: shell-diagnostic-${{ matrix.platform }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-x64
-            runner: windows-latest
-          - platform: windows-arm64
-            runner: windows-11-arm
+    name: privacy-shell-ab-windows-arm64
+    runs-on: windows-11-arm
+    timeout-minutes: 8
     defaults:
       run:
         shell: pwsh
@@ -31,17 +23,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Observe desktop and run frozen independent Shell gate
+      - name: Compare frozen Shell gate before and after bounded privacy completion
+        timeout-minutes: 3
         run: |
           git -c core.autocrlf=false checkout-index -f -- scripts/fixtures/windows-native-desktop.ps1 scripts/fixtures/windows-native-notification.ps1
           if($LASTEXITCODE -ne 0){throw 'Could not materialize the frozen fixture bytes'}
-          & ./scripts/fixtures/windows-shell-diagnostic.ps1
-      - name: Preserve diagnostic evidence
+          & ./scripts/fixtures/windows-shell-privacy-ab.ps1
+      - name: Preserve A-B diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: bez-shell-diagnostic-${{ matrix.platform }}-${{ github.sha }}
-          path: ${{ runner.temp }}/bez-shell-diagnostic/*
+          name: bez-privacy-shell-ab-windows-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/bez-shell-privacy-ab/*
           if-no-files-found: warn
           retention-days: 7
           compression-level: 0

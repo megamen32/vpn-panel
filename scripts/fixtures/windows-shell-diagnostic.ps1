@@ -1,3 +1,5 @@
+param([switch]$DefinitionsOnly)
+
 $ErrorActionPreference='Stop'
 
 function Initialize-ShellDiagnostic {
@@ -169,6 +171,8 @@ public static class BezShellDiagnostic {
 }
 '@
 }
+
+if($DefinitionsOnly){return}
 
 if(-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'megamen32/vpn-panel'){
  throw 'This diagnostic is restricted to the disposable public GitHub-hosted runner'
