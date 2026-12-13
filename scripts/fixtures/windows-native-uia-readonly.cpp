@@ -219,6 +219,7 @@ void scan(Writer& writer, Identity& identity, ULONGLONG start) {
     need(root.element.p != nullptr, "root_present"); queue.push_back(std::move(root));
     std::vector<std::vector<LONG>> seen; unsigned nodes = 0, headingCount = 0, duplicates = 0, blockedOwners = 0;
     bool depthBound = false, nodeBound = false;
+    unsigned blockedPassword = 0, unsupportedContainerWalks = 0, firstChildCalls = 0, nextSiblingCalls = 0;
     for (size_t cursor = 0; cursor < queue.size(); ++cursor) {
         admission(); auto& item = queue[cursor]; auto* element = item.element.p;
         Variant pid(element, UIA_ProcessIdPropertyId), id(element, UIA_RuntimeIdPropertyId), name(element, UIA_NamePropertyId),
@@ -231,6 +232,16 @@ void scan(Writer& writer, Identity& identity, ULONGLONG start) {
         if (duplicate) ++duplicates;
         const bool sameOwner = pid.integer() && static_cast<DWORD>(pid.v.lVal) == identity.pid;
         if (!sameOwner) ++blockedOwners;
+        BOOL passwordUnsupported = FALSE;
+        if (SUCCEEDED(password.hr) && password.v.vt == VT_UNKNOWN)
+            check(automation->CheckNotSupported(password.v, &passwordUnsupported), "password_support_check");
+        const bool nonEditingContainer = type.integer()
+            && (type.v.lVal == UIA_WindowControlTypeId || type.v.lVal == UIA_PaneControlTypeId);
+        const bool unsupportedContainer = passwordUnsupported != FALSE && nonEditingContainer;
+        const bool explicitNonPassword = password.boolean() && password.v.boolVal == VARIANT_FALSE;
+        // Unsupported is not false. Only Window/Pane structure may be walked;
+        // all text on such nodes remains redacted and no patterns are acquired.
+        const bool readOnlyChildrenAllowed = explicitNonPassword || unsupportedContainer;
         const char* label = password.boolean() && password.v.boolVal == VARIANT_FALSE ? publicName(name) : "[redacted]";
         if (strcmp(label, "Choose privacy settings for your device") == 0) ++headingCount;
         std::ostringstream s;
@@ -238,6 +249,9 @@ void scan(Writer& writer, Identity& identity, ULONGLONG start) {
           << ",\"runtimeId\":" << array(runtime) << ",\"duplicate\":" << (duplicate ? "true" : "false")
           << ",\"processId\":" << pid.number() << ",\"sameOwner\":" << (sameOwner ? "true" : "false") << ",\"controlType\":" << type.number()
           << ",\"enabled\":" << enabled.flag() << ",\"offscreen\":" << offscreen.flag() << ",\"password\":" << password.flag()
+          << ",\"passwordUnsupported\":" << (passwordUnsupported ? "true" : "false")
+          << ",\"unsupportedNonEditingContainer\":" << (unsupportedContainer ? "true" : "false")
+          << ",\"readOnlyChildrenAllowed\":" << (readOnlyChildrenAllowed ? "true" : "false")
           << ",\"toggleAvailable\":" << toggle.flag() << ",\"invokeAvailable\":" << invoke.flag() << ",\"toggleState\":" << toggleState.number()
           << ",\"name\":\"" << label << "\",\"automationIdPresent\":"
           << (SUCCEEDED(automationId.hr) && automationId.v.vt == VT_BSTR ? (SysStringLen(automationId.v.bstrVal) > 0 ? "true" : "false") : "null")
@@ -247,20 +261,28 @@ void scan(Writer& writer, Identity& identity, ULONGLONG start) {
         s << "],\"cacheVariantTypes\":[";
         for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) { if (i) s << ','; s << values[i]->v.vt; }
         s << "]}"; writer.line(s.str()); ++nodes;
-        if (duplicate || !sameOwner || !password.boolean() || password.v.boolVal != VARIANT_FALSE) continue;
+        if (duplicate || !sameOwner) continue;
+        if (!readOnlyChildrenAllowed) { ++blockedPassword; continue; }
         if (item.depth >= MaxDepth) { depthBound = true; continue; }
-        Com<IUIAutomationElement> child; admission(); check(walker->GetFirstChildElementBuildCache(element, cache.p, child.out()), "first_child_build_cache");
+        if (unsupportedContainer) ++unsupportedContainerWalks;
+        Com<IUIAutomationElement> child; admission(); ++firstChildCalls;
+        check(walker->GetFirstChildElementBuildCache(element, cache.p, child.out()), "first_child_build_cache");
+        writer.line(std::string("{\"event\":\"first_child_result\",\"parent\":") + std::to_string(cursor)
+            + ",\"present\":" + (child.p ? "true" : "false") + "}");
         while (child.p) {
             if (queue.size() >= MaxNodes) { nodeBound = true; break; }
             Item next{}; next.depth = item.depth + 1; next.parent = static_cast<int>(cursor); next.element = std::move(child);
-            queue.push_back(std::move(next)); admission();
+            queue.push_back(std::move(next)); admission(); ++nextSiblingCalls;
             check(walker->GetNextSiblingElementBuildCache(queue.back().element.p, cache.p, child.out()), "next_sibling_build_cache");
         }
     }
     identity.guard();
     std::ostringstream final;
     final << "{\"event\":\"complete\",\"releaseAcceptance\":false,\"readOnly\":true,\"nodes\":" << nodes << ",\"headingCount\":" << headingCount
-        << ",\"duplicates\":" << duplicates << ",\"blockedOwners\":" << blockedOwners << ",\"nodeBound\":" << (nodeBound ? "true" : "false")
+        << ",\"duplicates\":" << duplicates << ",\"blockedOwners\":" << blockedOwners
+        << ",\"blockedPassword\":" << blockedPassword << ",\"unsupportedContainerWalks\":" << unsupportedContainerWalks
+        << ",\"firstChildCalls\":" << firstChildCalls << ",\"nextSiblingCalls\":" << nextSiblingCalls
+        << ",\"nodeBound\":" << (nodeBound ? "true" : "false")
         << ",\"depthBound\":" << (depthBound ? "true" : "false") << ",\"finalIdentityGuard\":true,\"elapsedMs\":" << GetTickCount64() - start << '}';
     writer.line(final.str());
 }
