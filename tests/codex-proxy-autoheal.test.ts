@@ -20,7 +20,7 @@ async function createHarness(name: string, failures: number) {
     .then(() => mkdtemp(path.join(root, ".tmp", "codex-proxy-autoheal-" + name + "-")));
   const bin = path.join(tempRoot, "bin");
   const state = path.join(tempRoot, "state");
-  await Promise.all([mkdir(bin), mkdir(state)]);
+  await Promise.all([mkdir(bin), mkdir(state, { mode: 0o700 })]);
   const curlLog = path.join(tempRoot, "curl.log");
   const systemctlLog = path.join(tempRoot, "systemctl.log");
   const logger = path.join(bin, "logger");
@@ -36,6 +36,7 @@ async function createHarness(name: string, failures: number) {
       systemctl,
       "#!/usr/bin/env bash\n" +
         "printf '%s\\n' \"$*\" >> \"" + systemctlLog + "\"\n" +
+        "if [[ $1 == show ]]; then echo 424242; exit 0; fi\n" +
         "if [[ $1 == is-active && $2 != --quiet ]]; then\n" +
         "  echo \"${CODEX_TEST_UNIT_STATE:-inactive}\"\n" +
         "  [[ ${CODEX_TEST_UNIT_STATE:-inactive} == active ]]\n" +
@@ -104,7 +105,8 @@ test("healthy OpenAI proxy canary does not restart sing-box", async () => {
     const result = runHarness(harness);
     assert.equal(result.status, 0, result.stderr);
     const systemctlCalls = await readFile(harness.systemctlLog, "utf8").catch(() => "");
-    assert.equal(systemctlCalls, "");
+    assert.match(systemctlCalls, /^show --property=MainPID --value sing-box$/m);
+    assert.doesNotMatch(systemctlCalls, /^restart /m);
     assert.match(await readFile(path.join(harness.state, "state"), "utf8"), /^status=healthy$/m);
   } finally {
     await rm(harness.tempRoot, { recursive: true, force: true });
@@ -152,6 +154,13 @@ test("an upstream outage preserves an active proxy that accepts local connection
     assert.equal(result.status, 1, result.stderr);
     assert.doesNotMatch(await readFile(harness.systemctlLog, "utf8"), /^restart /m);
     assert.match(await readFile(path.join(harness.state, "state"), "utf8"), /^status=degraded$/m);
+    const observation = JSON.parse(await readFile(path.join(harness.state, "status.json"), "utf8"));
+    assert.equal(observation.exit_code, 1);
+    assert.equal(observation.outcome, "degraded");
+    assert.equal(observation.plan.reason, "upstream_unavailable_local_healthy");
+    assert.equal(observation.local_ok, true);
+    assert.equal(observation.upstream_ok, false);
+    assert.equal(observation.target_main_pid, 424242);
   } finally {
     listener.close();
     await rm(harness.tempRoot, { recursive: true, force: true });

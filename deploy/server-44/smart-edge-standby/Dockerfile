@@ -1,6 +1,7 @@
 FROM rust:1.82.0-alpine3.20 AS autoheal-build
 ARG SOURCE_REVISION
 ENV CARGO_BUILD_JOBS=2
+RUN apk add --no-cache musl-dev
 WORKDIR /build/autoheal
 COPY shared-autoheal/ ./
 RUN test "$(cat .source-revision)" = "$SOURCE_REVISION" && \

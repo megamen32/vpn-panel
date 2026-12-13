@@ -16,6 +16,7 @@ REPAIR_COOLDOWN_SECONDS="${CODEX_PROXY_AUTOHEAL_REPAIR_COOLDOWN_SECONDS:-900}"
 SERVICE="${CODEX_PROXY_AUTOHEAL_SERVICE:-sing-box}"
 PLAN_STATE_FILE="${CODEX_PROXY_AUTOHEAL_PLAN_STATE_FILE:-$STATE_DIR/planner.json}"
 PLAN_ADAPTER="${BEZ_PLAN_ADAPTER:-/usr/lib/vpn-panel/plan-adapter.sh}"
+STATUS_FILE="${CODEX_PROXY_AUTOHEAL_STATUS_FILE:-$STATE_DIR/status.json}"
 
 for numeric in "$PROBE_ATTEMPTS" "$RETRY_DELAY_SECONDS" "$REPAIR_COOLDOWN_SECONDS"; do
   [[ "$numeric" =~ ^[0-9]+$ ]] || {
@@ -36,6 +37,7 @@ umask 077
 mkdir -p "$STATE_DIR"
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
+started_at_ms="$(date +%s%3N)"
 
 read_last_repair() {
   local value=0
@@ -52,6 +54,53 @@ write_state() {
   printf 'status=%s\nlast_repair=%s\nchecked_at=%s\n' \
     "$status" "$last_repair" "$(date --iso-8601=seconds)" > "$temporary"
   mv "$temporary" "$STATE_FILE"
+}
+
+# A factual receipt of this invocation, not another repair decision. The
+# deployment operator admits a degraded hold only after checking this against
+# systemd's completed invocation and the installed engine's exact source.
+write_observation() {
+  local outcome="$1" exit_code="$2" metadata target_pid
+  metadata="$(bez_plan_bounded "$BEZ_PLAN_BIN" engine-version --json)" || return 1
+  target_pid="$("$SYSTEMCTL" show --property=MainPID --value "$SERVICE")" || return 1
+  python3 - "$STATUS_FILE" "$outcome" "$exit_code" "${INVOCATION_ID:-}" \
+    "$started_at_ms" "$now_ms" "$SERVICE" "$target_pid" "$local_ok" "$upstream_ok" \
+    "$metadata" "$BEZ_PLAN_RESPONSE" <<'PY'
+import hashlib,json,os,stat,sys,time,uuid
+path,outcome,exit_code,invocation,started,observed,service,pid,local,upstream,metadata,plan=sys.argv[1:]
+metadata=json.loads(metadata);plan=json.loads(plan)
+if (metadata.get('schema_version'),metadata.get('engine')) != (1,'bez-autoheal') or 'local_repair' not in metadata.get('families',[]):
+    raise SystemExit('shared engine receipt metadata is invalid')
+if (plan.get('schema_version'),plan.get('family'),plan.get('target')) != (1,'local_repair','codex_proxy') or not isinstance(plan.get('state'),dict):
+    raise SystemExit('shared engine receipt plan is invalid')
+data={'schema_version':1,'controller':'codex_proxy_autoheal','source_revision':metadata.get('source_revision'),
+      'invocation_id':invocation,'started_at_ms':int(started),'observed_at_ms':int(observed),
+      'completed_at_ms':time.time_ns()//1_000_000,'service':service,'target_main_pid':int(pid),
+      'local_ok':json.loads(local),'upstream_ok':json.loads(upstream),'outcome':outcome,'exit_code':int(exit_code),
+      'plan':{key:plan[key] for key in ('schema_version','family','target','action','reason')}}
+payload=json.dumps(data,sort_keys=True)+'\n'
+parent,name=os.path.split(path);fd=os.open(parent or '.',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+temporary='.'+name+'.'+uuid.uuid4().hex
+try:
+    parent_stat=os.fstat(fd)
+    if parent_stat.st_uid != os.geteuid() or stat.S_IMODE(parent_stat.st_mode)&0o077:
+        raise SystemExit('controller receipt directory must be private and owned')
+    try: current=os.stat(name,dir_fd=fd,follow_symlinks=False)
+    except FileNotFoundError: current=None
+    if current and (not stat.S_ISREG(current.st_mode) or current.st_nlink!=1 or current.st_uid!=os.geteuid()):
+        raise SystemExit('controller receipt path is not a private regular file')
+    output=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+    with os.fdopen(output,'w') as stream:
+        stream.write(payload);stream.flush();os.fsync(stream.fileno())
+    os.replace(temporary,name,src_dir_fd=fd,dst_dir_fd=fd);os.fsync(fd)
+finally:
+    try: os.unlink(temporary,dir_fd=fd)
+    except FileNotFoundError: pass
+    os.close(fd)
+# systemd may collect a successful oneshot immediately. Journald retains the
+# trusted unit/invocation fields for this exact durable observation's digest.
+print('codex_proxy_observation_sha256='+hashlib.sha256(payload.encode()).hexdigest(),flush=True)
+PY
 }
 
 probe_once() {
@@ -153,8 +202,7 @@ else
   local_ok="$(local_observation)" || local_ok=null
 fi
 case "$local_ok" in true|false|null) ;; *) local_ok=null ;; esac
-now="$(date +%s)"
-now_ms="${now}000"
+now_ms="$(date +%s%3N)"
 cooldown_ms=$((REPAIR_COOLDOWN_SECONDS * 1000))
 request="$(printf '{"family":"local_repair","schema_version":1,"now_ms":%s,"context":"%s","target":"codex_proxy","desired_enabled":true,"prerequisite":{"ok":true,"checked_at_ms":%s},"local":{"ok":%s,"checked_at_ms":%s},"upstream":{"ok":%s,"checked_at_ms":%s},"policy":{"cooldown_ms":%s},"state":%s}' \
   "$now_ms" "$plan_context" "$now_ms" "$local_ok" "$now_ms" "$upstream_ok" "$now_ms" "$cooldown_ms" "$opaque_state")"
@@ -168,9 +216,14 @@ fi
 last_repair="$(printf '%s' "$BEZ_PLAN_RESPONSE" | python3 -c 'import json,sys; print((json.load(sys.stdin)["state"]["last_attempt_ms"] or 0)//1000)')"
 case "$BEZ_PLAN_ACTION:$BEZ_PLAN_TARGET" in
   hold:codex_proxy)
-    if [[ "$upstream_ok" == true ]]; then write_state healthy "$last_repair"; exit 0; fi
+    if [[ "$upstream_ok" == true ]]; then
+      write_state healthy "$last_repair"
+      write_observation healthy 0
+      exit 0
+    fi
     write_state degraded "$last_repair"
     log "OpenAI proxy canary degraded; preserving $SERVICE ($BEZ_PLAN_REASON)"
+    write_observation degraded 1
     exit 1
     ;;
   restart:codex_proxy) ;;
@@ -190,6 +243,9 @@ fi
 if "$SYSTEMCTL" is-active --quiet "$SERVICE" && probe; then
   write_state repaired "$last_repair"
   log "$SERVICE recovered; OpenAI proxy canary passed"
+  local_ok=true
+  upstream_ok=true
+  write_observation repaired 0
   exit 0
 fi
 
