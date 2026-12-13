@@ -159,6 +159,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> Handle;
     pub fn GetLastError() -> u32;
+    pub fn SetLastError(error: u32);
     pub fn CreateMutexW(attributes: *const c_void, initial_owner: i32, name: *const u16) -> Handle;
     pub fn CloseHandle(handle: Handle) -> i32;
 }

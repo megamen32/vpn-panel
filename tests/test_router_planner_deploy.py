@@ -1,5 +1,6 @@
 """Actual installer shell with private router I/O and the real Rust executable."""
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -42,6 +44,10 @@ if command=='scp':
   (root/'router/usr/lib/vpn-panel/planner-build-receipt.json').write_text('later receipt owner\n')
  sys.exit(0)
 if command=='uname':print('mips');sys.exit(0)
+if command=='flock':
+ # Match the actual OpenWrt BusyBox interface while retaining real kernel locks.
+ if len(args)!=2 or args[0] not in ('-n','-u') or not args[1].isdigit():sys.exit(2)
+ os.execv(os.environ['ROUTER_PLANNER_REAL_FLOCK'],['flock',*args])
 if command=='jsonfilter':
  path=pathlib.Path(args[args.index('-i')+1]);value=json.loads(path.read_text());key=args[args.index('-e')+1][2:]
  if path.name=='installed.json' and (root/'fail-installed-admission').exists():
@@ -85,7 +91,9 @@ class RouterPlannerDeployTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         (self.root / "mock.py").write_text(MOCK)
-        for name in ("ssh", "scp", "uname", "jsonfilter"):
+        self.flock = shutil.which("flock")
+        self.assertIsNotNone(self.flock)
+        for name in ("ssh", "scp", "uname", "jsonfilter", "flock"):
             path = self.bin / name
             path.write_text('#!/bin/sh\nexec python3 "$ROUTER_PLANNER_FIXTURE_ROOT/mock.py" ' + name + ' "$@"\n')
             path.chmod(0o700)
@@ -117,7 +125,28 @@ class RouterPlannerDeployTests(unittest.TestCase):
         return subprocess.run(["bash", str(SCRIPT), mode, str(self.artifact), *(expected or self.expected())],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
                               env={**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
-                                   "BEZ_ROUTER_REMOTE": "owned-router", "ROUTER_PLANNER_FIXTURE_ROOT": str(self.root)})
+                                   "BEZ_ROUTER_REMOTE": "owned-router", "ROUTER_PLANNER_FIXTURE_ROOT": str(self.root),
+                                   "ROUTER_PLANNER_REAL_FLOCK": self.flock})
+
+    def test_busy_lock_wait_is_bounded_and_free_descriptor_remains_exclusive(self):
+        body = re.search(r"\nlock_wait\(\) \{\n.*?\n\}", SCRIPT.read_text(), re.S).group(0)
+        other = ROOT / "scripts/router-controller-update.sh"
+        self.assertEqual(body, re.search(r"\nlock_wait\(\) \{\n.*?\n\}", other.read_text(), re.S).group(0))
+        lock = self.root / "contention.lock"
+        with lock.open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            started = time.monotonic()
+            result = subprocess.run(["sh", "-c", body + '\nexec 8>"$1"\nlock_wait 1 8\n',
+                                     "lock-test", str(lock)], capture_output=True, text=True, timeout=4)
+            elapsed = time.monotonic() - started
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertGreaterEqual(elapsed, 0.9)
+            self.assertLess(elapsed, 3.5)
+        result = subprocess.run(["sh", "-c", body + '\nset -e\nexec 8>"$1"\nlock_wait 0 8\n'
+                                 'exec 9>"$1"\nif flock -n 9; then exit 3; fi\n'
+                                 'flock -u 8\nflock -n 9\n', "lock-test", str(lock)],
+                                capture_output=True, text=True, timeout=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def assert_installed(self):
         self.assertEqual(self.binary.read_bytes(), (self.artifact / "bez-plan").read_bytes())

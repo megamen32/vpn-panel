@@ -39,6 +39,54 @@ function Write-DesktopReceipt($Value) {
  [IO.File]::WriteAllText($temporary,($Value|ConvertTo-Json -Depth 20),[Text.UTF8Encoding]::new($false))
  Move-Item -LiteralPath $temporary -Destination $Receipt -Force
 }
+function Test-NotificationProbe($Record,$Expected,[string]$Source,[string]$RunId,[string]$Attempt) {
+ try {
+  if($Record.schema -cne 'bez.windows.notification.probe.v1' -or $Record.sourceCommit -cne $Source -or $Record.runId -cne $RunId -or $Record.runAttempt -cne $Attempt){return $false}
+  $p=$Record.probe
+  foreach($name in @('windowCreated','windowDestroyed','classUnregistered','addAccepted','modifyAccepted','deleteAccepted')){
+   if($p.$name -isnot [bool] -or -not $p.$name){return $false}
+  }
+  foreach($name in @('rectHresult','removedRectHresult')){
+   if($p.$name -isnot [int] -and $p.$name -isnot [long]){return $false}
+  }
+  if($p.rectHresult -ne 0 -or $p.removedRectHresult -eq 0 -or $p.windowProcessId -ne $p.before.processId){return $false}
+  foreach($context in @($p.before,$p.after)){
+   if($context.station -cne 'WinSta0' -or $context.desktop -cne 'Default' -or $context.userInteractive -isnot [bool] -or -not $context.userInteractive){return $false}
+   foreach($name in @('station','desktop','sessionId','shellProcessId')){
+    if($context.$name -cne $Expected.$name){return $false}
+   }
+   if([int]$context.shellProcessId -le 0 -or [int]$context.processId -le 0){return $false}
+  }
+  return $true
+ }catch{return $false}
+}
+function Invoke-NotificationProbe {
+ $probeReceipt=$Receipt+'.notification-'+[Guid]::NewGuid().ToString('N')+'.json'
+ $start=[Diagnostics.ProcessStartInfo]::new()
+ $start.FileName=Join-Path $PSHOME 'pwsh.exe'
+ $start.UseShellExecute=$false;$start.CreateNoWindow=$true
+ $start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+ foreach($argument in @('-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'windows-native-notification.ps1'),'-Receipt',$probeReceipt)){[void]$start.ArgumentList.Add($argument)}
+ $process=[Diagnostics.Process]::new();$process.StartInfo=$start;$started=$false;$receiptRead=$false
+ try {
+  if(-not $process.Start()){throw 'Owned notification probe did not start'}
+  $started=$true;$process.StandardInput.Close()
+  $stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
+  if(-not $process.WaitForExit(10000)){throw 'Owned notification probe exceeded its 10-second budget'}
+  if(-not $stdout.Wait(1000) -or -not $stderr.Wait(1000)){throw 'Owned notification probe retained output handles'}
+  if($process.ExitCode -ne 0){throw ('Owned notification probe failed: '+$stderr.Result.Substring(0,[Math]::Min(2048,$stderr.Result.Length)))}
+  $file=Get-Item -LiteralPath $probeReceipt
+  if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 16384){throw 'Invalid notification probe receipt'}
+  $result=[IO.File]::ReadAllText($probeReceipt)|ConvertFrom-Json
+  $receiptRead=$true
+  return $result
+ } finally {
+  if($started -and -not $process.HasExited){$process.Kill($true);if(-not $process.WaitForExit(5000)){throw 'Owned notification probe survived cleanup'}}
+  $process.Dispose()
+  # Failed/unknown child evidence remains under the always-upload owned prefix.
+  if($receiptRead -and (Test-Path -LiteralPath $probeReceipt)){Remove-Item -LiteralPath $probeReceipt -Force}
+ }
+}
 function Get-DesktopEnvironment {
  if(-not ('BezNativeDesktopFixture' -as [type])){
   Add-Type -TypeDefinition @'
@@ -85,7 +133,7 @@ if($Action -eq 'Stop'){
  return
 }
 if(Test-Path -LiteralPath $Receipt){throw 'Desktop fixture receipt already exists; preserve the recorded owner'}
-$record=[ordered]@{schema='bez.windows.desktop.fixture.v1';sourceCommit=$binding.sourceCommit;runId=$binding.runId;runAttempt=$binding.runAttempt;state='starting';before=$null;after=$null;ownedProcess=$null;cleanupPassed=$false;error=$null}
+$record=[ordered]@{schema='bez.windows.desktop.fixture.v1';sourceCommit=$binding.sourceCommit;runId=$binding.runId;runAttempt=$binding.runAttempt;state='starting';before=$null;after=$null;notificationProbe=$null;ownedProcess=$null;cleanupPassed=$false;error=$null}
 $started=$null
 try {
  $record.before=Get-DesktopEnvironment
@@ -106,6 +154,11 @@ try {
  } else {$record.after=$record.before}
  $shell=Get-Process -Id $record.after.shellProcessId
  try {if($shell.SessionId -ne $record.after.sessionId){throw 'Windows notification area belongs to another session'}} finally {$shell.Dispose()}
+ $record.notificationProbe=Invoke-NotificationProbe
+ Write-DesktopReceipt $record
+ if(-not (Test-NotificationProbe $record.notificationProbe $record.after $binding.sourceCommit $binding.runId $binding.runAttempt)){
+  throw ('Real notification-area add/GetRect/modify/delete failed: '+($record.notificationProbe|ConvertTo-Json -Depth 8 -Compress))
+ }
  $record.state='ready'
  Write-DesktopReceipt $record
  Write-Host ('Native Windows desktop: '+($record.after|ConvertTo-Json -Compress))

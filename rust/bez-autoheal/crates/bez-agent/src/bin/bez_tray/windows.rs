@@ -16,7 +16,7 @@ use std::{
     ptr,
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 #[path = "win32.rs"]
 mod api;
@@ -38,6 +38,10 @@ struct State {
     icon: Icon,
     custom_icon: bool,
     registered: bool,
+    notification_operation: Value,
+    notification_first_operation: Value,
+    notification_attempts: u64,
+    notification_accepted_attempts: u64,
     taskbar_created: u32,
     client: Client,
     snapshot: Option<DesktopTraySnapshot>,
@@ -133,6 +137,8 @@ fn receipt(state: &State) -> Result<(), String> {
     let body = json!({"schema":"bez.tray.state.v1","renderer":"rust-win32","pid":std::process::id(),
         "observedAtMs":now_ms(),"nativeIconRegistered":state.registered,"statusItemVisible":state.registered,
         "notificationAreaPresent":unsafe { !FindWindowW(wide("Shell_TrayWnd").as_ptr(),ptr::null()).is_null() },
+        "notificationOperation":state.notification_operation,"notificationFirstOperation":state.notification_first_operation,
+        "notificationAttempts":state.notification_attempts,"notificationAcceptedAttempts":state.notification_accepted_attempts,"nativeWindow":state.hwnd as usize,
         "buttonWindowVisible":Value::Null,"visibility":"notification-area-or-overflow",
         "title":title(state),"tooltip":tooltip(state),"apiConnected":state.snapshot.is_some()&&state.api_error.is_none(),
         "connection":state.snapshot.as_ref().map(|s|&s.connection),"clientVersion":state.snapshot.as_ref().map(|s|&s.client_version),
@@ -166,9 +172,9 @@ pub fn inspect() -> Result<(), String> {
         || value["nativeIconRegistered"] != true
     {
         return Err(format!(
-            "native Windows tray unavailable: registered={}, alive={}, ageMs={}, notificationAreaPresent={}",
+            "native Windows tray unavailable: registered={}, alive={}, ageMs={}, notificationAreaPresent={}, shellOperation={}",
             value["nativeIconRegistered"], os::process_running(pid),
-            now_ms().saturating_sub(observed), value["notificationAreaPresent"]
+            now_ms().saturating_sub(observed), value["notificationAreaPresent"], value["notificationOperation"]
         ));
     }
     println!("{value}");
@@ -193,7 +199,27 @@ unsafe fn refresh_icon(state: &mut State, add: bool) {
     };
     // A failed MODIFY may mean Explorer lost the icon. Clear the claim and let
     // the existing refresh retry ADD, just as after a rejected initial ADD.
-    state.registered = Shell_NotifyIconW(operation, &data) != 0;
+    let started = Instant::now();
+    SetLastError(0);
+    let accepted = Shell_NotifyIconW(operation, &data) != 0;
+    let raw_error = GetLastError();
+    state.registered = accepted;
+    // Shell_NotifyIcon does not promise an extended Win32 error. Retain the
+    // immediate raw value only as diagnostics; the BOOL remains authoritative.
+    state.notification_operation = json!({
+        "operation":if operation == NIM_ADD { "add" } else { "modify" },
+        "accepted":accepted,"lastErrorRaw":raw_error,
+        "elapsedMs":started.elapsed().as_millis() as u64,
+        "structureSize":data.size,"iconPresent":!data.icon.is_null()
+    });
+    if state.notification_first_operation.is_null() {
+        state.notification_first_operation = state.notification_operation.clone();
+    }
+    state.notification_attempts = state.notification_attempts.saturating_add(1);
+    if accepted {
+        state.notification_accepted_attempts =
+            state.notification_accepted_attempts.saturating_add(1);
+    }
 }
 fn worker(client: Client, hwnd: isize, rx: Receiver<Work>, tx: Sender<Event>) {
     let send = |event| {
@@ -570,6 +596,10 @@ pub fn run(client: Client) -> Result<(), String> {
             icon,
             custom_icon,
             registered: false,
+            notification_operation: Value::Null,
+            notification_first_operation: Value::Null,
+            notification_attempts: 0,
+            notification_accepted_attempts: 0,
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             client,
             snapshot: None,

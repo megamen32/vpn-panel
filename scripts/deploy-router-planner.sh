@@ -70,8 +70,18 @@ if [ "$mode" = --check ]; then
   printf 'validated router planner revision=%s binary=%s helper=%s receipt=%s\n' "$revision" "$binary_sha" "$helper_sha" "$receipt_sha"
   exit 0
 fi
+# BusyBox flock has no -w option. Keep the same bounded wait on the
+# already-open descriptor; never replace the lock inode or drop ownership.
+lock_wait() {
+  lock_wait_seconds=$1 lock_wait_fd=$2
+  while ! flock -n "$lock_wait_fd"; do
+    [ "$lock_wait_seconds" -gt 0 ] || return 1
+    lock_wait_seconds=$((lock_wait_seconds - 1))
+    sleep 1
+  done
+}
 exec 8>/var/lock/vpn-panel-autoheal-engine.lock
-flock -w 15 8
+lock_wait 15 8
 current_binary=$(hash "$binary")
 current_helper=$(hash "$helper")
 current_receipt=$(hash "$receipt")

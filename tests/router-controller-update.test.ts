@@ -29,7 +29,10 @@ if command=='ssh':
   revision=(r/'consumer-revision').read_text().strip()
   print(json.dumps({'appliedPolicyRevision':revision}));sys.exit(0)
  assert host=='root@10.77.0.10',host
- if args[:2]==['sh','-s']:
+ # OpenSSH sends a joined command string, not an argv-preserving RPC.
+ remote_args=shlex.split(' '.join(args))
+ if remote_args[:2]==['sh','-s']:
+  args=remote_args
   script=sys.stdin.read();args=[translate(x) for x in args]
   if os.environ.get('ROUTER_UPDATE_TRACE')=='1':args.insert(1,'-x')
   sys.exit(subprocess.run(args,input=translate(script),text=True).returncode)
@@ -107,6 +110,9 @@ if command=='uci':
 if command=='nft':
  assert args==['list','table','inet','fw4'];print('dnat ip to 10.77.0.40:2443');sys.exit(0)
 if command=='fw4':sys.exit(0 if args==['check'] else 2)
+if command=='flock':
+ if len(args)!=2 or args[0] not in ('-n','-u') or not args[1].isdigit():sys.exit(2)
+ os.execv(os.environ['ROUTER_UPDATE_REAL_FLOCK'],['flock',*args])
 if command in ('curl','nc','nslookup'):sys.exit(0)
 sys.exit(2)
 `;
@@ -118,7 +124,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
     await mkdir(path.join(dir, suffix), { recursive: true });
   }
   await writeFile(path.join(dir, "mock.py"), mock);
-  for (const command of ["ssh", "scp", "mv", "cp", "jsonfilter", "ubus", "ip", "uci", "nft", "fw4", "curl", "nc", "nslookup"]) {
+  for (const command of ["ssh", "scp", "mv", "cp", "jsonfilter", "ubus", "ip", "uci", "nft", "fw4", "curl", "nc", "nslookup", "flock"]) {
     await writeFile(path.join(dir, "bin", command), `#!/bin/sh\nexec python3 "$ROUTER_UPDATE_TEST_ROOT/mock.py" ${command} "$@"\n`, { mode: 0o700 });
   }
   await writeFile(path.join(dir, "etc/rc.common"), '#!/bin/sh\nexec python3 "$ROUTER_UPDATE_TEST_ROOT/mock.py" rc.common "$@"\n', { mode: 0o700 });
@@ -142,7 +148,10 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   await writeFile(path.join(dir, "routes"), 'default via 10.77.0.12 dev br-lan\n10.77.0.0/24 dev br-lan scope link\n');
   await writeFile(path.join(dir, "consumer-revision"), policyRevision);
   await writeFile(path.join(dir, "running"), '1');
+  const realFlock = spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8", timeout: 2_000 });
+  assert.equal(realFlock.status, 0, realFlock.stderr);
   const env = { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, TMPDIR: `${dir}/tmp`, ROUTER_UPDATE_TEST_ROOT: dir,
+    ROUTER_UPDATE_REAL_FLOCK: realFlock.stdout.trim(),
     BEZ_PLAN_DEPLOY_REVISION: /^[0-9a-f]{40}$/.test(revision) ? revision : "0".repeat(40),
     TELEGRAM_TPROXY_LIVE_APPROVED: "1", SMART_EDGE_POLICY_REVISION: policyRevision };
   const run = (kind = "telegram", overrides: Record<string, string> = {}) => spawnSync("bash", [path.join(root, "scripts", kind === "telegram" ? "deploy-telegram-transparent-lane.sh" : "deploy-smart-edge-failover.sh"), "--update-controller"], {

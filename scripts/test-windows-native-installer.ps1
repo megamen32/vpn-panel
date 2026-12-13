@@ -49,7 +49,7 @@ function Copy-InstallerFailureDiagnostic([string]$App,[string]$Directory) {
 function Copy-NativeInstallerDiagnostics([string]$App,[string]$Directory,[string[]]$Secrets) {
  if(-not (Test-Path -LiteralPath $App)){return}
  Assert-True (-not ((Get-Item -LiteralPath $App).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Native diagnostic parent must not be a reparse point'
- $names=@('native-command.json','runtime-jobs/com.bezrabotnyi.bez-web.stdout.log','runtime-jobs/com.bezrabotnyi.bez-web.stderr.log','runtime-jobs/com.bezrabotnyi.bez-tray.stdout.log','runtime-jobs/com.bezrabotnyi.bez-tray.stderr.log')
+ $names=@('native-command.json','tray-state.json','runtime-jobs/com.bezrabotnyi.bez-web.stdout.log','runtime-jobs/com.bezrabotnyi.bez-web.stderr.log','runtime-jobs/com.bezrabotnyi.bez-tray.stdout.log','runtime-jobs/com.bezrabotnyi.bez-tray.stderr.log')
  $files=@()
  foreach($name in $names){
   $source=Join-Path $App $name
@@ -73,6 +73,13 @@ function Copy-NativeInstallerDiagnostics([string]$App,[string]$Directory,[string
    $record=$text|ConvertFrom-Json
    Assert-True (($record.PSObject.Properties.Name|Sort-Object) -join ',' -ceq 'command,nativeExitCode,observedAt,operation,output,phase,platform,schema,sourceCommit') 'Native command diagnostic fields differ'
    Assert-True ($record.schema -ceq 'bez.windows.native.command.v1' -and $record.sourceCommit -ceq $ExpectedCommit -and $record.platform -ceq $ExpectedPlatform) 'Native command diagnostic release identity differs'
+  }
+  if($name -ceq 'tray-state.json'){
+   Assert-True ($item.Length -le 1048576) 'Tray diagnostic is oversized'
+   $record=$text|ConvertFrom-Json
+   Assert-True ($record.schema -ceq 'bez.tray.state.v1' -and $record.renderer -ceq 'rust-win32') 'Tray diagnostic schema differs'
+   # Export only native registration facts, never menus, profile names or API payloads.
+   $text=$record|Select-Object schema,renderer,pid,observedAtMs,nativeIconRegistered,statusItemVisible,notificationAreaPresent,nativeWindow,notificationOperation,notificationFirstOperation,notificationAttempts,notificationAcceptedAttempts|ConvertTo-Json -Depth 6 -Compress
   }
   foreach($secret in @($Secrets|Where-Object {$_}|Sort-Object -Property Length -Descending)){
    $text=$text.Replace($secret,'[redacted]').Replace([Uri]::EscapeDataString($secret),'[redacted]')

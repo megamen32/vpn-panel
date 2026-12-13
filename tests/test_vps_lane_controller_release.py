@@ -225,6 +225,49 @@ class ControllerReleaseTests(unittest.TestCase):
         self.assertEqual(result["readiness"][0]["release_id"], result["release_id"])
         self.assert_transport_preserved()
 
+    def test_mount_enumeration_order_does_not_change_owner_or_abort_release(self):
+        original_inspect = self.docker.inspect
+        calls = 0
+
+        def reordered(value):
+            nonlocal calls
+            row = original_inspect(value)
+            if row is not None and row["Mounts"]:
+                calls += 1
+                count = calls % len(row["Mounts"])
+                row["Mounts"] = row["Mounts"][count:] + row["Mounts"][:count]
+            return row
+
+        with patch.object(self.docker, "inspect", side_effect=reordered):
+            result = self.apply()
+            self.assertEqual(result["status"], "installed")
+            self.assert_transport_preserved()
+        self.assertGreater(calls, 10)
+
+    def test_mount_content_or_multiplicity_drift_is_not_normalized(self):
+        original = self.docker.inspect(release.CONTROLLER)
+        variants = []
+        for field, value in (("Source", "/another-owner"), ("Destination", "/changed"),
+                             ("RW", True), ("Propagation", "rshared")):
+            row = copy.deepcopy(original)
+            row["Mounts"][0][field] = value
+            variants.append(row)
+        duplicate = copy.deepcopy(original)
+        duplicate["Mounts"].append(copy.deepcopy(duplicate["Mounts"][-1]))
+        variants.append(duplicate)
+        reordered_env = copy.deepcopy(original)
+        reordered_env["Config"]["Env"].reverse()
+        variants.append(reordered_env)
+        for row in variants:
+            with self.subTest(mounts=row["Mounts"], env=row["Config"]["Env"]):
+                self.assertNotEqual(release.container_identity(row),
+                                    release.container_identity(original))
+                self.docker.rows[self.docker.old] = row
+                with self.assertRaises(RuntimeError):
+                    self.apply()
+                self.assertEqual(self.docker.calls, [])
+        self.docker.rows[self.docker.old] = original
+
     def test_wrong_planner_revision_stops_before_existing_controller_and_cleans_owned_probe(self):
         self.docker.metadata_revision = "f" * 40
         with self.assertRaises(RuntimeError):
@@ -477,6 +520,28 @@ class TailConfigTests(unittest.TestCase):
                 release.derive_tail_migration(value)
         with self.assertRaises(RuntimeError):
             release.validate_tail_config({"routes": {"192.0.2.1": "100.64.0.5"}, "direct": {}, "fallback": "any"})
+
+
+class StartedAtTests(unittest.TestCase):
+    def test_docker_nanoseconds_and_offset_convert_to_exact_integer_milliseconds(self):
+        for value, expected in (
+                ("2026-12-13T14:05:03.310814056Z", 1797170703310),
+                ("2026-12-13T14:05:03.999999999Z", 1797170703999),
+                ("2026-12-13T14:05:03.000000001Z", 1797170703000),
+                ("2026-12-13T14:05:03.3Z", 1797170703300),
+                ("2026-12-13T14:05:03.310814Z", 1797170703310),
+                ("2026-12-13T14:05:03Z", 1797170703000),
+                ("2026-12-13T17:05:03.310814056+03:00", 1797170703310)):
+            with self.subTest(value=value):
+                self.assertEqual(release.started_ms({"State": {"StartedAt": value}}), expected)
+
+    def test_malformed_or_unbounded_precision_cannot_be_truncated_into_valid_time(self):
+        for value in ("2026-12-13T14:05:03.310814BADZ", "2026-12-13T14:05:03.3108140567Z",
+                      "2026-12-13T14:05:03.310814056", "2026-12-13T14:05:03Zextra",
+                      "2026-12-13T14:05:03.Z", "2026-13-13T14:05:03Z", None):
+            with self.subTest(value=value):
+                with self.assertRaises((RuntimeError, ValueError, TypeError)):
+                    release.started_ms({"State": {"StartedAt": value}})
 
 
 class ExactSourceBuildTests(unittest.TestCase):

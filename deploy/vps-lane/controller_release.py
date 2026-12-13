@@ -187,9 +187,13 @@ def container_identity(row):
     if row is None:
         fail("required lane container is missing")
     state = row["State"]
+    spec = {key: row.get(key) for key in ("Config", "HostConfig", "Mounts")}
+    # Docker may enumerate effective mounts in a different order on each read.
+    # Keep every complete record, including duplicates; only order is immaterial.
+    spec["Mounts"] = sorted(spec["Mounts"], key=canonical)
     return {"id": row["Id"], "image": row["Image"], "started_at": state["StartedAt"],
             "running": state["Running"], "restart_count": row["RestartCount"],
-            "spec_sha256": digest(canonical({key: row.get(key) for key in ("Config", "HostConfig", "Mounts")}))}
+            "spec_sha256": digest(canonical(spec))}
 
 
 def profile_binding(profile):
@@ -369,7 +373,16 @@ def candidate_config(original, profile, state_mount, token):
 
 
 def started_ms(row):
-    return int(datetime.fromisoformat(row["State"]["StartedAt"].replace("Z", "+00:00")).timestamp() * 1000)
+    value = row["State"]["StartedAt"]
+    match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+                         r"(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})", value) if isinstance(value, str) else None
+    if match is None:
+        fail("invalid Docker container start timestamp")
+    # Python before 3.11 rejects Docker's nanosecond fractions. Validate every
+    # digit first, then convert the fraction with integer millisecond precision.
+    base = datetime.fromisoformat(match[1] + match[3].replace("Z", "+00:00"))
+    nanoseconds = int((match[2] or "").ljust(9, "0"))
+    return int(base.timestamp()) * 1000 + nanoseconds // 1_000_000
 
 
 def private_state(path, *, absent=True):

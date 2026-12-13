@@ -143,12 +143,25 @@ done
 running || { echo 'Existing controller identity is not running; update refused' >&2; exit 1; }
 if [ "$operation" = inspect ]; then manifest; exit; fi
 [ "$operation" = apply ] || exit 2
-stage=$1 new_script=$2 new_init=$3 expected=$4 policy_revision=$5
+stage=$1 new_script=$2 new_init=$3 policy_revision=${5:-}
+# OpenSSH joins command arguments for the remote shell. Keep this multi-field
+# snapshot in one token; an empty Telegram policy argument may be omitted.
+expected=$(printf '%s' "$4" | tr ',' ' ')
 [ "$(hash "$stage/controller.sh")" = "$new_script" ] && [ "$(hash "$stage/controller.init")" = "$new_init" ] || exit 1
 sh -n "$stage/controller.sh"
 sh -n "$stage/controller.init"
+# BusyBox flock has no -w option. Keep the same bounded wait on the
+# already-open descriptor; never replace the lock inode or drop ownership.
+lock_wait() {
+  lock_wait_seconds=$1 lock_wait_fd=$2
+  while ! flock -n "$lock_wait_fd"; do
+    [ "$lock_wait_seconds" -gt 0 ] || return 1
+    lock_wait_seconds=$((lock_wait_seconds - 1))
+    sleep 1
+  done
+}
 exec 8>/var/lock/vpn-panel-autoheal-engine.lock
-flock -w 15 8
+lock_wait 15 8
 source_admission || exit 1
 validate_state_paths || exit 1
 [ "$(manifest)" = "$expected" ] || { echo 'Controller or routing changed during staging; update refused' >&2; exit 1; }
@@ -251,7 +264,7 @@ stopped=1
 ubus call service delete "{\"name\":\"$name\"}" >/dev/null
 mkdir -p "$state_dir"
 exec 9>"$state_dir/lock"
-flock -w 10 9
+lock_wait 10 9
 runtime_locked=1
 [ "$(hash "$controller")" = "$old_script" ] && [ "$(hash "$init")" = "$new_init" ] || exit 1
 for file in planner.json state status; do
@@ -295,5 +308,6 @@ cp "$source_script" "$local_stage/controller.sh"
 cp "$source_init" "$local_stage/controller.init"
 scp -O "${ssh_opts[@]}" "$local_stage/controller.sh" "$local_stage/controller.init" "$router:$remote_stage/"
 verify_policy_consumers
-ssh "${ssh_opts[@]}" "$router" sh -s -- apply "$kind" "$revision" "$helper_sha" "$remote_stage" "$script_sha" "$init_sha" "$expected" "$policy_revision" <"$local_stage/transaction.sh"
+expected_wire=${expected// /,}
+ssh "${ssh_opts[@]}" "$router" sh -s -- apply "$kind" "$revision" "$helper_sha" "$remote_stage" "$script_sha" "$init_sha" "$expected_wire" "$policy_revision" <"$local_stage/transaction.sh"
 verify_policy_consumers
