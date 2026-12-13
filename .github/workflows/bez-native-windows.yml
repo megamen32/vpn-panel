@@ -24,8 +24,96 @@ jobs:
           persist-credentials: false
       - name: Materialize exact reviewed diagnostic and frozen Shell bytes
         run: |
-          git -c core.autocrlf=false checkout-index -f -- scripts/fixtures/windows-native-desktop.ps1 scripts/fixtures/windows-native-notification.ps1 scripts/fixtures/windows-shell-diagnostic.ps1 scripts/fixtures/windows-native-privacy-ab.cpp scripts/fixtures/windows-native-privacy-ab.ps1
-          if($LASTEXITCODE -ne 0){throw 'Could not materialize the reviewed diagnostic bytes'}
+          $ErrorActionPreference='Stop'
+          Set-StrictMode -Version Latest
+          if($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$'){throw 'Exact source commit is required'}
+          $gitCommand=$ExecutionContext.InvokeCommand.GetCommand('git',[Management.Automation.CommandTypes]::Application)
+          if($gitCommand -isnot [Management.Automation.ApplicationInfo] -or -not [IO.Path]::IsPathFullyQualified($gitCommand.Path)){throw 'One resolved Git application with an absolute path is required'}
+          $gitFile=Get-Item -LiteralPath $gitCommand.Path
+          if($gitFile.PSIsContainer -or ($gitFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $gitFile.Name -inotmatch '^git(?:\.exe)?$'){throw 'Resolved Git must be a regular application executable'}
+          $git=$gitFile.FullName
+          foreach($ownedRoot in @($env:GITHUB_WORKSPACE,$env:RUNNER_TEMP)){
+            $ownedPrefix=[IO.Path]::GetFullPath($ownedRoot).TrimEnd([char[]]'\/')+[IO.Path]::DirectorySeparatorChar
+            if($git.StartsWith($ownedPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Git cannot be supplied by the owned checkout or evidence directory'}
+          }
+          $gitApplication=[ordered]@{path=$git;sha256=(Get-FileHash -LiteralPath $git -Algorithm SHA256).Hash.ToLowerInvariant()}
+          $head=& $git rev-parse HEAD
+          if($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA){throw 'Checkout is not the exact diagnostic commit'}
+          $protected=[ordered]@{
+            'scripts/fixtures/windows-native-desktop.ps1'='cf94a0930e696b8051fad5889e44c0904598504b02b5d0dbe0cfac896e64d93f'
+            'scripts/fixtures/windows-native-notification.ps1'='a10274b50e4661f021284e049fe398fa892b634ba1a7186bd77b5e23efbeb4e1'
+            'scripts/fixtures/windows-shell-diagnostic.ps1'='ed1aa1d4d9d26fa2aa31b44de331727d55c4aa4d7b353917b53b96cf249033d9'
+            'scripts/fixtures/windows-native-privacy-ab.cpp'='9ba3bbe00e1110ebc0279e67160bec4c05eab4d072255576bde6f9eb18995719'
+            'scripts/fixtures/windows-native-privacy-ab.ps1'='0d0e82c40aaf83c0afae1b340ef134942d2c00c259ca623c3d147913b62d8f0d'
+          }
+          $directory=Join-Path $env:RUNNER_TEMP 'bez-native-materialization'
+          if(Test-Path -LiteralPath $directory){throw 'Preserve the previous materialization evidence'}
+          [void][IO.Directory]::CreateDirectory($directory)
+          $report=[ordered]@{sourceCommit=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;releaseAcceptance=$false;state='starting';method='git-cat-file-blob-binary-stream';gitApplication=$gitApplication;files=@();error=$null}
+          function File-Fact([string]$Path){
+            if(-not (Test-Path -LiteralPath $Path)){return $null}
+            $item=Get-Item -LiteralPath $Path
+            if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Only regular owned fixture files are permitted'}
+            return [ordered]@{bytes=$item.Length;sha256=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
+          }
+          function Save-Materialization {
+            [IO.File]::WriteAllText((Join-Path $directory 'materialization.json'),($report|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+          }
+          try{
+            foreach($path in $protected.Keys){
+              $report.files+=@{path=$path;expectedSha256=$protected[$path];before=(File-Fact (Join-Path $env:GITHUB_WORKSPACE $path));materialized=$null;after=$null}
+            }
+            Save-Materialization
+            foreach($row in $report.files){
+              $spec=$env:GITHUB_SHA+':'+$row.path
+              $size=& $git cat-file -s $spec
+              if($LASTEXITCODE -ne 0 -or $size -cnotmatch '^[0-9]+$' -or [long]$size -gt 131072){throw 'Reviewed blob is missing or exceeds its bound'}
+              $target=Join-Path (Join-Path $directory 'source') $row.path
+              [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+              $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$git;$info.WorkingDirectory=$env:GITHUB_WORKSPACE
+              $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+              foreach($argument in @('cat-file','blob',$spec)){[void]$info.ArgumentList.Add($argument)}
+              $info.Environment['GIT_OPTIONAL_LOCKS']='0'
+              $process=[Diagnostics.Process]::new();$process.StartInfo=$info;$started=$false;$stream=$null
+              try{
+                $stream=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                if(-not $process.Start()){throw 'Owned Git blob reader did not start'}
+                $started=$true;[void]$process.Handle
+                $errors=$process.StandardError.ReadToEndAsync()
+                # Preserve raw Git bytes. No PowerShell string pipeline, text
+                # decoding, newline replacement or checkout conversion occurs.
+                $copy=$process.StandardOutput.BaseStream.CopyToAsync($stream)
+                if(-not $process.WaitForExit(10000) -or -not $copy.Wait(1000) -or -not $errors.Wait(1000)){throw 'Owned Git blob read exceeded its fixed bounds'}
+                $stream.Flush($true)
+                $errorText=$errors.Result
+                if($errorText.Length -gt 4096){$errorText=$errorText.Substring(0,4096)}
+                [IO.File]::WriteAllText((Join-Path $directory ([IO.Path]::GetFileName($row.path)+'.log')),$errorText,[Text.UTF8Encoding]::new($false))
+                if($process.ExitCode -ne 0 -or $stream.Length -ne [long]$size){throw 'Owned Git blob read failed or returned an unexpected length'}
+              }finally{
+                try{
+                  if($started -and -not $process.HasExited){$process.Kill();if(-not $process.WaitForExit(5000)){throw 'Owned Git blob reader did not stop'}}
+                }finally{if($null -ne $stream){$stream.Dispose()};$process.Dispose()}
+              }
+              $row.materialized=File-Fact $target
+              if($row.materialized.sha256 -cne $row.expectedSha256){throw 'Raw Git blob does not match the protected reviewed bytes'}
+              Save-Materialization
+            }
+            # Copy only after all five immutable blob hashes have passed.
+            foreach($row in $report.files){
+              [IO.File]::Copy((Join-Path (Join-Path $directory 'source') $row.path),(Join-Path $env:GITHUB_WORKSPACE $row.path),$true)
+              $row.after=File-Fact (Join-Path $env:GITHUB_WORKSPACE $row.path)
+              if($row.after.sha256 -cne $row.expectedSha256){throw 'Owned fixture copy changed the reviewed bytes'}
+            }
+            $report.state='verified'
+          }catch{
+            $report.state='failed';$report.error=@{exceptionType=$_.Exception.GetType().FullName;hresult=$_.Exception.HResult;reason=$_.Exception.Message};throw
+          }finally{
+            foreach($row in $report.files){
+              try{$row.after=File-Fact (Join-Path $env:GITHUB_WORKSPACE $row.path)}
+              catch{$row.after=@{error=$_.Exception.GetType().FullName}}
+            }
+            Save-Materialization
+          }
       - name: Compile the native ARM64 privacy helper with the installed Windows SDK
         timeout-minutes: 2
         run: ./scripts/fixtures/windows-native-privacy-ab.ps1 -Action Build
@@ -38,6 +126,8 @@ jobs:
         with:
           name: bez-native-privacy-ab-windows-arm64-${{ github.sha }}
           path: |
+            ${{ runner.temp }}/bez-native-materialization/*.json
+            ${{ runner.temp }}/bez-native-materialization/*.log
             ${{ runner.temp }}/bez-native-privacy-ab/*.json
             ${{ runner.temp }}/bez-native-privacy-ab/*.jsonl
             ${{ runner.temp }}/bez-native-privacy-ab/*.log
