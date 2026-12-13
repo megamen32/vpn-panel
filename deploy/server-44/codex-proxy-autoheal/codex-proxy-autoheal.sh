@@ -14,6 +14,8 @@ PROBE_ATTEMPTS="${CODEX_PROXY_AUTOHEAL_PROBE_ATTEMPTS:-2}"
 RETRY_DELAY_SECONDS="${CODEX_PROXY_AUTOHEAL_RETRY_DELAY_SECONDS:-3}"
 REPAIR_COOLDOWN_SECONDS="${CODEX_PROXY_AUTOHEAL_REPAIR_COOLDOWN_SECONDS:-900}"
 SERVICE="${CODEX_PROXY_AUTOHEAL_SERVICE:-sing-box}"
+PLAN_STATE_FILE="${CODEX_PROXY_AUTOHEAL_PLAN_STATE_FILE:-$STATE_DIR/planner.json}"
+PLAN_ADAPTER="${BEZ_PLAN_ADAPTER:-/usr/lib/vpn-panel/plan-adapter.sh}"
 
 for numeric in "$PROBE_ATTEMPTS" "$RETRY_DELAY_SECONDS" "$REPAIR_COOLDOWN_SECONDS"; do
   [[ "$numeric" =~ ^[0-9]+$ ]] || {
@@ -21,8 +23,8 @@ for numeric in "$PROBE_ATTEMPTS" "$RETRY_DELAY_SECONDS" "$REPAIR_COOLDOWN_SECOND
     exit 2
   }
 done
-(( PROBE_ATTEMPTS >= 1 )) || {
-  printf 'CODEX_PROXY_AUTOHEAL_PROBE_ATTEMPTS must be at least one\n' >&2
+(( PROBE_ATTEMPTS >= 1 && PROBE_ATTEMPTS <= 2 && RETRY_DELAY_SECONDS <= 3 && REPAIR_COOLDOWN_SECONDS <= 86400 )) || {
+  printf 'Codex proxy probe budget must fit the two-minute service deadline\n' >&2
   exit 2
 }
 [[ "$SERVICE" =~ ^[A-Za-z0-9@_.:-]+$ ]] || {
@@ -81,13 +83,13 @@ probe() {
   return 1
 }
 
-local_repair_needed() {
+local_observation() {
   local unit_state
   unit_state="$("$SYSTEMCTL" is-active "$SERVICE")" || true
   case "$unit_state" in
-    inactive|failed) return 0 ;;
+    inactive|failed) printf 'false\n'; return 0 ;;
     active) ;;
-    *) return 1 ;;
+    *) printf 'null\n'; return 0 ;;
   esac
 
   # A refused loopback connection is evidence of a missing local listener.
@@ -102,15 +104,16 @@ try:
     proxy = urlsplit(sys.argv[1])
     host = proxy.hostname
     if not host or (host != "localhost" and not ipaddress.ip_address(host).is_loopback):
-        sys.exit(1)
+        print("null")
+        sys.exit(0)
     port = proxy.port or {"http": 80, "https": 443}[proxy.scheme]
     with socket.create_connection((host, port), timeout=2):
         pass
+    print("true")
 except ConnectionRefusedError:
-    sys.exit(0)
+    print("false")
 except (KeyError, OSError, ValueError):
-    pass
-sys.exit(1)
+    print("null")
 PY
 }
 
@@ -119,37 +122,77 @@ log() {
 }
 
 last_repair="$(read_last_repair)"
-now="$(date +%s)"
+[[ -r "$PLAN_ADAPTER" ]] || {
+  write_state degraded "$last_repair"
+  log "Shared planner adapter is unavailable; preserving $SERVICE"
+  exit 1
+}
+. "$PLAN_ADAPTER"
+plan_context="codex-proxy:$SERVICE"
+if [[ -e "$PLAN_STATE_FILE" || -L "$PLAN_STATE_FILE" ]]; then
+  opaque_state="$(bez_plan_state "$PLAN_STATE_FILE")" || exit 1
+else
+  # One-time migration preserves the existing live cooldown. Afterwards the
+  # adapter transports opaque state and never interprets policy counters.
+  opaque_state="$(python3 -c '
+import json,sys
+previous=int(sys.argv[2])
+if not 0 <= previous <= (2**64-1)//1000: sys.exit(1)
+print(json.dumps({"context":sys.argv[1],"target":"codex_proxy","local_failures":0,
+ "last_local_checked_at_ms":None,"last_local_ok":None,
+ "last_attempt_ms":previous*1000 if previous else None,"last_action_checked_at_ms":None}))
+' "$plan_context" "$last_repair")" || exit 1
+fi
+
+upstream_ok=false
+local_ok=null
 if probe; then
-  write_state healthy "$last_repair"
-  exit 0
+  upstream_ok=true
+  local_ok=true
+else
+  local_ok="$(local_observation)" || local_ok=null
 fi
-
-if (( now - last_repair < REPAIR_COOLDOWN_SECONDS )); then
+case "$local_ok" in true|false|null) ;; *) local_ok=null ;; esac
+now="$(date +%s)"
+now_ms="${now}000"
+cooldown_ms=$((REPAIR_COOLDOWN_SECONDS * 1000))
+request="$(printf '{"family":"local_repair","schema_version":1,"now_ms":%s,"context":"%s","target":"codex_proxy","desired_enabled":true,"prerequisite":{"ok":true,"checked_at_ms":%s},"local":{"ok":%s,"checked_at_ms":%s},"upstream":{"ok":%s,"checked_at_ms":%s},"policy":{"cooldown_ms":%s},"state":%s}' \
+  "$now_ms" "$plan_context" "$now_ms" "$local_ok" "$now_ms" "$upstream_ok" "$now_ms" "$cooldown_ms" "$opaque_state")"
+if ! bez_plan_call local_repair "$request" "$PLAN_STATE_FILE"; then
   write_state degraded "$last_repair"
-  log "OpenAI proxy canary failed; repair is in cooldown"
+  log "Shared planner failed; preserving $SERVICE"
   exit 1
 fi
 
-if ! local_repair_needed; then
-  write_state degraded "$last_repair"
-  log "OpenAI proxy canary failed without confirmed local failure; preserving $SERVICE"
-  exit 1
-fi
+# This is a compatibility receipt of the reserved attempt time, not a decision.
+last_repair="$(printf '%s' "$BEZ_PLAN_RESPONSE" | python3 -c 'import json,sys; print((json.load(sys.stdin)["state"]["last_attempt_ms"] or 0)//1000)')"
+case "$BEZ_PLAN_ACTION:$BEZ_PLAN_TARGET" in
+  hold:codex_proxy)
+    if [[ "$upstream_ok" == true ]]; then write_state healthy "$last_repair"; exit 0; fi
+    write_state degraded "$last_repair"
+    log "OpenAI proxy canary degraded; preserving $SERVICE ($BEZ_PLAN_REASON)"
+    exit 1
+    ;;
+  restart:codex_proxy) ;;
+  *) log "Unexpected planner intent; preserving $SERVICE"; exit 1 ;;
+esac
 
 log "OpenAI proxy canary failed and local service or listener is down; restarting $SERVICE"
+# Rust reservation has already been atomically saved, even if restart fails or
+# this process terminates during the post-check. Keep the legacy receipt aligned.
+write_state degraded "$last_repair"
 if ! "$SYSTEMCTL" restart "$SERVICE"; then
-  write_state failed "$now"
+  write_state failed "$last_repair"
   log "$SERVICE restart command failed"
   exit 1
 fi
 "$SLEEP" 2
 if "$SYSTEMCTL" is-active --quiet "$SERVICE" && probe; then
-  write_state repaired "$now"
+  write_state repaired "$last_repair"
   log "$SERVICE recovered; OpenAI proxy canary passed"
   exit 0
 fi
 
-write_state failed "$now"
+write_state failed "$last_repair"
 log "$SERVICE restart did not restore the OpenAI proxy canary"
 exit 1

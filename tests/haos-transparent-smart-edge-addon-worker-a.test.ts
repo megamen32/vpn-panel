@@ -7,6 +7,7 @@ import net from "node:net";
 import path from "node:path";
 import test from "node:test";
 import tls from "node:tls";
+import { plannerBinary } from "./helpers/bez-plan.js";
 
 const root = process.cwd();
 const addon = path.join(root, "deploy/haos/transparent-smart-edge-addon");
@@ -296,11 +297,12 @@ test("HAOS run wires AI domains and Telegram TCP outbound to the declared positi
 });
 
 test("vendored VPN Panel runtimes compile and Smart Edge CONNECT tests pass", () => {
+  const planner = plannerBinary();
   for (const component of ["smartdns", "smartedge"]) {
     const result = spawnSync("go", ["test", "./..."], {
       cwd: path.join(addon, component),
       encoding: "utf8",
-      env: { ...process.env, CGO_ENABLED: "0", GOMAXPROCS: "2", GOMEMLIMIT: "768MiB", GOFLAGS: `${process.env.GOFLAGS ?? ""} -buildvcs=false`.trim() },
+      env: { ...process.env, BEZ_PLAN_TEST_BIN: planner, CGO_ENABLED: "0", GOMAXPROCS: "2", GOMEMLIMIT: "768MiB", GOFLAGS: `${process.env.GOFLAGS ?? ""} -buildvcs=false`.trim() },
     });
     assert.equal(result.status, 0, `${component}:\n${result.stdout}\n${result.stderr}`);
   }

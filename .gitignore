@@ -88,6 +88,7 @@ data/router-desync-scope.json
 data/router-desync-status.json
 
 rust/bez-autoheal/target/
+deploy/haos/transparent-smart-edge-addon/shared-autoheal/
 
 # Verified native desktop runtime publications (external mutable release store)
 /native-runtimes/

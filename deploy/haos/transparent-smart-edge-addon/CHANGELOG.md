@@ -1,3 +1,11 @@
+## 0.1.41
+
+- Use one shared Rust decision core for regional Telegram/AI selection, OpenAI stability and rollback, Codex upload selection, and local TPROXY repair.
+- Keep observations and effects in the existing owners; preserve selector readback checks, runtime generation checks, and established connections.
+- Recover from a freshly confirmed OpenAI outage even when the previous route has a long healthy history. Unknown or stale observations retain the current route.
+- Reserve repair cooldowns and route effects before applying them. Missing planner or unwritable state withholds effects while the local policy watchdog remains alive.
+- Build the compact planner and shared adapter from the exact tracked source revision and include their provenance in the persistent app image.
+
 ## 0.1.40
 
 - Migrate copied standalone loopback DNS listeners and legacy public DoH aliases out of the edge target base before generating runtime configuration.

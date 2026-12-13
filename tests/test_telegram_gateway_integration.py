@@ -415,7 +415,7 @@ class TelegramGatewayIntegration(unittest.TestCase):
                 adapter = TelegramGatewayAdapter(
                     self.engine, ROOT / "deploy/server-88/telegram-transparent-lane.json",
                     runner=audited_run)
-                state = gateway.GeoState(telegram=adapter, state_file=str(directory / "state.json"))
+                state = gateway.GeoState(telegram=adapter, state_file=str(directory / "state.json"), engine=self.engine)
 
                 # This is the existing full geo refresh owner. It runs actual
                 # HTTPS checks and two spaced real protocol rounds at bootstrap.

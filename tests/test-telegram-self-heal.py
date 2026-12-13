@@ -36,12 +36,25 @@ if [[ "$*" == *"ha apps restart"* ]]; then
  exit 0
 fi
 if [[ "$*" == *"docker inspect"* ]]; then
+ [[ "${MANAGEMENT_FAIL:-0}" == 1 ]] && exit 255
  [[ -e "$TEST_ROOT/recovered" ]] && exit 0
- exit "${STACK_FAIL:-0}"
+ [[ "${STACK_FAIL:-0}" == 1 ]] && exit 10
+ exit 0
 fi
 exit 0
 ''',
-            'sleep': '#!/bin/bash\nexit 0\n',
+            # Only skip the post-restart settling delay; the shared IPC timer
+            # must retain its real bounded sleep and owned-child cleanup.
+            'sleep': '#!/bin/bash\n[[ "$1" == 25 ]] && exit 0\nexec /bin/sleep "$@"\n',
+            'date': '''#!/usr/bin/env python3
+import os, pathlib, sys
+if sys.argv[1:] != ['+%s']:
+ os.execv('/bin/date', ['date', *sys.argv[1:]])
+clock = pathlib.Path(os.environ['TEST_ROOT']) / 'clock'
+now = int(clock.read_text()) if clock.exists() else 1800000000
+clock.write_text(str(now + 10))
+print(now)
+''',
             'dig': '#!/bin/bash\n[[ "${DNS_FAIL:-0}" == 1 ]] && exit 1\necho HEADER\n',
         }
         for name, text in mocks.items():
@@ -57,7 +70,7 @@ exit 0
 
     def run_cycle(self, *args, **env):
         return subprocess.run(['bash', str(SCRIPT), *args], env=dict(self.env, **env),
-                              capture_output=True, text=True, check=True).stdout
+                              capture_output=True, text=True, check=True, timeout=10).stdout
 
     def actions(self):
         p = self.root / 'actions'
@@ -82,7 +95,7 @@ exit 0
     def test_two_local_failures_recover_once(self):
         self.run_cycle(STACK_FAIL='1')
         self.assertEqual(self.actions(), [])
-        self.assertIn('lane healthy again', self.run_cycle(STACK_FAIL='1'))
+        self.assertIn('restart performed; local=true', self.run_cycle(STACK_FAIL='1'))
         self.assertEqual(self.actions(), ['restart'])
         self.run_cycle(STACK_FAIL='1')
         self.assertEqual(self.actions(), ['restart'])
@@ -91,7 +104,7 @@ exit 0
         self.run_cycle(STACK_FAIL='1')
         self.run_cycle(STACK_FAIL='1')
         (self.root / 'recovered').unlink()
-        self.assertIn('cooldown active', self.run_cycle(STACK_FAIL='1'))
+        self.assertIn('cooldown', self.run_cycle(STACK_FAIL='1'))
         self.assertEqual(self.actions(), ['restart'])
 
     def test_unreachable_management_does_not_restart(self):
@@ -99,16 +112,20 @@ exit 0
         self.assertEqual(self.actions(), [])
 
     def test_dry_run_never_mutates_service(self):
-        self.run_cycle('--dry-run', STACK_FAIL='1')
+        # A dry-run consumes but never persists earlier real observations.
+        self.run_cycle(STACK_FAIL='1')
+        before = (self.root / 'state/planner.json').read_bytes()
+        budget_before = (self.root / 'budget-updates').read_bytes()
         self.assertIn('would restart app_00000000', self.run_cycle('--dry-run', STACK_FAIL='1'))
         self.assertEqual(self.actions(), [])
-        self.assertFalse((self.root / 'budget-updates').exists())
+        self.assertEqual((self.root / 'state/planner.json').read_bytes(), before)
+        self.assertEqual((self.root / 'budget-updates').read_bytes(), budget_before)
 
     def test_unresponsive_dns_triggers_bounded_recovery(self):
         self.run_cycle(DNS_FAIL='1')
         self.run_cycle(DNS_FAIL='1')
         self.assertEqual(self.actions(), ['restart'])
-        self.assertIn('cooldown active', self.run_cycle(DNS_FAIL='1'))
+        self.assertIn('cooldown', self.run_cycle(DNS_FAIL='1'))
 
 
 class RouterDiscoveryForkTest(unittest.TestCase):

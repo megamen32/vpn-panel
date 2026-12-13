@@ -1,6 +1,7 @@
 //! Win32 notification-area renderer for the same menu and HTTP owner as macOS.
 //! Opening the tray only reads the local API; mutations require a menu click.
 use super::http::{self, ActionOutcome, Client};
+use super::registration::{self, Command};
 use bez_platform::{
     adapters::windows_native as os,
     ui::tray::{DesktopMenuNode, DesktopTraySnapshot},
@@ -131,6 +132,7 @@ fn nodes(state: &State) -> Vec<DesktopMenuNode> {
 fn receipt(state: &State) -> Result<(), String> {
     let body = json!({"schema":"bez.tray.state.v1","renderer":"rust-win32","pid":std::process::id(),
         "observedAtMs":now_ms(),"nativeIconRegistered":state.registered,"statusItemVisible":state.registered,
+        "notificationAreaPresent":unsafe { !FindWindowW(wide("Shell_TrayWnd").as_ptr(),ptr::null()).is_null() },
         "buttonWindowVisible":Value::Null,"visibility":"notification-area-or-overflow",
         "title":title(state),"tooltip":tooltip(state),"apiConnected":state.snapshot.is_some()&&state.api_error.is_none(),
         "connection":state.snapshot.as_ref().map(|s|&s.connection),"clientVersion":state.snapshot.as_ref().map(|s|&s.client_version),
@@ -163,7 +165,11 @@ pub fn inspect() -> Result<(), String> {
         || !os::process_running(pid)
         || value["nativeIconRegistered"] != true
     {
-        return Err("native Windows tray is not registered, alive, or its receipt is stale".into());
+        return Err(format!(
+            "native Windows tray unavailable: registered={}, alive={}, ageMs={}, notificationAreaPresent={}",
+            value["nativeIconRegistered"], os::process_running(pid),
+            now_ms().saturating_sub(observed), value["notificationAreaPresent"]
+        ));
     }
     println!("{value}");
     Ok(())
@@ -181,11 +187,13 @@ unsafe fn icon_data(state: &State) -> NotifyIconData {
 }
 unsafe fn refresh_icon(state: &mut State, add: bool) {
     let data = icon_data(state);
-    if Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &data) != 0 {
-        state.registered = true;
-    } else if add {
-        state.registered = false;
-    }
+    let operation = match registration::command(state.registered, add) {
+        Command::Add => NIM_ADD,
+        Command::Modify => NIM_MODIFY,
+    };
+    // A failed MODIFY may mean Explorer lost the icon. Clear the claim and let
+    // the existing refresh retry ADD, just as after a rejected initial ADD.
+    state.registered = Shell_NotifyIconW(operation, &data) != 0;
 }
 fn worker(client: Client, hwnd: isize, rx: Receiver<Work>, tx: Sender<Event>) {
     let send = |event| {

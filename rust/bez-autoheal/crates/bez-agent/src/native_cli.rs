@@ -19,6 +19,8 @@ mod egress;
 mod healing;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod macos_runtime;
+#[cfg(windows)]
+mod process_capture;
 mod route_catalog;
 mod tailscale;
 #[cfg(windows)]
@@ -827,22 +829,28 @@ pub fn run(
 ) -> Result<ProcessResult> {
     run_with_timeout(program, args, input, Duration::from_secs(seconds))
 }
+#[cfg(windows)]
 fn run_with_timeout(
     program: &Path,
     args: &[&str],
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<ProcessResult> {
-    #[cfg(windows)]
-    let args = windows::command_arguments(program, args);
-    #[cfg(windows)]
-    let program = windows::command_path(program)?;
+    process_capture::run(
+        &windows::command_path(program)?,
+        windows::command_arguments(program, args),
+        input,
+        timeout,
+    )
+}
+#[cfg(not(windows))]
+fn run_with_timeout(
+    program: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<ProcessResult> {
     let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
     command
         .args(args)
         .stdin(if input.is_some() {

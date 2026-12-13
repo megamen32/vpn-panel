@@ -7,6 +7,7 @@ members = [
     "crates/bez-agent",
     "crates/bez-dispatch",
     "crates/bez-platform",
+    "crates/bez-plan",
 ]
 resolver = "2"
 
@@ -28,3 +29,11 @@ url = "=2.4.1"
 webpki-roots = "0.26"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[profile.planner]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

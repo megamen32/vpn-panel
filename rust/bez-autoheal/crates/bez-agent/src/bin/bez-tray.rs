@@ -3,6 +3,9 @@
 //! Network changes happen only after a menu click and through the API owner.
 #[path = "bez_tray/http.rs"]
 mod http;
+#[cfg(any(windows, test))]
+#[path = "bez_tray/registration.rs"]
+mod registration;
 #[cfg(windows)]
 #[path = "bez_tray/windows.rs"]
 mod windows;

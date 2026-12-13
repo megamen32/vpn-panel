@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { checkSmartDnsRoute, DEFAULT_SMART_DNS_POLICY, normalizeSmartDnsPolicy } from '../src/smart-dns-policy.js';
 import { compileDnsRoutingRules } from '../src/routing-rules.js';
+import { plannerBinary } from './helpers/bez-plan.ts';
 
 const addon = 'deploy/haos/transparent-smart-edge-addon';
 const generator = path.resolve(addon, 'rootfs/usr/bin/configure-runtime-inbounds.sh');
@@ -205,6 +206,7 @@ function runHealth(lanes:Config, now='openai-us-blocked', options:Config={}):Con
     if(options.healthSeed)writeFileSync(path.join(temp,'health.json'),JSON.stringify(options.healthSeed));
     const stdout=execFileSync('bash',[path.resolve(addon,'rootfs/usr/bin/route-health.sh')],{
       cwd:process.cwd(),timeout:15000,encoding:'utf8',env:{...process.env,
+        BEZ_PLAN_BIN:plannerBinary(),BEZ_PLAN_ADAPTER:path.resolve('deploy/shared/bez-plan-adapter.sh'),
         ROUTE_HEALTH_PROBE_JOBS:'1',CURL_BIN:path.join(temp,'curl'),OPENAI_MOCK:path.join(temp,'mock.json'),
         ROUTE_HEALTH_ONCE:'true',ROUTE_HEALTH_AI_ENABLED:'false',ROUTE_HEALTH_TELEGRAM_ENABLED:'false',
         ROUTE_HEALTH_STATE:path.join(temp,'generic.json'),

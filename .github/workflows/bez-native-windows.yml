@@ -105,6 +105,17 @@ jobs:
             if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
             if(-not (Select-String -LiteralPath $log -Pattern 'test result: ok\. [1-9][0-9]* passed' -Quiet)){throw "No Windows tests executed for $filter"}
           }
+      - name: Verify native subprocess deadlines and tray recovery
+        run: |
+          $ErrorActionPreference='Stop'
+          $captureLog=Join-Path $env:BEZ_CI_OUT 'native-capture.log'
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --lib native_cli::process_capture::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $captureLog
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          if(-not (Select-String -LiteralPath $captureLog -Pattern 'test result: ok\. 4 passed' -Quiet)){throw 'Native Windows capture regressions did not execute'}
+          $trayLog=Join-Path $env:BEZ_CI_OUT 'native-tray-recovery.log'
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bez-tray registration::tests -- --nocapture 2>&1 | Tee-Object -FilePath $trayLog
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          if(-not (Select-String -LiteralPath $trayLog -Pattern 'test result: ok\. 3 passed' -Quiet)){throw 'Native tray recovery regressions did not execute'}
       - name: Exercise Windows NRPT apply and restore
         env:
           BEZ_WINDOWS_NRPT_ACCEPTANCE: "1"
@@ -144,6 +155,9 @@ jobs:
           $runtime=Join-Path $env:BEZ_CI_OUT ("runtime/"+$env:BEZ_PLATFORM+"/"+$env:GITHUB_SHA)
           node scripts/build-desktop-installers.mjs --out (Join-Path $env:BEZ_CI_OUT 'installers') --commit $env:GITHUB_SHA --platform $env:BEZ_PLATFORM --native-runtime-dir $runtime --makensis $env:MAKENSIS | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'installer-build.json')
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+      - name: Prepare real Windows notification area
+        run: |
+          & ./scripts/fixtures/windows-native-desktop.ps1 -Action Start -Receipt (Join-Path $env:BEZ_CI_OUT 'desktop-fixture.json')
       - name: Verify install, settings, updater lifecycle and native tray
         # Preserve the always() evidence steps if a native provider call stalls.
         timeout-minutes: 30
@@ -163,6 +177,11 @@ jobs:
           $ErrorActionPreference='Stop'
           $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
           & ./scripts/test-windows-native-update.ps1 -PayloadDir $payload -BaselineRuntime $env:BEZ_BASELINE_RUNTIME -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $env:BEZ_CI_OUT 'update')
+      - name: Restore owned Windows desktop fixture
+        if: always()
+        run: |
+          $receipt=Join-Path $env:RUNNER_TEMP 'bez-native-artifacts/desktop-fixture.json'
+          & ./scripts/fixtures/windows-native-desktop.ps1 -Action Stop -Receipt $receipt
       - name: Publish CI evidence
         if: always()
         run: |
@@ -207,6 +226,7 @@ jobs:
             ${{ runner.temp }}/bez-native-artifacts/installers/*/*.json
             ${{ runner.temp }}/bez-native-artifacts/*-build.json
             ${{ runner.temp }}/bez-native-artifacts/*.log
+            ${{ runner.temp }}/bez-native-artifacts/desktop-fixture.json
             ${{ runner.temp }}/bez-native-artifacts/smoke/**
             ${{ runner.temp }}/bez-native-artifacts/update/**
           if-no-files-found: warn

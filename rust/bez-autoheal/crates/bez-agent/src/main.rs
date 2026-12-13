@@ -82,6 +82,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok();
 
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if let Some(output) = bez_plan::execute(&arguments, std::io::stdin().lock())? {
+        print!("{output}");
+        return Ok(());
+    }
     if let Some(output) = gateway_cli::execute(&arguments).await? {
         print!("{output}");
         return Ok(());
