@@ -26,7 +26,6 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.82.0
       CARGO_BUILD_JOBS: "2"
       BEZ_SOURCE_COMMIT: ${{ github.sha }}
-      CARGO_TARGET_DIR: ${{ runner.temp }}/bez-rust-target
     steps:
       - name: Check out public source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,6 +45,9 @@ jobs:
 
       - name: Verify the PowerShell fixture runtime
         run: test -x "$BEZ_PWSH"
+
+      - name: Set Cargo build directory
+        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/bez-rust-target" >> "$GITHUB_ENV"
 
       - name: Build the shared engine for real adapter fixtures
         run: |

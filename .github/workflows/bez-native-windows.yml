@@ -65,6 +65,25 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Prepare bounded native evidence paths
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CARGO_TARGET_DIR=Join-Path $env:RUNNER_TEMP 'bez-native-cargo'
+          $env:BEZ_CI_OUT=Join-Path $env:RUNNER_TEMP 'bez-native-artifacts'
+          "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BEZ_CI_OUT=$env:BEZ_CI_OUT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force -Path $env:BEZ_CI_OUT | Out-Null
+      - name: Prepare real Windows notification area
+        run: |
+          & ./scripts/fixtures/windows-native-desktop.ps1 -Action Start -Receipt (Join-Path $env:BEZ_CI_OUT 'desktop-fixture.json')
+      - name: Verify genuine baseline disk-handle launch
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference='Stop'
+          $receipt=Join-Path $env:BEZ_CI_OUT 'native-baseline-launch.json'
+          & ./tests/fixtures/windows-native-baseline-launch.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP | Tee-Object -FilePath $receipt
+          $observed=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+          if(-not $observed.passed -or -not $observed.actualWindowsExecution -or $observed.nativeCases -ne 1 -or -not $observed.descendantAliveAfterDirectExit -or -not $observed.descendantDiskHandles -or -not $observed.ownedChildStopped){throw 'Real disk-handle baseline launch regression did not pass'}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -76,11 +95,6 @@ jobs:
       - name: Install build tools and compile server sources
         run: |
           $ErrorActionPreference='Stop'
-          $env:CARGO_TARGET_DIR=Join-Path $env:RUNNER_TEMP 'bez-native-cargo'
-          $env:BEZ_CI_OUT=Join-Path $env:RUNNER_TEMP 'bez-native-artifacts'
-          "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "BEZ_CI_OUT=$env:BEZ_CI_OUT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          New-Item -ItemType Directory -Force -Path $env:BEZ_CI_OUT | Out-Null
           npm ci
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           npm run build
@@ -108,6 +122,10 @@ jobs:
       - name: Verify native subprocess deadlines and tray recovery
         run: |
           $ErrorActionPreference='Stop'
+          $registration=& ./tests/fixtures/windows-native-registration.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          $registration | Set-Content -LiteralPath (Join-Path $env:BEZ_CI_OUT 'native-registration.json') -Encoding utf8
+          $registrationProof=$registration | ConvertFrom-Json
+          if(-not $registrationProof.passed -or $registrationProof.decisionCases -ne 16 -or $registrationProof.nativeParserCases -ne 7){throw 'Native Windows launcher registration regressions did not execute'}
           $captureLog=Join-Path $env:BEZ_CI_OUT 'native-capture.log'
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bez native_cli::process_capture::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $captureLog
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
@@ -159,9 +177,6 @@ jobs:
           $runtime=Join-Path $env:BEZ_CI_OUT ("runtime/"+$env:BEZ_PLATFORM+"/"+$env:GITHUB_SHA)
           node scripts/build-desktop-installers.mjs --out (Join-Path $env:BEZ_CI_OUT 'installers') --commit $env:GITHUB_SHA --platform $env:BEZ_PLATFORM --native-runtime-dir $runtime --makensis $env:MAKENSIS | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'installer-build.json')
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
-      - name: Prepare real Windows notification area
-        run: |
-          & ./scripts/fixtures/windows-native-desktop.ps1 -Action Start -Receipt (Join-Path $env:BEZ_CI_OUT 'desktop-fixture.json')
       - name: Verify install, settings, updater lifecycle and native tray
         # Preserve the always() evidence steps if a native provider call stalls.
         timeout-minutes: 30
@@ -230,6 +245,8 @@ jobs:
             ${{ runner.temp }}/bez-native-artifacts/installers/*/*.json
             ${{ runner.temp }}/bez-native-artifacts/*-build.json
             ${{ runner.temp }}/bez-native-artifacts/*.log
+            ${{ runner.temp }}/bez-native-artifacts/native-registration.json
+            ${{ runner.temp }}/bez-native-artifacts/native-baseline-launch.json
             ${{ runner.temp }}/bez-native-artifacts/desktop-fixture.json*
             ${{ runner.temp }}/bez-native-artifacts/smoke/**
             ${{ runner.temp }}/bez-native-artifacts/update/**

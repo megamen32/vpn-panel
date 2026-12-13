@@ -1,5 +1,54 @@
 # Dot-sourced by the native smoke. Only a disposable hosted runner may redirect
 # the package's production hostname; the uploaded .exe itself is never changed.
+function Initialize-InstallerCommandLine {
+ if('BezInstallerCommandLine' -as [type]){return}
+ Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class BezInstallerCommandLine {
+ [DllImport("shell32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+ static extern IntPtr CommandLineToArgvW(string command,out int count);
+ [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+ public static string[] Parse(string command){
+  if(String.IsNullOrWhiteSpace(command) || command.Length>32768 || command.IndexOf('\0')>=0)throw new ArgumentException("Invalid bounded Windows command line");
+  int count;var memory=CommandLineToArgvW(command,out count);
+  if(memory==IntPtr.Zero)throw new InvalidOperationException("Windows command-line parsing failed");
+  try{
+   if(count<1 || count>32)throw new ArgumentException("Unexpected Windows command-line argument count");
+   var result=new string[count];
+   for(int i=0;i<count;i++)result[i]=Marshal.PtrToStringUni(Marshal.ReadIntPtr(memory,i*IntPtr.Size));
+   return result;
+  }finally{LocalFree(memory);}
+ }
+}
+'@
+}
+function Split-InstallerWindowsCommandLine([string]$Command){
+ if(-not $IsWindows){throw 'Native Windows command-line parsing requires Windows'}
+ Initialize-InstallerCommandLine
+ return ,([BezInstallerCommandLine]::Parse($Command))
+}
+function Get-InstallerPathKey([string]$Path){
+ if(-not [IO.Path]::IsPathFullyQualified($Path)){throw 'Installer registration requires an absolute path'}
+ return [IO.Path]::GetFullPath($Path)
+}
+function Get-InstallerLauncherInvocation([string[]]$Tokens,[string]$ExpectedPowerShell,[string]$ExpectedLauncher,[ValidateSet('startup','shortcut')][string]$Mode){
+ # Compare parsed arguments and literal Windows path identities. Wildcards and
+ # raw substring matching mis-handle bracket characters and legal separators.
+ [string[]]$tail=if($Mode -ceq 'startup'){@('runtime','start')}else{@('web')}
+ if($Tokens.Count -ne (10+$tail.Count)){throw 'Installer launcher command has unexpected arguments'}
+ $executable=Get-InstallerPathKey $Tokens[0]
+ $launcher=Get-InstallerPathKey $Tokens[9]
+ if(-not [StringComparer]::OrdinalIgnoreCase.Equals($executable,(Get-InstallerPathKey $ExpectedPowerShell)) -or -not [StringComparer]::OrdinalIgnoreCase.Equals($launcher,(Get-InstallerPathKey $ExpectedLauncher))){throw 'Installer registration targets another executable or launcher'}
+ $flags=@('-NoLogo','-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File')
+ for($i=0;$i -lt $flags.Count;$i++){
+  if(-not [StringComparer]::OrdinalIgnoreCase.Equals($Tokens[$i+1],$flags[$i])){throw 'Installer launcher command has an unexpected PowerShell option'}
+ }
+ for($i=0;$i -lt $tail.Count;$i++){
+  if($Tokens[$i+10] -cne $tail[$i]){throw 'Installer launcher command has an unexpected native action'}
+ }
+ return [pscustomobject]@{executable=$executable;launcher=$launcher;arguments=@($Tokens[1..($Tokens.Count-1)]);mode=$Mode}
+}
 function Save-InstallerRegistryValue([string]$Path,[string]$Name) {
  $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Path)
  try {
@@ -289,17 +338,43 @@ try {
   Assert-True ($null -ne $tray -and $tray.renderer -ceq 'rust-win32' -and $tray.nativeIconRegistered -eq $true -and $tray.apiConnected -eq $true) 'The package did not start its native tray'
   $result.installedTrayPassed=$true
   $registered=Save-InstallerRegistryValue $startup.path $startup.name
-  Assert-True ($registered.present -and [string]$registered.value -like ('*'+(Join-Path $App 'bin\bez.ps1')+'*')) 'Installer startup does not target its installed launcher'
+  $registration=[ordered]@{schema='bez.windows.desktop.registration.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;phase='startup-observed';startupPresent=$registered.present;startupKind=[string]$registered.kind;startupArgumentCount=$null;startupCommand=$null;startupLauncher=$null;shortcutTarget=$null;shortcutArguments=$null;shortcutLauncher=$null;workingDirectory=$null;installedLauncherExecuted=$false;startupExecuted=$false}
+  Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
+  Assert-True ($registered.present -and $registered.kind -eq [Microsoft.Win32.RegistryValueKind]::String -and $registered.value -is [string]) 'Installer startup registration is absent or not a command string'
+  $expectedPowerShell=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+  $expectedLauncher=Join-Path $App 'bin\bez.ps1'
+  $startupTokens=Split-InstallerWindowsCommandLine $registered.value
+  $registration.startupArgumentCount=$startupTokens.Count;$registration.phase='startup-parsed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
+  $startupInvocation=Get-InstallerLauncherInvocation $startupTokens $expectedPowerShell $expectedLauncher 'startup'
+  $registration.startupCommand=[string]$registered.value;$registration.startupLauncher=$startupInvocation.launcher;$registration.phase='startup-validated';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
+  $launcherFile=Get-Item -LiteralPath $startupInvocation.launcher
+  Assert-True (-not $launcherFile.PSIsContainer -and -not ($launcherFile.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Installed launcher is not a regular file'
   $registeredPath=Save-InstallerRegistryValue $userPath.path $userPath.name
-  Assert-True (([string]$registeredPath.value -split ';') -icontains (Join-Path $App 'bin')) 'Installer did not register its CLI path'
+  $expectedBin=Get-InstallerPathKey (Join-Path $App 'bin')
+  $binRegistered=@(([string]$registeredPath.value -split ';') | Where-Object {$_ -and [IO.Path]::IsPathFullyQualified($_)} | Where-Object {[StringComparer]::OrdinalIgnoreCase.Equals((Get-InstallerPathKey $_).TrimEnd('\'),$expectedBin.TrimEnd('\'))}).Count -gt 0
+  Assert-True $binRegistered 'Installer did not register its exact CLI directory'
   Assert-True (Test-Path -LiteralPath $shortcut -PathType Leaf) 'Installer did not create its Start Menu shortcut'
   Write-SmokePhase 'installer-shortcut-com-begin'
   $shell=New-Object -ComObject WScript.Shell;$link=$null
   Write-SmokePhase 'installer-shortcut-com-end'
   try {
    $link=$shell.CreateShortcut($shortcut)
-   Assert-True ($link.TargetPath -like '*\powershell.exe' -and $link.Arguments.Contains((Join-Path $App 'bin\bez.ps1')) -and $link.WorkingDirectory -ieq $App) 'Start Menu shortcut does not target this installed native launcher'
+   $shortcutTokens=Split-InstallerWindowsCommandLine ('"'+$link.TargetPath+'" '+$link.Arguments)
+   $shortcutInvocation=Get-InstallerLauncherInvocation $shortcutTokens $expectedPowerShell $expectedLauncher 'shortcut'
+   Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals((Get-InstallerPathKey $link.WorkingDirectory).TrimEnd('\'),(Get-InstallerPathKey $App).TrimEnd('\'))) 'Start Menu shortcut has another working directory'
+   # These values are exported only after every token has matched fixed flags,
+   # native actions and the exact installed/system paths. No arbitrary Run or
+   # shortcut command, arguments, or unrelated registry values are collected.
+   $registration.shortcutTarget=[string]$link.TargetPath;$registration.shortcutArguments=[string]$link.Arguments;$registration.shortcutLauncher=$shortcutInvocation.launcher;$registration.workingDirectory=[string]$link.WorkingDirectory;$registration.phase='shortcut-validated'
+   Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
   }finally{if($link){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link)};[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
+  $launcherIdentity=(Invoke-Bounded -File $startupInvocation.executable -Arguments (@($startupInvocation.arguments[0..8])+@('runtime','identity','--json')) -Seconds 15).Stdout|ConvertFrom-Json
+  Assert-True ($launcherIdentity.sourceCommit -ceq $ExpectedCommit -and $launcherIdentity.version -ceq $ExpectedVersion -and $launcherIdentity.platform -ceq $ExpectedPlatform) 'The registered launcher did not execute the exact installed runtime'
+  $registration.installedLauncherExecuted=$true;$registration.phase='launcher-identity-executed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
+  [void](Invoke-Bounded -File $startupInvocation.executable -Arguments $startupInvocation.arguments -Seconds 20)
+  $startedState=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -NoProxy -TimeoutSec 10
+  Assert-True ($startedState.sourceCommit -ceq $ExpectedCommit -and $startedState.clientVersion -ceq $ExpectedVersion -and $startedState.runtimeEngine -ceq 'rust') 'The exact registered startup command did not leave the installed API ready'
+  $registration.startupExecuted=$true;$registration.phase='startup-executed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
   $result.desktopRegistrationPassed=$true
   $requests=@(Get-Content -LiteralPath $audit|ForEach-Object {$_|ConvertFrom-Json})
   foreach($route in @('/install/bez-windows?format=native','/api/user/client-xray-config?mode=smart','/api/user/client-policy?schema=2')){

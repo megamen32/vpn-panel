@@ -89,6 +89,7 @@ function Verify-Consumers {
   Assert-True ($job.executable -match [regex]::Escape($ExpectedCommit)) 'An owned consumer still runs the baseline'
  }
 }
+. (Join-Path $PSScriptRoot 'fixtures/windows-native-baseline-launch.ps1')
 try{
  $latest=Get-Content -LiteralPath (Join-Path $PayloadDir 'runtime-manifest.json') -Raw|ConvertFrom-Json
  $baseline=Get-Content -LiteralPath (Join-Path $BaselineRuntime 'runtime-manifest.json') -Raw|ConvertFrom-Json
@@ -166,9 +167,34 @@ try{
  $settings['config-base.json']=$settings['config.json']
  foreach($name in $settings.Keys){[IO.File]::WriteAllText((Join-Path $app $name),$settings[$name],$Utf8)}
  $preserved=Settings-Hash
- [void](Invoke-Native -File $baselineBez -Arguments @('runtime','start'))
- $state=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 10 -NoProxy
- Assert-True ($state.sourceCommit -ceq $baseline.sourceCommit) 'Baseline Web API was not serving'
+ # The authentic old binary predates the pipe fix. Its normal desktop start
+ # uses disk standard handles; all candidate capture/installer gates stay strict.
+ $baselineLaunch=Start-OldBaselineDesktop -Executable $baselineBez -Manifest (Join-Path $BaselineRuntime 'runtime-manifest.json') -App $app -Directory $ReportDir
+ $report.baselineExecutableSha256=$baselineLaunch.executableSha256
+ $report.baselineManifestSha256=$baselineLaunch.manifestSha256
+ Assert-True ((Read-Current).sourceCommit -ceq $baseline.sourceCommit) 'Baseline start changed the authentic installed runtime'
+ $state=$null;$baselineTray=$null;$baselineReadyUntil=[DateTime]::UtcNow.AddSeconds(5)
+ do{
+  try{$state=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 2 -NoProxy}catch{$state=$null}
+  if($state){
+   Assert-True ($state.sourceCommit -ceq $baseline.sourceCommit -and $state.clientVersion -ceq $baseline.version -and $state.runtimeEngine -ceq 'rust' -and $state.connection -ceq 'off') 'Baseline Web API served another release or enabled the connection'
+   $inspection=Invoke-Native -File (Join-Path $BaselineRuntime 'bez-tray.exe') -Arguments @('--inspect') -Seconds 2 -AllowFailure
+   if($inspection.Code -eq 0){$baselineTray=$inspection.Stdout|ConvertFrom-Json}
+   if($baselineTray -and $baselineTray.nativeIconRegistered -eq $true -and $baselineTray.apiConnected -eq $true){break}
+  }
+  if([DateTime]::UtcNow -gt $baselineReadyUntil){throw 'Authentic baseline consumers did not become ready'}
+  Start-Sleep -Milliseconds 100
+ }while($true)
+ Assert-True ($baselineTray.renderer -ceq 'rust-win32' -and $baselineTray.nativeIconRegistered -eq $true -and $baselineTray.apiConnected -eq $true) 'Baseline native tray was not registered and consuming its API'
+ foreach($label in @('com.bezrabotnyi.bez-web','com.bezrabotnyi.bez-tray')){
+  $job=Get-Content -LiteralPath (Join-Path $app ('runtime-jobs/'+$label+'.json')) -Raw|ConvertFrom-Json
+  $name=if($label -ceq 'com.bezrabotnyi.bez-web'){'bez.exe'}else{'bez-tray.exe'}
+  $expectedPath=[IO.Path]::GetFullPath((Join-Path (Join-Path $env:BEZ_RUNTIME_ROOT $beforePointer.target) $name))
+  $actualPath=[IO.Path]::GetFullPath(([string]$job.executable -replace '^\\\\\?\\',''))
+  $process=Get-Process -Id $job.pid -ErrorAction Stop
+  $livePath=[IO.Path]::GetFullPath(([string]$process.Path -replace '^\\\\\?\\',''))
+  Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals($actualPath,$expectedPath) -and [StringComparer]::OrdinalIgnoreCase.Equals($livePath,$expectedPath)) 'Baseline consumer is not the exact installed executable'
+ }
  $report.baselineInstalled=$true
  [void](Invoke-Native -File $baselineBez -Arguments @('auto-update','check'))
  $available=(Invoke-Native -File $baselineBez -Arguments @('auto-update','status')).Stdout|ConvertFrom-Json
