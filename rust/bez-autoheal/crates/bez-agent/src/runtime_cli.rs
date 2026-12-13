@@ -1,4 +1,6 @@
 //! Native desktop lifecycle and verified complete-client updates.
+#[cfg(not(windows))]
+mod macos_services;
 #[cfg(windows)]
 mod windows;
 use crate::native_cli::{self, Result};
@@ -53,6 +55,14 @@ fn stop_latch() -> Result<()> {
 }
 pub fn execute(args: &[String]) -> Result<String> {
     let p = args.iter().map(String::as_str).collect::<Vec<_>>();
+    // Install/recover already hold this operation lock through their native
+    // consumer transaction. Direct GUI commands must use the same exclusion.
+    #[cfg(not(windows))]
+    let _gui_lock = if gui_service_mutation(&p) {
+        Some(native_cli::desktop_operation_lock()?)
+    } else {
+        None
+    };
     match p.as_slice(){
         ["runtime","identity"]|["runtime","identity","--json"]=>Ok(format!("{}\n",json!({
             "schema":"bez.runtime.identity.v1","version":env!("BEZ_RELEASE_VERSION"),
@@ -143,6 +153,13 @@ pub fn execute(args: &[String]) -> Result<String> {
         }
         _=>Err("usage: bez runtime identity|verify [DIR]|install DIR --expected COMMIT|recover; bez tray start|stop|status; bez auto-update on|off|status|check|now".into())
     }
+}
+#[cfg(not(windows))]
+fn gui_service_mutation(parts: &[&str]) -> bool {
+    matches!(
+        parts,
+        ["runtime", "start" | "stop"] | ["web"] | ["tray"] | ["tray", "start" | "stop"]
+    )
 }
 fn trusted_packaged_file(path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -611,7 +628,7 @@ fn install_with_start(
     verify_privileged_runtime(&manifest)?;
     #[cfg(any(target_os = "macos", windows))]
     let mut consumers = native_cli::capture_runtime_consumers()?;
-    let backups = capture_services()?;
+    let mut backups = capture_services()?;
     let web_was_loaded = backups[0].loaded || start_services;
     let tray_was_loaded = backups[1].loaded || start_services;
     let mut consumers_touched = false;
@@ -625,12 +642,12 @@ fn install_with_start(
                 native_cli::reload_runtime_consumers(&mut consumers)?;
             }
             if web_was_loaded {
-                reload_service(WEB_LABEL)?;
+                reload_transaction_service(&mut backups, WEB_LABEL)?;
                 wait_web(Some(&manifest.source_commit), Duration::from_secs(15))?;
             }
             if tray_was_loaded {
                 let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
-                reload_service(TRAY_LABEL)?;
+                reload_transaction_service(&mut backups, TRAY_LABEL)?;
                 wait_native_tray(
                     started,
                     Duration::from_secs(10),
@@ -689,6 +706,9 @@ fn install_with_start(
         }
     }
 }
+#[cfg(not(windows))]
+type ServiceBackup = macos_services::Backup;
+#[cfg(windows)]
 #[derive(Clone)]
 struct ServiceBackup {
     label: &'static str,
@@ -698,58 +718,19 @@ struct ServiceBackup {
 }
 #[cfg(not(windows))]
 fn capture_services() -> Result<Vec<ServiceBackup>> {
-    let domain = format!("gui/{}", uid()?);
-    let disabled = run_launch(&["print-disabled", &domain], 5)?.stdout;
-    [WEB_LABEL, TRAY_LABEL]
-        .into_iter()
-        .map(|label| {
-            let path = plist(label)?;
-            let bytes = if path.exists() {
-                Some(read_small(&path, 64 * 1024)?)
-            } else {
-                None
-            };
-            Ok(ServiceBackup {
-                label,
-                bytes,
-                loaded: loaded(label)?,
-                disabled: disabled
-                    .lines()
-                    .any(|line| line.contains(&format!("\"{label}\"")) && line.contains("=> true")),
-            })
-        })
-        .collect()
+    macos_services::capture()
 }
 #[cfg(not(windows))]
 fn restore_services(backups: &[ServiceBackup]) -> Result<()> {
-    for old in backups {
-        if loaded(old.label)? {
-            let r = run_launch(&["bootout", &job(old.label)?], 5)?;
-            if r.status != 0 {
-                return Err("cannot stop failed native service for rollback".into());
-            }
-        }
-        let path = plist(old.label)?;
-        if let Some(bytes) = &old.bytes {
-            write_private(&path, bytes)?;
-        } else if path.exists() {
-            fs::remove_file(&path)?;
-        }
-        let verb = if old.disabled { "disable" } else { "enable" };
-        let r = run_launch(&[verb, &job(old.label)?], 5)?;
-        if r.status != 0 {
-            return Err("cannot restore service enable state".into());
-        }
-        if old.loaded {
-            let domain = format!("gui/{}", uid()?);
-            let path = path.to_string_lossy();
-            let r = run_launch(&["bootstrap", &domain, &path], 8)?;
-            if r.status != 0 {
-                return Err("cannot restore previous native service".into());
-            }
-        }
-    }
-    Ok(())
+    macos_services::restore(backups)
+}
+#[cfg(not(windows))]
+fn reload_transaction_service(backups: &mut [ServiceBackup], label: &'static str) -> Result<()> {
+    macos_services::reload(backups, label)
+}
+#[cfg(windows)]
+fn reload_transaction_service(_backups: &mut [ServiceBackup], label: &'static str) -> Result<()> {
+    reload_service(label)
 }
 #[cfg(windows)]
 fn capture_services() -> Result<Vec<ServiceBackup>> {
@@ -1271,6 +1252,30 @@ fn upgrade(_background: bool) -> Result<String> {
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn gui_mutation_lock_covers_direct_writers_without_nested_install_lock() {
+        for parts in [
+            vec!["runtime", "start"],
+            vec!["runtime", "stop"],
+            vec!["web"],
+            vec!["tray"],
+            vec!["tray", "start"],
+            vec!["tray", "stop"],
+        ] {
+            assert!(gui_service_mutation(&parts), "{parts:?}");
+        }
+        for parts in [
+            vec!["runtime", "install", "/bundle", "--expected", "old"],
+            vec!["runtime", "bootstrap", "/bundle"],
+            vec!["runtime", "recover"],
+            vec!["runtime", "verify"],
+            vec!["tray", "status"],
+            vec!["auto-update", "run"],
+        ] {
+            assert!(!gui_service_mutation(&parts), "{parts:?}");
+        }
+    }
     #[cfg(unix)]
     #[test]
     fn legacy_updated_status_completion_preserves_a_newer_update_attempt() {

@@ -729,7 +729,7 @@ fn remove_if_exists(path: &Path) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
-struct RuntimeLock {
+pub(crate) struct RuntimeLock {
     _file: File,
 }
 impl RuntimeLock {
@@ -814,6 +814,22 @@ impl RuntimeLock {
             }
         }
         Ok(Self { _file: file })
+    }
+}
+#[cfg(not(windows))]
+pub(crate) fn desktop_operation_lock() -> Result<RuntimeLock> {
+    RuntimeLock::acquire(&state_dir()?)
+}
+#[cfg(not(windows))]
+pub(crate) fn desktop_service_process(output: &str) -> Result<Option<Value>> {
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    {
+        macos_runtime::desktop_service_process(output)
+    }
+    #[cfg(not(any(target_os = "macos", all(test, unix))))]
+    {
+        let _ = output;
+        Err("native GUI process observation requires macOS".into())
     }
 }
 pub struct ProcessResult {

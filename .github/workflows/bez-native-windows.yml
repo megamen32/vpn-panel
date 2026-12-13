@@ -109,7 +109,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $captureLog=Join-Path $env:BEZ_CI_OUT 'native-capture.log'
-          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --lib native_cli::process_capture::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $captureLog
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bez native_cli::process_capture::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $captureLog
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           if(-not (Select-String -LiteralPath $captureLog -Pattern 'test result: ok\. 4 passed' -Quiet)){throw 'Native Windows capture regressions did not execute'}
           $trayLog=Join-Path $env:BEZ_CI_OUT 'native-tray-recovery.log'
