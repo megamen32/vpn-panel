@@ -19,7 +19,10 @@ if command=='date':
   clock.write_text(str(now+10));print(now);sys.exit(0)
  os.execv('/bin/date',['date',*args])
 if command=='nc':
- if health.get('hang'):time.sleep(30)
+ if health.get('hang'):
+  (r/'nc-pid').write_text(str(os.getpid()))
+  time.sleep(30)
+  (r/'nc-completed').write_text('completed')
  sys.exit(0 if health['edge'] else 1)
 mutating=(command=='ip' and ('replace' in args or 'add' in args)) or (command=='ipset' and args[0] in ('create','add')) or (command=='iptables' and '-A' in args)
 if mutating:
@@ -111,9 +114,16 @@ test("Telegram failed reservation prevents policy mutations", async t => {
 test("Telegram local listener timeout is bounded and preserves steering", async t => {
   const f = await fixture(t);
   await f.health({ edge: false, policy: false, hang: true });
-  const started = Date.now();
+  // The seven-second process watchdog bounds the whole fixture. The real
+  // probe must terminate its own thirty-second child, without timing the
+  // unrelated Rust and Python startup work performed by the rest of the round.
   const result = f.run();
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.ok(Date.now() - started < 6_000);
+  const probePid = Number(await readFile(path.join(f.root, "nc-pid"), "utf8"));
+  assert.ok(Number.isSafeInteger(probePid) && probePid > 0);
+  await assert.rejects(readFile(path.join(f.root, "nc-completed")), { code: "ENOENT" });
+  assert.throws(() => process.kill(probePid, 0), { code: "ESRCH" });
   assert.deepEqual(writes(await f.calls()), []);
 });
