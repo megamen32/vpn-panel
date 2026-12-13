@@ -90,8 +90,35 @@ function Read-BoundedJson([string]$Path,[long]$Maximum=131072){
  if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt $Maximum){throw 'Receipt is not a bounded regular file'}
  return [IO.File]::ReadAllText($item.FullName)|ConvertFrom-Json
 }
+function Initialize-PrivacyChildIdentity {
+ if('BezPrivacyChildIdentity' -as [type]){return}
+ Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class BezPrivacyChildIdentity {
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+ [return: MarshalAs(UnmanagedType.Bool)]
+ static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder image, ref uint size);
+ public static string ImagePath(IntPtr process) {
+  if(process==IntPtr.Zero || process==new IntPtr(-1))throw new ArgumentException("A held process handle is required");
+  var image=new StringBuilder(32768);uint size=(uint)image.Capacity;
+  if(!QueryFullProcessImageNameW(process,0,image,ref size))throw new Win32Exception(Marshal.GetLastWin32Error());
+  if(size==0 || size>=image.Capacity)throw new InvalidOperationException("Invalid process image path length");
+  return image.ToString();
+ }
+}
+'@
+}
+function Get-ChildFailure([System.Management.Automation.ErrorRecord]$Failure,[string]$Stage){
+ $identifier=[string]$Failure.FullyQualifiedErrorId
+ if($identifier.Length -gt 160){$identifier=$identifier.Substring(0,160)}
+ $line=if($null -ne $Failure.InvocationInfo){$Failure.InvocationInfo.ScriptLineNumber}else{0}
+ return [ordered]@{stage=$Stage;exceptionType=$Failure.Exception.GetType().FullName;hresult=$Failure.Exception.HResult;errorId=$identifier;scriptLine=$line}
+}
 function Invoke-OwnedChild([string]$Kind,[string]$Executable,[string[]]$Arguments,[int]$TimeoutMs,[string]$ChildTemp=''){
- $record=[ordered]@{kind=$Kind;sourceCommit=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;releaseAcceptance=$false;timeoutMs=$TimeoutMs;started=$false;identity=$null;exitCode=$null;timedOut=$false;terminatedOwnedChild=$false;childExited=$false;stdoutCompleted=$false;stderrCompleted=$false;outputTruncated=$false;error=$null}
+ $record=[ordered]@{kind=$Kind;sourceCommit=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;releaseAcceptance=$false;timeoutMs=$TimeoutMs;stage='preparing';started=$false;identity=$null;exitCode=$null;timedOut=$false;terminatedOwnedChild=$false;childExited=$false;stdoutCompleted=$false;stderrCompleted=$false;outputTruncated=$false;error=$null;cleanupError=$null;outputError=$null}
  $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$Executable;$info.WorkingDirectory=$directory
  $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
  foreach($argument in $Arguments){[void]$info.ArgumentList.Add($argument)}
@@ -99,16 +126,22 @@ function Invoke-OwnedChild([string]$Kind,[string]$Executable,[string[]]$Argument
  $child=[Diagnostics.Process]::new();$child.StartInfo=$info
  $stdout=$null;$stderr=$null
  try{
+  $record.stage='identity-adapter';Initialize-PrivacyChildIdentity
+  $record.stage='start'
   if(-not $child.Start()){throw 'Owned diagnostic child did not start'}
   $record.started=$true
   # Retain this exact process handle. Cleanup never looks up an unpinned PID
   # and never terminates descendants or the Explorer/WWAHost under observation.
   [void]$child.Handle
+  $record.stage='capture-streams'
   $stdout=$child.StandardOutput.ReadToEndAsync();$stderr=$child.StandardError.ReadToEndAsync()
-  $actualImage=$child.MainModule.FileName
+  $record.stage='query-held-image'
+  $actualImage=[BezPrivacyChildIdentity]::ImagePath($child.Handle)
   if(-not [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($actualImage),[IO.Path]::GetFullPath($Executable))){throw 'Owned diagnostic child image identity changed'}
+  $record.stage='record-identity'
   $record.identity=[ordered]@{id=$child.Id;startedUtcTicks=[string]$child.StartTime.ToUniversalTime().Ticks;sessionId=$child.SessionId;path=$actualImage}
   Write-NewReceipt ($Kind+'-started.json') $record
+  $record.stage='bounded-wait'
   if(-not $child.WaitForExit($TimeoutMs)){
    $record.timedOut=$true
    $child.Kill();$record.terminatedOwnedChild=$true
@@ -116,20 +149,27 @@ function Invoke-OwnedChild([string]$Kind,[string]$Executable,[string[]]$Argument
   }
   $record.childExited=$child.HasExited
   if($record.childExited){$record.exitCode=$child.ExitCode}
-  $record.stdoutCompleted=$stdout.Wait(1000);$record.stderrCompleted=$stderr.Wait(1000)
-  foreach($entry in @(@{name='stdout';task=$stdout;completed=$record.stdoutCompleted},@{name='stderr';task=$stderr;completed=$record.stderrCompleted})){
-   if($entry.completed){
-    $value=$entry.task.Result
-    if($value.Length -gt 65536){$record.outputTruncated=$true;$value=$value.Substring(0,65536)}
-    [IO.File]::WriteAllText((Join-Path $directory ($Kind+'.'+$entry.name)),$value,[Text.UTF8Encoding]::new($false))
-   }
-  }
+  $record.stage='exited'
  }catch{
-  $record.error=@{exceptionType=$_.Exception.GetType().FullName;hresult=$_.Exception.HResult}
+  $record.error=Get-ChildFailure $_ $record.stage
  }finally{
   if($record.started -and -not $child.HasExited){
    try{$child.Kill();$record.terminatedOwnedChild=$true;$record.childExited=$child.WaitForExit(5000)}
-   catch{$record.error=@{exceptionType=$_.Exception.GetType().FullName;hresult=$_.Exception.HResult}}
+   catch{$record.cleanupError=Get-ChildFailure $_ 'owned-child-cleanup';if($null -eq $record.error){$record.error=$record.cleanupError}}
+  }
+  if($record.started -and $child.HasExited){$record.childExited=$true;$record.exitCode=$child.ExitCode}
+  # Capture bounded output even when identity/readback failed. Do not lose the
+  # original error or retry a child merely because its receipt is incomplete.
+  foreach($entry in @(@{name='stdout';task=$stdout},@{name='stderr';task=$stderr})){
+   if($null -eq $entry.task){continue}
+   try{
+    $completed=$entry.task.Wait(1000);$record[$entry.name+'Completed']=$completed
+    if($completed){
+     $value=$entry.task.Result
+     if($value.Length -gt 65536){$record.outputTruncated=$true;$value=$value.Substring(0,65536)}
+     [IO.File]::WriteAllText((Join-Path $directory ($Kind+'.'+$entry.name)),$value,[Text.UTF8Encoding]::new($false))
+    }
+   }catch{$record.outputError=Get-ChildFailure $_ ('capture-'+$entry.name);if($null -eq $record.error){$record.error=$record.outputError}}
   }
   $child.Dispose()
   Write-NewReceipt ($Kind+'-child.json') $record

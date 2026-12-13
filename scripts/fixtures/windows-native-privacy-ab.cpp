@@ -453,8 +453,12 @@ void apply(Writer& writer, Identity& identity, ULONGLONG start) {
     Uia uia(writer, identity, start);
     std::array<bool, 4> toggled{}; unsigned toggleCalls = 0, nextCalls = 0, actionSequence = 0, pendingReads = 0;
     std::string pendingProgress; std::array<LONG, 4> pendingStates{};
-    for (unsigned round = 0; round < 20; ++round) {
-        Snapshot snapshot = uia.observe(round); State state = preflight(uia, snapshot);
+    unsigned snapshots = 0;
+    const auto observeNext = [&]() {
+        need(snapshots < 20, "snapshot_bound"); return uia.observe(snapshots++);
+    };
+    while (snapshots < 20) {
+        Snapshot snapshot = observeNext(); State state = preflight(uia, snapshot);
         if (!pendingProgress.empty()) {
             need(state.states == pendingStates, "next_changed_toggle_state");
             if (state.progressSignature() == pendingProgress) {
@@ -480,8 +484,19 @@ void apply(Writer& writer, Identity& identity, ULONGLONG start) {
             uia.guard(); const HRESULT hr = pattern->Toggle(); actionResult(writer, actionSequence, "ToggleOff", hr); check(hr, "toggle_outcome_no_replay");
             bool off = false;
             for (unsigned read = 0; read < 20; ++read) {
-                const State after = preflight(uia, snapshot, target);
-                if (after.states[c] == ToggleState_Off) { off = true; break; }
+                // A successful Toggle can recreate the page's UIA elements.
+                // Reacquire from the same guarded HWND; never reuse old elements
+                // for readback and never issue the Toggle a second time.
+                try {
+                    Snapshot observed = observeNext();
+                    const State after = preflight(uia, observed, target);
+                    if (after.states[c] == ToggleState_Off) { off = true; break; }
+                } catch (const Failure& failure) {
+                    if (failure.code != UIA_E_ELEMENTNOTAVAILABLE) throw;
+                    uia.guard();
+                    writer.line("{\"event\":\"off_readback_element_recreated\",\"readOnly\":true,\"category\":\"" + std::string(Categories[c])
+                        + "\",\"hresult\":" + std::to_string(static_cast<int32_t>(failure.code)) + ",\"automaticActionReplayAllowed\":false}");
+                }
                 Sleep(100);
             }
             need(off, "toggle_off_readback_required");
