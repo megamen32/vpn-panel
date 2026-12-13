@@ -58,6 +58,13 @@ struct Variant {
     std::string number() const { return integer() ? std::to_string(v.lVal) : "null"; }
     std::string flag() const { return boolean() ? (v.boolVal != VARIANT_FALSE ? "true" : "false") : "null"; }
 };
+// Scalars from the five Variant objects already read by validate(). Never
+// query another property, element, label or pattern for failure diagnostics.
+std::string typedGuardProperty(const Variant& value) {
+    return "{\"hresult\":" + std::to_string(value.hr) + ",\"vartype\":" + std::to_string(value.v.vt)
+        + ",\"integer\":" + value.number() + ",\"boolean\":" + value.flag()
+        + ",\"booleanRaw\":" + (value.boolean() ? std::to_string(value.v.boolVal) : "null") + "}";
+}
 struct Writer {
     Handle file;
     size_t written = 0;
@@ -275,9 +282,29 @@ struct Uia {
     void validate(IUIAutomationElement* element, CONTROLTYPEID typeId, const std::vector<LONG>& runtime, bool visible) {
         Variant type(element, UIA_ControlTypePropertyId), pid(element, UIA_ProcessIdPropertyId), enabled(element, UIA_IsEnabledPropertyId),
             offscreen(element, UIA_IsOffscreenPropertyId), password(element, UIA_IsPasswordPropertyId);
-        need(type.integer() && type.v.lVal == typeId && pid.integer() && static_cast<DWORD>(pid.v.lVal) == identity.pid
+        std::vector<LONG> actualRuntime; bool runtimeRead = false;
+        const bool accepted = type.integer() && type.v.lVal == typeId && pid.integer() && static_cast<DWORD>(pid.v.lVal) == identity.pid
             && isTrue(enabled) && isFalse(password) && offscreen.boolean() && (!visible || isFalse(offscreen))
-            && pinnedId(element) == runtime, "typed_element_guard");
+            && ([&]() { actualRuntime = pinnedId(element); runtimeRead = true; return actualRuntime == runtime; })();
+        if (!accepted) {
+            // Preserve the original short circuit, property reads and failure
+            // HRESULT. The last error may otherwise change while flushing JSONL.
+            const DWORD originalError = GetLastError();
+            try {
+                writer.line("{\"event\":\"typed_guard_failed\",\"expected\":{\"controlType\":" + std::to_string(typeId)
+                    + ",\"pid\":" + std::to_string(identity.pid) + ",\"visibleRequired\":" + (visible ? "true" : "false")
+                    + ",\"runtimeId\":" + array(runtime) + "},\"actual\":{\"controlType\":" + typedGuardProperty(type)
+                    + ",\"pid\":" + typedGuardProperty(pid) + ",\"enabled\":" + typedGuardProperty(enabled)
+                    + ",\"password\":" + typedGuardProperty(password) + ",\"offscreen\":" + typedGuardProperty(offscreen)
+                    + ",\"runtimeIdRead\":" + (runtimeRead ? "true" : "false")
+                    + ",\"runtimeId\":" + (runtimeRead ? array(actualRuntime) : "null") + "}}");
+            } catch (...) {
+                // Diagnostic output cannot replace the original failing guard
+                // or permit another action. Its original failure follows below.
+            }
+            SetLastError(originalError);
+        }
+        need(accepted, "typed_element_guard");
     }
     Com<IUIAutomationElement> fresh(const Snapshot& snapshot, unsigned index, CONTROLTYPEID typeId, bool visible) {
         auto value = refresh(snapshot.nodes[index].element.p);
