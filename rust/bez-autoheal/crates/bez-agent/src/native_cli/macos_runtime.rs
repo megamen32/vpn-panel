@@ -376,10 +376,10 @@ impl Control for NativeControl {
         } else {
             None
         };
-        let disabled = self
-            .launch(&["print-disabled", &format!("gui/{}", uid())])?
-            .lines()
-            .any(|line| line.trim().trim_end_matches(',') == format!("\"{LABEL}\" => true"));
+        let disabled = desktop_service_disabled(
+            &self.launch(&["print-disabled", &format!("gui/{}", uid())])?,
+            LABEL,
+        )?;
         Ok(Some(Job {
             bytes,
             document,

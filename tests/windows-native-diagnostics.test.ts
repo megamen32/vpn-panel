@@ -16,7 +16,7 @@ test("Windows native failures retain bounded redacted diagnostics before fixture
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const evidence = JSON.parse(result.stdout.trim());
     assert.equal(evidence.schema, "bez.windows.native.diagnostics.acceptance.v1");
-    for (const field of ["redacted", "bounded", "phaseRecorded", "nativeFailurePreserved", "allowlistOnly", "reparseRejected"]) {
+    for (const field of ["redacted", "bounded", "phaseRecorded", "pipeStageRecorded", "staleStageRejected", "nativeFailurePreserved", "allowlistOnly", "reparseRejected"]) {
       assert.equal(evidence[field], true, field);
     }
   } finally { await rm(temporary, {recursive: true, force: true}); }

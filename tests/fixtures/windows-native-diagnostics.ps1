@@ -12,10 +12,12 @@ function Import-Function([string]$Path,[string]$Name){
 . (Import-Function (Join-Path $SourceRoot 'scripts/desktop/bez-native-install.ps1') 'Protect-NativeDiagnostic')
 . (Import-Function (Join-Path $SourceRoot 'scripts/desktop/bez-native-install.ps1') 'Write-NativeCommandDiagnostic')
 . (Import-Function (Join-Path $SourceRoot 'scripts/test-windows-native-installer.ps1') 'Copy-NativeInstallerDiagnostics')
+. (Import-Function (Join-Path $SourceRoot 'scripts/desktop/bez-setup.ps1.in') 'Write-SetupProgress')
 $Utf8=[Text.UTF8Encoding]::new($false)
 $AppDir=Join-Path $Temporary 'app'
 $ExpectedCommit='a'*40
 $ExpectedPlatform='windows-x64'
+$Platform=$ExpectedPlatform
 $secret='fixture-secret +/%?=tail'
 $provision=@{configToken=$secret}
 $origin=[Uri]'https://fixture.invalid/'
@@ -42,15 +44,33 @@ $jobs=Join-Path $AppDir 'runtime-jobs'
 [void][IO.Directory]::CreateDirectory($jobs)
 [IO.File]::WriteAllText((Join-Path $jobs 'com.bezrabotnyi.bez-web.stderr.log'),$message,$Utf8)
 [IO.File]::WriteAllText((Join-Path $AppDir 'native-client.json'),$secret,$Utf8)
+Write-SetupProgress 'native-exited' 42 $true $false
+$progress=Get-Content -LiteralPath (Join-Path $AppDir 'setup-progress.json') -Raw|ConvertFrom-Json
+Assert-True ($progress.phase -ceq 'native-exited' -and $progress.stdoutCompleted -eq $true -and $progress.stderrCompleted -eq $false) 'Child exit must not attest captured pipe EOF'
+$install=@{schema='bez.windows.install.v1';version=$secret;sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;desktopStarted=$true;configurationDownloaded=$true;installedAt=$secret}
+Write-Private (Join-Path $AppDir 'native-install.json') ($install|ConvertTo-Json -Compress)
 $out=Join-Path $Temporary 'artifacts'
 [void][IO.Directory]::CreateDirectory($out)
 $collected=@(Copy-NativeInstallerDiagnostics $AppDir $out @($secret))
-Assert-True ($collected.Count -eq 2) 'Diagnostic collector omitted native output or service stderr'
+Assert-True ($collected.Count -eq 4) 'Diagnostic collector omitted native output, pipe stage, install receipt or service stderr'
 $copied=Get-Content -LiteralPath (Join-Path $out 'runtime-diagnostics.json') -Raw
 foreach($forbidden in @($secret,[Uri]::EscapeDataString($secret),'user:password','token=other','abc.xyz','native-client.json')){
  Assert-True (-not $copied.Contains($forbidden)) 'Artifact diagnostic contains credentials or a non-allowlisted file'
 }
 Assert-True ($copied.Contains('fixture runtime bootstrap failure')) 'Artifact lost the native error'
+$document=$copied|ConvertFrom-Json
+$collectedProgress=(@($document.files|Where-Object {$_.name -ceq 'setup-progress.json'})[0].text)|ConvertFrom-Json
+Assert-True ($collectedProgress.phase -ceq 'native-exited' -and $collectedProgress.stdoutCompleted -eq $true -and $collectedProgress.stderrCompleted -eq $false) 'Artifact lost the exact incomplete pipe stage'
+$original=Get-Content -LiteralPath (Join-Path $AppDir 'setup-progress.json') -Raw
+$progress.sourceCommit='b'*40
+Write-Private (Join-Path $AppDir 'setup-progress.json') ($progress|ConvertTo-Json -Compress)
+$rejected=$false
+try{[void](Copy-NativeInstallerDiagnostics $AppDir (Join-Path $Temporary 'stale-stage') @($secret))}catch{$rejected=$true}
+Assert-True $rejected 'A stale installer stage must not be attributed to this release'
+Write-Private (Join-Path $AppDir 'setup-progress.json') $original
+Write-SetupProgress 'native-output-drained' 42 $true $true
+$progress=Get-Content -LiteralPath (Join-Path $AppDir 'setup-progress.json') -Raw|ConvertFrom-Json
+Assert-True ($progress.phase -ceq 'native-output-drained') 'The single bounded pipe stage was not updated'
 [IO.File]::WriteAllText((Join-Path $jobs 'com.bezrabotnyi.bez-web.stdout.log'),('x'*70000)+$secret,$Utf8)
 $bounded=Join-Path $Temporary 'bounded'
 [void][IO.Directory]::CreateDirectory($bounded)
@@ -63,4 +83,4 @@ $link=Join-Path $jobs 'com.bezrabotnyi.bez-tray.stderr.log'
 $rejected=$false
 try{[void](Copy-NativeInstallerDiagnostics $AppDir (Join-Path $Temporary 'rejected') @($secret))}catch{$rejected=$true}
 Assert-True $rejected 'Diagnostic collector followed a reparse point'
-@{schema='bez.windows.native.diagnostics.acceptance.v1';redacted=$true;bounded=$true;phaseRecorded=$true;nativeFailurePreserved=$true;allowlistOnly=$true;reparseRejected=$true}|ConvertTo-Json -Compress
+@{schema='bez.windows.native.diagnostics.acceptance.v1';redacted=$true;bounded=$true;phaseRecorded=$true;pipeStageRecorded=$true;staleStageRejected=$true;nativeFailurePreserved=$true;allowlistOnly=$true;reparseRejected=$true}|ConvertTo-Json -Compress

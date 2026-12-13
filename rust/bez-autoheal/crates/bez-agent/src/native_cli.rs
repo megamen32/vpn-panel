@@ -17,6 +17,10 @@ mod autoheal;
 mod configuration;
 mod egress;
 mod healing;
+#[cfg(not(windows))]
+mod launchctl_state;
+#[cfg(not(windows))]
+pub(crate) use launchctl_state::disabled as desktop_service_disabled;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod macos_runtime;
 #[cfg(windows)]

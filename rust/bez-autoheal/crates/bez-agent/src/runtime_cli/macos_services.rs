@@ -258,24 +258,6 @@ fn read_plist(path: &Path, owner: u32) -> Result<Option<PlistFile>> {
         modified: (before.mtime(), before.mtime_nsec()),
     }))
 }
-fn disabled(output: &str, label: &str) -> Result<bool> {
-    let mut found = None;
-    for line in output.lines() {
-        if let Some((key, value)) = line.trim().split_once(" => ") {
-            if key == format!("\"{label}\"") {
-                let value = match value.trim_end_matches(',') {
-                    "true" => true,
-                    "false" => false,
-                    _ => return Err("invalid native GUI enable state".into()),
-                };
-                if found.replace(value).is_some() {
-                    return Err("ambiguous native GUI enable state".into());
-                }
-            }
-        }
-    }
-    Ok(found.unwrap_or(false))
-}
 fn owned_arguments(label: &str, args: &[String], store: &Path) -> bool {
     let (binary, tail): (&str, &[&str]) = if label == WEB_LABEL {
         ("bez", &["serve", "--port", "28110"])
@@ -385,7 +367,7 @@ impl Control for NativeControl {
         Ok(Snapshot {
             file,
             loaded,
-            disabled: disabled(&flags.stdout, label)?,
+            disabled: native_cli::desktop_service_disabled(&flags.stdout, label)?,
             process,
         })
     }
@@ -780,8 +762,12 @@ mod tests {
         wrong[0] = "/foreign/bez".into();
         assert!(!owned_arguments(WEB_LABEL, &wrong, root));
         assert!(!owned_arguments(TRAY_LABEL, &args, root));
-        assert!(disabled(&format!("\"{WEB_LABEL}\" => true\n"), WEB_LABEL).unwrap());
-        assert!(disabled(
+        assert!(native_cli::desktop_service_disabled(
+            &format!("\"{WEB_LABEL}\" => true\n"),
+            WEB_LABEL
+        )
+        .unwrap());
+        assert!(native_cli::desktop_service_disabled(
             &format!("\"{WEB_LABEL}\" => true\n\"{WEB_LABEL}\" => false\n"),
             WEB_LABEL
         )
