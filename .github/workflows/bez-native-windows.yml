@@ -2,7 +2,18 @@ name: Bez native Windows
 
 on:
   push:
-    branches: [feat/bez-desktop-complete-20261209]
+    branches: [main]
+    paths:
+      - "rust/bez-autoheal/**"
+      - "scripts/desktop/**"
+      - "scripts/build-native-runtime.mjs"
+      - "scripts/build-desktop-installers.mjs"
+      - "scripts/test-windows-*.ps1"
+      - "scripts/fixtures/windows-native-*"
+      - "src/windows-*.ts"
+      - "src/bez-native-runtime.ts"
+      - "config/**"
+      - ".github/workflows/bez-native-windows.yml"
   workflow_dispatch:
     inputs:
       require_tray_registration:
@@ -10,9 +21,9 @@ on:
         type: boolean
         default: true
       baseline_commit:
-        description: Exact earlier source commit for the real native updater transition
+        description: Exact earlier public source commit for the real native updater transition
         type: string
-        default: "1afea4d2b186e2d6ad5c65672748881b669ab3a0"
+        required: true
 
 permissions:
   contents: read
@@ -48,7 +59,7 @@ jobs:
       BEZ_RUST_TARGET: ${{ matrix.target }}
       BEZ_PLATFORM: ${{ matrix.platform }}
       RUSTUP_TOOLCHAIN: stable
-      BEZ_BASELINE_COMMIT: ${{ inputs.baseline_commit || '1afea4d2b186e2d6ad5c65672748881b669ab3a0' }}
+      BEZ_BASELINE_COMMIT: ${{ inputs.baseline_commit || github.event.before }}
     steps:
       - uses: actions/checkout@v4
         with:

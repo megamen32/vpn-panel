@@ -46,6 +46,50 @@ function Copy-InstallerFailureDiagnostic([string]$App,[string]$Directory) {
  try{$stream.Write($bytes,0,$bytes.Length)}finally{$stream.Dispose()}
  return $true
 }
+function Copy-NativeInstallerDiagnostics([string]$App,[string]$Directory,[string[]]$Secrets) {
+ if(-not (Test-Path -LiteralPath $App)){return}
+ Assert-True (-not ((Get-Item -LiteralPath $App).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Native diagnostic parent must not be a reparse point'
+ $names=@('native-command.json','runtime-jobs/com.bezrabotnyi.bez-web.stdout.log','runtime-jobs/com.bezrabotnyi.bez-web.stderr.log','runtime-jobs/com.bezrabotnyi.bez-tray.stdout.log','runtime-jobs/com.bezrabotnyi.bez-tray.stderr.log')
+ $files=@()
+ foreach($name in $names){
+  $source=Join-Path $App $name
+  if(-not (Test-Path -LiteralPath $source)){continue}
+  $parent=Get-Item -LiteralPath ([IO.Path]::GetDirectoryName($source))
+  $item=Get-Item -LiteralPath $source
+  Assert-True (-not ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -and -not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Native diagnostic must be a regular allowlisted file'
+  $limit=1048576;$size=[int][Math]::Min($item.Length,$limit);$bytes=[byte[]]::new($size)
+  $stream=[IO.File]::Open($source,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+  try {
+   $count=0
+   while($count -lt $size){$n=$stream.Read($bytes,$count,$size-$count);if(-not $n){break};$count+=$n}
+  }finally{$stream.Dispose()}
+  $text=$Utf8.GetString($bytes,0,$count)
+  if($item.Length -gt $limit){
+   # Never export a partial credential at the read boundary.
+   $line=$text.LastIndexOf([char]10);$text=if($line -ge 0){$text.Substring(0,$line)}else{''}
+  }
+  if($name -ceq 'native-command.json'){
+   Assert-True ($item.Length -le 16384) 'Native command diagnostic is oversized'
+   $record=$text|ConvertFrom-Json
+   Assert-True (($record.PSObject.Properties.Name|Sort-Object) -join ',' -ceq 'command,nativeExitCode,observedAt,operation,output,phase,platform,schema,sourceCommit') 'Native command diagnostic fields differ'
+   Assert-True ($record.schema -ceq 'bez.windows.native.command.v1' -and $record.sourceCommit -ceq $ExpectedCommit -and $record.platform -ceq $ExpectedPlatform) 'Native command diagnostic release identity differs'
+  }
+  foreach($secret in @($Secrets|Where-Object {$_}|Sort-Object -Property Length -Descending)){
+   $text=$text.Replace($secret,'[redacted]').Replace([Uri]::EscapeDataString($secret),'[redacted]')
+  }
+  $text=[regex]::Replace($text,'(?i)\b(?:https?|socks5?)://[^\s''"<>]+','[redacted url]')
+  $text=[regex]::Replace($text,'(?i)\b(?:bearer|basic)\s+[^\s''"<>]+','[redacted authorization]')
+  $text=[regex]::Replace($text,'(?i)\b(?:password|passwd|configToken|access_token|refresh_token|secret|uuid)\s*[:=]\s*["'']?[^,\s"''}]+','[redacted credential]')
+  $text=[regex]::Replace($text,'[\x00-\x08\x0b\x0c\x0e-\x1f]','?')
+  $truncated=$item.Length -gt $limit -or $text.Length -gt 16384
+  if($text.Length -gt 16384){$text=$text.Substring(0,16384)}
+  $files+=@{name=$name;text=$text;truncated=$truncated}
+ }
+ [void][IO.Directory]::CreateDirectory($Directory)
+ Assert-True (-not ((Get-Item -LiteralPath $Directory).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Native diagnostic destination must not be a reparse point'
+ [IO.File]::WriteAllText((Join-Path $Directory 'runtime-diagnostics.json'),(@{schema='bez.windows.native.diagnostics.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;files=$files}|ConvertTo-Json -Depth 6),$Utf8)
+ return @($files|ForEach-Object {$_.name})
+}
 function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$PayloadDir,[string]$App,[string]$Directory) {
  Assert-True ($IsWindows -and $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted') 'NSIS acceptance may alter only a disposable GitHub-hosted Windows runner'
  Write-SmokePhase 'installer-context-begin'
@@ -88,6 +132,7 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
  $shortcutBefore=if(Test-Path -LiteralPath $shortcut){[IO.File]::ReadAllBytes($shortcut)}else{$null}
  $result=[ordered]@{schema='bez.windows.nsis.acceptance.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;installerSha256=$installerHash;productionArtifactExecuted=$false;runtimePayloadUnchanged=$false;activationAccepted=$false;freshConfigurationDownloaded=$false;installedRuntimePassed=$false;installedTrayPassed=$false;desktopRegistrationPassed=$false;authenticatedHttpsPassed=$false;ownedProcessesStopped=$false;hostsRestored=$false;proxyRestored=$false;desktopRegistrationRestored=$false;temporaryTrustStore='LocalMachine\Root';temporaryTrustThumbprint=$null;temporaryTrustVerified=$false;temporaryTrustRemoved=$false;setupFailureDiagnosticCollected=$false;passed=$false}
  $errors=[Collections.Generic.List[string]]::new()
+ $password=$null;$grant=$null;$token=$null
  $fixture=$null;$fixtureOut=$null;$fixtureError=$null;$certificate=$null;$key=$null;$store=$null;$trustAddAttempted=$false
  $hostsOwned=$null;$activationOwned=$false;$clientsStopped=$true;$runtimeStopped=$true;$uiLaunched=$false;$uiReceipt=$null;$proxyChanged=$false;$desktopMayExist=$false
  $bez=Join-Path $PayloadDir 'bez.exe'
@@ -274,6 +319,9 @@ try {
   try {
    if($clientsStopped){$result.setupFailureDiagnosticCollected=Copy-InstallerFailureDiagnostic $App $Directory}
   }catch{$errors.Add('Setup diagnostic could not be collected as a bounded record for this release')}
+  try {
+   $result.runtimeDiagnosticsCollected=@(Copy-NativeInstallerDiagnostics $App $Directory @($token,$grant,$password))
+  }catch{$errors.Add('Native runtime diagnostics could not be collected as bounded allowlisted records')}
   try {
    if($fixture -and -not $fixture.HasExited){$fixture.Kill($true);Assert-True ($fixture.WaitForExit(5000)) 'HTTPS fixture survived cleanup'}
    if($fixtureOut -and $fixtureOut.Wait(5000)){[IO.File]::WriteAllText((Join-Path $Directory 'fixture.stdout.log'),$fixtureOut.Result,$Utf8)}
