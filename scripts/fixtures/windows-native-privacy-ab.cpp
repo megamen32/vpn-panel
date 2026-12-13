@@ -472,6 +472,43 @@ State preflight(Uia& uia, const Snapshot& snapshot, int visibleCategory = -1) {
     for (unsigned c = 0; c < 4; ++c) { if (c) line << ','; line << "{\"name\":\"" << Categories[c] << "\",\"state\":" << result.states[c] << ",\"visible\":" << (result.visible[c] ? "true" : "false") << '}'; }
     line << "]}"; uia.writer.line(line.str()); return result;
 }
+bool pendingNextNavigationReady(Uia& uia, const Snapshot& snapshot, const std::array<LONG, 4>& states) {
+    const auto expectedRuntime = pinnedId(snapshot.nodes[snapshot.navigation].element.p);
+    uia.page(snapshot);
+    for (unsigned c = 0; c < 4; ++c)
+        need(freshRole(uia, snapshot, c, false).state == states[c], "next_changed_toggle_state");
+    const auto freshReadOnlyButton = [&]() {
+        auto button = uia.refresh(snapshot.nodes[snapshot.navigation].element.p);
+        Variant type(button.p, UIA_ControlTypePropertyId), pid(button.p, UIA_ProcessIdPropertyId), enabled(button.p, UIA_IsEnabledPropertyId),
+            offscreen(button.p, UIA_IsOffscreenPropertyId), password(button.p, UIA_IsPasswordPropertyId);
+        // Only this read-only observation permits an explicitly disabled button.
+        // All ordinary preflight/action validators still require enabled=true.
+        need(type.integer() && type.v.lVal == UIA_ButtonControlTypeId && pid.integer() && static_cast<DWORD>(pid.v.lVal) == uia.identity.pid
+            && enabled.boolean() && isFalse(password) && isFalse(offscreen) && pinnedId(button.p) == expectedRuntime,
+            "pending_next_navigation_typed_identity");
+        uia.parentIs(button.p, snapshot, snapshot.pane, UIA_PaneControlTypeId, true);
+        return button;
+    };
+    auto button = freshReadOnlyButton();
+    Variant name(button.p, UIA_NamePropertyId), aid(button.p, UIA_AutomationIdPropertyId), enabled(button.p, UIA_IsEnabledPropertyId),
+        invoke(button.p, UIA_IsInvokePatternAvailablePropertyId), toggle(button.p, UIA_IsTogglePatternAvailablePropertyId);
+    const auto nameText = boundedNavigationText(name), idText = boundedNavigationText(aid);
+    uia.page(snapshot);
+    auto postButton = freshReadOnlyButton();
+    Variant postName(postButton.p, UIA_NamePropertyId), postId(postButton.p, UIA_AutomationIdPropertyId), postEnabled(postButton.p, UIA_IsEnabledPropertyId),
+        postInvoke(postButton.p, UIA_IsInvokePatternAvailablePropertyId), postToggle(postButton.p, UIA_IsTogglePatternAvailablePropertyId);
+    const auto postNameText = boundedNavigationText(postName), postIdText = boundedNavigationText(postId);
+    uia.guard();
+    uia.writer.line("{\"event\":\"pending_next_navigation_observation\",\"readOnly\":true,\"runtimeId\":" + array(expectedRuntime)
+        + ",\"postReadGuards\":true,\"enabled\":" + typedGuardProperty(enabled) + ",\"postEnabled\":" + typedGuardProperty(postEnabled)
+        + ",\"name\":" + nameText + ",\"automationId\":" + idText + ",\"postName\":" + postNameText + ",\"postAutomationId\":" + postIdText + "}");
+    need(nameText == postNameText && idText == postIdText, "pending_next_navigation_labels_stable");
+    need(isTrue(invoke) && !isTrue(toggle) && exactText(aid, NavigationId)
+        && isTrue(postInvoke) && !isTrue(postToggle) && exactText(postId, NavigationId), "pending_next_known_navigation_identity");
+    need((exactText(name, NextName) || exactText(name, L"Accept"))
+        && (exactText(postName, NextName) || exactText(postName, L"Accept")), "pending_next_known_navigation_name");
+    return isTrue(enabled) && isTrue(postEnabled);
+}
 void actionResult(Writer& writer, unsigned sequence, const char* action, HRESULT result) {
     writer.line("{\"event\":\"action_result\",\"sequence\":" + std::to_string(sequence) + ",\"action\":\"" + action
         + "\",\"hresult\":" + std::to_string(static_cast<int32_t>(result)) + ",\"automaticReplayAllowed\":false}");
@@ -485,7 +522,11 @@ void apply(Writer& writer, Identity& identity, ULONGLONG start) {
         need(snapshots < 20, "snapshot_bound"); return uia.observe(snapshots++);
     };
     while (snapshots < 20) {
-        Snapshot snapshot = observeNext(); State state = preflight(uia, snapshot);
+        Snapshot snapshot = observeNext();
+        if (!pendingProgress.empty() && !pendingNextNavigationReady(uia, snapshot, pendingStates)) {
+            need(++pendingReads < 8, "next_navigation_readiness_bound"); Sleep(250); continue;
+        }
+        State state = preflight(uia, snapshot);
         if (!pendingProgress.empty()) {
             need(state.states == pendingStates, "next_changed_toggle_state");
             if (state.progressSignature() == pendingProgress) {
@@ -537,12 +578,12 @@ void apply(Writer& writer, Identity& identity, ULONGLONG start) {
         if (state.navigation == Navigation::Next) {
             need(nextCalls < 3, "next_action_bound"); ++nextCalls; ++actionSequence;
             const std::string beforeSignature = state.signature();
-            pendingProgress = state.progressSignature(); pendingStates = state.states; pendingReads = 0;
             writer.line("{\"event\":\"action_intent\",\"sequence\":" + std::to_string(actionSequence)
                 + ",\"action\":\"Next\",\"name\":\"Next, tab through all privacy settings to continue\",\"automationId\":\"OobeSettingsAcceptButton\",\"runtimeId\":"
                 + array(pinnedId(button.p)) + ",\"automaticReplayAllowed\":false}");
             state = preflight(uia, snapshot); need(state.navigation == Navigation::Next && state.signature() == beforeSignature, "immediate_next_guard");
             uia.guard(); const HRESULT hr = pattern->Invoke(); actionResult(writer, actionSequence, "Next", hr); check(hr, "next_outcome_no_replay");
+            pendingProgress = state.progressSignature(); pendingStates = state.states; pendingReads = 0;
             Sleep(250); continue;
         }
         need(state.navigation == Navigation::Accept && state.allOff(), "accept_requires_every_optional_off");
