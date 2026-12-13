@@ -43,7 +43,7 @@ jobs:
             'scripts/fixtures/windows-native-desktop.ps1'='cf94a0930e696b8051fad5889e44c0904598504b02b5d0dbe0cfac896e64d93f'
             'scripts/fixtures/windows-native-notification.ps1'='a10274b50e4661f021284e049fe398fa892b634ba1a7186bd77b5e23efbeb4e1'
             'scripts/fixtures/windows-shell-diagnostic.ps1'='ed1aa1d4d9d26fa2aa31b44de331727d55c4aa4d7b353917b53b96cf249033d9'
-            'scripts/fixtures/windows-native-privacy-ab.cpp'='14bf07b8b7463d80eed095d173362fc738db9baf91f9442fc5f43217f3925ec3'
+            'scripts/fixtures/windows-native-privacy-ab.cpp'='0138d23ba80631be0ca7e0809ef8f0a7b8d42f45f6f4b733c7dca9e4bb36c24c'
             'scripts/fixtures/windows-native-privacy-ab.ps1'='0d0e82c40aaf83c0afae1b340ef134942d2c00c259ca623c3d147913b62d8f0d'
           }
           $directory=Join-Path $env:RUNNER_TEMP 'bez-native-materialization'

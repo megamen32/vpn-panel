@@ -236,6 +236,7 @@ struct Snapshot {
 };
 constexpr const char* Categories[] = {"Location", "Find my device", "Inking & typing", "Tailored experiences"};
 constexpr const wchar_t* NextName = L"Next, tab through all privacy settings to continue";
+constexpr const wchar_t* AcceptName = L"Accept these privacy settings";
 constexpr const wchar_t* NavigationId = L"OobeSettingsAcceptButton";
 bool isTrue(const Variant& value) { return value.boolean() && value.v.boolVal != VARIANT_FALSE; }
 bool isFalse(const Variant& value) { return value.boolean() && value.v.boolVal == VARIANT_FALSE; }
@@ -465,7 +466,7 @@ State preflight(Uia& uia, const Snapshot& snapshot, int visibleCategory = -1) {
     need(isTrue(invoke) && !isTrue(toggle) && exactText(aid, NavigationId)
         && isTrue(postInvoke) && !isTrue(postToggle) && exactText(postId, NavigationId), "known_navigation_identity");
     if (exactText(postName, NextName)) result.navigation = Navigation::Next;
-    else if (exactText(postName, L"Accept")) result.navigation = Navigation::Accept;
+    else if (exactText(postName, AcceptName)) result.navigation = Navigation::Accept;
     else throw Failure{"unknown_navigation_name_preserved", E_INVALIDARG};
     std::ostringstream line;
     line << "{\"event\":\"preflight\",\"navigation\":\"" << (result.navigation == Navigation::Next ? "Next" : "Accept") << "\",\"categories\":[";
@@ -505,8 +506,8 @@ bool pendingNextNavigationReady(Uia& uia, const Snapshot& snapshot, const std::a
     need(nameText == postNameText && idText == postIdText, "pending_next_navigation_labels_stable");
     need(isTrue(invoke) && !isTrue(toggle) && exactText(aid, NavigationId)
         && isTrue(postInvoke) && !isTrue(postToggle) && exactText(postId, NavigationId), "pending_next_known_navigation_identity");
-    need((exactText(name, NextName) || exactText(name, L"Accept"))
-        && (exactText(postName, NextName) || exactText(postName, L"Accept")), "pending_next_known_navigation_name");
+    need((exactText(name, NextName) || exactText(name, AcceptName))
+        && (exactText(postName, NextName) || exactText(postName, AcceptName)), "pending_next_known_navigation_name");
     return isTrue(enabled) && isTrue(postEnabled);
 }
 void actionResult(Writer& writer, unsigned sequence, const char* action, HRESULT result) {
@@ -589,7 +590,7 @@ void apply(Writer& writer, Identity& identity, ULONGLONG start) {
         need(state.navigation == Navigation::Accept && state.allOff(), "accept_requires_every_optional_off");
         ++actionSequence;
         writer.line("{\"event\":\"action_intent\",\"sequence\":" + std::to_string(actionSequence)
-            + ",\"action\":\"Accept\",\"name\":\"Accept\",\"automationId\":\"OobeSettingsAcceptButton\",\"allOptionalOff\":true,\"runtimeId\":"
+            + ",\"action\":\"Accept\",\"name\":\"Accept these privacy settings\",\"automationId\":\"OobeSettingsAcceptButton\",\"allOptionalOff\":true,\"runtimeId\":"
             + array(pinnedId(button.p)) + ",\"automaticReplayAllowed\":false}");
         state = preflight(uia, snapshot); need(state.navigation == Navigation::Accept && state.allOff(), "immediate_accept_all_off_guard");
         uia.guard(); const HRESULT hr = pattern->Invoke(); actionResult(writer, actionSequence, "Accept", hr); check(hr, "accept_outcome_no_replay");
