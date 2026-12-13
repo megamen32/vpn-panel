@@ -385,21 +385,58 @@ mod tests {
         assert!(error.contains("capture_cleanup=true"), "{error}");
     }
     #[test]
+    #[ignore = "native subprocess fixture, exercised by the partial-input regression"]
+    fn native_stdin_close_fixture() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+            fn GetFileType(handle: *mut std::ffi::c_void) -> u32;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+            fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+        }
+        const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+        const FILE_TYPE_PIPE: u32 = 3;
+        // Never read stdin: a shell can drain redirected input before it exits.
+        // Close the actual inherited OS handle, not a buffered stream wrapper.
+        unsafe {
+            let handle = GetStdHandle(STD_INPUT_HANDLE);
+            assert_eq!(GetFileType(handle), FILE_TYPE_PIPE);
+            assert_ne!(CloseHandle(handle), 0);
+            assert_ne!(SetStdHandle(STD_INPUT_HANDLE, std::ptr::null_mut()), 0);
+        }
+        let mut output = io::stdout();
+        output.write_all(b"native-stdin-handle-closed\n").unwrap();
+        output.flush().unwrap();
+        std::process::exit(0);
+    }
+    #[test]
     fn early_input_close_cannot_report_successful_partial_input() {
-        let command = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system root"))
-            .join("System32/cmd.exe");
+        let command = std::env::current_exe().expect("native test executable");
+        let args = [
+            "--exact",
+            "native_cli::process_capture::tests::native_stdin_close_fixture",
+            "--ignored",
+            "--nocapture",
+        ];
+        // Prove the exact child fixture ran, closed a real pipe and exited zero.
+        // An unmatched test filter also exits zero, so status alone is not proof.
+        let proof = run(&command, args, Some(b""), Duration::from_secs(3))
+            .expect("native stdin-close fixture must complete");
+        assert_eq!(proof.status, 0, "fixture stderr: {}", proof.stderr);
+        assert!(
+            proof.stdout.contains("native-stdin-handle-closed"),
+            "native fixture did not acknowledge closure: {}",
+            proof.stdout
+        );
         let input = vec![b'x'; 1024 * 1024];
         let start = Instant::now();
-        let result = run(
-            &command,
-            ["/D", "/C", "exit", "0"],
-            Some(&input),
-            Duration::from_secs(3),
-        );
-        let error = result
-            .err()
-            .expect("partial stdin cannot report success")
-            .to_string();
+        let error = match run(&command, args, Some(&input), Duration::from_secs(3)) {
+            Err(error) => error.to_string(),
+            Ok(result) => panic!(
+                "partial stdin cannot report success: status={}, stdout={:?}, stderr={:?}",
+                result.status, result.stdout, result.stderr
+            ),
+        };
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "early input close exceeded deadline"
