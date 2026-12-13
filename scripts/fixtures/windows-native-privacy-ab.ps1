@@ -90,6 +90,49 @@ function Read-BoundedJson([string]$Path,[long]$Maximum=131072){
  if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt $Maximum){throw 'Receipt is not a bounded regular file'}
  return [IO.File]::ReadAllText($item.FullName)|ConvertFrom-Json
 }
+function Get-PrivacySearchClassification {
+ param([object]$Before,[object]$After,[object]$Attestation,[uint32]$ExpectedSession)
+ $candidate=$false
+ try{
+  if($ExpectedSession -eq 0 -or $null -eq $Before -or $null -eq $After){throw 'Missing same-session observations'}
+  foreach($snapshot in @($Before,$After)){
+   if($snapshot.station -cne 'WinSta0' -or $snapshot.desktop -cne 'Default' -or $snapshot.inputDesktop -cne 'Default' -or
+      $snapshot.inputDesktopError -ne 0 -or $snapshot.sessionState -ne 0 -or $snapshot.sessionStateError -ne 0 -or
+      $snapshot.process.sessionId -ne $ExpectedSession -or $snapshot.windowsTruncated -isnot [bool] -or $snapshot.windowsTruncated){throw 'Ordinary desktop observation changed'}
+   $window=$snapshot.foreground;$process=$window.process
+   if($null -eq $window -or $null -eq $process -or $process.imageName -cne 'SearchHost.exe' -or
+      $window.className -cne 'Windows.UI.Core.CoreWindow' -or $window.visible -isnot [bool] -or -not $window.visible -or
+      $window.minimized -isnot [bool] -or $window.minimized -or [long]$window.handle -le 0 -or
+      $window.right -le $window.left -or $window.bottom -le $window.top -or [long]$process.id -le 0 -or
+      $process.sessionId -ne $ExpectedSession -or $process.processMachine -ne 0 -or $process.nativeMachine -ne 43620 -or
+      $process.integrityRid -ne 4096 -or $process.openError -ne 0 -or $process.architectureError -ne 0 -or $process.tokenError -ne 0){throw 'Not the observed native Windows Search surface'}
+  }
+  $first=$Before.foreground;$last=$After.foreground
+  if($first.handle -ne $last.handle -or $first.process.id -ne $last.process.id -or
+     $first.process.createdLow -ne $last.process.createdLow -or $first.process.createdHigh -ne $last.process.createdHigh){throw 'Search identity changed between observations'}
+  $creation=([uint64]$last.process.createdHigh -shl 32) -bor [uint64]$last.process.createdLow
+  if($creation -eq 0){throw 'Missing observed process creation identity'}
+  $candidate=$true
+  if($null -eq $Attestation){return [pscustomobject]@{candidate=$true;accepted=$false;reason='query-required'}}
+  if($Attestation.readOnly -isnot [bool] -or -not $Attestation.readOnly -or
+     $Attestation.handleClosed -isnot [bool] -or -not $Attestation.handleClosed -or
+     $Attestation.inheritable -isnot [bool] -or $Attestation.inheritable -or $Attestation.accessMask -ne 4096 -or
+     $Attestation.processId -ne $last.process.id -or [string]$Attestation.creationBefore -cne [string]$creation -or
+     [string]$Attestation.creationAfter -cne [string]$creation -or $Attestation.sessionBefore -ne $ExpectedSession -or
+     $Attestation.sessionAfter -ne $ExpectedSession -or $Attestation.processMachine -ne 0 -or $Attestation.nativeMachine -ne 43620 -or
+     $Attestation.exitCodeBefore -ne 259 -or $Attestation.exitCodeAfter -ne 259 -or
+     $Attestation.foregroundBefore -ne $last.handle -or $Attestation.foregroundAfter -ne $last.handle -or
+     $Attestation.ownerBefore -ne $last.process.id -or $Attestation.ownerAfter -ne $last.process.id){throw 'Held query identity did not match the observed window'}
+  $windows=[string]$Attestation.windowsDirectory
+  if($windows -cnotmatch '^[A-Za-z]:\\[^\r\n/]+$' -or $windows.Contains('..')){throw 'The canonical Windows directory is absent'}
+  $expected=$windows.TrimEnd('\')+'\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\SearchHost.exe'
+  if(-not [StringComparer]::OrdinalIgnoreCase.Equals([string]$Attestation.imagePath,$expected)){throw 'The exact system Windows Search package image did not match'}
+  return [pscustomobject]@{candidate=$true;accepted=$true;reason='verified-system-search'}
+ }catch{
+  return [pscustomobject]@{candidate=$candidate;accepted=$false;reason=if($candidate){'query-identity-mismatch'}else{'observation-mismatch'}}
+ }
+}
+
 function Initialize-PrivacyChildIdentity {
  if('BezPrivacyChildIdentity' -as [type]){return}
  Add-Type -TypeDefinition @'
@@ -107,6 +150,74 @@ public static class BezPrivacyChildIdentity {
   if(!QueryFullProcessImageNameW(process,0,image,ref size))throw new Win32Exception(Marshal.GetLastWin32Error());
   if(size==0 || size>=image.Capacity)throw new InvalidOperationException("Invalid process image path length");
   return image.ToString();
+ }
+ [StructLayout(LayoutKind.Sequential)]
+ struct NativeFileTime { public uint low; public uint high; }
+ [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+ static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+ [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+ [return: MarshalAs(UnmanagedType.Bool)]
+ static extern bool CloseHandle(IntPtr handle);
+ [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+ static extern uint GetProcessId(IntPtr process);
+ [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+ [return: MarshalAs(UnmanagedType.Bool)]
+ static extern bool GetProcessTimes(IntPtr process, out NativeFileTime created, out NativeFileTime exited, out NativeFileTime kernel, out NativeFileTime user);
+ [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+ [return: MarshalAs(UnmanagedType.Bool)]
+ static extern bool ProcessIdToSessionId(uint processId, out uint session);
+ [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+ [return: MarshalAs(UnmanagedType.Bool)]
+ static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+ [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+ [return: MarshalAs(UnmanagedType.Bool)]
+ static extern bool IsWow64Process2(IntPtr process, out ushort machine, out ushort nativeMachine);
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+ static extern uint GetWindowsDirectoryW(StringBuilder directory, uint capacity);
+ [DllImport("user32.dll", ExactSpelling=true)]
+ static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll", ExactSpelling=true, SetLastError=true)]
+ static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+ public sealed class SearchIdentity {
+  public bool readOnly=true, inheritable=false, handleClosed=false;
+  public uint accessMask=0x1000, processId, sessionBefore, sessionAfter, exitCodeBefore, exitCodeAfter, ownerBefore, ownerAfter;
+  public ushort processMachine, nativeMachine;
+  public long foregroundBefore, foregroundAfter;
+  public string creationBefore, creationAfter, imagePath, windowsDirectory;
+ }
+ static string CreationIdentity(IntPtr process) {
+  NativeFileTime created, exited, kernel, user;
+  if(!GetProcessTimes(process,out created,out exited,out kernel,out user))throw new Win32Exception(Marshal.GetLastWin32Error());
+  return (((ulong)created.high<<32)|created.low).ToString(System.Globalization.CultureInfo.InvariantCulture);
+ }
+ public static SearchIdentity ObserveSearchProcess(uint processId, long observedWindow) {
+  if(processId==0 || observedWindow<=0)throw new ArgumentException("A positive observed process and window identity is required");
+  var result=new SearchIdentity();
+  IntPtr foreground=GetForegroundWindow();result.foregroundBefore=foreground.ToInt64();
+  if(GetWindowThreadProcessId(foreground,out result.ownerBefore)==0)throw new Win32Exception(Marshal.GetLastWin32Error());
+  if(result.foregroundBefore!=observedWindow || result.ownerBefore!=processId)throw new InvalidOperationException("The observed foreground changed before read-only attestation");
+  IntPtr process=OpenProcess(0x1000,false,processId);
+  if(process==IntPtr.Zero)throw new Win32Exception(Marshal.GetLastWin32Error());
+  try {
+   result.processId=GetProcessId(process);
+   if(result.processId==0)throw new Win32Exception(Marshal.GetLastWin32Error());
+   result.creationBefore=CreationIdentity(process);
+   if(!GetExitCodeProcess(process,out result.exitCodeBefore) || !ProcessIdToSessionId(result.processId,out result.sessionBefore)
+      || !IsWow64Process2(process,out result.processMachine,out result.nativeMachine))throw new Win32Exception(Marshal.GetLastWin32Error());
+   result.imagePath=System.IO.Path.GetFullPath(ImagePath(process));
+   var windows=new StringBuilder(32768);uint length=GetWindowsDirectoryW(windows,(uint)windows.Capacity);
+   if(length==0)throw new Win32Exception(Marshal.GetLastWin32Error());
+   if(length>=windows.Capacity)throw new InvalidOperationException("The Windows directory exceeded its fixed bound");
+   result.windowsDirectory=System.IO.Path.GetFullPath(windows.ToString());
+   result.creationAfter=CreationIdentity(process);
+   if(!GetExitCodeProcess(process,out result.exitCodeAfter) || !ProcessIdToSessionId(result.processId,out result.sessionAfter))throw new Win32Exception(Marshal.GetLastWin32Error());
+   foreground=GetForegroundWindow();result.foregroundAfter=foreground.ToInt64();
+   if(GetWindowThreadProcessId(foreground,out result.ownerAfter)==0)throw new Win32Exception(Marshal.GetLastWin32Error());
+  } finally {
+   if(!CloseHandle(process))throw new Win32Exception(Marshal.GetLastWin32Error());
+   result.handleClosed=true;
+  }
+  return result;
  }
 }
 '@
@@ -283,7 +394,20 @@ try{
    if($after.station -cne 'WinSta0' -or $after.desktop -cne 'Default' -or $after.inputDesktop -cne 'Default' -or
       $after.sessionState -ne 0 -or $after.process.sessionId -ne $context.process.sessionId -or $after.windowsTruncated){throw 'The ordinary same-session desktop could not be confirmed after privacy acceptance'}
    if(@($after.windows|Where-Object {$_.className -ceq 'Shell_OOBEProxy' -and $_.visible}).Count -ne 0){throw 'The first-logon proxy remained visible'}
-   if($null -eq $after.foreground -or $after.foreground.process.imageName -cnotin @('explorer.exe','WindowsTerminal.exe','hosted-compute-agent','hosted-compute-agent.exe','wsl.exe','conhost.exe','pwsh.exe','powershell.exe')){throw 'An unknown, account, restart or security window followed privacy completion'}
+   if($null -ne $after.foreground -and $after.foreground.process.imageName -ceq 'SearchHost.exe'){
+    $search=[ordered]@{schema='bez.windows.post-privacy.search-identity.v1';sourceCommit=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;releaseAcceptance=$false;readOnly=$true;classification=$null;attestation=$null;error=$null}
+    try{
+     $search.classification=Get-PrivacySearchClassification -Before $report.afterProbe.record.before -After $after -Attestation $null -ExpectedSession $context.process.sessionId
+     if(-not $search.classification.candidate){throw 'The Search foreground observations were not an eligible same-session identity'}
+     Initialize-PrivacyChildIdentity
+     $search.attestation=[BezPrivacyChildIdentity]::ObserveSearchProcess([uint32]$after.foreground.process.id,[long]$after.foreground.handle)
+     $search.classification=Get-PrivacySearchClassification -Before $report.afterProbe.record.before -After $after -Attestation $search.attestation -ExpectedSession $context.process.sessionId
+     if(-not $search.classification.accepted){throw 'The observed Search foreground did not match the held system-package process identity'}
+    }catch{
+     $search.error=@{exceptionType=$_.Exception.GetType().FullName;hresult=$_.Exception.HResult};throw
+    }finally{Write-NewReceipt 'after-search-identity.json' $search}
+   }
+   elseif($null -eq $after.foreground -or $after.foreground.process.imageName -cnotin @('explorer.exe','WindowsTerminal.exe','hosted-compute-agent','hosted-compute-agent.exe','wsl.exe','conhost.exe','pwsh.exe','powershell.exe')){throw 'An unknown, account, restart or security window followed privacy completion'}
   }catch{$report.errors+=@{phase='after-observation';exceptionType=$_.Exception.GetType().FullName;hresult=$_.Exception.HResult;reason=$_.Exception.Message}}
  }
  $report.causalityProved=($report.state -ceq 'privacy-completed' -and $null -ne $report.beforeProbe -and

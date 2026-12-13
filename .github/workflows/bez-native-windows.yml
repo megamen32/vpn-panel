@@ -44,7 +44,8 @@ jobs:
             'scripts/fixtures/windows-native-notification.ps1'='a10274b50e4661f021284e049fe398fa892b634ba1a7186bd77b5e23efbeb4e1'
             'scripts/fixtures/windows-shell-diagnostic.ps1'='ed1aa1d4d9d26fa2aa31b44de331727d55c4aa4d7b353917b53b96cf249033d9'
             'scripts/fixtures/windows-native-privacy-ab.cpp'='0138d23ba80631be0ca7e0809ef8f0a7b8d42f45f6f4b733c7dca9e4bb36c24c'
-            'scripts/fixtures/windows-native-privacy-ab.ps1'='0d0e82c40aaf83c0afae1b340ef134942d2c00c259ca623c3d147913b62d8f0d'
+            'scripts/fixtures/windows-native-privacy-ab.ps1'='6fe0283d4fefe2d93eed36d8a534d3ffa587efa29f38a745821616c2e83c9aa8'
+            'tests/fixtures/windows-native-search-identity.ps1'='a71b157cd9e709fdc42543a938d6c520a26e3ce510fd65ac4d900a9c4e0fb9ff'
           }
           $directory=Join-Path $env:RUNNER_TEMP 'bez-native-materialization'
           if(Test-Path -LiteralPath $directory){throw 'Preserve the previous materialization evidence'}
@@ -98,7 +99,7 @@ jobs:
               if($row.materialized.sha256 -cne $row.expectedSha256){throw 'Raw Git blob does not match the protected reviewed bytes'}
               Save-Materialization
             }
-            # Copy only after all five immutable blob hashes have passed.
+            # Copy only after all six immutable blob hashes have passed.
             foreach($row in $report.files){
               [IO.File]::Copy((Join-Path (Join-Path $directory 'source') $row.path),(Join-Path $env:GITHUB_WORKSPACE $row.path),$true)
               $row.after=File-Fact (Join-Path $env:GITHUB_WORKSPACE $row.path)
@@ -114,6 +115,14 @@ jobs:
             }
             Save-Materialization
           }
+      - name: Verify the read-only Windows Search identity classification
+        timeout-minutes: 1
+        run: |
+          $ErrorActionPreference='Stop'
+          $receipt=Join-Path (Join-Path $env:RUNNER_TEMP 'bez-native-materialization') 'search-identity-decisions.json'
+          & ./tests/fixtures/windows-native-search-identity.ps1 -Root $env:GITHUB_WORKSPACE | Tee-Object -FilePath $receipt
+          $observed=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+          if($observed.schema -cne 'bez.windows.search-identity.validation.v1' -or -not $observed.passed -or $observed.parseErrors -ne 0 -or $observed.classificationCases -ne 32 -or $observed.nativeExecution -ne $false -or $observed.uiEffects -ne $false -or $observed.releaseAcceptance -ne $false -or $observed.driverSha256 -cne '6fe0283d4fefe2d93eed36d8a534d3ffa587efa29f38a745821616c2e83c9aa8'){throw 'Pure Windows Search identity classification did not pass'}
       - name: Compile the native ARM64 privacy helper with the installed Windows SDK
         timeout-minutes: 2
         run: ./scripts/fixtures/windows-native-privacy-ab.ps1 -Action Build
