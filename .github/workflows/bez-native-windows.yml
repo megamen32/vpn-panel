@@ -1,4 +1,4 @@
-name: Bez native ARM UIA read-only diagnostic
+name: Bez native ARM privacy Shell A/B diagnostic
 
 on:
   workflow_dispatch:
@@ -7,14 +7,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: bez-native-uia-readonly-${{ github.ref }}
+  group: bez-native-privacy-ab-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   observe:
     if: github.event.repository.private == false && github.event_name == 'workflow_dispatch'
     runs-on: windows-11-arm
-    timeout-minutes: 10
+    timeout-minutes: 8
     defaults:
       run:
         shell: pwsh
@@ -22,34 +22,29 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Materialize exact frozen Shell evidence fixture
+      - name: Materialize exact reviewed diagnostic and frozen Shell bytes
         run: |
-          git -c core.autocrlf=false checkout-index -f -- scripts/fixtures/windows-native-desktop.ps1 scripts/fixtures/windows-native-notification.ps1 scripts/fixtures/windows-shell-diagnostic.ps1
-          if($LASTEXITCODE -ne 0){throw 'Could not materialize the frozen diagnostic bytes'}
-      - name: Compile native ARM64 CUIAutomation8 reader with the installed Windows SDK
-        id: compile
+          git -c core.autocrlf=false checkout-index -f -- scripts/fixtures/windows-native-desktop.ps1 scripts/fixtures/windows-native-notification.ps1 scripts/fixtures/windows-shell-diagnostic.ps1 scripts/fixtures/windows-native-privacy-ab.cpp scripts/fixtures/windows-native-privacy-ab.ps1
+          if($LASTEXITCODE -ne 0){throw 'Could not materialize the reviewed diagnostic bytes'}
+      - name: Compile the native ARM64 privacy helper with the installed Windows SDK
         timeout-minutes: 2
-        run: ./scripts/fixtures/windows-native-uia-readonly.ps1 -Action Build
-      - name: Preserve the unchanged independent Shell gate and screenshots
-        id: shell
-        if: always()
-        continue-on-error: true
+        run: ./scripts/fixtures/windows-native-privacy-ab.ps1 -Action Build
+      - name: Compare the unchanged Shell gate before and after bounded native privacy actions
         timeout-minutes: 3
-        run: ./scripts/fixtures/windows-shell-diagnostic.ps1
-      - name: Read the exact observed privacy window through native RawViewWalker
-        if: always() && steps.compile.outcome == 'success'
-        timeout-minutes: 2
-        run: ./scripts/fixtures/windows-native-uia-readonly.ps1 -Action Observe
-      - name: Preserve diagnostics without claiming product acceptance
+        run: ./scripts/fixtures/windows-native-privacy-ab.ps1 -Action Apply
+      - name: Preserve A/B diagnostics without claiming product acceptance
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: bez-native-uia-readonly-windows-arm64-${{ github.sha }}
+          name: bez-native-privacy-ab-windows-arm64-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/bez-shell-diagnostic/*
-            ${{ runner.temp }}/bez-native-uia-readonly/*.json
-            ${{ runner.temp }}/bez-native-uia-readonly/*.jsonl
-            ${{ runner.temp }}/bez-native-uia-readonly/*.log
+            ${{ runner.temp }}/bez-native-privacy-ab/*.json
+            ${{ runner.temp }}/bez-native-privacy-ab/*.jsonl
+            ${{ runner.temp }}/bez-native-privacy-ab/*.log
+            ${{ runner.temp }}/bez-native-privacy-ab/*.stdout
+            ${{ runner.temp }}/bez-native-privacy-ab/*.stderr
+            ${{ runner.temp }}/bez-native-privacy-ab/before/bez-shell-diagnostic/*
+            ${{ runner.temp }}/bez-native-privacy-ab/after/bez-shell-diagnostic/*
           if-no-files-found: warn
           retention-days: 7
           compression-level: 0
