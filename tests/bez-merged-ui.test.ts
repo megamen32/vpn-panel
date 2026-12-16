@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import { macosBezWebUiPython } from "../src/macos-installer.js";
+
+const pages = [
+  ["generated page", macosBezWebUiPython("https://bez.invalid")],
+  ["native page", readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8")],
+] as const;
+
+type Node = { hidden: boolean; disabled: boolean; textContent: string; className: string; children: Node[]; attributes: Record<string, string>; classes: Set<string> };
+const node = (): Node => {
+  const value: Node = { hidden: false, disabled: false, textContent: "", className: "", children: [], attributes: {}, classes: new Set() };
+  return Object.assign(value, {
+    setAttribute: (name: string, attribute: string) => { value.attributes[name] = attribute; },
+    replaceChildren: (...children: Node[]) => { value.children = children; },
+    addEventListener: () => {},
+    classList: { toggle: (name: string, on: boolean) => on ? value.classes.add(name) : value.classes.delete(name) },
+  });
+};
+
+function fixture(source: string) {
+  const start = source.indexOf("/* merged-ui:start */");
+  const end = source.indexOf("/* merged-ui:end */", start);
+  assert.ok(start >= 0 && end > start, "the single page must carry the merged dashboard pieces");
+  const nodes = new Map<string, Node>();
+  const get = (id: string) => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id)!; };
+  const api = runInNewContext(source.slice(start, end) + "\n({renderTransition, renderPacFacts, renderWsl})", {
+    document: { getElementById: get, createElement: node },
+    request: async () => ({}), sectionNotice: (id: string, text: string) => { get(id).textContent = text; },
+    applyDesktopCapabilities: () => {}, bezDesktopState: null, changingConnection: false,
+    setInterval, clearInterval,
+  });
+  return { api, get };
+}
+
+for (const [name, source] of pages) {
+  test(name + " shows each connection-change stage instead of an unknown state", () => {
+    const { api, get } = fixture(source);
+    const visible = api.renderTransition({
+      active: true, stage: "connecting", statusLabel: "Bez: Подключение — Режим: VPN",
+      steps: [
+        { stage: "disconnecting", label: "Отключение", state: "done" },
+        { stage: "connecting", label: "Подключение", state: "current" },
+        { stage: "verifying", label: "Проверка", state: "pending" },
+      ],
+    });
+    assert.equal(visible, true);
+    assert.equal(get("transition-steps").hidden, false);
+    assert.deepEqual(get("transition-steps").children.map(step => [step.textContent, step.className]), [
+      ["Отключение", "stage-step done"], ["Подключение", "stage-step current"], ["Проверка", "stage-step pending"],
+    ]);
+    assert.equal(get("status-text").textContent, "Bez: Подключение — Режим: VPN");
+    assert.equal(api.renderTransition(null), false);
+    assert.equal(get("transition-steps").hidden, true);
+  });
+
+  test(name + " keeps the PAC/WPAD facts and hides WSL where the client cannot do it", () => {
+    const { api, get } = fixture(source);
+    api.renderPacFacts({ proxyDiagnostics: { pac: "external", wpad: true, conflict: true } });
+    assert.equal(get("fact-pac").textContent, "Сторонний PAC / WPAD вкл.");
+    assert.equal(get("pac-warning").hidden, false);
+    api.renderWsl({ capabilities: { actions: [] } });
+    assert.equal(get("wsl-section").hidden, true);
+    api.renderWsl({ capabilities: { actions: ["wsl-integration"] }, wsl: { status: "off", enabled: false } });
+    assert.equal(get("wsl-section").hidden, false);
+    assert.equal(get("wsl-toggle").textContent, "Включить для WSL");
+  });
+}

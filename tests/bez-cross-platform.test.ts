@@ -8,14 +8,14 @@ import { renderBezPac } from "../src/bez-pac.js";
 import { macosBezWebUiPython } from "../src/macos-installer.js";
 import { bezWindowsInstallerScript } from "../src/windows-installer.js";
 
-test("both desktop bootstraps embed the exact same web dashboard", () => {
+test("macOS serves one web page and the Windows bootstrap keeps its shared dashboard", () => {
   const mac=macosBezWebUiPython(JSON.stringify("https://vpn.example.test"),JSON.stringify("test-token"));
   const win=bezWindowsInstallerScript("https://vpn.example.test","test-token");
-  const macBlob=mac.match(/DESKTOP_PAGE = _bez_dashboard_base64\.b64decode\("([A-Za-z0-9+/=]+)"\)/);
+  assert.doesNotMatch(mac,/DESKTOP_PAGE/);
+  assert.match(mac,/if path in \("\/", "\/advanced"\):\n\s+body = PAGE\.replace/);
   const winBlob=win.match(/\$DashboardHtmlB64 = '([A-Za-z0-9+/=]+)'/);
-  assert.ok(macBlob);assert.ok(winBlob);
-  assert.equal(Buffer.from(macBlob[1],"base64").toString("utf8"),BEZ_DASHBOARD_HTML);
-  assert.equal(macBlob[1],winBlob[1]);
+  assert.ok(winBlob);
+  assert.equal(Buffer.from(winBlob[1],"base64").toString("utf8"),BEZ_DASHBOARD_HTML);
   const script=BEZ_DASHBOARD_HTML.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script);
   const result=spawnSync(process.execPath,["--check","--input-type=commonjs"],{input:script,encoding:"utf8"});

@@ -736,9 +736,24 @@ pub struct DesktopTraySnapshot {
     pub status_label: String,
     pub connection_status: String,
     pub menu: Vec<DesktopMenuNode>,
+    /// The connection change in progress, if the server reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<TrayTransition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayTransition {
+    pub stage: crate::ui::transition::Stage,
+    #[serde(default)]
+    pub active: bool,
 }
 
 impl DesktopTraySnapshot {
+    pub fn transition_active(&self) -> bool {
+        self.transition.as_ref().is_some_and(|value| value.active)
+    }
+
     pub fn from_value(value: serde_json::Value) -> Result<Self, String> {
         let state: Self = serde_json::from_value(value)
             .map_err(|error| format!("Некорректное состояние Bez: {error}"))?;
@@ -765,6 +780,22 @@ impl DesktopTraySnapshot {
 
     /// Keep connection state visible even while the menu is closed.
     pub fn button_title(&self) -> &'static str {
+        use crate::ui::transition::Stage;
+        let staged = self
+            .transition
+            .as_ref()
+            .filter(|value| value.active || value.stage == Stage::Failed)
+            .map(|value| value.stage);
+        if let Some(stage) = staged {
+            return match stage {
+                Stage::Disconnecting => "Bez · Отключение…",
+                Stage::Switching => "Bez · Переключение…",
+                Stage::Connecting => "Bez · Подключение…",
+                Stage::Verifying => "Bez · Проверка…",
+                Stage::Ready => "Bez · Готово",
+                Stage::Failed => "Bez · !",
+            };
+        }
         match self.connection.as_str() {
             "off" => "Bez · Off",
             "local" => "Bez · Local",

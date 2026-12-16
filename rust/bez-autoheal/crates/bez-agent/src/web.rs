@@ -606,7 +606,9 @@ fn v1_contract() -> serde_json::Value {
     contract
 }
 
-fn interactive_advanced(csrf_token: &str) -> WebResponse {
+/// The single Bez web page. `/advanced` is kept as an alias so old bookmarks
+/// and tray builds that still link there open the same page.
+fn interactive_page(csrf_token: &str) -> WebResponse {
     let token = serde_json::to_string(csrf_token)
         .expect("string serializes")
         .replace('<', "\\u003c")
@@ -616,19 +618,6 @@ fn interactive_advanced(csrf_token: &str) -> WebResponse {
         StatusCode::Ok,
         ContentType::Html,
         include_str!("web/assets/advanced.html").replace("\"__BEZ_CSRF__\"", &token),
-    )
-}
-
-fn interactive_dashboard(csrf_token: &str) -> WebResponse {
-    let token = serde_json::to_string(csrf_token)
-        .expect("string serializes")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026");
-    WebResponse::new(
-        StatusCode::Ok,
-        ContentType::Html,
-        include_str!("web/assets/dashboard.html").replace("\"__BEZ_CSRF__\"", &token),
     )
 }
 
@@ -860,6 +849,9 @@ async fn desktop_state(
             Some("vpn") => "Bez: VPN",
             _ => "Bez: состояние неизвестно",
         });
+        if payload["transition"]["active"] == true || payload["transition"]["stage"] == "failed" {
+            payload["statusLabel"] = payload["transition"]["statusLabel"].clone();
+        }
         let selection_label = match payload["endpoint"]["selected"].as_str() {
             Some("auto" | "auto-leastping") => "Авто: задержка",
             Some("auto-maxspeed") => "Авто: скорость",
@@ -874,7 +866,7 @@ async fn desktop_state(
         payload["endpoint"]["statusLabel"] = serde_json::json!(format!("Выход: {endpoint}"));
         native::capabilities(&mut payload, native_supports);
         payload["autoHeal"] = scheduler::payload();
-        payload["detailsUrl"] = serde_json::json!("/advanced#advanced");
+        payload["detailsUrl"] = serde_json::json!("/#advanced");
         payload["menu"] = native::menu(&v1_contract(), &payload);
     }
     payload["clientVersion"] = serde_json::json!(runtime_release_version());
@@ -1549,11 +1541,7 @@ async fn handle_http_request(
         {
             return render_error(&WebError::InvalidHost);
         }
-        return if request_path(&request.target) == "/advanced" {
-            interactive_advanced(csrf_token)
-        } else {
-            interactive_dashboard(csrf_token)
-        };
+        return interactive_page(csrf_token);
     }
     if let Some(response) = handle_native_legacy(&request, Arc::clone(&state), csrf_token).await {
         return response;
@@ -2469,36 +2457,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serves_the_shared_interactive_dashboard() {
-        let (commands, _) = mpsc::channel(1);
-        let state = Arc::new(RwLock::new(test_state()));
-        let response = handle_http_request(
-            RawHttpRequest {
-                local_port: DEFAULT_WEB_PORT,
-                method: HttpMethod::Get,
-                target: "/".into(),
-                host: "127.0.0.1:28110".into(),
-                origin: None,
-                csrf_token: None,
-                bez_csrf: None,
-                body: Vec::new(),
-            },
-            state,
-            commands,
-            "safe-token",
-        )
-        .await;
-        assert_eq!(response.status, StatusCode::Ok);
-        assert!(
-            response.body.contains("/api/v1/state"),
-            "dashboard must refresh real state"
-        );
-        assert!(
-            response.body.contains("/api/v1/actions"),
-            "dashboard must dispatch user actions"
-        );
-        assert!(response.body.contains("safe-token"));
-        assert!(!response.body.contains("__BEZ_CSRF__"));
+    async fn serves_one_interactive_page_at_both_paths() {
+        let mut bodies = Vec::new();
+        for target in ["/", "/advanced"] {
+            let (commands, _) = mpsc::channel(1);
+            let state = Arc::new(RwLock::new(test_state()));
+            let response = handle_http_request(
+                RawHttpRequest {
+                    local_port: DEFAULT_WEB_PORT,
+                    method: HttpMethod::Get,
+                    target: target.into(),
+                    host: "127.0.0.1:28110".into(),
+                    origin: None,
+                    csrf_token: None,
+                    bez_csrf: None,
+                    body: Vec::new(),
+                },
+                state,
+                commands,
+                "safe-token",
+            )
+            .await;
+            assert_eq!(response.status, StatusCode::Ok);
+            assert!(
+                response.body.contains("/api/v1/state"),
+                "page must refresh real state"
+            );
+            assert!(
+                response.body.contains("/api/v1/actions"),
+                "page must dispatch user actions"
+            );
+            for id in ["transition-steps", "wsl-section", "fact-pac", "site-groups"] {
+                assert!(response.body.contains(id), "page must keep {id}");
+            }
+            assert!(response.body.contains("safe-token"));
+            assert!(!response.body.contains("__BEZ_CSRF__"));
+            bodies.push(response.body);
+        }
+        assert_eq!(bodies[0], bodies[1], "there is one web page, not two");
     }
 
     #[tokio::test]

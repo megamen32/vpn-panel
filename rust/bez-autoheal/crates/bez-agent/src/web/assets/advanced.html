@@ -427,6 +427,14 @@
     @media(max-width:560px){.group-fields { grid-template-columns:minmax(0,1fr); gap:0; } #group-delete { margin-left:0; }}
 
 
+    .stage-strip { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 14px 0 0; padding: 0; }
+    .stage-step { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 12px; font-weight: 600; }
+    .stage-step.done { color: var(--mint); border-color: #4c6b45; }
+    .stage-step.current { color: var(--text); border-color: var(--violet); background: var(--selected); }
+    .stage-step.failed { color: #ffb6b9; border-color: #714252; background: var(--danger-bg); }
+    .dot.changing { background: var(--violet); box-shadow: 0 0 0 4px rgba(159,138,239,.15); }
+
+
     .tailscale-smart-facts { display:flex; flex-wrap:wrap; gap:8px 18px; font-size:13px; margin:12px 0; }
     #tailscale-smart-state { font-size:13px; }
     #tailscale-smart-domains { overflow-wrap:anywhere; }
@@ -531,6 +539,7 @@
     <div id="dashboard" data-page>
     <section id="status" class="quick-panel">
       <div class="quick-heading"><h2>Подключение</h2><div class="status-line" role="status"><span class="dot" id="status-dot"></span><span id="status-text">Загрузка…</span></div></div>
+      <ol class="stage-strip" id="transition-steps" aria-label="Стадии смены подключения" hidden></ol>
       <div class="facts">
         <div class="fact"><span class="label">Профиль</span><span class="value" id="fact-profile">—</span></div>
         <div class="fact"><span class="label">Активное подключение</span><span class="value" id="fact-scope">—</span></div>
@@ -642,6 +651,7 @@
 <p class="hint">На один час можно разрешить администратору проверять подключение и менять настройки VPN Bez на этом устройстве. Доступ прекращается после отключения помощи или перезапуска Bez.</p>
 <div class="actions"><button type="button" class="secondary" id="support-enable">Разрешить помощь на 1 час</button><span id="support-state" role="status"></span></div>
 <p class="hint" id="support-last-action"></p><p class="notice" id="support-notice" role="status"></p></section>
+    <section id="wsl-section" hidden><h2>WSL</h2><p class="hint">Наследование HTTP-прокси и DNS Windows. Собственный туннель в Linux не нужен.</p><div class="smart-actions"><button class="secondary" id="wsl-toggle" type="button">Включить для WSL</button><button class="secondary" id="wsl-restore" type="button" hidden>Отменить незавершённую настройку</button></div><p class="notice" id="wsl-status" role="status"></p><p class="notice" id="wsl-notice" role="status"></p><p class="hint">Для команды с явным HTTP и SOCKS: <code>bez wsl run Ubuntu codex</code>. Рабочие дистрибутивы автоматически не перезапускаются.</p></section>
     <section id="profiles">
       <div class="section-bar">
         <h2>Подключение и маршрутизация</h2>
@@ -734,8 +744,10 @@
       <div class="facts">
         <div class="fact"><span class="label">Транспорт основного маршрута</span><span class="value" id="fact-transport"></span><span class="label" id="fact-extra-routes"></span></div>
         <div class="fact"><span class="label">Локальные порты для приложений</span><div id="fact-proxy"><span class="value" id="fact-http">HTTP —</span><span class="value" id="fact-socks">SOCKS —</span></div></div>
+        <div class="fact"><span class="label">PAC / WPAD</span><span class="value" id="fact-pac">—</span></div>
         <div class="fact"><span class="label">VPN-туннель</span><span class="value" id="fact-vpn">—</span></div>
       </div>
+      <p class="notice error" id="pac-warning" hidden>Конфликт: PAC или WPAD может перенаправлять браузер в обход выбранного системного прокси.</p>
     </section>
     <section id="networks">
   <div class="section-bar"><h2>Подключения Mac</h2><button type="button" class="secondary" id="net-refresh">Обновить</button></div>
@@ -1688,6 +1700,9 @@ function render(data) {
   const running = data.running;
   document.getElementById("status-dot").classList.toggle("running", running);
   document.getElementById("status-text").textContent = running ? "Bez запущен" : "Bez выключен";
+  renderPacFacts(data);
+  renderWsl(bezDesktopState);
+  watchTransition(renderTransition(data.transition) || changingConnection);
   document.getElementById("fact-profile").textContent = (profileNames[data.profile] || data.profile) + (running ? "" : " · сохранён");
   renderEndpoints(data.endpoint, running);
   document.getElementById("fact-http").textContent = "HTTP " + data.proxy.http;
@@ -2136,6 +2151,7 @@ async function mutate(path, body, pending) {
   if (stop) stopPending = true;
   changingConnection = true;
   setBusy(true); showNotice(pending, false);
+  watchTransition(true);
   try {
     const data = await request(path, body);
     if (path === "/api/endpoint") document.getElementById("endpoint-select").dataset.dirty = "false";
@@ -2960,6 +2976,86 @@ applyDesktopCapabilities(null);
 showPage(Boolean(location.hash));
 refresh();
 refreshCliUpdate();
+
+/* merged-ui:start */
+const pacLabels = {off: "PAC выключен", bez: "PAC Bez", external: "Сторонний PAC", unknown: "PAC неизвестен"};
+const pacText = diagnostics => (pacLabels[diagnostics.pac] || pacLabels.unknown) + " / WPAD " +
+  (diagnostics.wpad === true ? "вкл." : diagnostics.wpad === false ? "выкл." : "неизвестно");
+function renderPacFacts(data) {
+  const diagnostics = (data && data.proxyDiagnostics) || {};
+  const fact = document.getElementById("fact-pac");
+  if (fact) fact.textContent = pacText(diagnostics);
+  const warning = document.getElementById("pac-warning");
+  if (warning) warning.hidden = diagnostics.conflict !== true;
+}
+const transitionStepNode = step => {
+  const node = document.createElement("li");
+  node.className = "stage-step " + step.state;
+  node.textContent = step.label;
+  if (step.state === "current") node.setAttribute("aria-current", "step");
+  return node;
+};
+const transitionVisible = transition => Boolean(transition && Array.isArray(transition.steps) && transition.steps.length);
+function renderTransition(transition) {
+  const strip = document.getElementById("transition-steps");
+  const visible = transitionVisible(transition);
+  if (strip) {
+    strip.hidden = !visible;
+    strip.replaceChildren(...(visible ? transition.steps.map(transitionStepNode) : []));
+  }
+  const dot = document.getElementById("status-dot");
+  if (dot) dot.classList.toggle("changing", visible && transition.active === true);
+  if (visible && (transition.active === true || transition.stage === "failed")) {
+    document.getElementById("status-text").textContent = transition.statusLabel || transition.title || transition.stageLabel;
+  }
+  return visible;
+}
+let transitionTimer = null;
+async function pollTransition() {
+  try {
+    const state = await request("/api/v1/state");
+    const visible = renderTransition(state.transition);
+    if (!visible && !changingConnection) watchTransition(false);
+  } catch (error) { /* the next poll or the action result reports the failure */ }
+}
+function watchTransition(on) {
+  if (on && transitionTimer === null) { transitionTimer = setInterval(pollTransition, 800); pollTransition(); }
+  if (!on && transitionTimer !== null) { clearInterval(transitionTimer); transitionTimer = null; }
+}
+const wslLabels = {pending_apply: "Настройка прервалась до применения. Можно завершить её или оставить прежние настройки.", configured: "Настройки сохранены", configured_elsewhere: "Наследование настроено вне Bez", off: "Наследование выключено", changed_elsewhere: "Настройки изменены вне Bez. Сохранённая копия доступна для восстановления.", snapshot_unavailable: "Не удалось прочитать сохранённые настройки", interactive_user_required: "Откройте Bez в своей сессии Windows"};
+const wslToggleText = wsl => wsl.enabled ? "Вернуть прежние настройки" : wsl.status === "pending_apply" ? "Завершить настройку" : wsl.status === "configured_elsewhere" ? "Управлять через Bez" : "Включить для WSL";
+let wslBusy = false;
+function renderWsl(state) {
+  const section = document.getElementById("wsl-section");
+  const allowed = Boolean(state && (state.capabilities?.actions || []).includes("wsl-integration"));
+  section.hidden = !allowed;
+  if (!allowed) return;
+  const wsl = state.wsl || {};
+  const toggle = document.getElementById("wsl-toggle");
+  toggle.textContent = wslToggleText(wsl);
+  toggle.disabled = wslBusy || ["changed_elsewhere", "snapshot_unavailable", "interactive_user_required"].includes(wsl.status);
+  toggle.setAttribute("aria-pressed", String(Boolean(wsl.enabled)));
+  const restore = document.getElementById("wsl-restore");
+  restore.hidden = wsl.status !== "pending_apply" || !wsl.canRestore;
+  restore.disabled = wslBusy;
+  sectionNotice("wsl-status", (wslLabels[wsl.status] || "Статус неизвестен") + (wsl.restartRequired ? " После изменения настроек может потребоваться перезапуск WSL. Сначала сохраните работу." : ""), ["changed_elsewhere", "snapshot_unavailable"].includes(wsl.status));
+}
+async function changeWsl(value) {
+  if (wslBusy || !bezDesktopState) return;
+  wslBusy = true; renderWsl(bezDesktopState);
+  sectionNotice("wsl-notice", "Сохраняем настройки WSL…", false);
+  try {
+    const data = await request("/api/v1/actions", {action: "wsl-integration", value});
+    if (data.ok === false) throw new Error(data.error || data.detail || "Не удалось изменить настройки WSL");
+    sectionNotice("wsl-notice", data.changed ? "Настройки WSL сохранены." : "Настройки WSL уже в выбранном состоянии.", false);
+    if (data.state) applyDesktopCapabilities(data.state);
+  } catch (error) { sectionNotice("wsl-notice", error.message, true); }
+  finally { wslBusy = false; renderWsl(bezDesktopState); }
+}
+document.getElementById("wsl-toggle").addEventListener("click", () => changeWsl(!(bezDesktopState && bezDesktopState.wsl && bezDesktopState.wsl.enabled)));
+document.getElementById("wsl-restore").addEventListener("click", () => changeWsl(false));
+/* merged-ui:end */
+
 setInterval(refresh, 5000);
 setInterval(refreshCliUpdate, 5000);
 setInterval(()=>{if (activePage === "advanced" && !document.hidden) refreshDiagnostics();}, 2500);

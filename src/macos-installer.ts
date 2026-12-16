@@ -6,7 +6,8 @@ import { macosPackageRuntimeGuardShell } from "./macos-package-runtime.js";
 import { BEZ_CONFIRMATION_JS } from "./bez-confirmation-ui.js";
 import { BEZ_PLATFORM_UI_JS } from "./bez-platform-ui.js";
 import { BEZ_SUPPORT_BANNER_HTML, BEZ_SUPPORT_HTML, BEZ_SUPPORT_JS } from "./bez-support-ui.js";
-import { BEZ_DASHBOARD_HTML, BEZ_WEB_BASE_CSS } from "./bez-web-ui.js";
+import { BEZ_WEB_BASE_CSS } from "./bez-web-ui.js";
+import { BEZ_MERGED_UI_JS, BEZ_PAC_FACT_HTML, BEZ_PAC_WARNING_HTML, BEZ_STAGES_CSS, BEZ_STAGES_HTML, BEZ_WSL_HTML } from "./bez-merged-ui.js";
 import { BEZ_PAC_TEMPLATE } from "./bez-pac.js";
 import { macosSupportPython } from "./macos-support.js";
 import { BEZ_CLIENT_VERSION } from "./bez-version.js";
@@ -293,8 +294,6 @@ VPN_DAEMON_LABEL = "com.bezrabotnyi.bez-vpn"
 SERVER_POLICY_LOCK = threading.Lock()
 SERVER_POLICY_CACHE = {"policy": None, "fetchedAt": None, "error": None}
 
-import base64 as _bez_dashboard_base64
-DESKTOP_PAGE = _bez_dashboard_base64.b64decode("${Buffer.from(BEZ_DASHBOARD_HTML,"utf8").toString("base64")}").decode("utf-8")
 PAGE = r'''<!doctype html>
 <html lang="ru">
 <head>
@@ -543,6 +542,7 @@ PAGE = r'''<!doctype html>
     .compare-line strong { font-size: 14px; }
     ${macosHistoryCss}
     ${macosGroupsCss}
+    ${BEZ_STAGES_CSS}
     ${macosTailscaleSmartCss}
     #settings section { max-width:1000px; }
     #site-form,#exit-country-form { margin-top:14px; }
@@ -643,6 +643,7 @@ PAGE = r'''<!doctype html>
     <div id="dashboard" data-page>
     <section id="status" class="quick-panel">
       <div class="quick-heading"><h2>Подключение</h2><div class="status-line" role="status"><span class="dot" id="status-dot"></span><span id="status-text">Загрузка…</span></div></div>
+      ${BEZ_STAGES_HTML}
       <div class="facts">
         <div class="fact"><span class="label">Профиль</span><span class="value" id="fact-profile">—</span></div>
         <div class="fact"><span class="label">Активное подключение</span><span class="value" id="fact-scope">—</span></div>
@@ -676,6 +677,7 @@ PAGE = r'''<!doctype html>
     <div id="advanced" data-page hidden>
     <div class="advanced-links" role="navigation" aria-label="Расширенные настройки"><a href="#support-settings">Поддержка</a><a href="#profiles">Подключение</a><a href="#app-updates">Обновления</a><a href="#connection-tools">Соединение</a><a href="#networks">Сетевые подключения</a><a href="#endpoints">Маршруты</a><a href="#diagnostics">История</a><a href="#smart">Правила</a><a href="#hosts">Hosts</a></div>
     ${BEZ_SUPPORT_HTML}
+    ${BEZ_WSL_HTML}
     <section id="profiles">
       <div class="section-bar">
         <h2>Подключение и маршрутизация</h2>
@@ -768,8 +770,10 @@ PAGE = r'''<!doctype html>
       <div class="facts">
         <div class="fact"><span class="label">Транспорт основного маршрута</span><span class="value" id="fact-transport"></span><span class="label" id="fact-extra-routes"></span></div>
         <div class="fact"><span class="label">Локальные порты для приложений</span><div id="fact-proxy"><span class="value" id="fact-http">HTTP —</span><span class="value" id="fact-socks">SOCKS —</span></div></div>
+        ${BEZ_PAC_FACT_HTML}
         <div class="fact"><span class="label">VPN-туннель</span><span class="value" id="fact-vpn">—</span></div>
       </div>
+      ${BEZ_PAC_WARNING_HTML}
     </section>
     ${macNetworksHtml}
     <section id="endpoints">
@@ -1083,6 +1087,9 @@ function render(data) {
   const running = data.running;
   document.getElementById("status-dot").classList.toggle("running", running);
   document.getElementById("status-text").textContent = running ? "Bez запущен" : "Bez выключен";
+  renderPacFacts(data);
+  renderWsl(bezDesktopState);
+  watchTransition(renderTransition(data.transition) || changingConnection);
   document.getElementById("fact-profile").textContent = (profileNames[data.profile] || data.profile) + (running ? "" : " · сохранён");
   renderEndpoints(data.endpoint, running);
   document.getElementById("fact-http").textContent = "HTTP " + data.proxy.http;
@@ -1531,6 +1538,7 @@ async function mutate(path, body, pending) {
   if (stop) stopPending = true;
   changingConnection = true;
   setBusy(true); showNotice(pending, false);
+  watchTransition(true);
   try {
     const data = await request(path, body);
     if (path === "/api/endpoint") document.getElementById("endpoint-select").dataset.dirty = "false";
@@ -1927,6 +1935,7 @@ applyDesktopCapabilities(null);
 showPage(Boolean(location.hash));
 refresh();
 refreshCliUpdate();
+${BEZ_MERGED_UI_JS}
 setInterval(refresh, 5000);
 setInterval(refreshCliUpdate, 5000);
 setInterval(()=>{if (activePage === "advanced" && !document.hidden) refreshDiagnostics();}, 2500);
@@ -3546,8 +3555,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         path = url.path
         if path in ("/", "/advanced"):
-            page = DESKTOP_PAGE if path == "/" else PAGE
-            body = page.replace("__BEZ_CSRF__", CSRF_TOKEN).encode("utf-8")
+            body = PAGE.replace("__BEZ_CSRF__", CSRF_TOKEN).encode("utf-8")
             self.send_bytes(200, "text/html; charset=utf-8", body)
         elif path == "/api/network-services":
             try:

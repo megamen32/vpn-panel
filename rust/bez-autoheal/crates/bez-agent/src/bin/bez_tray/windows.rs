@@ -15,7 +15,7 @@ use std::{
     ptr,
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 #[path = "win32.rs"]
 mod api;
@@ -187,35 +187,38 @@ unsafe fn refresh_icon(state: &mut State, add: bool) {
         state.registered = false;
     }
 }
-fn worker(client: Client, hwnd: isize, rx: Receiver<Work>, tx: Sender<Event>) {
-    let send = |event| {
-        let ok = tx.send(event).is_ok();
-        if ok {
-            unsafe {
-                PostMessageW(hwnd as Hwnd, WORK_EVENT, 0, 0);
-            }
+fn post(tx: &Sender<Event>, hwnd: isize, event: Event) -> bool {
+    let ok = tx.send(event).is_ok();
+    if ok {
+        unsafe {
+            PostMessageW(hwnd as Hwnd, WORK_EVENT, 0, 0);
         }
-        ok
-    };
-    if !send(Event::Snapshot(client.snapshot())) {
+    }
+    ok
+}
+fn worker(client: Client, hwnd: isize, rx: Receiver<Work>, tx: Sender<Event>) {
+    if !post(&tx, hwnd, Event::Snapshot(client.snapshot())) {
         return;
     }
+    // The action runs on its own thread so the stages of the change show.
+    let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     loop {
-        match rx.recv_timeout(Duration::from_secs(5)) {
+        let interval = http::poll_interval(running.load(std::sync::atomic::Ordering::Acquire));
+        match rx.recv_timeout(interval) {
             Ok(Work::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Ok(Work::Action(payload)) => {
-                let result = client.action(payload);
-                let confirmation = matches!(&result, Ok(ActionOutcome::Confirmation { .. }));
-                if !send(Event::Action(result)) {
-                    return;
-                }
-                if confirmation {
-                    continue;
-                }
+                running.store(true, std::sync::atomic::Ordering::Release);
+                let (tx, running) = (tx.clone(), std::sync::Arc::clone(&running));
+                std::thread::spawn(move || {
+                    let result = client.action(payload);
+                    running.store(false, std::sync::atomic::Ordering::Release);
+                    post(&tx, hwnd, Event::Action(result));
+                    post(&tx, hwnd, Event::Snapshot(client.snapshot()));
+                });
             }
             Ok(Work::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if !send(Event::Snapshot(client.snapshot())) {
+        if !post(&tx, hwnd, Event::Snapshot(client.snapshot())) {
             return;
         }
     }

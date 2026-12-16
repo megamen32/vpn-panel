@@ -82,7 +82,7 @@ mod macos {
     use std::ptr;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::thread;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     type Id = *mut c_void;
     type Sel = *mut c_void;
@@ -196,17 +196,21 @@ mod macos {
         if sender.send(Event::Snapshot(client.snapshot())).is_err() {
             return;
         }
+        // The action runs on its own thread so state keeps refreshing and the
+        // menu bar can show each stage of the change.
+        let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         loop {
-            match receiver.recv_timeout(Duration::from_secs(5)) {
+            let interval = http::poll_interval(running.load(std::sync::atomic::Ordering::Acquire));
+            match receiver.recv_timeout(interval) {
                 Ok(Work::Action(payload)) => {
-                    let result = client.action(payload);
-                    let confirmation = matches!(&result, Ok(ActionOutcome::Confirmation { .. }));
-                    if sender.send(Event::Action(result)).is_err() {
-                        return;
-                    }
-                    if confirmation {
-                        continue;
-                    }
+                    running.store(true, std::sync::atomic::Ordering::Release);
+                    let (sender, running) = (sender.clone(), std::sync::Arc::clone(&running));
+                    std::thread::spawn(move || {
+                        let result = client.action(payload);
+                        running.store(false, std::sync::atomic::Ordering::Release);
+                        let _ = sender.send(Event::Action(result));
+                        let _ = sender.send(Event::Snapshot(client.snapshot()));
+                    });
                 }
                 Ok(Work::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -305,7 +309,12 @@ mod macos {
                 label_node("tray-api-error", format!("⚠ {}", http::display_text(error))),
             );
         }
-        if let Some(message) = &state.action_message {
+        let stage = state
+            .snapshot
+            .as_ref()
+            .filter(|snapshot| state.busy && snapshot.transition_active())
+            .map(|snapshot| snapshot.status_label.clone());
+        if let Some(message) = stage.as_ref().or(state.action_message.as_ref()) {
             nodes.insert(
                 0,
                 label_node("tray-action-result", http::display_text(message)),
@@ -341,7 +350,13 @@ mod macos {
     }
 
     fn title(state: &NativeState) -> &str {
-        if state.busy {
+        let staged = state
+            .snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.transition_active());
+        if let Some(snapshot) = staged {
+            snapshot.button_title()
+        } else if state.busy {
             "Bez · …"
         } else if state.api_error.is_some() || state.action_failed {
             "Bez · !"

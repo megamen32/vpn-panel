@@ -3,6 +3,7 @@
 use bez_platform::adapters::macos_live::DesktopSnapshot;
 use bez_platform::adapters::macos_user_cli::{self, TelemetryAction};
 use bez_platform::adapters::macos_xray::NATIVE_XRAY_READY_TIMEOUT;
+use bez_platform::ui::transition::Stage as ProgressStage;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -19,6 +20,7 @@ mod egress;
 mod healing;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod macos_runtime;
+pub(crate) mod progress;
 mod route_catalog;
 mod tailscale;
 #[cfg(windows)]
@@ -353,7 +355,11 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
     if !guard() {
         return Err("support_consent_expired".into());
     }
-    match parts.as_slice() {
+    progress::tracked(&root, &parts, || dispatch(&root, &parts))
+}
+fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
+    let root = root_path.to_path_buf();
+    match parts {
         ["help" | "--help" | "-h"] => Ok(help().into()),
         ["heal", rest @ ..] => healing::execute(&root, rest),
         ["status"] => human_status(&root),
@@ -1225,6 +1231,7 @@ fn ensure_guard_supervisor(root: &Path) -> Result<()> {
     Ok(())
 }
 fn ensure_daemon(root: &Path) -> Result<()> {
+    progress::step(root, ProgressStage::Connecting);
     #[cfg(windows)]
     return windows::ensure_daemon(root);
     check_stop()?;
@@ -1252,6 +1259,7 @@ fn restart_daemon(root: &Path) -> Result<()> {
     ensure_daemon(root)
 }
 fn wait_ports(root: &Path) -> Result<()> {
+    progress::step(root, ProgressStage::Verifying);
     let d = DesktopSnapshot::read(root)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -1843,6 +1851,7 @@ fn connection(root: &Path, mode: &str) -> Result<String> {
     tailscale::restore_if_configured(root)?;
     match mode {
         "smart-dns" => {
+            progress::step(root, ProgressStage::Connecting);
             smart_dns_on(root, None)?;
         }
         "local" => {
@@ -1870,6 +1879,7 @@ fn connection(root: &Path, mode: &str) -> Result<String> {
             }
         }
         "vpn" => {
+            progress::step(root, ProgressStage::Connecting);
             vpn_on(root, "auto")?;
             restore_proxy(root)?;
         }
@@ -2417,6 +2427,19 @@ pub fn snapshot() -> Result<Value> {
     snapshot_at(&state_dir()?)
 }
 fn snapshot_at(root: &Path) -> Result<Value> {
+    snapshot_base(root).map(|value| with_transition(value, progress::view(root)))
+}
+/// Adds the running change, so a momentary unknown readback shows its stage.
+fn with_transition(mut value: Value, transition: Option<Value>) -> Value {
+    if let Some(view) = transition {
+        if view["active"] == true || view["stage"] == "failed" {
+            value["connectionStatus"] = view["statusLabel"].clone();
+        }
+        value["transition"] = view;
+    }
+    value
+}
+fn snapshot_base(root: &Path) -> Result<Value> {
     #[cfg(windows)]
     return windows::snapshot(root);
     let d = match DesktopSnapshot::read(root) {

@@ -1313,6 +1313,11 @@
   },
   "router": {
     "sshHost": "root@10.77.0.10",
+    "k3sPilot": {
+      "sni": "k3s-pilot.example.com",
+      "address": "192.168.2.252",
+      "port": 443
+    },
     "redirectNames": [
       "srv100_https",
       "ha_https"

@@ -995,7 +995,17 @@ func kernelRoutesLocally(ip net.IP) (bool, error) {
 	if !ok {
 		return false, errors.New("unexpected local address type")
 	}
-	return local.IP.Equal(ip), nil
+	if local.IP.Equal(ip) || !ip.IsPrivate() {
+		return local.IP.Equal(ip), nil
+	}
+	// Linux may select the primary LAN address when dialing a secondary address.
+	addresses, err := net.InterfaceAddrs()
+	for _, address := range addresses {
+		if network, ok := address.(*net.IPNet); ok && network.IP.Equal(ip) {
+			return true, nil
+		}
+	}
+	return false, err
 }
 
 // connectWithRetry dials upstream:CONNECT_PORT up to maxRetries times.

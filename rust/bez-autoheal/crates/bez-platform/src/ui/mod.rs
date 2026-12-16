@@ -1,6 +1,7 @@
 //! Render-neutral UI view models.
 
 pub mod dashboard;
+pub mod transition;
 pub mod tray;
 
 pub use dashboard::{

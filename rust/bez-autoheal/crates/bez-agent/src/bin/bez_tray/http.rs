@@ -248,6 +248,11 @@ fn content_length(headers: &[u8]) -> Result<Option<usize>, String> {
     Ok(length)
 }
 
+/// Poll fast while a change runs, so its stages show as they happen.
+pub fn poll_interval(action_running: bool) -> std::time::Duration {
+    std::time::Duration::from_millis(if action_running { 800 } else { 5_000 })
+}
+
 pub fn display_text(value: &str) -> String {
     value
         .chars()

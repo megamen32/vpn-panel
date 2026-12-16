@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const OBSERVATIONS: &str = "egress-observations.json";
 const MAX_AGE_MS: u64 = 120_000;
+const ROUTE_SOURCE: &str = "cloudflare-trace-tcp-v4-target";
+const SITE_SOURCE_PREFIX: &str = "cloudflare-trace-site:";
 pub(super) const GUARD_PREFIX: &str = "bez-egress-guard-";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,6 +63,64 @@ fn store(root: &Path) -> Result<Value> {
     }
     Ok(value)
 }
+/// The observation map for the route default (`None`) or one site.
+fn slot<'a>(state: &'a mut Value, site: Option<&str>) -> Result<&'a mut Value> {
+    let place = match site {
+        None => &mut state["routes"],
+        Some(host) => {
+            if !state["sites"].is_object() {
+                state["sites"] = json!({});
+            }
+            let entry = &mut state["sites"][host];
+            if !entry.is_object() {
+                *entry = json!({});
+            }
+            entry
+        }
+    };
+    place
+        .is_object()
+        .then_some(place)
+        .ok_or_else(|| "egress routes missing".into())
+}
+fn with_route(map: Value, endpoint: &str, value: Option<Value>) -> Value {
+    let mut map = map.as_object().cloned().unwrap_or_default();
+    match value {
+        Some(value) => map.insert(endpoint.to_owned(), value),
+        None => map.remove(endpoint),
+    };
+    Value::Object(map)
+}
+/// Drops observations of routes the current config no longer has.
+fn retain_bound(state: Value, bound: impl Fn(&str) -> bool) -> Value {
+    let keep = |map: &Value| -> Value {
+        Value::Object(
+            map.as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(tag, _)| bound(tag))
+                .map(|(tag, row)| (tag.clone(), row.clone()))
+                .collect(),
+        )
+    };
+    let sites = state["sites"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(host, map)| (host.clone(), keep(map)))
+        .filter(|(_, map)| map.as_object().is_some_and(|m| !m.is_empty()))
+        .collect::<serde_json::Map<_, _>>();
+    let mut next = state.clone();
+    next["routes"] = keep(&state["routes"]);
+    if sites.is_empty() {
+        if let Some(object) = next.as_object_mut() {
+            object.remove("sites");
+        }
+    } else {
+        next["sites"] = Value::Object(sites);
+    }
+    next
+}
 fn route_revision(config: &Value, endpoint: &str) -> Result<String> {
     let outbound = config["outbounds"]
         .as_array()
@@ -70,6 +130,80 @@ fn route_revision(config: &Value, endpoint: &str) -> Result<String> {
         .ok_or("egress outbound missing")?;
     Ok(hash_bytes(&serde_json::to_vec(outbound)?))
 }
+/// Trace targets for one route, best first. A site's own Cloudflare edge
+/// reports the exit that site sees, including server-side per-domain routing
+/// inside the upstream; the 1.1.1.1 trace is the route's default exit.
+fn trace_targets(site: Option<&str>) -> Vec<(String, String)> {
+    site.filter(|host| site_trace_host(host))
+        .map(|host| {
+            (
+                format!("https://{host}/cdn-cgi/trace"),
+                format!("{SITE_SOURCE_PREFIX}{host}"),
+            )
+        })
+        .into_iter()
+        .chain(std::iter::once((
+            "https://1.1.1.1/cdn-cgi/trace".to_owned(),
+            ROUTE_SOURCE.to_owned(),
+        )))
+        .collect()
+}
+/// Only a plain DNS name can be put into a trace URL.
+fn site_trace_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+}
+fn trace_once(proxy: SocketAddr, url: &str) -> Result<ObservedEgress> {
+    let body = checked(
+        Path::new("/usr/bin/curl"),
+        &[
+            "-q",
+            "--proxy",
+            &format!("socks5h://{proxy}"),
+            "--noproxy",
+            "",
+            "--proto",
+            "=https",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "6",
+            "--max-filesize",
+            "16384",
+            url,
+        ],
+        None,
+        8,
+    )?;
+    egress::parse_trace(&body).map_err(Into::into)
+}
+/// The first target that answers decides; later targets are not contacted.
+fn first_trace(
+    proxy: SocketAddr,
+    targets: &[(String, String)],
+) -> Result<(ObservedEgress, String)> {
+    targets
+        .iter()
+        .find_map(|(url, source)| {
+            trace_once(proxy, url)
+                .ok()
+                .map(|value| (value, source.clone()))
+        })
+        .ok_or_else(|| "egress trace failed".into())
+}
 pub(super) fn probe_route(
     root: &Path,
     config_revision: &str,
@@ -77,6 +211,46 @@ pub(super) fn probe_route(
     network_path: &str,
     endpoint: &str,
     proxy: SocketAddr,
+) -> Result<Option<EgressObservation>> {
+    probe(
+        root,
+        config_revision,
+        network_key,
+        network_path,
+        endpoint,
+        proxy,
+        None,
+    )
+}
+/// Observes the exit that `site` sees through `endpoint`.
+pub(super) fn probe_site(
+    root: &Path,
+    config_revision: &str,
+    network_key: &str,
+    network_path: &str,
+    endpoint: &str,
+    proxy: SocketAddr,
+    site: &str,
+) -> Result<Option<EgressObservation>> {
+    probe(
+        root,
+        config_revision,
+        network_key,
+        network_path,
+        endpoint,
+        proxy,
+        Some(site),
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn probe(
+    root: &Path,
+    config_revision: &str,
+    network_key: &str,
+    network_path: &str,
+    endpoint: &str,
+    proxy: SocketAddr,
+    site: Option<&str>,
 ) -> Result<Option<EgressObservation>> {
     if !proxy.ip().is_loopback()
         || proxy.port() == 0
@@ -103,31 +277,7 @@ pub(super) fn probe_route(
     {
         return Err("egress network changed before probe".into());
     }
-    let response = checked(
-        Path::new("/usr/bin/curl"),
-        &[
-            "-q",
-            "--proxy",
-            &format!("socks5h://{proxy}"),
-            "--noproxy",
-            "",
-            "--proto",
-            "=https",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--connect-timeout",
-            "3",
-            "--max-time",
-            "6",
-            "--max-filesize",
-            "16384",
-            "https://1.1.1.1/cdn-cgi/trace",
-        ],
-        None,
-        8,
-    );
-    let parsed = response.and_then(|body| egress::parse_trace(&body).map_err(Into::into));
+    let parsed = first_trace(proxy, &trace_targets(site));
     let lock_root = root.join(".egress-observations");
     if let Ok(meta) = fs::symlink_metadata(&lock_root) {
         if !meta.is_dir() || meta.file_type().is_symlink() {
@@ -139,7 +289,7 @@ pub(super) fn probe_route(
     let _store_lock = RuntimeLock::acquire(&lock_root)?;
     let mut state = store(root)?;
     let observation = match parsed {
-        Ok(value) => {
+        Ok((value, source)) => {
             let current = read_file(&root.join("config.json"), MAX_FILE, false)?;
             let network_after = crate::web::current_network_context();
             if hash_bytes(&current) != config_revision
@@ -158,23 +308,20 @@ pub(super) fn probe_route(
                 network_path: network_path.into(),
                 engine_pid,
                 route_revision: endpoint_revision,
-                source: "cloudflare-trace-tcp-v4-target".into(),
+                source,
             };
-            state["routes"][endpoint] = serde_json::to_value(&value)?;
+            let current = std::mem::take(slot(&mut state, site)?);
+            *slot(&mut state, site)? =
+                with_route(current, endpoint, Some(serde_json::to_value(&value)?));
             Some(value)
         }
         Err(_) => {
-            state["routes"]
-                .as_object_mut()
-                .ok_or("egress routes missing")?
-                .remove(endpoint);
+            let current = std::mem::take(slot(&mut state, site)?);
+            *slot(&mut state, site)? = with_route(current, endpoint, None);
             None
         }
     };
-    state["routes"]
-        .as_object_mut()
-        .ok_or("egress routes missing")?
-        .retain(|tag, _| mapping.contains_key(tag));
+    state = retain_bound(state, |tag| mapping.contains_key(tag));
     atomic_write(&root.join(OBSERVATIONS), &serde_json::to_vec(&state)?)?;
     Ok(observation)
 }
@@ -186,8 +333,31 @@ pub(super) fn observation(
     network: &str,
     network_path: &str,
 ) -> Result<Option<EgressObservation>> {
+    observation_at(
+        root,
+        endpoint,
+        config,
+        revision,
+        network,
+        network_path,
+        None,
+    )
+}
+fn observation_at(
+    root: &Path,
+    endpoint: &str,
+    config: &Value,
+    revision: &str,
+    network: &str,
+    network_path: &str,
+    site: Option<&str>,
+) -> Result<Option<EgressObservation>> {
     let state = store(root)?;
-    let Some(value) = state["routes"].get(endpoint) else {
+    let stored = match site {
+        None => state["routes"].get(endpoint),
+        Some(host) => state["sites"].get(host).and_then(|map| map.get(endpoint)),
+    };
+    let Some(value) = stored else {
         return Ok(None);
     };
     let value: EgressObservation = match serde_json::from_value(value.clone()) {
@@ -207,40 +377,65 @@ pub(super) fn observation(
     Ok(Some(value))
 }
 pub(super) fn status(root: &Path) -> Result<Value> {
-    let mut state = store(root)?;
+    let state = store(root)?;
     let bytes = read_file(&root.join("config.json"), MAX_FILE, false)?;
     let config: Value = serde_json::from_slice(&bytes)?;
     let revision = hash_bytes(&bytes);
     let network = crate::web::current_network_context();
     let key = network["key"].as_str().unwrap_or("unknown");
+    let path = network["path"].as_str().unwrap_or("");
     let engine_pid = current_engine_pid(root, &revision).unwrap_or(0);
     let now = now_ms();
-    for (tag, row) in state["routes"]
-        .as_object_mut()
-        .ok_or("egress routes missing")?
-    {
+    let annotate = |tag: &str, row: &Value, scope: &str| -> Value {
         let bound = key != "unknown"
             && engine_pid > 1
             && row["enginePid"] == engine_pid
-            && network["path"]
-                .as_str()
-                .is_some_and(|path| !path.is_empty() && row["networkPath"] == path)
+            && !path.is_empty()
+            && row["networkPath"] == path
             && row["networkKey"] == key
             && row["configRevision"] == revision
             && route_revision(&config, tag).is_ok_and(|hash| row["routeRevision"] == hash);
-        row["fresh"] = json!(
-            bound
-                && row["checkedAtUnixMs"]
-                    .as_u64()
-                    .is_some_and(|at| at <= now && now - at < MAX_AGE_MS)
+        let fresh = bound
+            && row["checkedAtUnixMs"]
+                .as_u64()
+                .is_some_and(|at| at <= now && now - at < MAX_AGE_MS);
+        let mut next = row.clone();
+        next["fresh"] = json!(fresh);
+        next["scope"] = json!(scope);
+        next
+    };
+    let annotate_map = |map: &Value, scope: &str| -> Value {
+        Value::Object(
+            map.as_object()
+                .into_iter()
+                .flatten()
+                .map(|(tag, row)| (tag.clone(), annotate(tag, row, scope)))
+                .collect(),
+        )
+    };
+    let mut result = state.clone();
+    result["routes"] = annotate_map(
+        &state["routes"],
+        "tested TCP path; declared topology is separate",
+    );
+    if let Some(sites) = state["sites"].as_object() {
+        result["sites"] = Value::Object(
+            sites
+                .iter()
+                .map(|(host, map)| {
+                    (
+                        host.clone(),
+                        annotate_map(map, "exit seen by this site through the route"),
+                    )
+                })
+                .collect(),
         );
-        row["scope"] = json!("tested TCP path; declared topology is separate");
     }
-    state["guard"] = optional_json(
+    result["guard"] = optional_json(
         &root.join("egress-guard-state.json"),
         json!({"enabled":enabled(&config),"groups":[]}),
     )?;
-    Ok(state)
+    Ok(result)
 }
 pub(super) fn enabled(config: &Value) -> bool {
     config["routing"]["rules"]
@@ -498,6 +693,133 @@ fn finish_reconcile(root: &Path, result: Result<Value>) -> Result<Value> {
         }
     }
 }
+/// At most this many new trace probes per guarded group and reconcile tick.
+const PROBES_PER_GROUP: usize = 3;
+fn needs_refresh(checked_at: u64, now: u64) -> bool {
+    checked_at > now || now.saturating_sub(checked_at) > 60_000
+}
+/// Routes worth checking for a guarded group, best first.
+///
+/// A manual choice is the only candidate. In automatic mode the group's own
+/// selection comes first, then the route granted last time (so the site keeps
+/// its exit IP), then the group's balancer order. This removes the deadlock in
+/// which the guard waited for a selection that auto-heal never confirmed.
+fn guard_candidates(
+    selected: Option<&str>,
+    manual: bool,
+    previous: Option<&str>,
+    balancer: &[String],
+    usable: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let rest: Vec<&str> = if manual {
+        Vec::new()
+    } else {
+        previous
+            .into_iter()
+            .chain(balancer.iter().map(String::as_str))
+            .collect()
+    };
+    selected
+        .into_iter()
+        .chain(rest)
+        .filter(|tag| usable(tag))
+        .fold(Vec::<String>::new(), |acc, tag| {
+            if acc.iter().any(|seen| seen == tag) {
+                acc
+            } else {
+                acc.into_iter()
+                    .chain(std::iter::once(tag.to_owned()))
+                    .collect()
+            }
+        })
+}
+/// Fallback first, then the selector order of the group's balancer.
+fn balancer_routes(config: &Value, tag: &str) -> Vec<String> {
+    config["routing"]["balancers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["tag"] == tag)
+        .flat_map(|row| {
+            row["fallbackTag"]
+                .as_str()
+                .into_iter()
+                .chain(
+                    row["selector"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str),
+                )
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+fn previous_grant(lease: &Value, guard_tag: &str) -> Option<String> {
+    lease["grants"][guard_tag]["outboundTag"]
+        .as_str()
+        .map(str::to_owned)
+}
+/// The host whose own edge reports the exit for this group.
+fn guard_site(group: &bez_platform::policy::site_rules::SiteGroup) -> Option<String> {
+    let preferred = match group.check.as_deref() {
+        Some("chatgpt") => Some("chatgpt.com"),
+        Some("claude") => Some("claude.ai"),
+        _ => None,
+    };
+    let domains = group
+        .domains
+        .iter()
+        .map(|domain| domain.as_str().trim_start_matches("*.").to_owned())
+        .filter(|host| site_trace_host(host))
+        .collect::<Vec<_>>();
+    preferred
+        .filter(|host| domains.iter().any(|d| d == host))
+        .map(str::to_owned)
+        .or_else(|| domains.into_iter().next())
+}
+#[derive(Debug, PartialEq)]
+struct GuardOutcome {
+    state: &'static str,
+    reason: &'static str,
+    route: Option<String>,
+}
+/// Turns the checked candidates into the group's verdict.
+fn guard_outcome(verdicts: &[(String, egress::Admission)], selected: Option<&str>) -> GuardOutcome {
+    let allowed = verdicts
+        .iter()
+        .find(|(_, admission)| *admission == egress::Admission::Allowed)
+        .map(|(tag, _)| tag.clone());
+    match allowed {
+        Some(route)
+            if Some(route.as_str()) == selected || selected.is_none() && verdicts.len() == 1 =>
+        {
+            GuardOutcome {
+                state: "allowed",
+                reason: "observed-egress-allowed",
+                route: Some(route),
+            }
+        }
+        Some(route) => GuardOutcome {
+            state: "allowed",
+            reason: "alternative-route-allowed",
+            route: Some(route),
+        },
+        None => GuardOutcome {
+            state: "blocked",
+            reason: if verdicts
+                .iter()
+                .any(|(_, admission)| *admission == egress::Admission::Denied)
+            {
+                "observed-egress-denied"
+            } else {
+                "egress-unknown-or-stale"
+            },
+            route: selected.map(str::to_owned),
+        },
+    }
+}
 pub(super) fn reconcile(root: &Path) -> Result<Value> {
     finish_reconcile(root, reconcile_inner(root))
 }
@@ -515,9 +837,14 @@ fn reconcile_inner(root: &Path) -> Result<Value> {
     let network_key = network["key"].as_str().unwrap_or("unknown");
     let nodes = bez_probes::xray_config::probe_map(&config)?;
     let desktop = DesktopSnapshot::read(root)?;
+    let previous_lease = optional_json(
+        &root.join(egress_guard::LEASE_FILE),
+        json!({"schema":1,"grants":{}}),
+    )
+    .unwrap_or_else(|_| json!({"grants":{}}));
     let mut grants = serde_json::Map::new();
     let mut rows = Vec::new();
-    let mut refreshed = std::collections::BTreeSet::new();
+    let mut refreshed = std::collections::BTreeSet::<(String, Option<String>)>::new();
     for group in policy
         .groups
         .iter()
@@ -525,65 +852,102 @@ fn reconcile_inner(root: &Path) -> Result<Value> {
     {
         let guard = group.egress_guard.as_ref().ok_or("guard disappeared")?;
         let group_tag = bez_platform::policy::site_rules::site_group_tag(group);
-        let selected = if matches!(desktop.selected_endpoint.as_str(), "auto" | "auto-maxspeed") {
-            autoheal::selected_route(root, &group_tag).ok().flatten()
-        } else {
+        let guard_tag = format!("{GUARD_PREFIX}{}", group.id);
+        let manual = !matches!(desktop.selected_endpoint.as_str(), "auto" | "auto-maxspeed");
+        let selected = if manual {
             Some(desktop.selected_endpoint.clone())
+        } else {
+            autoheal::selected_route(root, &group_tag).ok().flatten()
         };
-        let selected = selected.filter(|tag| {
-            tag != bez_platform::policy::system_route::TAG
-                || (group
-                    .selection
-                    .as_ref()
-                    .is_some_and(|selection| selection.allow_system)
-                    && system_route_allowed(root))
-        });
-        let mut observed = None;
+        let system_ok = group
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.allow_system)
+            && system_route_allowed(root);
+        let candidates = guard_candidates(
+            selected.as_deref(),
+            manual,
+            previous_grant(&previous_lease, &guard_tag).as_deref(),
+            &balancer_routes(&config, &group_tag),
+            |tag| {
+                nodes.contains_key(tag)
+                    && (tag != bez_platform::policy::system_route::TAG || system_ok)
+            },
+        );
+        let site = guard_site(group);
+        let path = network["path"].as_str().unwrap_or("");
+        let mut probes_left = PROBES_PER_GROUP;
+        let mut verdicts = Vec::new();
         if network_key != "unknown" {
-            if let Some(endpoint) = selected
-                .as_ref()
-                .filter(|endpoint| nodes.contains_key(*endpoint))
-            {
-                observed = observation(
+            for endpoint in &candidates {
+                let cached = observation_at(
                     root,
                     endpoint,
                     &config,
                     &revision,
                     network_key,
-                    network["path"].as_str().unwrap_or(""),
+                    path,
+                    site.as_deref(),
                 )?;
-                let refresh = endpoint == bez_platform::policy::system_route::TAG
-                    || observed.as_ref().is_none_or(|v| {
-                        v.checked_at_unix_ms > now_ms()
-                            || now_ms().saturating_sub(v.checked_at_unix_ms) > 60_000
-                    });
-                if refresh && refreshed.len() < 8 && refreshed.insert(endpoint.clone()) {
-                    observed = probe_route(
-                        root,
-                        &revision,
-                        network_key,
-                        network["path"].as_str().unwrap_or(""),
-                        endpoint,
-                        nodes[endpoint],
-                    )?;
+                let stale = endpoint == bez_platform::policy::system_route::TAG
+                    || cached
+                        .as_ref()
+                        .is_none_or(|v| needs_refresh(v.checked_at_unix_ms, now_ms()));
+                let observed = if stale
+                    && probes_left > 0
+                    && refreshed.len() < 8
+                    && refreshed.insert((endpoint.clone(), site.clone()))
+                {
+                    probes_left -= 1;
+                    match site.as_deref() {
+                        Some(host) => probe_site(
+                            root,
+                            &revision,
+                            network_key,
+                            path,
+                            endpoint,
+                            nodes[endpoint],
+                            host,
+                        )?,
+                        None => probe_route(
+                            root,
+                            &revision,
+                            network_key,
+                            path,
+                            endpoint,
+                            nodes[endpoint],
+                        )?,
+                    }
+                } else {
+                    cached
+                };
+                let admission = guard_admission(observed.as_ref(), guard, now_ms());
+                let allowed = admission == egress::Admission::Allowed;
+                verdicts.push((endpoint.clone(), admission, observed));
+                if allowed {
+                    break;
                 }
             }
         }
-        let now = now_ms();
-        let admission = guard_admission(observed.as_ref(), guard, now);
-        let (state, reason) = match admission {
-            egress::Admission::Allowed => ("allowed", "observed-egress-allowed"),
-            egress::Admission::Denied => ("blocked", "observed-egress-denied"),
-            egress::Admission::Unknown => ("blocked", "egress-unknown-or-stale"),
-        };
-        if admission == egress::Admission::Allowed {
-            if let (Some(endpoint), Some(observed)) = (selected.as_ref(), observed.as_ref()) {
-                grants.insert(format!("{GUARD_PREFIX}{}",group.id),json!({"outboundTag":endpoint,
+        let summary = verdicts
+            .iter()
+            .map(|(tag, admission, _)| (tag.clone(), *admission))
+            .collect::<Vec<_>>();
+        let outcome = guard_outcome(&summary, selected.as_deref());
+        let observed = outcome
+            .route
+            .as_ref()
+            .and_then(|route| verdicts.iter().find(|(tag, _, _)| tag == route))
+            .and_then(|(_, _, observed)| observed.clone());
+        if outcome.state == "allowed" {
+            if let (Some(endpoint), Some(observed)) = (outcome.route.as_ref(), observed.as_ref()) {
+                grants.insert(guard_tag.clone(), json!({"outboundTag":endpoint,
      "checkedAtUnixMs":observed.checked_at_unix_ms,"expiresAtUnixMs":observed.checked_at_unix_ms.saturating_add(MAX_AGE_MS)}));
             }
         }
-        rows.push(json!({"id":group.id,"state":state,"reason":reason,"route":selected,"observation":observed,
-   "scope":"observed TCP egress; UDP blocked","denyCountries":guard.deny_countries,"denyIps":guard.deny_ips}));
+        rows.push(json!({"id":group.id,"state":outcome.state,"reason":outcome.reason,"route":outcome.route,
+   "selected":selected,"site":site,"observation":observed,"checked":summary.iter().map(|(tag, admission)| json!({"route":tag,"admission":format!("{admission:?}").to_ascii_lowercase()})).collect::<Vec<_>>(),
+   "scope":"TCP exit seen by the site; UDP blocked","denyCountries":guard.deny_countries,"denyIps":guard.deny_ips}));
     }
     let current = read_file(&root.join("config.json"), MAX_FILE, false)?;
     let network_now = crate::web::current_network_context();
@@ -788,5 +1152,127 @@ mod tests {
             guard_admission(None, &restricted, 2000),
             egress::Admission::Unknown
         );
+    }
+
+    fn tags(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| (*v).to_owned()).collect()
+    }
+    #[test]
+    fn unconfirmed_auto_selection_still_offers_balancer_routes() {
+        let balancer = tags(&["de-hysteria2", "de-hysteria2", "us-cdn", "bez-system"]);
+        let usable = |tag: &str| tag != "bez-system";
+        assert_eq!(
+            guard_candidates(None, false, None, &balancer, usable),
+            tags(&["de-hysteria2", "us-cdn"])
+        );
+        assert_eq!(
+            guard_candidates(Some("us-cdn"), false, Some("fi"), &balancer, |_| true),
+            tags(&["us-cdn", "fi", "de-hysteria2", "bez-system"])
+        );
+    }
+    #[test]
+    fn manual_choice_is_the_only_guard_candidate() {
+        let balancer = tags(&["de-hysteria2", "us-cdn"]);
+        assert_eq!(
+            guard_candidates(Some("bez-system"), true, Some("us-cdn"), &balancer, |_| {
+                true
+            }),
+            tags(&["bez-system"])
+        );
+        assert!(guard_candidates(Some("gone"), true, None, &balancer, |t| t != "gone").is_empty());
+    }
+    #[test]
+    fn balancer_routes_put_fallback_first() {
+        let config = json!({"routing":{"balancers":[
+            {"tag":"other","selector":["x"]},
+            {"tag":"bez-user-claude","fallbackTag":"de","selector":["us","de"]}]}});
+        assert_eq!(
+            balancer_routes(&config, "bez-user-claude"),
+            tags(&["de", "us", "de"])
+        );
+        assert!(balancer_routes(&config, "missing").is_empty());
+    }
+    #[test]
+    fn previous_grant_reads_the_lease() {
+        let lease = json!({"grants":{"bez-egress-guard-claude":{"outboundTag":"us-cdn"}}});
+        assert_eq!(
+            previous_grant(&lease, "bez-egress-guard-claude").as_deref(),
+            Some("us-cdn")
+        );
+        assert_eq!(previous_grant(&json!({}), "bez-egress-guard-claude"), None);
+    }
+    #[test]
+    fn guard_outcome_names_alternatives_and_denials() {
+        use egress::Admission::*;
+        let allowed_alt =
+            guard_outcome(&[("ru".into(), Denied), ("de".into(), Allowed)], Some("ru"));
+        assert_eq!(allowed_alt.state, "allowed");
+        assert_eq!(allowed_alt.reason, "alternative-route-allowed");
+        assert_eq!(allowed_alt.route.as_deref(), Some("de"));
+        let selected = guard_outcome(&[("de".into(), Allowed)], Some("de"));
+        assert_eq!(selected.reason, "observed-egress-allowed");
+        let first = guard_outcome(&[("de".into(), Allowed)], None);
+        assert_eq!(first.reason, "observed-egress-allowed");
+        let denied = guard_outcome(&[("ru".into(), Denied), ("x".into(), Unknown)], Some("ru"));
+        assert_eq!(
+            (denied.state, denied.reason),
+            ("blocked", "observed-egress-denied")
+        );
+        let unknown = guard_outcome(&[], None);
+        assert_eq!(
+            (unknown.state, unknown.reason, unknown.route),
+            ("blocked", "egress-unknown-or-stale", None)
+        );
+    }
+    #[test]
+    fn site_trace_targets_ask_the_site_first_then_the_route_default() {
+        let targets = trace_targets(Some("claude.ai"));
+        assert_eq!(targets[0].0, "https://claude.ai/cdn-cgi/trace");
+        assert_eq!(targets[0].1, "cloudflare-trace-site:claude.ai");
+        assert_eq!(targets[1].0, "https://1.1.1.1/cdn-cgi/trace");
+        assert_eq!(trace_targets(None).len(), 1);
+        for bad in [
+            "evil.com/x?",
+            "a b.com",
+            "localhost",
+            "-x.com",
+            "x..com",
+            "EVIL.com",
+        ] {
+            assert_eq!(trace_targets(Some(bad)).len(), 1, "{bad}");
+        }
+    }
+    #[test]
+    fn guard_site_prefers_the_service_host() {
+        let group: bez_platform::policy::site_rules::SiteGroup = serde_json::from_value(json!({
+            "id":"claude","name":"Claude","domains":["anthropic.com","claude.ai"],
+            "country":"any","strategy":"leastping","check":"claude"}))
+        .unwrap();
+        assert_eq!(guard_site(&group).as_deref(), Some("claude.ai"));
+        let plain: bez_platform::policy::site_rules::SiteGroup = serde_json::from_value(json!({
+            "id":"x","name":"X","domains":["example.org","example.net"],
+            "country":"any","strategy":"leastping"}))
+        .unwrap();
+        assert_eq!(guard_site(&plain).as_deref(), Some("example.org"));
+    }
+    #[test]
+    fn site_observations_are_kept_apart_and_pruned_with_their_routes() {
+        let mut state = json!({"schema":1,"routes":{"de":{"ip":"1"}}});
+        let current = std::mem::take(slot(&mut state, Some("claude.ai")).unwrap());
+        *slot(&mut state, Some("claude.ai")).unwrap() =
+            with_route(current, "de", Some(json!({"ip":"2"})));
+        assert_eq!(state["routes"]["de"]["ip"], "1");
+        assert_eq!(state["sites"]["claude.ai"]["de"]["ip"], "2");
+        let pruned = retain_bound(state.clone(), |tag| tag != "de");
+        assert_eq!(pruned["routes"], json!({}));
+        assert!(pruned.get("sites").is_none());
+        let kept = retain_bound(state, |_| true);
+        assert_eq!(kept["sites"]["claude.ai"]["de"]["ip"], "2");
+    }
+    #[test]
+    fn refresh_window_rejects_future_and_old_samples() {
+        assert!(!needs_refresh(1_000, 30_000));
+        assert!(needs_refresh(1_000, 62_000));
+        assert!(needs_refresh(5_000, 1_000));
     }
 }

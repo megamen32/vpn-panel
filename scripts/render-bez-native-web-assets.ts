@@ -3,7 +3,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BEZ_DASHBOARD_HTML } from "../src/bez-web-ui.js";
 import { macosBezWebUiPython } from "../src/macos-installer.js";
 import { BEZ_HOSTS_DOMAINS, BEZ_HOSTS_BLOCK_BEGIN, BEZ_HOSTS_BLOCK_END, getBezHostsTargets } from "../src/bez-hosts.js";
 import { BEZ_DNS_UPSTREAM_HOST, BEZ_DNS_UPSTREAM_IP } from "../src/macos-smart-dns.js";
@@ -18,7 +17,6 @@ const assets = [
   ["advanced.html", advanced.replace(/^[ \t]+$/gm, "") + "\n"],
   ["hosts.json", JSON.stringify({domains:BEZ_HOSTS_DOMAINS,begin:BEZ_HOSTS_BLOCK_BEGIN,end:BEZ_HOSTS_BLOCK_END,targets:getBezHostsTargets()},null,2)+"\n"],
   ["network_checks.json", JSON.stringify({dnsHost:BEZ_DNS_UPSTREAM_HOST,dnsIp:BEZ_DNS_UPSTREAM_IP},null,2)+"\n"],
-  ["dashboard.html", BEZ_DASHBOARD_HTML + "\n"],
   ["support.json", JSON.stringify(BEZ_SUPPORT, null, 2) + "\n"],
   ["contract.json", JSON.stringify(BEZ_DESKTOP_CONTRACT, null, 2) + "\n"],
 ] as const;

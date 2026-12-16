@@ -363,7 +363,7 @@ def desktop_state_payload(legacy=None):
         "hosts": desktop_hosts_state(),
         "activeTunnels": desktop_active_tunnels(legacy),
         "proxy": legacy.get("proxy", {}), "proxyManaged": bool(PROXY_STATE.exists()),
-        "proxyDiagnostics": legacy.get("proxyDiagnostics", {}), "detailsUrl": "/advanced#advanced",
+        "proxyDiagnostics": legacy.get("proxyDiagnostics", {}), "detailsUrl": "/#advanced",
         "csrfToken": CSRF_TOKEN,
         "support": legacy.get("support") or support_settings_payload(),
         "statusLabel": BEZ_DESKTOP_CONTRACT["statusLabels"]["off" if connection == "off" else "unknown" if connection == "unknown" else "ready" if legacy.get("running") else "degraded"],

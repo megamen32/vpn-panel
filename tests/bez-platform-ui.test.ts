@@ -9,7 +9,6 @@ const pages = [
   ["generated Advanced", macosBezWebUiPython("https://bez.invalid")],
   ["native Advanced", readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8")],
   ["shared dashboard", BEZ_DASHBOARD_HTML],
-  ["native dashboard", readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/dashboard.html", import.meta.url), "utf8")],
 ] as const;
 
 type Node = { hidden: boolean; disabled: boolean; textContent: string; dataset: Record<string, string> };

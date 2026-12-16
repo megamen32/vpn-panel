@@ -49,6 +49,7 @@ function render(source: string, vpn: Record<string, unknown>) {
     renderDashboardQuality: noOp, sectionNotice: noOp, refreshXrayPolicy: noOp,
     updateLatestEndpointChecks: noOp, renderEndpoints: noOp,
     renderModeGuidance: noOp, renderCustomStatus: noOp, applyDesktopCapabilities: noOp,
+    renderPacFacts: noOp, renderWsl: noOp, renderTransition: () => false, watchTransition: noOp, bezDesktopState: null,
   });
   return element;
 }
