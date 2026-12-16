@@ -1318,6 +1318,13 @@
       "address": "192.168.2.252",
       "httpGatePort": 19080,
       "httpPort": 80,
+      "migratedHosts": [
+        "book.example.com",
+        "books.example.com",
+        "math.example.com",
+        "write.example.com",
+        "dream.example.com"
+      ],
       "port": 443
     },
     "redirectNames": [
