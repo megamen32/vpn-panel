@@ -955,7 +955,14 @@ fn download_speed(socket: SocketAddr, bytes: u64) -> Result<SpeedMeasurement> {
     )?;
     Ok(decode_speed_result(result, bytes))
 }
+fn vpn_throughput_candidate(endpoint: &str) -> bool {
+    endpoint != "bez-system"
+}
+
 fn speed_sample(root: &Path, ctx: &Context, endpoint: &str) -> Option<f64> {
+    if !vpn_throughput_candidate(endpoint) {
+        return None;
+    }
     check_stop().ok()?;
     if hash_bytes(&read_file(&root.join("config.json"), MAX_FILE, false).ok()?)
         != ctx.identity.config_revision
@@ -1025,6 +1032,11 @@ pub(super) fn diagnostic_speed(endpoint: &str) -> Result<Value> {
             "network":ctx.network,"configRevision":ctx.identity.config_revision,"changed":false,
         })
     };
+    if !vpn_throughput_candidate(endpoint) {
+        let mut result = base("not-applicable");
+        result["detail"] = json!("Системный выход не измеряется как VPN-маршрут");
+        return Ok(result);
+    }
     // The existing ledger records one timestamp per MiB. Reserve all four units
     // under the shared command lock before starting any transfer.
     if !reserve_speed(&root, 4, &ctx.settings)? {
@@ -1138,7 +1150,11 @@ fn measure_speeds_with(
         let mut candidates = samples
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.reachable && candidate_admitted(row, &group.policy))
+            .filter(|(_, row)| {
+                vpn_throughput_candidate(&row.endpoint)
+                    && row.reachable
+                    && candidate_admitted(row, &group.policy)
+            })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
         candidates.sort_by_key(|index| {
@@ -1175,6 +1191,7 @@ fn measure_speeds_with(
         .enumerate()
         .filter(|(_, row)| {
             group.active.as_deref() != Some(row.endpoint.as_str())
+                && vpn_throughput_candidate(&row.endpoint)
                 && row.reachable
                 && candidate_admitted(row, &group.policy)
         })
@@ -1231,12 +1248,14 @@ fn measure_speeds_with(
 fn needs_speed_probe(group: &GroupRound, samples: &[Sample]) -> bool {
     (group.policy.strategy == Strategy::MaxSpeed || group.policy.min_speed_mbps.is_some())
         && match group.active.as_deref() {
-            Some(active) => samples
-                .iter()
-                .any(|row| row.endpoint == active && row.reachable),
-            None => samples
-                .iter()
-                .any(|row| row.reachable && candidate_admitted(row, &group.policy)),
+            Some(active) => samples.iter().any(|row| {
+                row.endpoint == active && vpn_throughput_candidate(active) && row.reachable
+            }),
+            None => samples.iter().any(|row| {
+                vpn_throughput_candidate(&row.endpoint)
+                    && row.reachable
+                    && candidate_admitted(row, &group.policy)
+            }),
         }
 }
 /// Keep one measurement for each selected group before spending the remaining
@@ -1822,6 +1841,12 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_vpn_candidates_are_eligible_for_throughput() {
+        assert!(!vpn_throughput_candidate("bez-system"));
+        assert!(vpn_throughput_candidate("smart-de-relay"));
+    }
+
     #[test]
     fn speed_requires_exact_complete_body_and_finite_transfer_interval() {
         let reply = |status, body: &str| ProcessResult {

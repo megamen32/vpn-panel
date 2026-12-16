@@ -2,7 +2,7 @@
   "schema": "bez.desktop.contract.v1",
   "stateSchema": "bez.desktop.state.v1",
   "contractVersion": 1,
-  "clientVersion": "1.4.1",
+  "clientVersion": "1.4.2",
   "profiles": [
     {
       "id": "smart",

@@ -239,7 +239,7 @@ pub(super) fn snapshot(root: &Path) -> Result<Value> {
         .find(|r| r["role"] == "Main")
         .and_then(|r| r["tag"].as_str())
         .map(str::to_owned);
-    let candidates = candidates(&base).into_iter().map(|id| json!({"id":id,"tag":id,"label":id,"eligible":true,"latencyMs":null,"speedMbps":null})).collect::<Vec<_>>();
+    let candidates = super::route_catalog::candidate_rows(root, &base, candidates(&base));
     let telemetry = macos_user_cli::telemetry(root, TelemetryAction::Status).ok();
     let mut network = network_context();
     network["available"] = json!(false); // Per-service macOS network editing is not a Windows capability.

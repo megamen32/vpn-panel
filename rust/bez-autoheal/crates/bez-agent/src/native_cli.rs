@@ -2364,6 +2364,37 @@ fn selected_from_info(output: &str) -> Option<String> {
     }
     overridden.or(selected)
 }
+fn balancer_fallback(config: &Value, group: &str) -> Option<String> {
+    config["routing"]["balancers"]
+        .as_array()?
+        .iter()
+        .find(|balancer| balancer["tag"] == group)?["fallbackTag"]
+        .as_str()
+        .map(str::to_owned)
+}
+/// Bez disables Xray's observer, so a balancer with no override and no pick
+/// sends its traffic to the configured fallback. A successful readback with
+/// neither therefore names the fallback as the route in use.
+fn effective_route(readback: &str, fallback: Option<String>) -> Option<(String, &'static str)> {
+    selected_from_info(readback)
+        .map(|endpoint| (endpoint, "selected"))
+        .or_else(|| fallback.map(|endpoint| (endpoint, "fallback")))
+}
+/// Identifies the running engine so a restart, which drops every override,
+/// can be noticed without waiting for the next scheduled round.
+pub fn engine_generation(root: &Path) -> Option<String> {
+    ["native-xray-proxy-state.json", "native-xray-state.json"]
+        .into_iter()
+        .find_map(|name| {
+            let value: Value =
+                serde_json::from_slice(&read_file(&root.join(name), 262_144, false).ok()?).ok()?;
+            let child = value["childPid"].as_u64()?;
+            Some(format!(
+                "{name}:{child}:{}:{}",
+                value["startedAtUnixMs"], value["configRevision"]
+            ))
+        })
+}
 fn active_routes(root: &Path, config: &Value, running: bool) -> Vec<Value> {
     if !running || !cfg!(any(target_os = "macos", windows)) {
         return Vec::new();
@@ -2401,20 +2432,21 @@ fn active_routes(root: &Path, config: &Value, running: bool) -> Vec<Value> {
             .map(|(tag, role)| {
                 let allowed = &allowed;
                 scope.spawn(move || {
-                    let result = run(
+                    let endpoint = run(
                         &engine_binary(root),
                         &["api", "bi", "--server=127.0.0.1:28111", "--timeout=1", &tag],
                         None,
                         2,
                     )
-                    .ok()?;
-                    if result.status != 0 {
-                        return None;
-                    }
-                    let endpoint = selected_from_info(&result.stdout)?;
-                    allowed
-                        .contains(&endpoint)
-                        .then(|| json!({"role":role,"group":tag,"tag":endpoint,"verified":true}))
+                    .ok()
+                    .filter(|result| result.status == 0)
+                    .and_then(|result| {
+                        effective_route(&result.stdout, balancer_fallback(config, &tag))
+                    })
+                    .filter(|(endpoint, _)| allowed.contains(endpoint));
+                    let source = endpoint.as_ref().map(|(_, source)| *source);
+                    let endpoint = endpoint.map(|(endpoint, _)| endpoint);
+                    Some(json!({"role":role,"group":tag,"tag":endpoint,"verified":source==Some("selected"),"source":source}))
                 })
             })
             .collect::<Vec<_>>();
@@ -2547,7 +2579,7 @@ fn snapshot_base(root: &Path) -> Result<Value> {
         .find(|r| r["role"] == "Main")
         .and_then(|r| r["tag"].as_str())
         .map(str::to_owned);
-    let nodes=candidates(&base).into_iter().map(|id|json!({"id":id,"tag":id,"label":id,"eligible":true,"latencyMs":null,"speedMbps":null})).collect::<Vec<_>>();
+    let nodes = route_catalog::candidate_rows(root, &base, candidates(&base));
     let status = match connection {
         "off" => "Выключено",
         "local" => "Локальный прокси",
@@ -2915,6 +2947,48 @@ mod tests {
             Some("us-cdn".into())
         );
         assert_eq!(selected_from_info("- Selects:\n"), None);
+    }
+    #[test]
+    fn a_balancer_without_override_or_pick_reports_its_fallback() {
+        let config = json!({"routing":{"balancers":[
+            {"tag":"bez-de","fallbackTag":"de-hysteria2"},{"tag":"bez-ai-us"}]}});
+        let empty = "- Selecting Override:\n  1 \n- Selects:\n  1 \n";
+        assert_eq!(
+            effective_route(empty, balancer_fallback(&config, "bez-de")),
+            Some(("de-hysteria2".into(), "fallback"))
+        );
+        assert_eq!(
+            effective_route(
+                "- Selecting Override:\n  1 fi-relay\n",
+                balancer_fallback(&config, "bez-de")
+            ),
+            Some(("fi-relay".into(), "selected"))
+        );
+        assert_eq!(
+            effective_route(empty, balancer_fallback(&config, "bez-ai-us")),
+            None
+        );
+        assert_eq!(
+            effective_route(empty, balancer_fallback(&config, "missing")),
+            None
+        );
+    }
+    #[test]
+    fn engine_generation_changes_with_the_engine_process() {
+        let root = fixture();
+        assert_eq!(engine_generation(&root), None);
+        let write = |child: u64| {
+            fs::write(
+                root.join("native-xray-proxy-state.json"),
+                json!({"backend":"native-proxy","childPid":child,"startedAtUnixMs":1,"configRevision":"a"})
+                    .to_string(),
+            )
+            .unwrap()
+        };
+        write(7);
+        let first = engine_generation(&root);
+        write(8);
+        assert!(first.is_some() && first != engine_generation(&root));
     }
     #[test]
     fn health_validation_keeps_the_total_strict_budget() {

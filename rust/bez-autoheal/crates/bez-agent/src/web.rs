@@ -863,7 +863,14 @@ async fn desktop_state(
         let endpoint = payload["endpoint"]["active"]
             .as_str()
             .unwrap_or(&selection_label);
-        payload["endpoint"]["statusLabel"] = serde_json::json!(format!("Выход: {endpoint}"));
+        let display = payload["endpoint"]["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["id"].as_str() == Some(endpoint))
+            .and_then(|row| row["label"].as_str())
+            .unwrap_or(endpoint);
+        payload["endpoint"]["statusLabel"] = serde_json::json!(format!("Выход: {display}"));
         native::capabilities(&mut payload, native_supports);
         payload["autoHeal"] = scheduler::payload();
         payload["detailsUrl"] = serde_json::json!("/#advanced");

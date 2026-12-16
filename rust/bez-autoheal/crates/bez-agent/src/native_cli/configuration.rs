@@ -1351,6 +1351,7 @@ pub(super) fn policy_sync(root: &Path) -> Result<String> {
     )?;
     let (value, revision) = super::route_catalog::decode_response(&response)?;
     super::route_catalog::sync_from_policy(root, &value, revision.as_deref())?;
+    super::route_catalog::sync_endpoint_labels(root, &value);
     super::tailscale::sync_gateway_policy(root, &value)?;
     let Some(next) = value.get("bezRecommendations").filter(|v| !v.is_null()) else {
         return Ok("bez: рекомендации актуальны\n".into());

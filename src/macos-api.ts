@@ -10,7 +10,7 @@ import type { DbPool } from "./db.js";
 import { BEZ_CLI_VERSION, bezMacInstallerScript, macHostsScript } from "./macos-installer.js";
 import { loadSmartDnsPolicy, type SmartDnsPolicy } from "./smart-dns-policy.js";
 import { RU_GEO_ASSETS, type RuGeoAsset } from "./ru-geo.js";
-import { macosXraySubscription } from "./subscriptions.js";
+import { macosEndpointDisplayNames, macosXraySubscription } from "./subscriptions.js";
 import type { SecureConfig } from "./secure-config.js";
 import { bearerToken, bundleForClientToken, clientTokenFromRequest, clientTokenValid } from "./client-token.js";
 import { MACOS_INSTALL_GRANT_PREFIX, redeemMacosInstallGrant } from "./macos-install-grant.js";
@@ -234,6 +234,7 @@ export function registerMacosRoutes(app: FastifyInstance, dependencies: MacosRou
       .header("cache-control", "no-store")
       .header("x-bez-route-catalog-revision", routeCatalog.revision)
       .send({ ...await loadPolicy(), protectedDirectCidrs: [...BEZ_CONTROL_DIRECT_CIDRS], routeCatalog,
+        ...(schema === "2" ? { endpointLabels: macosEndpointDisplayNames(bundle, dependencies.secure) } : {}),
         bezRecommendations: publication && (schema === "2" ? publication : legacyBezPublication(publication)) });
   };
   app.get("/api/user/client-policy", clientPolicy);

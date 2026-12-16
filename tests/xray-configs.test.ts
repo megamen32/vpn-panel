@@ -38,12 +38,14 @@ test("smart relay uses the compact RU-only inverse-routing tags", async () => {
   const rules = routing.rules.filter((rule) => (rule.inboundTag as string[]).includes("smart-de-relay"));
 
   assert.deepEqual(rules.map((rule) => rule.ip ?? rule.domain ?? rule.network), [
+    ["full:speed.cloudflare.com"],
     ["geoip:private"],
     ["geosite:ru-inside"],
     ["geoip:ru"],
     "tcp,udp",
   ]);
-  assert.equal(rules[3].balancerTag, "de-auto");
+  assert.equal(rules[0].balancerTag, "de-auto");
+  assert.equal(rules[4].balancerTag, "de-auto");
 });
 
 test("legacy DE relay excludes the stalling XHTTP routes", async () => {
@@ -155,7 +157,7 @@ test("Smart AIVPN changes only Smart terminal paths, preserving Full, FIN, auth,
     assert.deepEqual(relayRules(config, tag), relayRules(baseline, tag));
   }
   for (const tag of ["smart-de-relay", "smart-us-relay"]) {
-    assert.deepEqual(relayRules(config, tag).slice(0, 3), relayRules(baseline, tag).slice(0, 3));
+    assert.deepEqual(relayRules(config, tag).slice(1, 4), relayRules(baseline, tag).slice(1, 4));
   }
   assert.deepEqual(taggedOutbound(config, "to-fi-aivpn"), {
     tag: "to-fi-aivpn", protocol: "socks", settings: { servers: [{ address: "127.0.0.1", port: 21080 }] },
@@ -166,7 +168,13 @@ test("Smart AIVPN changes only Smart terminal paths, preserving Full, FIN, auth,
   assert.deepEqual(usClone, expectedViaAivpn(taggedOutbound(baseline, "to-us-socks-via-fi"), usClone.tag));
   assert.equal(relayRules(config, "smart-de-relay").at(-1)?.outboundTag, deClone.tag);
   assert.equal(relayRules(config, "smart-de-relay").at(-1)?.balancerTag, undefined);
-  assert.equal(relayRules(config, "smart-us-relay").find((r) => r.network === "tcp")?.outboundTag, usClone.tag);
+  for (const [tag, target] of [["smart-de-relay", deClone.tag], ["smart-us-relay", usClone.tag]]) {
+    const [probe] = relayRules(config, tag);
+    assert.deepEqual(probe.domain, ["full:speed.cloudflare.com"]);
+    assert.equal(probe.port, "443");
+    assert.equal(probe.outboundTag, target);
+  }
+  assert.equal(relayRules(config, "smart-us-relay").find((r) => r.network === "tcp" && !r.domain)?.outboundTag, usClone.tag);
   assert.equal(relayRules(config, "smart-us-relay").find((r) => r.network === "udp")?.outboundTag, "to-us-hysteria2");
   assert.deepEqual(config.outbounds.slice(baseline.outbounds.length).map((o: TestConfig) => o.tag),
     ["to-fi-aivpn", "smart-de-httpupgrade-via-aivpn", "smart-us-socks-via-aivpn"]);

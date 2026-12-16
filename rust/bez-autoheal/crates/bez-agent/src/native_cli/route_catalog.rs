@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 const CATALOG: &str = "route-catalog.json";
 const BINDINGS: &str = "route-catalog-bindings.json";
+const ENDPOINT_LABELS: &str = "endpoint-labels.json";
 const CATALOG_LIMIT: u64 = 1_048_576;
 
 pub(super) struct BoundCatalog {
@@ -171,6 +172,58 @@ pub(super) fn sync_from_policy(root: &Path, value: &Value, revision: Option<&str
     Ok(true)
 }
 
+fn validated_endpoint_labels(value: &Value) -> Option<BTreeMap<String, String>> {
+    let labels = value.as_object().filter(|labels| labels.len() <= 1024)?;
+    Some(
+        labels
+            .iter()
+            .filter_map(|(id, value)| {
+                let label = value.as_str()?.trim();
+                if id.is_empty()
+                    || id.len() > 96
+                    || !id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+                    || label.is_empty()
+                    || label.len() > 512
+                    || label.chars().any(char::is_control)
+                {
+                    return None;
+                }
+                Some((id.clone(), label.to_owned()))
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn sync_endpoint_labels(root: &Path, policy: &Value) {
+    let path = root.join(ENDPOINT_LABELS);
+    // New labels are display-only. A missing map on an older server clears
+    // names saved under an earlier subscription and falls back to inventory.
+    let labels = validated_endpoint_labels(&policy["endpointLabels"]).unwrap_or_default();
+    if let Ok(bytes) = serde_json::to_vec(&labels) {
+        if read_file(&path, CATALOG_LIMIT, false).ok().as_deref() != Some(bytes.as_slice()) {
+            let _ = atomic_write(&path, &bytes);
+        }
+    }
+}
+
+pub(super) fn candidate_rows(root: &Path, config: &Value, ids: Vec<String>) -> Vec<Value> {
+    let labels = read_file(&root.join(ENDPOINT_LABELS), CATALOG_LIMIT, false)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| validated_endpoint_labels(&value))
+        .unwrap_or_default();
+    let inventory = load_bound(root, config).ok().flatten();
+    ids.into_iter().map(|id| {
+        let label = labels.get(&id).map(String::as_str)
+            .or_else(|| inventory.as_ref().filter(|bound| bound.is_bound(&id))
+                .and_then(|bound| bound.catalog.route(&id)).map(|route| route.label.as_str()))
+            .unwrap_or(&id);
+        json!({"id":id,"tag":id,"label":label,"eligible":true,"latencyMs":null,"speedMbps":null})
+    }).collect()
+}
+
 pub(super) fn bind_profile(
     root: &Path,
     profile: &str,
@@ -309,6 +362,30 @@ mod tests {
     fn config() -> Value {
         json!({"outbounds":[{"tag":"custom-route","protocol":"hysteria2","settings":{"server":"192.0.2.16","port":24444}}],
             "routing":{"rules":[]}})
+    }
+    #[test]
+    fn candidate_names_are_display_only_and_never_add_routes() {
+        let root = root();
+        sync_endpoint_labels(
+            &root,
+            &json!({"endpointLabels":{
+                "fi-helsinki-relay":"🇫🇮 Finland Helsinki","unrelated":"Other","bad":"bad\nlabel"
+            }}),
+        );
+        let ids = vec!["fi-helsinki-relay".into(), "unknown".into(), "bad".into()];
+        let rows = candidate_rows(&root, &config(), ids.clone());
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["id"], "fi-helsinki-relay");
+        assert_eq!(rows[0]["tag"], "fi-helsinki-relay");
+        assert_eq!(rows[0]["label"], "🇫🇮 Finland Helsinki");
+        assert_eq!(rows[1]["label"], "unknown");
+        assert_eq!(rows[2]["label"], "bad");
+        sync_endpoint_labels(&root, &json!({}));
+        assert_eq!(
+            candidate_rows(&root, &config(), ids)[0]["label"],
+            "fi-helsinki-relay"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn route_catalog_http_parser_uses_final_response_headers() {

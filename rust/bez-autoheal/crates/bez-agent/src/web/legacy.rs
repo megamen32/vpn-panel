@@ -171,6 +171,12 @@ pub(super) fn status(mut state: Value) -> Value {
         }
     }
     state["endpoint"]["transports"] = Value::Object(transports);
+    state["endpoint"]["labels"] = Value::Object(
+        candidates
+            .iter()
+            .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row.get("label")?.clone())))
+            .collect(),
+    );
     state["measurements"] = Value::Object(measurements);
     let connection = state["connection"].as_str().unwrap_or("unknown").to_owned();
     state["scope"] = json!(if connection == "local" {
@@ -483,10 +489,11 @@ pub(super) fn diagnostics(target: &str) -> WebResponse {
         }
     }
     let progress = operations::diagnostic_progress();
+    let schedule = super::scheduler::check_schedule();
     reply(
         json!({"running":operations::diagnostics_running(),"queued":false,"source":progress["source"],
         "phase":progress["phase"],"done":progress["done"],"total":progress["total"],
-        "runs":summaries,"archivedRuns":history["archivedRuns"],"days":days,"nextCheckAt":null,"network":current,"networks":networks.values().collect::<Vec<_>>(),
+        "runs":summaries,"archivedRuns":history["archivedRuns"],"days":days,"nextCheckAt":schedule["nextCheckAt"],"checkSchedule":schedule,"network":current,"networks":networks.values().collect::<Vec<_>>(),
         "selectedNetwork":filter,"selected":selected_id,"day":day_view,"finishedAt":selected["finishedAt"],
         "results":result_rows,"endpointMeasurements":measurements,"error":selected["error"],"historyImport":history["historyImport"]}),
     )

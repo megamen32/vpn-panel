@@ -40,7 +40,7 @@ test("US TCP SOCKS stays dormant without an address and preserves legacy regiona
   assert.deepEqual(await regionalRelayServerConfig(pool, fixture({ us_tcp_socks_port: 1086 })), baseline);
   assert.ok(!baseline.outbounds.some((outbound: Json) => outbound.protocol === "socks"));
   for (const tag of ["full-us-relay", "smart-us-relay"]) {
-    assert.deepEqual(baseline.routing.rules.filter((rule: Json) => rule.inboundTag.includes(tag) && rule.network), [
+    assert.deepEqual(baseline.routing.rules.filter((rule: Json) => rule.inboundTag.includes(tag) && rule.network && !rule.domain), [
       { type: "field", inboundTag: [tag], network: "tcp,udp", outboundTag: "to-us-hysteria2" },
     ]);
   }
@@ -139,7 +139,11 @@ test("Proxy5 US AUTO is opt-in, never uses RU or changes other regions", async (
   }
   const smart = config.routing.rules.filter((r: Json) => r.inboundTag.includes("smart-us-relay"));
   const previous = baseline.routing.rules.filter((r: Json) => r.inboundTag.includes("smart-us-relay"));
-  assert.deepEqual(smart.slice(0, 3), previous.slice(0, 3), "RU/private must stay direct");
+  assert.deepEqual(smart[0], {
+    type: "field", inboundTag: ["smart-us-relay"], network: "tcp", port: "443",
+    domain: ["full:speed.cloudflare.com"], outboundTag: "to-us-proxy5-auto",
+  });
+  assert.deepEqual(smart.slice(1, 4), previous.slice(1, 4), "RU/private must stay direct");
   assert.deepEqual(smart.slice(-2), [
     { type: "field", inboundTag: ["smart-us-relay"], network: "tcp", outboundTag: "to-us-proxy5-auto" },
     { type: "field", inboundTag: ["smart-us-relay"], network: "udp", outboundTag: "to-us-hysteria2" },

@@ -87,8 +87,15 @@ def project_smart_aivpn(config: dict) -> dict:
     if enabled:
         rules = routing.get('rules', [])
         for smart, full in (('smart-de-relay', 'full-de-relay'), ('smart-us-relay', 'full-us-relay')):
+            def throughput_probe(rule, inbound):
+                return (rule.get('inboundTag') == [inbound] and rule.get('network') == 'tcp'
+                        and rule.get('port') == '443' and rule.get('domain') == ['full:speed.cloudflare.com']
+                        and not (set(rule) - {'type', 'inboundTag', 'network', 'port', 'domain', 'outboundTag', 'balancerTag'}))
+
             def terminal(rule, inbound):
-                return rule.get('inboundTag') == [inbound] and rule.get('network') in ('tcp', 'udp', 'tcp,udp')
+                return (rule.get('inboundTag') == [inbound]
+                        and rule.get('network') in ('tcp', 'udp', 'tcp,udp')
+                        and not throughput_probe(rule, inbound))
 
             full_rules = [r for r in rules if terminal(r, full)]
             networks = [r['network'] for r in full_rules]
@@ -99,10 +106,15 @@ def project_smart_aivpn(config: dict) -> dict:
             for rule in full_rules:
                 if ('outboundTag' in rule) == ('balancerTag' in rule) or any(key in rule for key in ('ip', 'domain', 'port', 'source', 'sourcePort', 'user', 'protocol', 'attrs')):
                     raise ValueError('Host projection requires unconditional Full terminal rules')
+            full_tcp = next(rule for rule in full_rules if 'tcp' in rule['network'].split(','))
             projected = []
             inserted = False
             for rule in rules:
-                if terminal(rule, smart):
+                if throughput_probe(rule, smart):
+                    scope = {k: v for k, v in rule.items() if k not in ('outboundTag', 'balancerTag')}
+                    target = {k: full_tcp[k] for k in ('outboundTag', 'balancerTag') if k in full_tcp}
+                    projected.append({**scope, **target})
+                elif terminal(rule, smart):
                     if not inserted:
                         projected.extend({**copy.deepcopy(source), 'inboundTag': [smart]} for source in full_rules)
                         inserted = True

@@ -38,12 +38,42 @@ fn settings() -> Value {
     }
     defaults
 }
+fn next_check_at(now_ms: u64, elapsed: Duration, interval: Duration) -> u64 {
+    let remaining = interval.saturating_sub(elapsed);
+    now_ms.saturating_add(remaining.as_millis() as u64)
+}
+
+fn wall_clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn schedule_with_deferrals(state: &Value) -> Value {
+    let mut schedule = state["checkSchedule"].clone();
+    if schedule["status"] == "waiting" {
+        if let Some(count) = state["deferredGroups"].as_u64().filter(|count| *count > 0) {
+            schedule["deferredGroups"] = json!(count);
+        }
+    }
+    schedule
+}
+
+pub(super) fn check_schedule() -> Value {
+    runtime()
+        .lock()
+        .map(|state| schedule_with_deferrals(&state))
+        .unwrap_or(Value::Null)
+}
+
 pub(super) fn payload() -> Value {
     let settings = settings();
-    let state = runtime()
+    let mut state = runtime()
         .lock()
         .map(|state| state.clone())
         .unwrap_or_else(|_| json!({"status":"unknown"}));
+    state["checkSchedule"] = schedule_with_deferrals(&state);
     let saved_budget = crate::native_cli::state_dir()
         .ok()
         .and_then(|root| operations::read_json(&root.join("auto-speed-budget.json")).ok())
@@ -118,6 +148,7 @@ pub(super) fn record(mut receipt: Value) {
     receipt["lastCheck"] = json!(operations::utc_stamp());
     update(|value| {
         receipt["schedulerRunning"] = value["schedulerRunning"].clone();
+        receipt["checkSchedule"] = value["checkSchedule"].clone();
         *value = receipt.clone();
     });
     if let Ok(root) = crate::native_cli::state_dir() {
@@ -168,6 +199,21 @@ fn stop_latched() -> bool {
             .is_ok()
     })
 }
+/// An engine restart drops every balancer override, leaving groups on their
+/// fallback exit. Re-checking soon after it settles restores the chosen exits
+/// without waiting a whole interval.
+const ENGINE_SETTLE: Duration = Duration::from_secs(15);
+fn next_round_interval(interval: Duration, engine_changed: bool) -> Duration {
+    if engine_changed {
+        interval.min(ENGINE_SETTLE)
+    } else {
+        interval
+    }
+}
+#[cfg(test)]
+fn round_due(since_last: Option<Duration>, interval: Duration, engine_changed: bool) -> bool {
+    since_last.is_none_or(|elapsed| elapsed >= next_round_interval(interval, engine_changed))
+}
 pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
     if !super::native_desktop_available() {
         return;
@@ -176,6 +222,7 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_attempt: Option<Instant> = None;
+    let mut seen_engine: Option<String> = None;
     // Startup never selects a mode, restarts an engine or changes DNS/proxy.
     loop {
         ticker.tick().await;
@@ -191,36 +238,56 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
             });
         }
         let settings = settings();
-        if settings["enabled"] != true || stop_latched() {
+        let stopped = stop_latched();
+        if settings["enabled"] != true || stopped {
             update(|value| {
-                value["status"] = json!(if stop_latched() { "paused" } else { "off" });
+                value["status"] = json!(if stopped { "paused" } else { "off" });
+                value["checkSchedule"] = json!({"status":if stopped {"paused"} else {"disabled"}});
                 value["running"] = json!(false);
             });
             continue;
         }
         let interval = Duration::from_secs(settings["intervalSeconds"].as_u64().unwrap_or(300));
-        if last_attempt.is_some_and(|last| last.elapsed() < interval) {
+        let Ok(root) = crate::native_cli::state_dir() else {
+            update(|value| value["checkSchedule"] = json!({"status":"unavailable"}));
             continue;
-        }
-        let root = match crate::native_cli::state_dir() {
-            Ok(root) => root,
-            Err(_) => continue,
         };
+        let engine = crate::native_cli::engine_generation(&root);
+        let engine_changed = engine.is_some() && seen_engine.is_some() && engine != seen_engine;
+        let interval = next_round_interval(interval, engine_changed);
         if !root.join("config.json").is_file() {
+            update(|value| value["checkSchedule"] = json!({"status":"unconfigured"}));
             continue;
         }
         let running = bez_platform::adapters::macos_live::DesktopSnapshot::read(&root)
             .ok()
             .is_some_and(|value| value.socks_listening);
         if !running {
-            update(|value| value["status"] = json!("off"));
+            update(|value| {
+                value["status"] = json!("off");
+                value["checkSchedule"] = json!({"status":"engine-stopped"});
+            });
+            continue;
+        }
+        if let Some(elapsed) = last_attempt
+            .map(|last| last.elapsed())
+            .filter(|elapsed| *elapsed < interval)
+        {
+            let at = next_check_at(wall_clock_ms(), elapsed, interval);
+            update(|value| {
+                value["checkSchedule"] = json!({
+                    "status":"waiting","nextCheckAt":operations::format_utc(at.div_ceil(1000)),
+                })
+            });
             continue;
         }
         last_attempt = Some(Instant::now());
+        seen_engine = engine;
         update(|value| {
             value["running"] = json!(true);
             value["healing"] = json!(true);
             value["status"] = json!("checking");
+            value["checkSchedule"] = json!({"status":"running"});
             value["error"] = Value::Null;
         });
         let response = operations::run_diagnostics(
@@ -248,5 +315,58 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
             json!({"status":"error","error":result["error"],"managedBy":"rust"})
         };
         record(receipt);
+        if let Some(last) = last_attempt {
+            let at = next_check_at(wall_clock_ms(), last.elapsed(), interval);
+            update(|value| {
+                value["checkSchedule"] = json!({
+                    "status":"waiting","nextCheckAt":operations::format_utc(at.div_ceil(1000)),
+                })
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_reports_groups_not_visited_without_requiring_decision_rows() {
+        let state = json!({
+            "status":"limited","deferredGroups":3,"decisions":{},
+            "checkSchedule":{"status":"waiting","nextCheckAt":"12:04"}
+        });
+        assert_eq!(
+            schedule_with_deferrals(&state),
+            json!({
+                "status":"waiting","nextCheckAt":"12:04","deferredGroups":3
+            })
+        );
+    }
+
+    #[test]
+    fn due_time_uses_remaining_interval_not_wall_time_of_previous_attempt() {
+        assert_eq!(
+            next_check_at(10_000, Duration::from_secs(2), Duration::from_secs(5)),
+            13_000
+        );
+        assert_eq!(
+            next_check_at(10_000, Duration::from_secs(8), Duration::from_secs(5)),
+            10_000
+        );
+    }
+}
+
+#[cfg(test)]
+mod round_tests {
+    use super::*;
+    #[test]
+    fn an_engine_restart_brings_the_next_round_forward_after_it_settles() {
+        let interval = Duration::from_secs(300);
+        assert!(round_due(None, interval, false));
+        assert!(!round_due(Some(Duration::from_secs(60)), interval, false));
+        assert!(round_due(Some(Duration::from_secs(300)), interval, false));
+        assert!(!round_due(Some(Duration::from_secs(5)), interval, true));
+        assert!(round_due(Some(Duration::from_secs(20)), interval, true));
     }
 }

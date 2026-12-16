@@ -876,6 +876,24 @@ function ruRelayRules(input: RelayConfigInput): Array<Record<string, unknown>> {
   ];
 }
 
+// Higher priority than Smart geo/IP direct exceptions, but only for the
+// HTTPS throughput origin. Reuse the effective TCP VPN egress (including
+// configured regional overrides), never the direct fallback.
+function withRelayThroughputRoute(
+  relay: RelayConfigInput,
+  rules: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  if (relay.mode !== "smart") return rules;
+  const tcp = rules.find((rule) => typeof rule.network === "string" && rule.network.split(",").includes("tcp"));
+  const target = typeof tcp?.outboundTag === "string" && tcp.outboundTag !== "direct-ru" && tcp.outboundTag !== "direct"
+    ? { outboundTag: tcp.outboundTag }
+    : typeof tcp?.balancerTag === "string" && !tcp.outboundTag
+      ? { balancerTag: tcp.balancerTag }
+      : { outboundTag: "block" };
+  return [{ type: "field", inboundTag: [relay.tag], network: "tcp", port: "443",
+    domain: ["full:speed.cloudflare.com"], ...target }, ...rules];
+}
+
 function relayConfigInput(
   endpointId: string,
   listenPort: number,
@@ -1139,14 +1157,14 @@ export async function regionalRelayServerConfig(pool: DbPool, secure: SecureConf
           }
           return rule;
         });
-        if (!geoAutoEnabled) return policyRules;
+        if (!geoAutoEnabled) return withRelayThroughputRoute(relay, policyRules);
         const region = relay.endpointId === "fi-helsinki-relay" ? "fi"
           : relay.endpointId.includes("-de-relay") ? "de" : "us";
         const index = policyRules.findIndex((rule) => typeof rule.network === "string" && rule.network.split(",").includes("tcp"));
         if (index < 0) throw new Error("Regional relay has no final TCP rule");
         const tcpRule: Record<string, unknown> = { ...policyRules[index], network: "tcp", outboundTag: "to-" + region + "-geo-auto" };
         delete tcpRule.balancerTag;
-        return [...policyRules.slice(0, index), tcpRule, ...policyRules.slice(index)];
+        return withRelayThroughputRoute(relay, [...policyRules.slice(0, index), tcpRule, ...policyRules.slice(index)]);
       }),
     },
     observatory: {
@@ -1174,7 +1192,7 @@ export async function ruServerConfig(pool: DbPool, secure: SecureConfig): Promis
     routing: {
       domainStrategy: secure.defaults.domain_strategy,
       balancers: [{ tag: "de-auto", selector: de.balancerTags, strategy: { type: "leastPing" } }],
-      rules: ruRelayRules(smart),
+      rules: withRelayThroughputRoute(smart, ruRelayRules(smart)),
     },
     observatory: {
       subjectSelector: de.balancerTags,
@@ -1213,7 +1231,7 @@ export async function ruCombinedServerConfig(pool: DbPool, secure: SecureConfig)
     routing: {
       domainStrategy: secure.defaults.domain_strategy,
       balancers: [{ tag: "de-auto", selector: de.balancerTags, strategy: { type: "leastPing" } }],
-      rules: [...ruRelayRules(full), ...ruRelayRules(smart)],
+      rules: [...ruRelayRules(full), ...withRelayThroughputRoute(smart, ruRelayRules(smart))],
     },
     observatory: {
       subjectSelector: de.balancerTags,

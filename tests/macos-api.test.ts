@@ -10,6 +10,7 @@ import type { SecureConfig } from "../src/secure-config.js";
 import { normalizeSmartDnsPolicy } from "../src/smart-dns-policy.js";
 import { BEZ_CONTROL_DIRECT_CIDRS } from "../src/routing-rules.js";
 import { VPS_REGISTRY } from "../src/vps-registry.js";
+import { bundleByToken, plainSubscription } from "../src/subscriptions.js";
 
 const secure: SecureConfig = {
   defaults: { fingerprint: "chrome", flow: "xtls-rprx-vision", sni: "ya.ru", domain_strategy: "IPIfNonMatch" },
@@ -229,10 +230,13 @@ test("client policy catalog is scoped to the token owner and bound to the config
     config: { public_catalog: true, exit_vps_id: "vpn2", relay_entry: true,
       query: { type: "httpupgrade", security: "tls", path: "/hup", sni: "vpn2.example.com" } },
   };
+  const notInTopology = { ...ownEndpoint, id: "us-xhttp-h2", label: "US XHTTP H2",
+    config: { ...ownEndpoint.config, public_catalog: false } };
+  const helsinki = { ...notInTopology, id: "fi-helsinki-relay", label: "Free Helsinki Relay", port: 23448 };
   const privateEndpoint = { ...ownEndpoint, id: "private-other-account", label: "Private", address: "198.51.100.9" };
   const scopedPool = {
     async query(sql: string, params?: unknown[]) {
-      if (sql.includes("from client_profiles")) return { rows: params?.[0] === "12" ? [ownEndpoint] : [privateEndpoint] };
+      if (sql.includes("from client_profiles")) return { rows: params?.[0] === "12" ? [ownEndpoint, notInTopology, helsinki] : [privateEndpoint] };
       return (pool as { query: (sql: string, params?: unknown[]) => unknown }).query(sql, params);
     },
   } as never;
@@ -246,12 +250,25 @@ test("client policy catalog is scoped to the token owner and bound to the config
     const catalog = response.json().routeCatalog;
     assert.equal(catalog.schema, 1);
     assert.deepEqual(catalog.routes.map((route: {id:string}) => route.id), ["de-httpupgrade"]);
+    assert.deepEqual(response.json().endpointLabels, {
+      "de-httpupgrade": "🇩🇪 Own German exit",
+      "us-xhttp-h2": "🇺🇸 US XHTTP H2",
+      "fi-helsinki-relay": "🇫🇮 Free Helsinki Relay",
+    });
+    const bundle = await bundleByToken(scopedPool, OWN_TOKEN);
+    assert.ok(bundle);
+    const subscriptionNames = new Set(plainSubscription(bundle, secure).trim().split("\n")
+      .map((link) => decodeURIComponent(new URL(link).hash.slice(1))));
+    for (const label of Object.values(response.json().endpointLabels)) {
+      assert.ok(subscriptionNames.has(String(label)), "same account snapshot must use the same label");
+    }
     assert.equal(catalog.routes[0].declared.exitCountry, "DE");
     assert.equal(catalog.routes[0].entry.vpsId, "finland");
     assert.equal(response.headers["x-bez-route-catalog-revision"], catalog.revision);
     const config = await app.inject({ method: "GET", url: "/api/user/client-xray-config?mode=smart", headers });
     assert.equal(config.statusCode, 200);
     assert.equal(config.headers["x-bez-route-catalog-revision"], catalog.revision);
+    assert.ok(config.json().outbounds.some((node: {tag:string}) => node.tag === "us-xhttp-h2"));
     assert.doesNotMatch(response.body, /private-other-account|198\.51\.100\.9/);
     assert.ok(!response.body.includes(OWN_UUID));
     assert.ok(!response.body.includes(OWN_TOKEN));

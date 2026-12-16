@@ -48,6 +48,20 @@ for (const options of [
       });
       const original = before.routing.rules.filter((r: Json) => r.inboundTag.includes(inbound));
       const modified = after.routing.rules.filter((r: Json) => r.inboundTag.includes(inbound));
+      if (inbound.startsWith("smart")) {
+        const beforeProbe = original.shift();
+        const afterProbe = modified.shift();
+        const tcp = original.find((r: Json) => r.network?.split(",").includes("tcp"));
+        const vpn = tcp.outboundTag ? { outboundTag: tcp.outboundTag } : { balancerTag: tcp.balancerTag };
+        assert.deepEqual(beforeProbe, {
+          type: "field", inboundTag: [inbound], network: "tcp", port: "443",
+          domain: ["full:speed.cloudflare.com"], ...vpn,
+        });
+        assert.deepEqual(afterProbe, {
+          type: "field", inboundTag: [inbound], network: "tcp", port: "443",
+          domain: ["full:speed.cloudflare.com"], outboundTag: "to-" + region + "-geo-auto",
+        });
+      }
       const tcpIndex = original.findIndex((r: Json) => r.network?.split(",").includes("tcp"));
       assert.ok(tcpIndex >= 0);
       const target = { ...original[tcpIndex], network: "tcp", outboundTag: "to-" + region + "-geo-auto" };

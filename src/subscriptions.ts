@@ -184,18 +184,7 @@ export function vlessLink(endpoint: Endpoint, uuid: string, secure: SecureConfig
     }
   }
 
-  const rawName = endpoint.label || endpoint.id;
-  const suffix = opts?.nameSuffix || "";
-  const iconName = endpoint.id === "de-direct" || endpoint.id.startsWith("de-")
-    ? `🇩🇪 ${rawName}${suffix}`
-    : endpoint.id.startsWith("ru-")
-      ? `🇷🇺 ${rawName}${suffix}`
-    : endpoint.id.startsWith("us-")
-      ? `🇺🇸 ${rawName}${suffix}`
-      : endpoint.id.startsWith("fi-")
-        ? `🇫🇮 ${rawName}${suffix}`
-        : `${rawName}${suffix}`;
-
+  const iconName = endpointIconName(endpoint) + (opts?.nameSuffix || "");
   return `vless://${uuid}@${endpoint.address}:${endpoint.port}?${params.toString()}#${encodeURIComponent(iconName)}`;
 }
 
@@ -349,6 +338,12 @@ export function endpointIconName(endpoint: Endpoint): string {
   return raw;
 }
 
+/** Canonical plain-subscription display name; routing IDs remain opaque. */
+export function subscriptionDisplayName(endpoint: Endpoint): string {
+  const name = endpointIconName(endpoint);
+  return endpoint.kind === "hysteria2" && !/hysteria2/i.test(name) ? name + " (Hysteria2)" : name;
+}
+
 /**
  * Convert one Hysteria2 endpoint into a hy2:// subscription link.
  *
@@ -368,9 +363,7 @@ export function hysteria2Link(endpoint: Endpoint, uuid: string): string | null {
     const obfsPassword = stringConfig(endpoint, "obfs_password");
     if (obfsPassword) params.set("obfs-password", obfsPassword);
   }
-  const icon = endpointIconName(endpoint);
-  // Catalog labels already end in "· Hysteria2"; only label it when they do not.
-  const name = /hysteria2/i.test(icon) ? icon : `${icon} (Hysteria2)`;
+  const name = subscriptionDisplayName(endpoint);
   return `hy2://${uuid}@${endpoint.address}:${endpoint.port}?${params.toString()}#${encodeURIComponent(name)}`;
 }
 
@@ -1153,6 +1146,14 @@ function macosEndpoints(bundle: ClientBundle, secure: SecureConfig): Record<stri
       return xrayOutbound({ ...endpoint, address }, bundle.xrayUuid, secure);
     })
     .filter((outbound): outbound is Record<string, unknown> => outbound !== null);
+}
+
+/** Names for the authenticated desktop profile only; no extra topology is exported. */
+export function macosEndpointDisplayNames(bundle: ClientBundle, secure: SecureConfig): Record<string, string> {
+  const available = new Set(macosEndpoints(bundle, secure).map(outbound => outbound.tag));
+  return Object.fromEntries(bundle.endpoints
+    .filter(endpoint => available.has(endpoint.id))
+    .map(endpoint => [endpoint.id, subscriptionDisplayName(endpoint)]));
 }
 
 function macosRegionTags(outbounds: Record<string, unknown>[], region: "de" | "us"): string[] {
