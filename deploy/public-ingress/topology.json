@@ -1316,6 +1316,8 @@
     "k3sPilot": {
       "sni": "k3s-pilot.example.com",
       "address": "192.168.2.252",
+      "httpGatePort": 19080,
+      "httpPort": 80,
       "port": 443
     },
     "redirectNames": [
