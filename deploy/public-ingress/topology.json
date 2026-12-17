@@ -369,6 +369,52 @@
         "recoveryAuth": "anonymous"
       },
       {
+        "id": "todo",
+        "protocol": "http",
+        "port": 43329,
+        "localBindMode": "loopback",
+        "hostnames": [
+          "todo.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-88"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "requires-replica",
+        "recoveryAuth": "managed"
+      },
+      {
+        "id": "todo-airlock",
+        "protocol": "http",
+        "port": 43880,
+        "localBindMode": "lan",
+        "hostnames": [
+          "todo-board.airlock.example.com"
+        ],
+        "placements": [
+          "server-88"
+        ],
+        "allowedIngressNodes": [
+          "server-88"
+        ],
+        "health": {
+          "path": "/",
+          "expectedStatus": [
+            200
+          ]
+        },
+        "fallback": "requires-replica",
+        "recoveryAuth": "managed"
+      },
+      {
         "id": "cockpit-88",
         "protocol": "https",
         "port": 9090,
