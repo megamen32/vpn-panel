@@ -374,7 +374,8 @@
         "port": 43329,
         "localBindMode": "loopback",
         "hostnames": [
-          "todo.example.com"
+          "todo.example.com",
+          "excode.example.com"
         ],
         "placements": [
           "server-88"
