@@ -205,6 +205,12 @@ fn native_server_persists_real_settings_and_needs_no_engine_or_legacy_owner() {
     assert_eq!(status, 200, "{legacy}");
     let legacy: Value = serde_json::from_str(&legacy).unwrap();
     assert_eq!(legacy["endpoint"]["candidates"], json!(["fixture"]));
+    assert_eq!(legacy["endpoint"]["mode"], "auto");
+    assert!(legacy["endpoint"]["primary"].is_null());
+    assert_eq!(
+        legacy["endpoint"]["transports"]["fixture"]["protocol"],
+        "vless"
+    );
     assert!(legacy["endpoint"]["active"].is_object());
     assert!(legacy["exitCountry"]["available"].is_array());
     assert!(legacy["routeHistory"]["network"].is_object());

@@ -1,0 +1,608 @@
+//! Pure, compact macOS presentation of the authenticated desktop snapshot.
+//! Metrics are observations, never inferred from a selected endpoint or a mode.
+use super::icon::{icon_plan, IconPlan, IconState};
+use super::{DesktopMenuNode, DesktopTraySnapshot};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+const LIVE_TRAFFIC_MAX_AGE_SECONDS: u64 = 15;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTrayRoute {
+    pub group: String,
+    pub role: String,
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub endpoint_label: Option<String>,
+    pub verified: bool,
+    pub latency_ms: Option<f64>,
+    pub latency_measured_at: Option<String>,
+    pub latency_age_seconds: Option<u64>,
+    pub speed_test_mbps: Option<f64>,
+    pub speed_test_measured_at: Option<String>,
+    pub speed_test_age_seconds: Option<u64>,
+    pub measurement_source: String,
+    pub measurement_scope: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopTrafficStatus {
+    Measured,
+    Warming,
+    Unavailable,
+    Stale,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTrayTraffic {
+    pub status: DesktopTrafficStatus,
+    pub download_bytes_per_second: Option<f64>,
+    pub upload_bytes_per_second: Option<f64>,
+    pub measured_at_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub sample_seconds: Option<f64>,
+    pub age_seconds: Option<u64>,
+    pub source: Option<String>,
+    pub scope: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTrayStatus {
+    pub routing_mode: Option<String>,
+    pub selected_endpoint: Option<String>,
+    pub observed_at_unix_ms: u64,
+    pub active: Option<DesktopTrayRoute>,
+    pub groups: Vec<DesktopTrayRoute>,
+    pub traffic: DesktopTrayTraffic,
+}
+
+fn valid_text(value: &str, limit: usize) -> bool {
+    value.len() <= limit && !value.chars().any(char::is_control)
+}
+
+fn valid_number(value: Option<f64>) -> bool {
+    value.is_none_or(|value| value.is_finite() && (0.0..=f64::MAX / 8.0).contains(&value))
+}
+
+impl DesktopTrayStatus {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if self.groups.len() > 128
+            || self
+                .routing_mode
+                .iter()
+                .chain(self.selected_endpoint.iter())
+                .any(|value| !valid_text(value, 512))
+        {
+            return Err("Некорректная сводка маршрутов Bez".into());
+        }
+        let mut groups = BTreeSet::new();
+        for route in self.active.iter().chain(self.groups.iter()) {
+            if !valid_text(&route.group, 256)
+                || !valid_text(&route.role, 512)
+                || route.endpoint.as_ref().is_some_and(|endpoint| {
+                    endpoint.trim().is_empty() || !valid_text(endpoint, 512)
+                })
+                || route
+                    .endpoint_label
+                    .iter()
+                    .chain(route.latency_measured_at.iter())
+                    .chain(route.speed_test_measured_at.iter())
+                    .any(|value| !valid_text(value, 512))
+                || !valid_number(route.latency_ms)
+                || !valid_number(route.speed_test_mbps)
+                || route.measurement_source != "endpoint-diagnostics"
+                || route.measurement_scope != "endpoint"
+            {
+                return Err("Некорректные наблюдения маршрута Bez".into());
+            }
+        }
+        for route in &self.groups {
+            if route.group.is_empty() || !groups.insert(&route.group) {
+                return Err("Неоднозначная группа маршрутов Bez".into());
+            }
+        }
+        let traffic = &self.traffic;
+        if !valid_number(traffic.download_bytes_per_second)
+            || !valid_number(traffic.upload_bytes_per_second)
+            || !valid_number(traffic.sample_seconds)
+            || traffic
+                .source
+                .as_ref()
+                .is_some_and(|source| !valid_text(source, 128))
+            || traffic.scope != "client-process"
+        {
+            return Err("Некорректные счётчики трафика Bez".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DesktopTrayContext<'a> {
+    pub busy: bool,
+    pub api_error: Option<&'a str>,
+    pub action_message: Option<&'a str>,
+    pub action_failed: bool,
+    pub now_unix_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactMacTrayView {
+    /// The two-axis image owns a fixed-width status item; text is accessibility-only.
+    pub button_title: String,
+    pub icon_plan: IconPlan,
+    pub accessibility_label: String,
+    pub tooltip: String,
+    pub menu: Vec<DesktopMenuNode>,
+    pub tooltips: BTreeMap<String, String>,
+}
+
+fn text(value: &str) -> String {
+    value
+        .chars()
+        .take(600)
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+fn label(value: &str) -> String {
+    let value = text(value);
+    if value.chars().count() > 115 {
+        value.chars().take(114).chain(['…']).collect()
+    } else {
+        value
+    }
+}
+
+fn node(id: &str, kind: &str, label: impl Into<String>) -> DesktopMenuNode {
+    DesktopMenuNode {
+        id: id.into(),
+        kind: kind.into(),
+        label: label.into(),
+        enabled: kind == "submenu",
+        checked: false,
+        payload: None,
+        local: None,
+        children: Vec::new(),
+    }
+}
+
+fn local(id: &str, label: &str, action: &str) -> DesktopMenuNode {
+    let mut result = node(id, "action", label);
+    result.enabled = true;
+    result.local = Some(action.into());
+    result
+}
+
+fn contains_local(nodes: &[DesktopMenuNode], action: &str) -> bool {
+    nodes
+        .iter()
+        .any(|node| node.local.as_deref() == Some(action) || contains_local(&node.children, action))
+}
+
+fn disabled_api_actions(nodes: &mut [DesktopMenuNode]) {
+    for node in nodes {
+        if node.payload.is_some() {
+            node.enabled = false;
+        }
+        disabled_api_actions(&mut node.children);
+    }
+}
+
+fn connection_label(connection: &str) -> &'static str {
+    match connection {
+        "off" => "Выключено",
+        "local" => "Локальный прокси",
+        "global" | "http" | "socks" => "Системный прокси",
+        "vpn" => "VPN",
+        "smart-dns" => "Smart DNS",
+        _ => "Подключение неизвестно",
+    }
+}
+
+fn routing_label(snapshot: &DesktopTraySnapshot) -> String {
+    match snapshot.routing.mode.as_deref() {
+        Some("smart") => "Smart",
+        Some("all" | "full") => "Full",
+        Some("ru" | "except-ru") => "Кроме РФ",
+        Some("custom") => "Мои правила",
+        _ => "Маршрутизация неизвестна",
+    }
+    .into()
+}
+
+fn age(age: Option<u64>, elapsed: u64) -> String {
+    match age.map(|age| age.saturating_add(elapsed)) {
+        Some(seconds) if seconds < 60 => format!("{seconds} с назад"),
+        Some(seconds) if seconds < 3_600 => format!("{} мин назад", seconds / 60),
+        Some(seconds) if seconds < 86_400 => format!("{} ч назад", seconds / 3_600),
+        Some(seconds) => format!("{} дн назад", seconds / 86_400),
+        None => "без даты".into(),
+    }
+}
+
+fn route_name(route: &DesktopTrayRoute) -> String {
+    if !route.verified {
+        return "не подтверждён".into();
+    }
+    match route.endpoint.as_deref() {
+        Some("direct") => "напрямую".into(),
+        Some("block" | "blocked" | "blackhole") => "заблокировано".into(),
+        Some(endpoint) => route
+            .endpoint_label
+            .as_ref()
+            .filter(|name| !name.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| endpoint.into()),
+        None => "не определён".into(),
+    }
+}
+
+fn has_endpoint_measurements(route: &DesktopTrayRoute) -> bool {
+    route.verified
+        && route.endpoint.as_deref().is_some_and(|endpoint| {
+            !matches!(endpoint, "direct" | "block" | "blocked" | "blackhole")
+        })
+}
+
+fn latency(route: &DesktopTrayRoute, elapsed: u64) -> String {
+    if !has_endpoint_measurements(route) {
+        return "нет данных".into();
+    }
+    route
+        .latency_ms
+        .map(|value| {
+            format!(
+                "{value:.0} мс ({})",
+                age(route.latency_age_seconds, elapsed)
+            )
+        })
+        .unwrap_or_else(|| "нет данных".into())
+}
+
+fn speed_test(route: &DesktopTrayRoute, elapsed: u64) -> String {
+    if !has_endpoint_measurements(route) {
+        return "нет данных".into();
+    }
+    route
+        .speed_test_mbps
+        .map(|value| {
+            format!(
+                "{value:.1} Мбит/с ({})",
+                age(route.speed_test_age_seconds, elapsed)
+            )
+        })
+        .unwrap_or_else(|| "нет данных".into())
+}
+
+fn route_tooltip(route: &DesktopTrayRoute, elapsed: u64) -> String {
+    let mut lines = vec![
+        format!(
+            "Маршрут: {}",
+            if route.verified {
+                "подтверждён"
+            } else {
+                "не подтверждён"
+            }
+        ),
+        format!(
+            "Выход: {}",
+            route.endpoint.as_deref().unwrap_or("не определён")
+        ),
+        format!("Задержка: {}", latency(route, elapsed)),
+        format!("Последний замер скорости: {}", speed_test(route, elapsed)),
+        "Замеры относятся к выходу; несколько групп могут использовать один выход.".into(),
+        format!("Источник: {}", route.measurement_source),
+    ];
+    if let Some(value) = &route.latency_measured_at {
+        lines.push(format!("Проверка задержки: {value}"));
+    }
+    if let Some(value) = &route.speed_test_measured_at {
+        lines.push(format!("Замер скорости: {value}"));
+    }
+    lines.join("\n")
+}
+
+fn rate(value: Option<f64>) -> String {
+    let Some(value) = value else {
+        return "—".into();
+    };
+    let bits = value * 8.0;
+    if bits >= 1_000_000.0 {
+        format!("{:.1} Мбит/с", bits / 1_000_000.0)
+    } else if bits >= 1_000.0 {
+        format!("{:.0} Кбит/с", bits / 1_000.0)
+    } else {
+        format!("{bits:.0} бит/с")
+    }
+}
+
+fn traffic_label(
+    traffic: Option<&DesktopTrayTraffic>,
+    context: DesktopTrayContext<'_>,
+    elapsed: u64,
+) -> String {
+    let Some(traffic) = traffic else {
+        return "Трафик Bez: нет счётчиков".into();
+    };
+    let timestamp_fresh = traffic.measured_at_unix_ms.is_some_and(|measured_at| {
+        measured_at <= context.now_unix_ms
+            && context.now_unix_ms - measured_at <= LIVE_TRAFFIC_MAX_AGE_SECONDS * 1_000
+    });
+    let age_fresh = traffic
+        .age_seconds
+        .is_some_and(|age| age.saturating_add(elapsed) <= LIVE_TRAFFIC_MAX_AGE_SECONDS);
+    let measured = traffic.status == DesktopTrafficStatus::Measured
+        && context.api_error.is_none()
+        && timestamp_fresh
+        && age_fresh
+        && traffic
+            .source
+            .as_deref()
+            .is_some_and(|source| !source.is_empty())
+        && (traffic.download_bytes_per_second.is_some()
+            || traffic.upload_bytes_per_second.is_some());
+    if measured {
+        return format!(
+            "Трафик Bez: ↓ {} · ↑ {}",
+            rate(traffic.download_bytes_per_second),
+            rate(traffic.upload_bytes_per_second)
+        );
+    }
+    match traffic.status {
+        DesktopTrafficStatus::Warming if context.api_error.is_none() => {
+            "Трафик Bez: собираю данные…".into()
+        }
+        DesktopTrafficStatus::Measured | DesktopTrafficStatus::Stale => {
+            "Трафик Bez: данные устарели".into()
+        }
+        _ => "Трафик Bez: нет счётчиков".into(),
+    }
+}
+
+/// Reorganize existing actions without changing their payloads or capabilities.
+/// Only read-only summary rows and local Open/Refresh/Quit fallbacks are added.
+/// The stage label of a connection change the client reports as running.
+fn transition_stage(snapshot: Option<&DesktopTraySnapshot>) -> Option<String> {
+    snapshot
+        .filter(|snapshot| snapshot.transition_active())
+        .map(|snapshot| text(&snapshot.status_label))
+        .filter(|stage| !stage.trim().is_empty())
+}
+
+pub fn compact_mac_tray_view(
+    snapshot: Option<&DesktopTraySnapshot>,
+    context: DesktopTrayContext<'_>,
+) -> CompactMacTrayView {
+    let mut menu = Vec::new();
+    let mut tooltips = BTreeMap::new();
+    let mut details = Vec::new();
+    let status = snapshot.and_then(|snapshot| snapshot.tray_status.as_ref());
+    let elapsed = status
+        .map(|status| {
+            context
+                .now_unix_ms
+                .saturating_sub(status.observed_at_unix_ms)
+                / 1_000
+        })
+        .unwrap_or(0);
+    let summary = match snapshot {
+        _ if context.api_error.is_some() => "Состояние Bez недоступно".into(),
+        None => "Получаю состояние Bez…".into(),
+        Some(snapshot) if snapshot.connection == "off" => {
+            format!("Выключено · {} сохранён", routing_label(snapshot))
+        }
+        Some(snapshot) => format!(
+            "{} · {}",
+            routing_label(snapshot),
+            connection_label(&snapshot.connection)
+        ),
+    };
+    menu.push(node("compact-summary", "status", label(&summary)));
+    // A change reported by the client names its stage; only an unexplained wait is generic.
+    let stage = transition_stage(snapshot);
+    let changing = context.busy || stage.is_some();
+    if let Some(stage) = &stage {
+        menu.push(node("compact-busy", "status", label(stage)));
+    } else if context.busy {
+        menu.push(node("compact-busy", "status", "Выполняется действие…"));
+    } else if context.action_failed {
+        let message = context
+            .action_message
+            .map(text)
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| "Не удалось выполнить действие".into());
+        menu.push(node("compact-action-error", "status", label(&message)));
+        if let Some(message) = context.action_message {
+            tooltips.insert("compact-action-error".into(), text(message));
+        }
+    }
+    let off = snapshot.is_some_and(|snapshot| snapshot.connection == "off");
+    let active = status
+        .and_then(|status| status.active.as_ref())
+        .filter(|_| !off);
+    let primary_name = active.map(route_name).unwrap_or_else(|| {
+        if off {
+            "выключен".into()
+        } else {
+            "не определён".into()
+        }
+    });
+    let primary = format!(
+        "{}: {primary_name}",
+        if context.api_error.is_some() {
+            "Последний основной выход"
+        } else {
+            "Основной выход"
+        }
+    );
+    menu.push(node("compact-primary", "status", label(&primary)));
+    let measurements = active
+        .map(|route| {
+            format!(
+                "Задержка: {} · замер скорости: {}",
+                latency(route, elapsed),
+                speed_test(route, elapsed)
+            )
+        })
+        .unwrap_or_else(|| "Задержка и замер скорости: нет данных".into());
+    menu.push(node("compact-measurements", "status", label(&measurements)));
+    if let Some(route) = active {
+        let tooltip = route_tooltip(route, elapsed);
+        tooltips.insert("compact-primary".into(), tooltip.clone());
+        tooltips.insert("compact-measurements".into(), tooltip);
+    }
+    let traffic = traffic_label(status.map(|status| &status.traffic), context, elapsed);
+    menu.push(node("compact-traffic", "status", traffic.clone()));
+    let mut traffic_tooltip = String::from(
+        "Текущий трафик процесса Xray в Bez. Это не скорость всей сети и не результат теста канала.",
+    );
+    if let Some(status) = status {
+        if let Some(source) = &status.traffic.source {
+            traffic_tooltip.push_str(&format!("\nИсточник: {source}"));
+        }
+        if let Some(seconds) = status.traffic.sample_seconds {
+            traffic_tooltip.push_str(&format!("\nОкно измерения: {seconds} с"));
+        }
+        traffic_tooltip.push_str(&format!(
+            "\nВозраст: {}",
+            age(status.traffic.age_seconds, elapsed)
+        ));
+    }
+    tooltips.insert("compact-traffic".into(), traffic_tooltip);
+
+    let mut groups = node(
+        "compact-groups",
+        "submenu",
+        if context.api_error.is_some() {
+            "Выходы групп · последние данные"
+        } else {
+            "Выходы групп"
+        },
+    );
+    if let Some(status) = status {
+        for (index, route) in status.groups.iter().enumerate() {
+            let id = format!("compact-group-{index}");
+            let role = if route.role.trim().is_empty() {
+                &route.group
+            } else {
+                &route.role
+            };
+            let mut title = format!("{role} → {}", route_name(route));
+            if has_endpoint_measurements(route) {
+                title.push_str(&format!(
+                    " · {} · замер {}",
+                    latency(route, elapsed),
+                    speed_test(route, elapsed)
+                ));
+            }
+            groups.children.push(node(&id, "status", label(&title)));
+            tooltips.insert(id, format!("{title}\n{}", route_tooltip(route, elapsed)));
+        }
+    }
+    if groups.children.is_empty() {
+        groups.children.push(node(
+            "compact-groups-unavailable",
+            "status",
+            "Подтверждённые маршруты пока недоступны",
+        ));
+    }
+    menu.push(groups);
+    menu.push(node("compact-actions-separator", "separator", ""));
+
+    if let Some(snapshot) = snapshot {
+        let mut used = BTreeSet::new();
+        for id in ["open", "routing", "connection", "endpoint", "off"] {
+            if let Some(original) = snapshot.menu.iter().find(|node| node.id == id) {
+                let mut item = original.clone();
+                if id == "endpoint" {
+                    item.label = "Выбрать выход".into();
+                }
+                used.insert(original.id.clone());
+                menu.push(item);
+            }
+        }
+        for original in &snapshot.menu {
+            if used.contains(&original.id)
+                || original.local.as_deref() == Some("quit")
+                || original.kind == "separator"
+            {
+                continue;
+            }
+            // Repeated status lines carry no new information in the compact menu.
+            if matches!(original.id.as_str(), "status" | "connection-state") {
+                continue;
+            }
+            details.push(original.clone());
+        }
+    }
+    if !contains_local(&menu, "open") && !contains_local(&details, "open") {
+        menu.push(local("compact-open", "Открыть Bez", "open"));
+    }
+    if let Some(message) = context.action_message {
+        details.push(node("compact-last-action", "status", "Последнее действие"));
+        tooltips.insert("compact-last-action".into(), text(message));
+    }
+    if let Some(error) = context.api_error {
+        details.push(node(
+            "compact-api-error",
+            "status",
+            "Ошибка связи с клиентом",
+        ));
+        tooltips.insert("compact-api-error".into(), text(error));
+    }
+    if !contains_local(&menu, "refresh") && !contains_local(&details, "refresh") {
+        details.push(local("compact-refresh", "Обновить состояние", "refresh"));
+    }
+    let mut more = node("compact-details", "submenu", "Подробнее");
+    more.children = details;
+    menu.push(more);
+    menu.push(node("compact-exit-separator", "separator", ""));
+    if let Some(quit) = snapshot.and_then(|snapshot| {
+        snapshot
+            .menu
+            .iter()
+            .find(|node| node.local.as_deref() == Some("quit"))
+    }) {
+        menu.push(quit.clone());
+    } else if !contains_local(&menu, "quit") {
+        menu.push(local("compact-quit", "Закрыть трей", "quit"));
+    }
+    if changing || context.api_error.is_some() {
+        disabled_api_actions(&mut menu);
+    }
+    let icon_plan = icon_plan(&IconState::observe(
+        snapshot,
+        changing,
+        context.api_error.is_some(),
+    ));
+    let accessibility_label = format!("{}. {primary}", icon_plan.accessibility_label);
+    let mut tooltip = format!("Bez\n{summary}\n{primary}\n{measurements}\n{traffic}");
+    match &stage {
+        Some(stage) => tooltip.push_str(&format!("\n{stage}")),
+        None if context.busy => tooltip.push_str("\nВыполняется действие"),
+        None => {}
+    }
+    if let Some(error) = context.api_error {
+        tooltip.push_str(&format!("\n{}", text(error)));
+    }
+    CompactMacTrayView {
+        button_title: String::new(),
+        icon_plan,
+        accessibility_label,
+        tooltip,
+        menu,
+        tooltips,
+    }
+}

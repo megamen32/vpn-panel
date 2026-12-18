@@ -232,8 +232,8 @@ pub(super) fn snapshot(root: &Path) -> Result<Value> {
         Ok(v) => (v, None),
         Err(e) => (json!({}), Some(e.to_string())),
     };
-    let runtime = optional_json(&root.join("config.json"), base.clone())?;
-    let routes = active_routes(root, &runtime, running);
+    let (runtime, revision) = revisioned_json(&root.join("config.json"), base.clone())?;
+    let routes = active_routes(root, &runtime, revision.as_deref(), running);
     let active = routes
         .iter()
         .find(|r| r["role"] == "Main")

@@ -531,6 +531,304 @@ impl SavedFiles {
         }
     }
 }
+
+const HEAL_TRANSACTION: &str = "heal-transaction.json";
+const HEAL_FILES: [&str; 2] = ["config.json", "heal-rules.json"];
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HealFileRecord {
+    present: bool,
+    versions: usize,
+}
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HealJournal {
+    schema: String,
+    backup: String,
+    restored: bool,
+    files: BTreeMap<String, HealFileRecord>,
+}
+
+/// Durable owner of the narrow config/receipt transaction. Only values recorded
+/// before our own write are eligible for restoration after an interrupted host.
+pub(super) struct HealTransaction {
+    root: PathBuf,
+    backup: PathBuf,
+    journal: HealJournal,
+}
+impl HealTransaction {
+    pub(super) fn begin(root: &Path) -> Result<Self> {
+        Self::publish(SavedFiles::take(root, &HEAL_FILES)?)
+    }
+    fn publish(saved: SavedFiles) -> Result<Self> {
+        if fs::symlink_metadata(saved.root.join(HEAL_TRANSACTION)).is_ok() {
+            return Err("an interrupted heal transaction must be recovered first".into());
+        }
+        let journal = HealJournal {
+            schema: "bez.heal.transaction.v1".into(),
+            backup: saved
+                .backup
+                .file_name()
+                .and_then(|v| v.to_str())
+                .ok_or("invalid heal backup name")?
+                .into(),
+            restored: false,
+            files: saved
+                .files
+                .iter()
+                .map(|(name, data)| {
+                    (
+                        name.clone(),
+                        HealFileRecord {
+                            present: data.is_some(),
+                            versions: 0,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let transaction = Self {
+            root: saved.root,
+            backup: saved.backup,
+            journal,
+        };
+        transaction.save()?;
+        Ok(transaction)
+    }
+    fn save(&self) -> Result<()> {
+        atomic_write(
+            &self.root.join(HEAL_TRANSACTION),
+            &serde_json::to_vec(&self.journal)?,
+        )
+    }
+    fn load(root: &Path) -> Result<Option<Self>> {
+        let path = root.join(HEAL_TRANSACTION);
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        let journal: HealJournal = serde_json::from_slice(&read_file(&path, 65_536, true)?)?;
+        let suffix = journal
+            .backup
+            .strip_prefix(".native-rollback-")
+            .ok_or("invalid heal journal backup")?;
+        if journal.schema != "bez.heal.transaction.v1"
+            || suffix.is_empty()
+            || suffix.len() > 128
+            || !suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            || journal.files.len() != HEAL_FILES.len()
+            || HEAL_FILES
+                .iter()
+                .any(|name| !journal.files.contains_key(*name))
+            || journal.files.values().any(|record| record.versions > 4)
+        {
+            return Err("invalid heal transaction journal".into());
+        }
+        let backup = root.join(&journal.backup);
+        let meta = fs::symlink_metadata(&backup)?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err("unsafe heal transaction backup".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != uid() || meta.mode() & 0o077 != 0 {
+                return Err("unsafe heal transaction backup permissions".into());
+            }
+        }
+        Ok(Some(Self {
+            root: root.into(),
+            backup,
+            journal,
+        }))
+    }
+    fn before(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let record = self
+            .journal
+            .files
+            .get(name)
+            .ok_or("untracked heal transaction file")?;
+        if record.present {
+            Ok(Some(read_file(&self.backup.join(name), MAX_FILE, true)?))
+        } else {
+            Ok(None)
+        }
+    }
+    fn current(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let path = self.root.join(name);
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+            Ok(_) => read_file(&path, MAX_FILE, false).map(Some),
+        }
+    }
+    fn candidate(&self, name: &str, index: usize) -> PathBuf {
+        self.backup.join(format!("{name}.candidate-{index}"))
+    }
+    fn owns(&self, name: &str, value: &Option<Vec<u8>>) -> Result<bool> {
+        if *value == self.before(name)? {
+            return Ok(true);
+        }
+        let Some(bytes) = value else {
+            return Ok(false);
+        };
+        let record = self
+            .journal
+            .files
+            .get(name)
+            .ok_or("untracked heal transaction file")?;
+        for index in 0..record.versions {
+            if *bytes == read_file(&self.candidate(name, index), MAX_FILE, true)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    pub(super) fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.verify_owner()?;
+        if bytes.len() as u64 > MAX_FILE || !HEAL_FILES.contains(&name) {
+            return Err("invalid heal transaction write".into());
+        }
+        let current = self.current(name)?;
+        if !self.owns(name, &current)? {
+            return Err("heal transaction state changed; newer state preserved".into());
+        }
+        if !self.owns(name, &Some(bytes.to_vec()))? {
+            let index = self
+                .journal
+                .files
+                .get(name)
+                .ok_or("untracked heal file")?
+                .versions;
+            if index >= 4 {
+                return Err("heal transaction version limit exceeded".into());
+            }
+            atomic_write(&self.candidate(name, index), bytes)?;
+            self.journal
+                .files
+                .get_mut(name)
+                .ok_or("untracked heal file")?
+                .versions += 1;
+            // Publish expected bytes before the target write. A crash at either
+            // side leaves the current value in the known ownership set.
+            self.save()?;
+        }
+        atomic_write(&self.root.join(name), bytes)
+    }
+    fn restore_files(&mut self) -> Result<()> {
+        self.verify_owner()?;
+        let mut previous = BTreeMap::new();
+        // Compare every file before changing any; divergent newer data survives.
+        for name in HEAL_FILES {
+            if !self.owns(name, &self.current(name)?)? {
+                return Err("heal rollback state changed; newer state preserved".into());
+            }
+            previous.insert(name, self.before(name)?);
+        }
+        for (name, data) in previous {
+            if self.current(name)? == data {
+                continue;
+            }
+            if let Some(bytes) = data {
+                atomic_write(&self.root.join(name), &bytes)?;
+            } else {
+                remove_if_exists(&self.root.join(name))?;
+            }
+        }
+        for name in HEAL_FILES {
+            if self.current(name)? != self.before(name)? {
+                return Err("heal rollback readback mismatch".into());
+            }
+        }
+        self.journal.restored = true;
+        self.save()
+    }
+    fn verify_owner(&self) -> Result<()> {
+        let observed: HealJournal =
+            serde_json::from_slice(&read_file(&self.root.join(HEAL_TRANSACTION), 65_536, true)?)?;
+        if observed != self.journal {
+            return Err("heal transaction owner changed; newer journal preserved".into());
+        }
+        Ok(())
+    }
+    fn commit_with(&mut self, retire: impl FnOnce(&Path) -> Result<bool>) -> Result<()> {
+        self.verify_owner()?;
+        for name in HEAL_FILES {
+            if !self.owns(name, &self.current(name)?)? {
+                return Err("heal commit state changed; newer state preserved".into());
+            }
+        }
+        // Unlink is the commit point. Failed retirement retains both the live
+        // handle and journal for rollback; cleanup after it cannot undo success.
+        let durable = retire(&self.root.join(HEAL_TRANSACTION))?;
+        if durable {
+            let _ = fs::remove_dir_all(&self.backup);
+        }
+        Ok(())
+    }
+    pub(super) fn commit(&mut self) -> Result<()> {
+        let root = self.root.clone();
+        self.commit_with(|journal| {
+            fs::remove_file(journal)?;
+            // If directory sync is unavailable, keep the backup: an old journal
+            // could reappear after a crash and must still be recoverable.
+            Ok(File::open(&root).and_then(|file| file.sync_all()).is_ok())
+        })
+    }
+    fn restore_with(
+        mut self,
+        stopped: bool,
+        reconcile: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        self.restore_files()?;
+        if stopped {
+            // Keep the journal for later reconciliation. STOP cleanup restores
+            // only owned files and never calls any network-start/restart effect.
+            return Ok(());
+        }
+        reconcile(&mut self)?;
+        self.commit()
+    }
+    pub(super) fn rollback(self) -> Result<()> {
+        self.restore_with(check_stop().is_err(), |transaction| {
+            let root = transaction.root.clone();
+            refresh_routes_inner(&root, Some(transaction)).map(|_| ())
+        })
+    }
+}
+
+pub(super) fn heal_transaction_pending(root: &Path) -> bool {
+    fs::symlink_metadata(root.join(HEAL_TRANSACTION)).is_ok()
+}
+pub(super) fn recover_heal_transaction(root: &Path, allow_network: bool) -> Result<()> {
+    let Some(transaction) = HealTransaction::load(root)? else {
+        return Ok(());
+    };
+    let stopped = !allow_network || check_stop().is_err();
+    if stopped && transaction.journal.restored {
+        return Ok(());
+    }
+    transaction.restore_with(stopped, |transaction| {
+        let root = transaction.root.clone();
+        refresh_routes_inner(&root, Some(transaction)).map(|_| ())
+    })
+}
+
+pub(super) fn write_heal_policy_transaction(
+    root: &Path,
+    next: &Value,
+    transaction: &mut HealTransaction,
+) -> Result<String> {
+    transaction.write_file("heal-rules.json", &serde_json::to_vec(next)?)?;
+    refresh_routes_inner(root, Some(transaction))?;
+    if optional_json(&root.join("heal-rules.json"), Value::Null)? != *next {
+        return Err("repair policy readback mismatch".into());
+    }
+    Ok("bez: правила восстановления сохранены\n".into())
+}
+
 pub(super) fn write_heal_policy(root: &Path, next: &Value) -> Result<String> {
     let saved = SavedFiles::take(root, &["heal-rules.json", "config.json"])?;
     let action = (|| -> Result<String> {
@@ -837,6 +1135,12 @@ fn apply_dns_scope(root: &Path, scope: &DnsScope, policy: &Value) -> Result<()> 
     Ok(())
 }
 pub(super) fn refresh_routes(root: &Path) -> Result<String> {
+    refresh_routes_inner(root, None)
+}
+fn refresh_routes_inner(
+    root: &Path,
+    mut transaction: Option<&mut HealTransaction>,
+) -> Result<String> {
     let d = DesktopSnapshot::read(root)?;
     let base = base_config(root)?;
     let config = materialize(root, &base, &d.profile, &d.selected_endpoint)?;
@@ -859,7 +1163,12 @@ pub(super) fn refresh_routes(root: &Path) -> Result<String> {
         if dns_scope(root)? != scope {
             return Err("Smart DNS scope changed before commit".into());
         }
-        atomic_write(&root.join("config.json"), &serde_json::to_vec(&config)?)?;
+        let bytes = serde_json::to_vec(&config)?;
+        if let Some(transaction) = transaction.as_deref_mut() {
+            transaction.write_file("config.json", &bytes)?;
+        } else {
+            atomic_write(&root.join("config.json"), &bytes)?;
+        }
         if running {
             restart_daemon(root)?;
         }
@@ -1949,5 +2258,165 @@ mod materialization_tests {
         assert_eq!(p["sites"]["changed.example.org"], "proxy");
         assert_eq!(p["sites"]["local.example.org"], "direct");
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod browser_recovery_transaction_tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn fixture() -> Fixture {
+        let root = std::env::temp_dir().join(format!(
+            "bez-heal-transaction-{}-{}",
+            std::process::id(),
+            secure_token().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        atomic_write(&root.join("config.json"), b"original config").unwrap();
+        atomic_write(
+            &root.join("heal-rules.json"),
+            br#"{"enabled":true,"rules":[]}"#,
+        )
+        .unwrap();
+        Fixture(root)
+    }
+    fn begin(root: &Path) -> HealTransaction {
+        HealTransaction::publish(SavedFiles::capture(root, &HEAL_FILES, false).unwrap()).unwrap()
+    }
+    #[test]
+    fn browser_recovery_real_snapshot_stop_rollback_never_restarts_networking() {
+        let state = fixture();
+        let mut transaction = begin(&state.0);
+        transaction
+            .write_file("config.json", b"tentative config")
+            .unwrap();
+        transaction
+            .write_file(
+                "heal-rules.json",
+                br#"{"enabled":true,"rules":[{"proxySuccesses":0}]}"#,
+            )
+            .unwrap();
+        transaction
+            .restore_with(true, |_| panic!("STOP must never reconcile/restart"))
+            .unwrap();
+        assert_eq!(
+            fs::read(state.0.join("config.json")).unwrap(),
+            b"original config"
+        );
+        assert_eq!(
+            fs::read(state.0.join("heal-rules.json")).unwrap(),
+            br#"{"enabled":true,"rules":[]}"#
+        );
+        assert!(heal_transaction_pending(&state.0));
+        let recovered = HealTransaction::load(&state.0).unwrap().unwrap();
+        let mut calls = 0;
+        recovered
+            .restore_with(false, |_| {
+                calls += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert!(!heal_transaction_pending(&state.0));
+    }
+    #[test]
+    fn browser_recovery_interrupted_transaction_recovers_only_recorded_bytes() {
+        let state = fixture();
+        let mut transaction = begin(&state.0);
+        transaction
+            .write_file("config.json", b"tentative config")
+            .unwrap();
+        transaction
+            .write_file("heal-rules.json", b"tentative receipt")
+            .unwrap();
+        transaction
+            .write_file("heal-rules.json", b"verified receipt before commit")
+            .unwrap();
+        drop(transaction); // Simulate termination before the journal commit.
+        let recovered = HealTransaction::load(&state.0).unwrap().unwrap();
+        recovered.restore_with(false, |_| Ok(())).unwrap();
+        assert_eq!(
+            fs::read(state.0.join("config.json")).unwrap(),
+            b"original config"
+        );
+        assert!(!heal_transaction_pending(&state.0));
+    }
+    #[test]
+    fn browser_recovery_journal_preserves_newer_divergent_state_atomically() {
+        let state = fixture();
+        let mut transaction = begin(&state.0);
+        transaction
+            .write_file("config.json", b"tentative config")
+            .unwrap();
+        transaction
+            .write_file("heal-rules.json", b"tentative receipt")
+            .unwrap();
+        atomic_write(&state.0.join("config.json"), b"newer user config").unwrap();
+        let error = transaction
+            .restore_with(false, |_| panic!("divergence must not reconcile"))
+            .unwrap_err();
+        assert!(error.to_string().contains("newer state preserved"));
+        assert_eq!(
+            fs::read(state.0.join("config.json")).unwrap(),
+            b"newer user config"
+        );
+        assert_eq!(
+            fs::read(state.0.join("heal-rules.json")).unwrap(),
+            b"tentative receipt"
+        );
+        assert!(heal_transaction_pending(&state.0));
+    }
+    #[test]
+    fn browser_recovery_journal_rejects_restore_paths_outside_fixed_root() {
+        let state = fixture();
+        let transaction = begin(&state.0);
+        let mut value = serde_json::to_value(&transaction.journal).unwrap();
+        value["backup"] = json!("../elsewhere");
+        atomic_write(
+            &state.0.join(HEAL_TRANSACTION),
+            &serde_json::to_vec(&value).unwrap(),
+        )
+        .unwrap();
+        assert!(HealTransaction::load(&state.0).is_err());
+    }
+    #[test]
+    fn browser_recovery_cleanup_adapter_restores_without_platform_network_calls() {
+        let state = fixture();
+        let mut transaction = begin(&state.0);
+        transaction
+            .write_file("config.json", b"tentative config")
+            .unwrap();
+        drop(transaction);
+        recover_heal_transaction(&state.0, false).unwrap();
+        assert_eq!(
+            fs::read(state.0.join("config.json")).unwrap(),
+            b"original config"
+        );
+        assert!(heal_transaction_pending(&state.0));
+    }
+    #[test]
+    fn browser_recovery_failed_journal_retirement_keeps_snapshot_for_rollback() {
+        let state = fixture();
+        let mut transaction = begin(&state.0);
+        transaction
+            .write_file("config.json", b"tentative config")
+            .unwrap();
+        let error = transaction
+            .commit_with(|_| Err("retirement failed".into()))
+            .unwrap_err();
+        assert!(error.to_string().contains("retirement failed"));
+        assert!(heal_transaction_pending(&state.0));
+        transaction.restore_with(false, |_| Ok(())).unwrap();
+        assert_eq!(
+            fs::read(state.0.join("config.json")).unwrap(),
+            b"original config"
+        );
+        assert!(!heal_transaction_pending(&state.0));
     }
 }

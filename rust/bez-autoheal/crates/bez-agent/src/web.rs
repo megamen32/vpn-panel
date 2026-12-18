@@ -13,6 +13,7 @@ mod quick;
 mod scheduler;
 mod support;
 mod tailscale;
+mod tray_status;
 
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
@@ -801,6 +802,25 @@ async fn desktop_state(
         let snapshot = tokio::task::spawn_blocking(|| {
             let mut snapshot = crate::native_cli::snapshot()?;
             operations::enrich_measurements(&mut snapshot);
+            let registration = if cfg!(any(target_os = "macos", target_os = "linux")) {
+                crate::native_cli::browser_registration(&["status".into()])
+                    .ok()
+                    .and_then(|output| serde_json::from_str::<serde_json::Value>(&output).ok())
+            } else {
+                None
+            };
+            let healing = if cfg!(target_os = "macos") {
+                crate::native_cli::execute_guarded(&["heal".into(), "status".into()], || true)
+                    .ok()
+                    .and_then(|output| serde_json::from_str::<serde_json::Value>(&output).ok())
+            } else {
+                None
+            };
+            snapshot["browserRecovery"] = native::browser_recovery_state(
+                std::env::consts::OS,
+                registration.as_ref(),
+                healing.as_ref(),
+            );
             if let Ok(update) = crate::runtime_cli::update_status() {
                 snapshot["update"] = serde_json::json!({
                     "state": update["state"], "current": update["currentVersion"],
@@ -876,6 +896,15 @@ async fn desktop_state(
         payload["detailsUrl"] = serde_json::json!("/#advanced");
         payload["menu"] = native::menu(&v1_contract(), &payload);
     }
+    let observed_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    payload["trayStatus"] = tray_status::project(
+        &payload,
+        observed_at,
+        &crate::native_cli::traffic_snapshot(),
+    );
     payload["clientVersion"] = serde_json::json!(runtime_release_version());
     payload["sourceCommit"] =
         serde_json::json!(option_env!("BEZ_SOURCE_COMMIT").unwrap_or("unknown"));

@@ -8,10 +8,22 @@ import {fileURLToPath,pathToFileURL} from "node:url";
 const run=promisify(execFile);
 const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 export const components=["bez","bez-tray","bez-native-xray","bez-native-dns"];
+export const rootComponents=["bez-native-xray","bez-native-dns"];
+const workspace="rust/bez-autoheal";
+// Every source the root executables are compiled from. The UI module and the
+// tests of bez-platform are not linked into them.
+export const rootInputs=[
+ `${workspace}/Cargo.lock`,`${workspace}/Cargo.toml`,`${workspace}/rust-toolchain.toml`,
+ `${workspace}/crates/bez-agent/Cargo.toml`,`${workspace}/crates/bez-agent/build.rs`,
+ `${workspace}/crates/bez-agent/src/bin/bez-native-xray.rs`,`${workspace}/crates/bez-agent/src/bin/native_xray`,
+ `${workspace}/crates/bez-agent/src/bin/bez-native-dns.rs`,`${workspace}/crates/bez-agent/src/bin/native_dns`,
+ `${workspace}/crates/bez-platform`,"config/infrastructure.example.json",
+ `:(exclude)${workspace}/crates/bez-platform/src/ui`,`:(exclude)${workspace}/crates/bez-platform/tests`,
+];
 const targets={"macos-arm64":"aarch64-apple-darwin","macos-x64":"x86_64-apple-darwin","linux-x64":"x86_64-unknown-linux-gnu","linux-arm64":"aarch64-unknown-linux-gnu","windows-x64":"x86_64-pc-windows-msvc","windows-arm64":"aarch64-pc-windows-msvc"};
 export function parseArgs(args){
  const result={root:sourceRoot};
- const keys={"--root":"root","--out":"out","--commit":"commit","--platform":"platform","--cargo-target-dir":"targetDir","--rust-target":"rustTarget"};
+ const keys={"--root":"root","--out":"out","--commit":"commit","--platform":"platform","--cargo-target-dir":"targetDir","--rust-target":"rustTarget","--root-components-from":"rootFrom"};
  for(let i=0;i<args.length;i++){const key=keys[args[i]];if(!key||!args[i+1])throw Error("Unknown or incomplete native build option");result[key]=args[++i];}
  if(!result.out||!/^[0-9a-f]{40}$/.test(result.commit||"")||!Object.hasOwn(targets,result.platform))throw Error("Native build requires --out DIR --commit SHA --platform PLATFORM");
  return result;
@@ -46,13 +58,25 @@ export async function verifyRuntimeFiles(directory,{commit,platform,version}={})
  return manifest;
 }
 async function sha256(file){return createHash("sha256").update(await readFile(file)).digest("hex");}
-export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDir,rustTarget:requestedTarget}){
+// Root executables of an installed Bez package, reused when none of their
+// sources changed. macOS stamps every build with a new linker UUID, so a
+// recompiled root executable never matches the package byte for byte, and the
+// client would ask for the administrator password on every update.
+export async function pinnedRootArtifacts({root=sourceRoot,commit,platform,from,diff=defaultDiff}){
+ const manifest=await verifyRuntimeFiles(path.resolve(from),{platform});
+ const changed=(await diff(root,manifest.sourceCommit,commit,rootInputs)).trim();
+ if(changed)throw Error("Root components changed since "+manifest.sourceCommit+"; ship the Bez package instead:\n"+changed);
+ return Object.fromEntries(rootComponents.map(name=>[name,{file:path.join(path.resolve(from),artifactFilename(platform,name)),...manifest.artifacts[name]}]));
+}
+async function defaultDiff(root,from,to,paths){return (await run("git",["diff","--name-only",from,to,"--",...paths],{cwd:root})).stdout;}
+export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDir,rustTarget:requestedTarget,rootFrom}){
  root=path.resolve(root);out=path.resolve(out);
  const exact=async()=>{const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();if(head!==commit||dirty)throw Error("Native release requires clean exact source commit");};
  await exact();
  const versionSource=await readFile(path.join(root,"src/bez-version.ts"),"utf8");
  const version=versionSource.match(/BEZ_CLIENT_VERSION\s*=\s*["']([0-9]+\.[0-9]+\.[0-9]+)["']/)?.[1];
  if(!version)throw Error("Canonical Bez release version missing");
+ const pinned=rootFrom?await pinnedRootArtifacts({root,commit,platform,from:rootFrom}):{};
  const target=rustTarget(platform,requestedTarget),cargoTarget=path.resolve(targetDir||path.join(out,".cargo"));
  await mkdir(cargoTarget,{recursive:true});
  await run("cargo",["build","--offline","--locked","--release","--target",target,"--target-dir",cargoTarget,"-p","bez-agent"],{
@@ -66,11 +90,12 @@ export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDi
  try{
   const artifacts={};
   for(const name of components){
-   const source=path.join(cargoTarget,target,"release",name+(platform.startsWith("windows")?".exe":""));
+   const source=pinned[name]?.file??path.join(cargoTarget,target,"release",name+(platform.startsWith("windows")?".exe":""));
    const destination=path.join(stage,artifactFilename(platform,name));
    await copyFile(source,destination);await chmod(destination,0o755);
    const handle=await open(destination,"r+");try{await handle.sync();}finally{await handle.close();}
    const bytes=await readFile(destination);artifacts[name]={sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
+   if(pinned[name]&&(pinned[name].sha256!==artifacts[name].sha256||pinned[name].bytes!==artifacts[name].bytes))throw Error("Pinned root component changed while copying: "+name);
   }
   const manifest={schema:"bez.runtime.v1",sourceCommit:commit,version,platform,artifacts};
   await writeFile(path.join(stage,"runtime-manifest.json"),JSON.stringify(manifest,null,2)+"\n",{mode:0o600});

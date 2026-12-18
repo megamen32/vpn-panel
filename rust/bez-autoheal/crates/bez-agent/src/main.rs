@@ -1,3 +1,4 @@
+pub mod browser_recovery;
 pub mod commands;
 pub mod gateway_cli;
 pub mod legacy;
@@ -75,13 +76,20 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if let Some(result) = browser_recovery::dispatch(&arguments) {
+        return result.map_err(|error| -> Box<dyn std::error::Error> { error });
+    }
     tracing_subscriber::fmt()
         .with_env_filter("bez_agent=info")
         .with_target(false)
         .try_init()
         .ok();
 
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if let Some(output) = bez_plan::execute(&arguments, std::io::stdin().lock())? {
+        print!("{output}");
+        return Ok(());
+    }
     if let Some(output) = gateway_cli::execute(&arguments).await? {
         print!("{output}");
         return Ok(());
@@ -643,8 +651,14 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
             interval.tick().await;
+            // Passive collection is capped and off-path; reconciliation never waits for it.
+            native_cli::schedule_traffic_sample();
             match tokio::task::spawn_blocking(move || {
-                reconciler.poll();
+                // Recover a terminated browser transaction before consumers are
+                // reconciled. The same mutation lock skips active native hosts.
+                if native_cli::recover_browser_transaction().is_ok() {
+                    reconciler.poll();
+                }
                 reconciler
             })
             .await

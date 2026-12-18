@@ -1,17 +1,35 @@
 # Transparent Smart Edge add-on
 
-This repository is the single source of truth for the add-on **code**: Go
-sources under `smartdns/` and `smartedge/`, `rootfs/`, `Dockerfile`, and the
-tests all live here and are edited here. The separate public repository
-`https://github.com/megamen32/haos-smart-edge-addons` is packaging and release
-only; it consumes this tree and never carries add-on code of its own. If a fix
-or a feature looks like it belongs only in that repository, it belongs here.
+The private VPN Panel repository is the canonical source for the add-on code:
+Go adapters under `smartdns/` and `smartedge/`, `rootfs/`, `Dockerfile`, tests,
+and the shared Rust policy under `rust/bez-autoheal` are edited there.
+
+The release path is **private canonical source → audited public VPN Panel
+mirror → image publisher**. Private-repository Actions are disabled. The
+enabled workflow in `megamen32/vpn-panel` publishes an image only through an
+explicit manual run on `main` with publication selected. Pull-request and push
+builds validate source without publishing it.
+
+`megamen32/haos-smart-edge-addons` owns HAOS Store metadata and retains a
+matching compatibility source snapshot. It is not a second image publisher.
+Advance its version only after the reviewed image and digest are available.
+Runtime policy and transport credentials remain in private app data.
 
 This local HAOS add-on runs the existing VPN Panel `smartdns-go` resolver,
 Smart Edge, and a pinned statically linked sing-box `1.13.14` together.
 SmartDNS selects configured domains and synthesizes the router LAN address;
 the TCP edge reads TLS SNI and opens an HTTP `CONNECT` tunnel through the
 add-on's loopback-only sing-box listener.
+
+Route and repair decisions use the shared Rust `bez-domain` core through
+`bez-plan`. Go, Python and shell retain their existing measurement and effect
+boundaries; no additional healing daemon is introduced. The image build stages
+the Rust workspace and shared adapter from one exact Git commit with
+`scripts/stage-infrastructure-planner.py`, then builds the planner with pinned
+Rust 1.82. The generated `shared-autoheal` directory is build input, not a
+second source tree to edit. See the
+[owner matrix](../../../rust/bez-autoheal/docs/shared-autoheal-owners.md) for
+the distinct regional, OpenAI, Codex and local-repair contours.
 
 `/data/config.json` is the durable, panel-rendered SmartDNS policy. On first
 boot only, a direct-only safe default is created there. Each start writes
@@ -79,11 +97,19 @@ Nginx Proxy Manager release their listeners, change `dns_port` to `53` and
 `edge_port` to `443`. The router can then keep advertising `10.77.0.10` for
 DNS and statically forward DNS/TCP edge traffic to `10.77.0.12`.
 
-For an already active final-port local add-on, use
-`scripts/deploy-haos-transparent-smart-edge.sh --update-live`. It preserves the
-current listener ports, pre-validates the new transport before rebuilding,
-checks the runtime group shape and YouTube path, and prints its rollback
-receipt. `--staging` remains for a not-yet-cut-over installation.
+For the active Store app `00000000_bezrabotnyi_transparent_smart_edge`, follow
+the [image update and recovery procedure](../../../docs/operations/20261213-haos-shared-autoheal-image-update.md).
+Publish and verify the image before changing Store metadata, capture an
+app-scoped backup, and use the normal Supervisor app update. Verify the actual
+image, embedded planner revision and readiness afterward. Keep existing
+options, policy and transport data; a new YAML default is not an instruction
+to overwrite installed options.
+
+`scripts/deploy-haos-transparent-smart-edge.sh --update-live` remains a broader
+legacy transport/config migration. It re-applies options, policy and transport
+and must not be used as a binary-only image refresh. Its local-source rollback
+does not establish an image downgrade for the current Store app. `--staging`
+is for a not-yet-cut-over installation, not the existing Store app.
 
 ## SmartDNS cache improvements
 
@@ -111,16 +137,26 @@ EOF.
 
 ## Building on a plain machine
 
-The add-on builds with nothing but a Go toolchain, so code changes can be
-verified without HAOS or Docker:
+Go checks validate the resolver and network adapters; shared policy checks
+also require Rust. The following commands run from this add-on directory and
+do not require HAOS or change the default Rust toolchain:
 
 ```bash
-(cd smartdns && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/smartdns .)
-(cd smartedge && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/smart-edge .)
+(cd ../../../rust/bez-autoheal && cargo +1.82.0 test --locked -p bez-domain -p bez-plan)
 (cd smartdns && go vet ./... && go test -race ./...)
+(cd smartedge && RUSTUP_TOOLCHAIN=1.82.0 go test -race ./...)
 (cd smartdns && gofmt -l .)
 ./tests/options-false.test.sh
 ```
 
-Both binaries stay environment-configured: no HAOS-only path is compiled in.
-`Dockerfile` remains the release build and pulls a pinned Go builder stage.
+The Codex adapter fixtures use the real planner. `BEZ_PLAN_TEST_BIN` may point
+to an already built matching native executable; otherwise the fixture builds
+it from the shared workspace. A missing dependency is a failed check.
+
+`Dockerfile` remains the release build, using pinned Rust and Go builder
+stages. From the repository root,
+`scripts/build-haos-addon-image.sh` can create a local validation image from
+`BEZ_SOURCE_REVISION=<exact-commit>` and stage its matching shared core. The
+public manual workflow is the publishing entrypoint. Record both the private
+source/export receipt and the public build commit; the planner's embedded
+source revision must match the commit actually staged for that image.

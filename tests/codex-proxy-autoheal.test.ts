@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { createServer } from "node:net";
 import test from "node:test";
+import { plannerBinary } from "./helpers/bez-plan.ts";
 
 const root = path.resolve(new URL("..", import.meta.url).pathname);
 const artifacts = path.join(root, "deploy/server-44/codex-proxy-autoheal");
@@ -19,13 +20,13 @@ async function createHarness(name: string, failures: number) {
     .then(() => mkdtemp(path.join(root, ".tmp", "codex-proxy-autoheal-" + name + "-")));
   const bin = path.join(tempRoot, "bin");
   const state = path.join(tempRoot, "state");
-  await Promise.all([mkdir(bin), mkdir(state)]);
+  await Promise.all([mkdir(bin), mkdir(state, { mode: 0o700 })]);
   const curlLog = path.join(tempRoot, "curl.log");
   const systemctlLog = path.join(tempRoot, "systemctl.log");
   const logger = path.join(bin, "logger");
   const systemctl = path.join(bin, "systemctl");
   const curl = path.join(bin, "curl");
-  const sleep = path.join(bin, "sleep");
+  const sleep = path.join(bin, "retry-sleep");
   const flock = path.join(bin, "flock");
   await Promise.all([
     makeExecutable(logger, "#!/usr/bin/env bash\nexit 0\n"),
@@ -35,6 +36,7 @@ async function createHarness(name: string, failures: number) {
       systemctl,
       "#!/usr/bin/env bash\n" +
         "printf '%s\\n' \"$*\" >> \"" + systemctlLog + "\"\n" +
+        "if [[ $1 == show ]]; then echo 424242; exit 0; fi\n" +
         "if [[ $1 == is-active && $2 != --quiet ]]; then\n" +
         "  echo \"${CODEX_TEST_UNIT_STATE:-inactive}\"\n" +
         "  [[ ${CODEX_TEST_UNIT_STATE:-inactive} == active ]]\n" +
@@ -69,6 +71,8 @@ function runHarness(harness: Awaited<ReturnType<typeof createHarness>>, override
       CODEX_PROXY_AUTOHEAL_SLEEP: harness.sleep,
       CODEX_PROXY_AUTOHEAL_RETRY_DELAY_SECONDS: "0",
       CODEX_PROXY_AUTOHEAL_REPAIR_COOLDOWN_SECONDS: "900",
+      BEZ_PLAN_BIN: plannerBinary(),
+      BEZ_PLAN_ADAPTER: path.join(root, "deploy/shared/bez-plan-adapter.sh"),
       ...overrides,
     },
   });
@@ -101,7 +105,8 @@ test("healthy OpenAI proxy canary does not restart sing-box", async () => {
     const result = runHarness(harness);
     assert.equal(result.status, 0, result.stderr);
     const systemctlCalls = await readFile(harness.systemctlLog, "utf8").catch(() => "");
-    assert.equal(systemctlCalls, "");
+    assert.match(systemctlCalls, /^show --property=MainPID --value sing-box$/m);
+    assert.doesNotMatch(systemctlCalls, /^restart /m);
     assert.match(await readFile(path.join(harness.state, "state"), "utf8"), /^status=healthy$/m);
   } finally {
     await rm(harness.tempRoot, { recursive: true, force: true });
@@ -149,6 +154,13 @@ test("an upstream outage preserves an active proxy that accepts local connection
     assert.equal(result.status, 1, result.stderr);
     assert.doesNotMatch(await readFile(harness.systemctlLog, "utf8"), /^restart /m);
     assert.match(await readFile(path.join(harness.state, "state"), "utf8"), /^status=degraded$/m);
+    const observation = JSON.parse(await readFile(path.join(harness.state, "status.json"), "utf8"));
+    assert.equal(observation.exit_code, 1);
+    assert.equal(observation.outcome, "degraded");
+    assert.equal(observation.plan.reason, "upstream_unavailable_local_healthy");
+    assert.equal(observation.local_ok, true);
+    assert.equal(observation.upstream_ok, false);
+    assert.equal(observation.target_main_pid, 424242);
   } finally {
     listener.close();
     await rm(harness.tempRoot, { recursive: true, force: true });
@@ -188,9 +200,42 @@ test("repair cooldown prevents repeated restarts during an upstream outage", asy
     const result = runHarness(harness);
     assert.equal(result.status, 1);
     const systemctlCalls = await readFile(harness.systemctlLog, "utf8").catch(() => "");
-    assert.equal(systemctlCalls, "");
+    assert.doesNotMatch(systemctlCalls, /^restart /m);
     assert.match(await readFile(path.join(harness.state, "state"), "utf8"), /^status=degraded$/m);
   } finally {
     await rm(harness.tempRoot, { recursive: true, force: true });
   }
+});
+
+test("planner unavailable preserves the Codex proxy without a legacy restart fallback", async () => {
+  const harness = await createHarness("planner-missing", 2);
+  try {
+    const result = runHarness(harness, { BEZ_PLAN_BIN: path.join(harness.tempRoot, "missing-planner") });
+    assert.equal(result.status, 1);
+    const calls = await readFile(harness.systemctlLog, "utf8").catch(() => "");
+    assert.doesNotMatch(calls, /^restart /m);
+  } finally { await rm(harness.tempRoot, { recursive: true, force: true }); }
+});
+
+test("directory reservation cannot authorize a Codex proxy restart", async () => {
+  const harness = await createHarness("planner-state-directory", 2);
+  try {
+    await mkdir(path.join(harness.state, "planner.json"));
+    const result = runHarness(harness);
+    assert.equal(result.status, 1);
+    const calls = await readFile(harness.systemctlLog, "utf8").catch(() => "");
+    assert.doesNotMatch(calls, /^restart /m);
+  } finally { await rm(harness.tempRoot, { recursive: true, force: true }); }
+});
+
+test("legacy cooldown is imported into opaque Rust state before any possible restart", async () => {
+  const harness = await createHarness("planner-cooldown-import", 99);
+  try {
+    const previous = Math.floor(Date.now() / 1000);
+    await writeFile(path.join(harness.state, "state"), `status=failed\nlast_repair=${previous}\nchecked_at=test\n`);
+    assert.equal(runHarness(harness).status, 1);
+    const state = JSON.parse(await readFile(path.join(harness.state, "planner.json"), "utf8"));
+    assert.equal(state.last_attempt_ms, previous * 1000);
+    assert.doesNotMatch(await readFile(harness.systemctlLog, "utf8").catch(() => ""), /^restart /m);
+  } finally { await rm(harness.tempRoot, { recursive: true, force: true }); }
 });

@@ -13,6 +13,8 @@ backup_root=${SMART_EDGE_FAILOVER_BACKUP_ROOT:-/root/vpn-panel-smart-edge-failov
 config_dir=${SMART_EDGE_FAILOVER_CONFIG_DIR:-/etc/config}
 initd_dir=${SMART_EDGE_FAILOVER_INITD_DIR:-/etc/init.d}
 probe_command=${SMART_EDGE_FAILOVER_PROBE_COMMAND:-}
+planner_helper=${BEZ_PLAN_ADAPTER:-/usr/lib/vpn-panel/plan-adapter.sh}
+if [ ! -r "$planner_helper" ]; then planner_helper="$(dirname "$0")/../../shared/bez-plan-adapter.sh"; fi
 # Number of egress probes per gateway per cycle. A single probe is too noisy
 # to move the LAN gateway; see usable().
 egress_probe_series=${SMART_EDGE_FAILOVER_EGRESS_PROBE_SERIES:-3}
@@ -253,57 +255,77 @@ save_state() {
     mv "$state_dir/state.new" "$state_dir/state"
 }
 
+json_verdict() {
+    case "$1" in 1) printf true ;; 0) printf false ;; *) printf null ;; esac
+}
+
+planner_metric() {
+    case "$1" in failures|recoveries) ;; *) return 1 ;; esac
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$BEZ_PLAN_RESPONSE" | jq -er ".state.$1"
+    else
+        printf '%s' "$BEZ_PLAN_RESPONSE" | "${BEZ_JSON_FILTER_BIN:-jsonfilter}" -e "@.state.$1"
+    fi
+}
+
 cycle() {
     active=$(current_target) || return 1
     save_phase "$active" checking
-    failures=0; recoveries=0
-    if [ -f "$state_dir/state" ]; then
-        read -r previous failures recoveries <"$state_dir/state"
-        case "$failures:$recoveries" in *[!0-9:]*|:*) failures=0; recoveries=0 ;; esac
-        [ "$previous" = "$active" ] || { failures=0; recoveries=0; }
-    fi
+    [ -r "$planner_helper" ] || { log 'Shared planner adapter is unavailable; routing preserved.' >&2; return 1; }
+    . "$planner_helper"
+    opaque_state=$(bez_plan_state "$state_dir/planner.json") || return 1
     primary_local=0; backup_local=0
     healthy primary && primary_local=1
+    primary_local_at="$(date +%s)000"
     healthy backup && backup_local=1
-    primary_good=$primary_local; backup_good=$backup_local
+    backup_local_at="$(date +%s)000"
     primary_egress=unknown; backup_egress=unknown
-    if [ "$primary_good:$backup_good" = 1:1 ]; then
+    primary_egress_at=null; backup_egress_at=null
+    if [ "$primary_local:$backup_local" = 1:1 ]; then
         primary_egress=0; backup_egress=0
         usable primary && primary_egress=1
+        primary_egress_at="$(date +%s)000"
         usable backup && backup_egress=1
-        if [ "$primary_egress:$backup_egress" != 0:0 ]; then
-            primary_good=$primary_egress; backup_good=$backup_egress
-        fi
+        backup_egress_at="$(date +%s)000"
     fi
+    select_target "$active"
+    configuration_ok=false
+    readback && configuration_ok=true
+    now_ms="$(date +%s)000"
+    manual_target=null
     if [ "$mode" = --force ]; then
-        case "$target" in primary) target_good=$primary_good ;; backup) target_good=$backup_good ;; esac
-        [ "$target_good" = 1 ] || { log "Шлюз $target не прошёл DNS/TLS проверку; маршруты сохранены." >&2; return 1; }
-        switch_target "$target" manual-force || return 1
-        active=$target; failures=0; recoveries=0
-    elif [ "$active" = primary ]; then
-        recoveries=0
-        if [ "$primary_good" = 1 ]; then failures=0; else failures=$((failures + 1)); fi
-        if [ "$primary_good" = 0 ] && [ "$backup_good" = 1 ] && [ "$failures" -ge 2 ]; then
-            if [ "$primary_local" = 0 ]; then reason=primary-local-failure; else reason=primary-egress-failure; fi
-            switch_target backup "$reason" || return 1
-            active=backup; failures=0
-        fi
-    else
-        failures=0
-        if [ "$primary_good" = 1 ]; then recoveries=$((recoveries + 1)); else recoveries=0; fi
-        if [ "$recoveries" -ge 12 ]; then
-            switch_target primary primary-recovered || return 1
-            active=primary; recoveries=0
-        fi
+        manual_target="\"$target\""
     fi
-    if [ "$primary_good:$backup_good" = 0:0 ]; then
+    request=$(printf '{"family":"dual_edge","schema_version":1,"now_ms":%s,"context":"smart-edge:10.77.0.12:10.77.0.40:v1","current":"%s","primary":{"local":{"ok":%s,"checked_at_ms":%s},"egress":{"ok":%s,"checked_at_ms":%s}},"backup":{"local":{"ok":%s,"checked_at_ms":%s},"egress":{"ok":%s,"checked_at_ms":%s}},"configuration":{"ok":%s,"checked_at_ms":%s},"manual_target":%s,"state":%s}' \
+        "$now_ms" "$active" "$(json_verdict "$primary_local")" "$primary_local_at" \
+        "$(json_verdict "$primary_egress")" "$primary_egress_at" \
+        "$(json_verdict "$backup_local")" "$backup_local_at" \
+        "$(json_verdict "$backup_egress")" "$backup_egress_at" \
+        "$configuration_ok" "$now_ms" "$manual_target" "$opaque_state")
+    planner_state="$state_dir/planner.json"
+    if [ "$dry_run" = 1 ]; then planner_state=$(mktemp "${TMPDIR:-/tmp}/smart-edge-plan.XXXXXX") || return 1; fi
+    planned=0
+    bez_plan_call dual_edge "$request" "$planner_state" && planned=1
+    if [ "$dry_run" = 1 ]; then rm -f "$planner_state"; fi
+    [ "$planned" = 1 ] || { log 'Shared planner failed; routing preserved.' >&2; return 1; }
+    # Compatibility status only; all thresholds and transitions live in Rust.
+    failures=$(planner_metric failures) || failures=0
+    recoveries=$(planner_metric recoveries) || recoveries=0
+    case "$failures:$recoveries" in *[!0-9:]*|:*) failures=0; recoveries=0 ;; esac
+    case "$BEZ_PLAN_ACTION" in
+        hold) ;;
+        reject) log "Requested gateway is not verified; routing preserved ($BEZ_PLAN_REASON)." >&2; return 1 ;;
+        switch|repair)
+            case "$BEZ_PLAN_TARGET" in primary|backup) ;; *) return 1 ;; esac
+            [ "$BEZ_PLAN_ACTION" != repair ] || [ "$BEZ_PLAN_TARGET" = "$active" ] || return 1
+            [ "$(current_target)" = "$active" ] || { log 'Gateway changed during observations; routing preserved.' >&2; return 1; }
+            switch_target "$BEZ_PLAN_TARGET" "$BEZ_PLAN_REASON" || return 1
+            active=$BEZ_PLAN_TARGET
+            ;;
+        *) log 'Unexpected planner intent; routing preserved.' >&2; return 1 ;;
+    esac
+    if [ "$BEZ_PLAN_ACTION" = hold ] && [ "$primary_local:$backup_local" = 0:0 ]; then
         log 'Оба шлюза не прошли DNS/TLS проверку; текущие маршруты сохранены.'
-    else
-        case "$active" in primary) active_good=$primary_good ;; backup) active_good=$backup_good ;; esac
-        select_target "$active"
-        if [ "$active_good" = 1 ] && ! readback; then
-            switch_target "$active" target-drift-repair || return 1
-        fi
     fi
     save_state
     save_phase "$active" idle

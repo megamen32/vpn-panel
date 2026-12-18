@@ -38,6 +38,10 @@ gate() (
       find private -type f -exec chmod 600 {} +
     fi
     mkdir -p .tmp || exit 1
+    # Bind compiled fixture artifacts to the outgoing immutable Git object.
+    # Never borrow an installed engine from the caller's environment.
+    unset BEZ_PLAN_TEST_BIN BEZ_PLAN_BIN
+    export BEZ_SOURCE_COMMIT="$commit"
     set +e
     printf '%s\n' '[test2git] npm ci'
     npm ci --ignore-scripts --no-audit --no-fund
@@ -60,9 +64,9 @@ gate() (
   build_exit="$(sed -n 's/^\[test2git\] npm run build exit=//p' "$RAW_OUTPUT" | tail -1)"
   ci_exit="${ci_exit:-1}"; test_exit="${test_exit:-1}"; build_exit="${build_exit:-1}"
   duration="$(($(date +%s) - started_epoch))"
-  passed="$(awk '/^# pass [0-9]+$/ {value=$3} END {print value+0}' "$RAW_OUTPUT")"
-  failed="$(awk '/^# fail [0-9]+$/ {value=$3} END {print value+0}' "$RAW_OUTPUT")"
-  skipped="$(awk '/^# skipped [0-9]+$/ {value=$3} END {print value+0}' "$RAW_OUTPUT")"
+  passed="$(awk '($1 == "#" || $1 == "ℹ") && $2 == "pass" && $3 ~ /^[0-9]+$/ {value=$3} END {print value+0}' "$RAW_OUTPUT")"
+  failed="$(awk '($1 == "#" || $1 == "ℹ") && $2 == "fail" && $3 ~ /^[0-9]+$/ {value=$3} END {print value+0}' "$RAW_OUTPUT")"
+  skipped="$(awk '($1 == "#" || $1 == "ℹ") && $2 == "skipped" && $3 ~ /^[0-9]+$/ {value=$3} END {print value+0}' "$RAW_OUTPUT")"
 
   python3 - "$SUMMARY" "$HISTORY" "$started_at" "$commit" "$branch" "$duration" "$ci_exit" "$test_exit" "$build_exit" "$run_exit" "$passed" "$failed" "$skipped" <<'PY'
 import json

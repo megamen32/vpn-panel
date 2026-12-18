@@ -2,6 +2,7 @@
 use super::{operations, ContentType, StatusCode, WebResponse};
 use bez_domain::State;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -200,19 +201,110 @@ fn stop_latched() -> bool {
     })
 }
 /// An engine restart drops every balancer override, leaving groups on their
-/// fallback exit. Re-checking soon after it settles restores the chosen exits
+/// fallback exit. Once the new engine has run for this long, a round starts
 /// without waiting a whole interval.
 const ENGINE_SETTLE: Duration = Duration::from_secs(15);
-fn next_round_interval(interval: Duration, engine_changed: bool) -> Duration {
-    if engine_changed {
-        interval.min(ENGINE_SETTLE)
-    } else {
-        interval
+/// While a restart is not yet recovered, early rounds repeat no more often
+/// than this, so a failing check cannot run back to back.
+const RESTART_RETRY: Duration = Duration::from_secs(60);
+/// A round that ran to its end. A busy, superseded, failed or unknown round
+/// checked nothing that a restart could be recovered by.
+fn round_completed(receipt: &Value) -> bool {
+    matches!(
+        receipt["status"].as_str(),
+        Some("healthy" | "repaired" | "degraded" | "limited" | "unavailable")
+    )
+}
+/// Groups a completed round finished: decided, neither deferred nor left
+/// unknown because observing them failed, so a failed group is retried.
+fn finished_groups(receipt: &Value) -> BTreeSet<String> {
+    receipt["decisions"]
+        .as_object()
+        .map(|groups| {
+            groups
+                .iter()
+                .filter(|(_, group)| {
+                    !matches!(group["status"].as_str(), Some("deferred" | "unknown"))
+                })
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+/// How many groups the round knew of: those it decided and those it left to
+/// later rounds, since one round visits only a bounded share of the groups.
+fn round_groups(receipt: &Value) -> usize {
+    receipt["decisions"]
+        .as_object()
+        .map_or(0, |groups| groups.len())
+        + receipt["deferredGroups"].as_u64().unwrap_or(0) as usize
+}
+/// Recovery from a restart, carried across bounded rounds: the groups finished
+/// so far, and whether they now cover every group the latest round knew of.
+fn restart_progress(covered: &BTreeSet<String>, receipt: &Value) -> (BTreeSet<String>, bool) {
+    if !round_completed(receipt) {
+        return (covered.clone(), false);
+    }
+    let covered = covered
+        .union(&finished_groups(receipt))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let deferred = receipt["decisions"]
+        .as_object()
+        .is_some_and(|groups| groups.values().any(|group| group["status"] == "deferred"));
+    let recovered = !deferred && covered.len() >= round_groups(receipt);
+    (covered, recovered)
+}
+/// The engine generation to remember and whether it is a restart. A tick with
+/// no state record (the old engine gone, the new one not yet written) keeps
+/// the last generation, so the engine that follows still counts as a restart;
+/// the first generation seen at startup does not.
+fn observe_generation(seen: Option<&str>, observed: Option<String>) -> (Option<String>, bool) {
+    match observed {
+        Some(engine) if seen != Some(engine.as_str()) => (Some(engine), seen.is_some()),
+        Some(engine) => (Some(engine), false),
+        None => (seen.map(str::to_owned), false),
     }
 }
+/// Auto-heal may change the exit only in an automatic mode; with a manual
+/// (pinned) exit a restart leaves it nothing to recover, so no early round.
+fn restart_recoverable(selected_endpoint: &str) -> bool {
+    matches!(selected_endpoint, "auto" | "auto-maxspeed")
+}
+/// `since_restart` is how long ago an unrecovered engine change was first seen.
+fn round_wait(
+    since_last: Option<Duration>,
+    interval: Duration,
+    since_restart: Option<Duration>,
+) -> Duration {
+    since_last.map_or(Duration::ZERO, |elapsed| {
+        let normal = interval.saturating_sub(elapsed);
+        since_restart.map_or(normal, |restart| {
+            let settle = ENGINE_SETTLE.saturating_sub(restart);
+            let retry = if elapsed > restart {
+                Duration::ZERO
+            } else {
+                RESTART_RETRY.saturating_sub(elapsed)
+            };
+            normal.min(settle.max(retry))
+        })
+    })
+}
 #[cfg(test)]
-fn round_due(since_last: Option<Duration>, interval: Duration, engine_changed: bool) -> bool {
-    since_last.is_none_or(|elapsed| elapsed >= next_round_interval(interval, engine_changed))
+fn round_due(
+    since_last: Option<Duration>,
+    interval: Duration,
+    since_restart: Option<Duration>,
+) -> bool {
+    round_wait(since_last, interval, since_restart).is_zero()
+}
+fn publish_wait(remaining: Duration) {
+    let at = next_check_at(wall_clock_ms(), Duration::ZERO, remaining);
+    update(|value| {
+        value["checkSchedule"] = json!({
+            "status":"waiting","nextCheckAt":operations::format_utc(at.div_ceil(1000)),
+        })
+    });
 }
 pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
     if !super::native_desktop_available() {
@@ -223,6 +315,8 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_attempt: Option<Instant> = None;
     let mut seen_engine: Option<String> = None;
+    let mut restart_seen: Option<Instant> = None;
+    let mut covered: BTreeSet<String> = BTreeSet::new();
     // Startup never selects a mode, restarts an engine or changes DNS/proxy.
     loop {
         ticker.tick().await;
@@ -252,37 +346,45 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
             update(|value| value["checkSchedule"] = json!({"status":"unavailable"}));
             continue;
         };
-        let engine = crate::native_cli::engine_generation(&root);
-        let engine_changed = engine.is_some() && seen_engine.is_some() && engine != seen_engine;
-        let interval = next_round_interval(interval, engine_changed);
+        let (engine, restarted) = observe_generation(
+            seen_engine.as_deref(),
+            crate::native_cli::engine_generation(&root),
+        );
+        seen_engine = engine;
+        if restarted {
+            restart_seen = Some(Instant::now());
+            covered = BTreeSet::new();
+        }
         if !root.join("config.json").is_file() {
             update(|value| value["checkSchedule"] = json!({"status":"unconfigured"}));
             continue;
         }
-        let running = bez_platform::adapters::macos_live::DesktopSnapshot::read(&root)
-            .ok()
-            .is_some_and(|value| value.socks_listening);
-        if !running {
+        let desktop = bez_platform::adapters::macos_live::DesktopSnapshot::read(&root).ok();
+        if !desktop.as_ref().is_some_and(|value| value.socks_listening) {
             update(|value| {
                 value["status"] = json!("off");
                 value["checkSchedule"] = json!({"status":"engine-stopped"});
             });
             continue;
         }
-        if let Some(elapsed) = last_attempt
-            .map(|last| last.elapsed())
-            .filter(|elapsed| *elapsed < interval)
+        if restart_seen.is_some()
+            && !desktop
+                .as_ref()
+                .is_some_and(|value| restart_recoverable(&value.selected_endpoint))
         {
-            let at = next_check_at(wall_clock_ms(), elapsed, interval);
-            update(|value| {
-                value["checkSchedule"] = json!({
-                    "status":"waiting","nextCheckAt":operations::format_utc(at.div_ceil(1000)),
-                })
-            });
+            restart_seen = None;
+            covered = BTreeSet::new();
+        }
+        let remaining = round_wait(
+            last_attempt.map(|last| last.elapsed()),
+            interval,
+            restart_seen.map(|seen| seen.elapsed()),
+        );
+        if !remaining.is_zero() {
+            publish_wait(remaining);
             continue;
         }
         last_attempt = Some(Instant::now());
-        seen_engine = engine;
         update(|value| {
             value["running"] = json!(true);
             value["healing"] = json!(true);
@@ -314,15 +416,20 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
         } else {
             json!({"status":"error","error":result["error"],"managedBy":"rust"})
         };
-        record(receipt);
-        if let Some(last) = last_attempt {
-            let at = next_check_at(wall_clock_ms(), last.elapsed(), interval);
-            update(|value| {
-                value["checkSchedule"] = json!({
-                    "status":"waiting","nextCheckAt":operations::format_utc(at.div_ceil(1000)),
-                })
-            });
+        if restart_seen.is_some() {
+            let (progress, recovered) = restart_progress(&covered, &receipt);
+            covered = progress;
+            if recovered {
+                restart_seen = None;
+                covered = BTreeSet::new();
+            }
         }
+        record(receipt);
+        publish_wait(round_wait(
+            last_attempt.map(|last| last.elapsed()),
+            interval,
+            restart_seen.map(|seen| seen.elapsed()),
+        ));
     }
 }
 
@@ -363,10 +470,95 @@ mod round_tests {
     #[test]
     fn an_engine_restart_brings_the_next_round_forward_after_it_settles() {
         let interval = Duration::from_secs(300);
-        assert!(round_due(None, interval, false));
-        assert!(!round_due(Some(Duration::from_secs(60)), interval, false));
-        assert!(round_due(Some(Duration::from_secs(300)), interval, false));
-        assert!(!round_due(Some(Duration::from_secs(5)), interval, true));
-        assert!(round_due(Some(Duration::from_secs(20)), interval, true));
+        let s = Duration::from_secs;
+        assert!(round_due(None, interval, None));
+        assert!(!round_due(Some(s(60)), interval, None));
+        assert!(round_due(Some(s(300)), interval, None));
+        // The settle period counts from the restart, not from the last round.
+        assert!(!round_due(Some(s(100)), interval, Some(s(5))));
+        assert!(round_due(Some(s(100)), interval, Some(s(20))));
+        // A round already tried after the restart is retried only after a pause.
+        assert!(!round_due(Some(s(10)), interval, Some(s(40))));
+        assert!(round_due(Some(s(60)), interval, Some(s(90))));
+    }
+    #[test]
+    fn published_wait_tracks_engine_settling_and_retry_delays() {
+        let s = Duration::from_secs;
+        let interval = s(300);
+        assert_eq!(round_wait(Some(s(100)), interval, Some(s(5))), s(10));
+        assert_eq!(round_wait(Some(s(10)), interval, Some(s(40))), s(50));
+        assert_eq!(round_wait(Some(s(10)), interval, None), s(290));
+        assert_eq!(round_wait(Some(s(297)), interval, Some(s(5))), s(3));
+    }
+    #[test]
+    fn a_restart_counts_as_recovered_only_when_no_group_is_left_waiting() {
+        let none = BTreeSet::new();
+        let recovered =
+            |covered: &BTreeSet<String>, receipt: Value| restart_progress(covered, &receipt).1;
+        assert!(recovered(
+            &none,
+            json!({"status":"repaired","decisions":{"a":{"status":"confirmed"}}})
+        ));
+        assert!(!recovered(
+            &none,
+            json!({"status":"repaired","decisions":{"b":{"status":"deferred"}}})
+        ));
+        for status in ["error", "busy", "superseded", "unknown", "rollback-failed"] {
+            assert!(!recovered(&none, json!({"status":status,"decisions":{}})));
+        }
+        assert!(recovered(&none, json!({"status":"unavailable"})));
+    }
+    #[test]
+    fn a_group_whose_observation_failed_keeps_restart_recovery_pending() {
+        let first = json!({"status":"repaired","deferredGroups":1,
+            "decisions":{"a":{"status":"unknown"},"b":{"status":"confirmed"},
+                "c":{"status":"confirmed"},"d":{"status":"deferred"}}});
+        let (covered, done) = restart_progress(&BTreeSet::new(), &first);
+        assert!(!done);
+        assert!(!covered.contains("a"));
+        let second = json!({"status":"repaired","deferredGroups":1,
+            "decisions":{"b":{"status":"confirmed"},"c":{"status":"confirmed"},
+                "d":{"status":"confirmed"},"e":{"status":"confirmed"}}});
+        let (covered, done) = restart_progress(&covered, &second);
+        assert!(!done, "{covered:?}");
+        let third = json!({"status":"repaired","deferredGroups":4,
+            "decisions":{"a":{"status":"confirmed"}}});
+        assert!(restart_progress(&covered, &third).1);
+    }
+    #[test]
+    fn only_an_automatic_exit_gets_an_early_round_after_a_restart() {
+        assert!(restart_recoverable("auto"));
+        assert!(restart_recoverable("auto-maxspeed"));
+        assert!(!restart_recoverable("vless-de"));
+        assert!(!restart_recoverable(""));
+    }
+    #[test]
+    fn bounded_rounds_recover_a_restart_only_once_every_group_was_visited() {
+        let first = json!({"status":"limited","deferredGroups":2,
+            "decisions":{"a":{"status":"confirmed"},"b":{"status":"confirmed"}}});
+        let (covered, done) = restart_progress(&BTreeSet::new(), &first);
+        assert!(!done);
+        let interrupted = json!({"status":"superseded","decisions":{}});
+        let (covered, done) = restart_progress(&covered, &interrupted);
+        assert!(!done);
+        assert_eq!(covered.len(), 2);
+        let second = json!({"status":"repaired","deferredGroups":2,
+            "decisions":{"c":{"status":"confirmed"},"d":{"status":"confirmed"}}});
+        let (covered, done) = restart_progress(&covered, &second);
+        assert!(done, "{covered:?}");
+    }
+    #[test]
+    fn a_tick_without_an_engine_record_does_not_hide_the_restart() {
+        let a = Some("proxy:1:1:r".to_owned());
+        let b = Some("proxy:2:2:r".to_owned());
+        assert_eq!(observe_generation(None, a.clone()), (a.clone(), false));
+        assert_eq!(
+            observe_generation(a.as_deref(), a.clone()),
+            (a.clone(), false)
+        );
+        let gap = observe_generation(a.as_deref(), None);
+        assert_eq!(gap, (a.clone(), false));
+        assert_eq!(observe_generation(gap.0.as_deref(), b.clone()), (b, true));
+        assert_eq!(observe_generation(None, None), (None, false));
     }
 }

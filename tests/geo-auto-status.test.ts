@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { adminPage } from "../src/pages.js";
@@ -104,4 +105,40 @@ test("fetch converts controller 404 and timeout into honest unavailable results"
   }), 5);
   assert.equal(timedOut.available, false);
   if (!timedOut.available) assert.equal(timedOut.reason, "timeout");
+});
+
+test("shared Rust migration fixture preserves the live TypeScript wire contract", (context) => {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/geo-auto-parity.json", import.meta.url), "utf8"));
+  context.mock.method(Date, "now", () => fixture.now * 1000);
+  const empty = {ready: false, selected: null, candidates: []};
+  const source = () => ({schemaVersion: 1, mode: "geo-auto", stale: false, updatedAt: fixture.now - 60,
+    groups: {US: {ready: true, selected: fixture.candidate.id, candidates: [{...fixture.candidate}]}, DE: empty, FI: empty, WORLD: empty}});
+  for (const scenario of fixture.cases) {
+    const input = source();
+    const candidate = input.groups.US.candidates[0];
+    Object.assign(candidate, scenario.candidate);
+    for (const key of scenario.removeCandidate ?? []) delete candidate[key];
+    if (scenario.duplicate) input.groups.US.candidates.push({...candidate});
+    Object.assign(input.groups.US, scenario.group);
+    Object.assign(input, scenario.top);
+    for (const key of scenario.removeTop ?? []) delete (input as Record<string, unknown>)[key];
+    const parsed = parseGeoAutoStatus(input);
+    if (scenario.invalid) {
+      assert.equal(parsed, null, scenario.name);
+    } else {
+      assert.ok(parsed, scenario.name);
+      assert.equal(parsed.freshness, scenario.freshness, scenario.name);
+      assert.equal(parsed.groups.US.ready, scenario.ready, scenario.name);
+      assert.equal(parsed.groups.US.selected !== null, scenario.selected, scenario.name);
+      assert.equal(JSON.stringify(parsed).includes("test-internal-id"), false, scenario.name);
+    }
+  }
+  const input = source();
+  input.groups.US = {ready: false, selected: null, candidates: fixture.ordering.candidates};
+  const parsed = parseGeoAutoStatus(input);
+  assert.ok(parsed);
+  const shown = geoAutoDisplay(parsed).groups[0].candidates;
+  assert.match(shown, /VPS 3, Proxy5 2 \(готовых 4\)/);
+  assert.match(shown, /NL · Proxy5 · 60 мс · успех 100% · время проверки из будущего; SE · VPS · 60 мс [^;]+; GB · VPS · 160 мс/);
+  assert.deepEqual(shown.match(/(?:NL|SE|GB|FR|US) ·/g)?.map((segment) => segment.slice(0, 2)), fixture.ordering.projectedCountries);
 });

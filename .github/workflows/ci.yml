@@ -23,6 +23,9 @@ jobs:
     env:
       CI: "true"
       BEZ_PWSH: /usr/bin/pwsh
+      RUSTUP_TOOLCHAIN: 1.82.0
+      CARGO_BUILD_JOBS: "2"
+      BEZ_SOURCE_COMMIT: ${{ github.sha }}
     steps:
       - name: Check out public source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,6 +45,15 @@ jobs:
 
       - name: Verify the PowerShell fixture runtime
         run: test -x "$BEZ_PWSH"
+
+      - name: Set Cargo build directory
+        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/bez-rust-target" >> "$GITHUB_ENV"
+
+      - name: Build the shared engine for real adapter fixtures
+        run: |
+          rustup toolchain install 1.82.0 --profile minimal
+          cargo build --locked --manifest-path rust/bez-autoheal/Cargo.toml -p bez-plan
+          echo "BEZ_PLAN_TEST_BIN=$CARGO_TARGET_DIR/debug/bez-plan" >> "$GITHUB_ENV"
 
       - name: Install locked dependencies
         run: npm ci

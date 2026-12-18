@@ -517,3 +517,47 @@ mod tests {
         assert_ne!(facts.revisions["default"], "");
     }
 }
+
+/// Produces a device-local correlation ID for a stable, pre-normalized record
+/// about the underlying network, never from a VPN exit. The caller supplies a
+/// persistent per-device random key and must not persist the raw record.
+pub fn guarded_start_network_fingerprint(
+    device_key: &[u8; 32],
+    stable_network_record: &[u8],
+) -> Option<String> {
+    if stable_network_record.is_empty() || stable_network_record.len() > 4096 {
+        return None;
+    }
+    use std::fmt::Write as _;
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, device_key);
+    let mut mac = ring::hmac::Context::with_key(&key);
+    mac.update(b"bez-guarded-start-underlying-network-v1\0");
+    mac.update(stable_network_record);
+    let tag = mac.sign();
+    let mut encoded = String::with_capacity(64);
+    for byte in tag.as_ref() {
+        write!(encoded, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    Some(encoded)
+}
+
+#[cfg(test)]
+mod guarded_start_network_tests {
+    use super::guarded_start_network_fingerprint as fingerprint;
+
+    #[test]
+    fn stable_within_one_device_but_not_across_devices_or_networks() {
+        let home = fingerprint(&[1; 32], b"private local network record").unwrap();
+        assert_eq!(home.len(), 64);
+        assert_eq!(
+            Some(home.clone()),
+            fingerprint(&[1; 32], b"private local network record")
+        );
+        assert_ne!(
+            Some(home.clone()),
+            fingerprint(&[2; 32], b"private local network record")
+        );
+        assert_ne!(Some(home), fingerprint(&[1; 32], b"other local network"));
+        assert!(fingerprint(&[1; 32], b"").is_none());
+    }
+}

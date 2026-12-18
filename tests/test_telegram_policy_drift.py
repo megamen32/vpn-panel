@@ -24,7 +24,6 @@ tool, args = Path(sys.argv[0]).name, sys.argv[1:]
 s["calls"].append([tool] + args)
 def run():
     if tool == "nc": return 0
-    if tool == "sleep": return 99
     if tool == "ipset":
         if args[0] == "save":
             print("create telegram_v4 hash:net family inet")
@@ -64,7 +63,7 @@ class RouterPolicyTest(unittest.TestCase):
         mock = self.directory / "mock.py"
         mock.write_text(MOCK)
         mock.chmod(0o755)
-        for name in ("nc", "sleep", "ipset", "iptables", "ip"):
+        for name in ("nc", "ipset", "iptables", "ip"):
             (self.directory / name).symlink_to(mock)
         self.path = self.directory / "state.json"
         self.state = {
@@ -76,11 +75,12 @@ class RouterPolicyTest(unittest.TestCase):
     def cycle(self):
         self.path.write_text(json.dumps(self.state))
         result = subprocess.run(
-            ["sh", str(ROUTER), "--watchdog"],
-            env={**os.environ, "PATH": str(self.directory) + ":" + os.environ["PATH"], "MOCK_STATE": str(self.path)},
+            ["sh", str(ROUTER), "--watchdog-once"],
+            env={**os.environ, "PATH": str(self.directory) + ":" + os.environ["PATH"], "MOCK_STATE": str(self.path),
+                 "TELEGRAM_TPROXY_STATE_DIR": str(self.directory / "planner")},
             text=True, capture_output=True, timeout=10,
         )
-        self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.state = json.loads(self.path.read_text())
         self.assertEqual(sum(call[:2] == ["ipset", "save"] for call in self.state["calls"]), 1)
 
@@ -156,10 +156,27 @@ class HaosPolicyTest(unittest.TestCase):
         probe = subprocess.run(["unshare", "--user", "--map-root-user", "--net", "true"], capture_output=True)
         if probe.returncode:
             self.skipTest("unprivileged network namespaces are unavailable")
-        result = subprocess.run(
-            ["unshare", "--user", "--map-root-user", "--net", "python3", "-", str(EDGE / "telegram-tproxy-policy.sh"), str(EDGE / "telegram-tproxy-watchdog.sh")],
-            input=NETNS_TEST, text=True, capture_output=True, timeout=120,
-        )
+        with tempfile.TemporaryDirectory(prefix="telegram-policy-netns-") as temporary:
+            directory = Path(temporary)
+            date = directory / "date"
+            # Each changed policy is a new observation, not a same-second replay.
+            date.write_text('''#!/usr/bin/env python3
+import os, pathlib, sys
+if sys.argv[1:] != ['+%s']:
+ os.execv('/bin/date', ['date', *sys.argv[1:]])
+clock = pathlib.Path(os.environ['TELEGRAM_TEST_CLOCK'])
+now = int(clock.read_text()) if clock.exists() else 1800000000
+clock.write_text(str(now + 10))
+print(now)
+''')
+            date.chmod(0o700)
+            result = subprocess.run(
+                ["unshare", "--user", "--map-root-user", "--net", "python3", "-", str(EDGE / "telegram-tproxy-policy.sh"), str(EDGE / "telegram-tproxy-watchdog.sh")],
+                input=NETNS_TEST, text=True, capture_output=True, timeout=120,
+                env={**os.environ, "PATH": str(directory) + ":" + os.environ["PATH"],
+                     "TELEGRAM_TEST_CLOCK": str(directory / "clock"),
+                     "TELEGRAM_TPROXY_PLAN_STATE": str(directory / "planner.json")},
+            )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         print(result.stdout.strip())
 

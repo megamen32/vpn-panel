@@ -19,6 +19,10 @@ use thiserror::Error;
 use tokio::sync::{mpsc, RwLock, Semaphore};
 use tokio::time;
 
+#[cfg(unix)]
+pub mod guarded_start_driver;
+#[cfg(unix)]
+pub mod guarded_start_journal;
 pub mod lines;
 pub mod macos_selector;
 

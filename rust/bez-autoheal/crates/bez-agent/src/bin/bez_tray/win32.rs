@@ -91,6 +91,7 @@ pub const TPM_RIGHTBUTTON: u32 = 2;
 #[link(name = "user32")]
 unsafe extern "system" {
     pub fn RegisterClassW(class: *const WindowClass) -> u16;
+    pub fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
     pub fn CreateWindowExW(
         ex_style: u32,
         class: *const u16,
@@ -158,6 +159,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> Handle;
     pub fn GetLastError() -> u32;
+    pub fn SetLastError(error: u32);
     pub fn CreateMutexW(attributes: *const c_void, initial_owner: i32, name: *const u16) -> Handle;
     pub fn CloseHandle(handle: Handle) -> i32;
 }

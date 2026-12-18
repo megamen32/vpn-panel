@@ -1,0 +1,41 @@
+{
+  "now": 2000000000,
+  "candidate": {
+    "id": "test-internal-id",
+    "type": "proxy5",
+    "country": "US",
+    "eligible": true,
+    "latency_ms": 84.6,
+    "stability": 0.95,
+    "last_success": 1999999940
+  },
+  "cases": [
+    {"name": "verified selected group", "freshness": "fresh", "selected": true, "ready": true},
+    {"name": "future timestamp", "top": {"updatedAt": 2000000001}, "freshness": "stale", "selected": true, "ready": true},
+    {"name": "no timestamp", "removeTop":["updatedAt"], "freshness":"unknown", "selected":true, "ready": true},
+    {"name": "explicit stale with no timestamp", "top":{"stale":true,"updatedAt":null}, "freshness":"stale","selected":true,"ready":true},
+    {"name": "no stale flag", "removeTop":["stale"], "freshness":"unknown", "selected":true, "ready":true},
+    {"name": "unsupported version", "top":{"schemaVersion":2}, "invalid":true},
+    {"name": "wrong stale flag", "top":{"stale":null}, "invalid":true},
+    {"name": "invalid score", "candidate":{"stability":1.1}, "invalid":true},
+    {"name": "missing nullable field", "removeCandidate":["country"], "invalid":true},
+    {"name": "malformed country", "candidate":{"country":"us"}, "invalid":true},
+    {"name": "unknown candidate transport", "candidate":{"type":"http"}, "invalid":true},
+    {"name": "ready with no selection", "group":{"selected":null}, "invalid":true},
+    {"name": "ineligible selected route", "candidate":{"eligible":false}, "invalid":true},
+    {"name": "missing selected route", "group":{"selected":"not-in-catalog"}, "invalid":true},
+    {"name": "duplicate candidate id", "duplicate":true, "invalid":true},
+    {"name": "ready false preserves a selected candidate", "group":{"ready":false}, "freshness":"fresh","selected":true,"ready":false},
+    {"name": "ready false and no selected candidate", "group":{"ready":false,"selected":null}, "freshness":"fresh","selected":false,"ready":false}
+  ],
+  "ordering": {
+    "candidates": [
+      {"id":"test-ineligible","type":"proxy5","country":"US","eligible":false,"latency_ms":1,"stability":1,"last_success":null},
+      {"id":"test-missing","type":"vps","country":"FR","eligible":true,"latency_ms":null,"stability":1,"last_success":null},
+      {"id":"test-slow","type":"vps","country":"GB","eligible":true,"latency_ms":160,"stability":1,"last_success":null},
+      {"id":"test-fast-first","type":"proxy5","country":"NL","eligible":true,"latency_ms":60,"stability":1,"last_success":2000000001},
+      {"id":"test-fast-second","type":"vps","country":"SE","eligible":true,"latency_ms":60,"stability":1,"last_success":1999999940}
+    ],
+    "projectedCountries":["NL","SE","GB"]
+  }
+}

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { server44SingBoxConfig } from "../src/lan-singbox-config.js";
+import { server44FullDeOutbound, server44SingBoxConfig, type Server44ServiceClient } from "../src/lan-singbox-config.js";
+import { loadServer44Config } from "../src/cli/_gen-server44-config.js";
+import type { DbPool } from "../src/db.js";
 import type { SecureConfig } from "../src/secure-config.js";
 import type { Endpoint } from "../src/types.js";
 
 const secure: SecureConfig = {
   defaults: { fingerprint: "chrome", flow: "xtls-rprx-vision", sni: "ya.ru", domain_strategy: "IPIfNonMatch" },
   nodes: [
+    { id: "full-de-relay", address: "full-de.example.test", port: 443, kind: "vless-reality", enabled: true,
+      public_key: "full-de-key", short_id: "full-de-id", sni: "full-de.example.test", exit_vps_id: "vpn2-example-com" },
     { id: "de-reality", address: "de.example.test", port: 443, kind: "vless-reality", enabled: true, public_key: "de-key", short_id: "de-id" },
     { id: "de-ws", address: "de.example.test", port: 443, kind: "vless-ws", enabled: true, query: { type: "ws", path: "/de", host: "de.example.test" } },
     { id: "us-reality", address: "us.example.test", port: 443, kind: "vless-reality", enabled: true, public_key: "us-key", short_id: "us-id" },
@@ -37,11 +41,18 @@ const endpoints: Endpoint[] = secure.nodes.map((node, sort_order) => ({
     sni: node.sni,
     fingerprint: node.fingerprint,
     query: node.query,
+    exit_vps_id: node.exit_vps_id,
   },
 }));
 
+const now = 1_800_000_000_000;
+const service: Server44ServiceClient = {
+  login: "haos-smart-edge-router", role: "user", account_enabled: true, client_enabled: true,
+  expires_at_ms: null, uuid: "11111111-2222-4333-8444-555555555555", endpoints: ["full-de-relay"],
+};
+
 test("server44 config exposes non-conflicting regional lanes from enabled database endpoints", () => {
-  const config = server44SingBoxConfig(endpoints, secure);
+  const config = server44SingBoxConfig(endpoints, secure, [service], now);
   const inbounds = config.inbounds as Array<Record<string, unknown>>;
   assert.deepEqual(
     inbounds.map(({ tag, type, listen_port }) => ({ tag, type, listen_port })),
@@ -57,13 +68,16 @@ test("server44 config exposes non-conflicting regional lanes from enabled databa
   const outbounds = config.outbounds as Array<Record<string, unknown>>;
   assert.equal(outbounds.some(({ tag }) => tag === "us-xhttp" || tag === "de-grpc"), false);
   assert.deepEqual(outbounds.find(({ tag }) => tag === "de-regional"), {
-    type: "urltest", tag: "de-regional", outbounds: ["de-reality", "de-ws"],
+    type: "urltest", tag: "de-regional", outbounds: ["full-de-relay"],
     url: "https://www.gstatic.com/generate_204", interval: "10s",
   });
   assert.deepEqual(outbounds.find(({ tag }) => tag === "us-regional"), {
     type: "urltest", tag: "us-regional", outbounds: ["us-reality", "us-hup"],
     url: "https://www.gstatic.com/generate_204", interval: "10s",
   });
+  assert.equal(outbounds.find(({ tag }) => tag === "full-de-relay")?.uuid, service.uuid);
+  assert.equal(outbounds.find(({ tag }) => tag === "us-reality")?.uuid, "relay-uuid");
+  assert.equal(outbounds.find(({ tag }) => tag === "us-reality")?.server_port, 23443);
 
   const rules = (config.route as { rules: Array<Record<string, unknown>> }).rules;
   assert.deepEqual(rules[0], { inbound: ["in-socks-us", "in-socks-de"], action: "sniff" });
@@ -76,7 +90,72 @@ test("server44 config exposes non-conflicting regional lanes from enabled databa
 
 test("server44 config rejects a region without a compatible enabled endpoint", () => {
   assert.throws(
-    () => server44SingBoxConfig(endpoints.filter((endpoint) => !endpoint.id.startsWith("us-")), secure),
+    () => server44SingBoxConfig(endpoints.filter((endpoint) => !endpoint.id.startsWith("us-")), secure, [service], now),
     /server-44 us regional selector has no compatible enabled endpoint/,
   );
+});
+
+test("FullDE selection is pure and does not depend on legacy DE transports", () => {
+  const facts = structuredClone({ endpoints: endpoints.filter((endpoint) => !endpoint.id.startsWith("de-")), secure, service });
+  const before = structuredClone(facts);
+  const outbound = server44FullDeOutbound(facts.endpoints, facts.secure, [facts.service], now);
+  assert.equal(outbound.tag, "full-de-relay");
+  assert.equal(outbound.uuid, service.uuid);
+  assert.deepEqual(facts, before);
+});
+
+test("FullDE rejects absent, ambiguous, disabled, expired and unassigned service identities", () => {
+  const cases: Server44ServiceClient[][] = [[], [service, service],
+    [{ ...service, login: "another-account" }], [{ ...service, role: "admin" }],
+    [{ ...service, account_enabled: false }], [{ ...service, client_enabled: false }],
+    [{ ...service, expires_at_ms: now }], [{ ...service, expires_at_ms: NaN }],
+    [{ ...service, uuid: null }], [{ ...service, uuid: "relay-uuid" }],
+    [{ ...service, endpoints: ["smart-de-relay", "full-us-relay"] }],
+  ];
+  for (const clients of cases) assert.throws(
+    () => server44FullDeOutbound(endpoints, secure, clients, now), /enabled, unexpired, assigned LAN service client/,
+  );
+});
+
+test("FullDE rejects catalog mismatch, disabled product, wrong-country exit and unsupported conversion", () => {
+  const mutations: Array<(rows: Endpoint[], config: SecureConfig) => void> = [
+    (rows) => { rows.splice(0, 1); },
+    (rows) => { rows.push(structuredClone(rows[0])); },
+    (rows) => { rows[0].enabled = false; },
+    (_rows, config) => { config.nodes[0].enabled = false; },
+    (rows) => { rows[0].address = "different.example.test"; },
+    (rows) => { rows[0].port = 444; },
+    (rows) => { rows[0].config.exit_vps_id = "us-exit"; },
+    (_rows, config) => { config.nodes[0].exit_vps_id = "us-exit"; },
+    (rows) => { rows[0].config.sni = "different.example.test"; },
+    (rows) => { rows[0].config.public_key = "different-key"; },
+    (rows, config) => { rows[0].config.short_id = ""; config.nodes[0].short_id = ""; },
+    (rows) => { rows[0].config.flow = "unsupported"; },
+  ];
+  for (const change of mutations) {
+    const rows = structuredClone(endpoints), config = structuredClone(secure);
+    change(rows, config);
+    assert.throws(() => server44FullDeOutbound(rows, config, [service], now), /server-44 FullDE/);
+  }
+});
+
+test("server44 loader uses one read-only snapshot and never creates or re-enables an account", async () => {
+  for (const missing of [false, true]) {
+    const statements: Array<{ sql: string; args?: unknown[] }> = [];
+    const client = { query: async (sql: string, args?: unknown[]) => {
+      statements.push({ sql, args });
+      if (sql.includes("from endpoints order")) return { rows: endpoints };
+      if (sql.includes("from accounts a")) return { rows: missing ? [] : [{ ...service, expires_at: null }] };
+      return { rows: [] };
+    } } as unknown as Pick<DbPool, "query">;
+    const loading = loadServer44Config(client, secure, now);
+    if (missing) await assert.rejects(loading, /assigned LAN service client/);
+    else assert.equal(((await loading).outbounds as Array<Record<string, unknown>>)
+      .find((outbound) => outbound.tag === "full-de-relay")?.uuid, service.uuid);
+    assert.equal(statements[0].sql, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    assert.equal(statements.at(-1)?.sql, "ROLLBACK");
+    assert.deepEqual(statements[2].args, ["haos-smart-edge-router"]);
+    assert.equal(statements.length, 4);
+    assert.equal(statements.some(({ sql }) => /\b(insert|update|delete|commit)\b/i.test(sql)), false);
+  }
 });

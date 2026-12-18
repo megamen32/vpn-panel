@@ -122,6 +122,7 @@ ${BEZ_SUPPORT_BANNER_HTML}
 <section aria-label="Сценарии первого открытия"><div class="section-heading"><h2>Что можно сделать сейчас</h2></div><div class="scenario-grid"><div class="scenario"><strong>Нужен интернет</strong><span>Проверить рабочий выход</span><span class="scenario-state">→ Проверить и улучшить</span></div><div class="scenario"><strong>Стало медленно</strong><span>Сравнить задержку маршрутов</span><span class="scenario-state">→ Смотреть график</span></div><div class="scenario"><strong>Сайт не открывается</strong><span>Проверить путь до домена</span><span class="scenario-state">→ Настройки</span></div></div></section></div>
 </div>
 <div id="settings" data-page hidden><section><h2>Подключение и маршрутизация</h2><div id="desktop-menu"></div><p class="notice" id="notice" role="status"></p></section>
+<section id="browser-recovery-section" hidden><h2>Недоступные сайты в Chrome</h2><p class="hint">Установите расширение Bez в Chrome и разрешите ему доступ к сайтам. Связь с клиентом настраивается здесь.</p><div class="actions"><button class="secondary" id="browser-link" disabled>Подключить Chrome</button></div><p class="notice" id="browser-registration-status" role="status"></p><div id="browser-heal-controls"><label><input type="checkbox" id="browser-heal-toggle" disabled> Пробовать недоступные сайты через VPN</label><p class="hint">Работает в профиле Smart. При выключении временные правила удаляются.</p></div><p class="notice" id="browser-recovery-status" role="status"></p><p class="notice" id="browser-recovery-notice" role="status"></p></section>
 <section><h2>Как открывается сайт?</h2><div class="actions"><input id="route-address" placeholder="chatgpt.com"><button class="primary" id="route-check">Проверить</button></div><p class="notice" id="route-result" role="status"></p><pre id="route-details" hidden></pre></section></div>
 <div id="advanced" data-page hidden>
 ${BEZ_SUPPORT_HTML}
@@ -166,7 +167,7 @@ function showPage(){
   document.querySelectorAll("[data-view]").forEach(el=>{el.getAttribute("data-view")===view?el.setAttribute("aria-current","page"):el.removeAttribute("aria-current")});
   $("page-title").textContent=({dashboard:"Дашборд",settings:"Настройки",advanced:"Расширенные настройки"})[view];
 }
-function setBusy(value){busy=value;if(current)renderWsl(current);$("quick-setup").disabled=busy||!current;$("route-check").disabled=busy||!current;if(current)renderMenu(current.menu||[],$("desktop-menu"))}
+function setBusy(value){busy=value;if(current){renderWsl(current);renderBrowserRecovery(current)}$("quick-setup").disabled=busy||!current;$("route-check").disabled=busy||!current;if(current)renderMenu(current.menu||[],$("desktop-menu"))}
 function rowElement(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 function renderWsl(state){
   const allowed=(state.capabilities?.actions||[]).includes("wsl-integration");
@@ -179,6 +180,60 @@ function renderWsl(state){
   const labels={pending_apply:"Настройка прервалась до применения. Можно завершить её или оставить прежние настройки.",configured:"Настройки сохранены",configured_elsewhere:"Наследование настроено вне Bez",off:"Наследование выключено",changed_elsewhere:"Настройки изменены вне Bez. Сохранённая копия доступна для восстановления.",snapshot_unavailable:"Не удалось прочитать сохранённые настройки",interactive_user_required:"Откройте Bez в своей сессии Windows"};
   showNotice("wsl-status",(labels[wsl.status]||"Статус неизвестен")+(wsl.restartRequired?" После изменения настроек может потребоваться перезапуск WSL. Сначала сохраните работу.":""),["changed_elsewhere","snapshot_unavailable"].includes(wsl.status));
 }
+function browserRecoveryView(data,inProgress){
+  const actions=data.capabilities?.actions||[], host=data.browserRecovery||{};
+  const canRegister=actions.includes("browser-integration"), canHeal=actions.includes("heal");
+  const registrationKnown=typeof host.registered==="boolean"&&typeof host.managed==="boolean";
+  const linked=registrationKnown&&host.registered&&host.managed;
+  const foreign=registrationKnown&&host.registered&&!host.managed;
+  const enabled=typeof host.enabled==="boolean"?host.enabled:null;
+  let registrationStatus=!registrationKnown?"Не удалось прочитать связь с Chrome.":foreign?"В Chrome уже есть другая регистрация Bez.":linked?"Связь с клиентом настроена.":"Chrome ещё не связан с клиентом.";
+  let status=!host.supported?"Восстановление сайтов пока доступно на macOS.":enabled===null?"Не удалось прочитать настройку восстановления.":!enabled?"Восстановление выключено.":"Восстановление включено в Bez.";
+  if(host.supported&&enabled===true){
+    if(!linked)status+=" Подключите Chrome к клиенту.";
+    else if(data.routing?.mode!=="smart")status+=" Выберите профиль Smart.";
+    else if(!data.running||!["global","vpn","smart-dns"].includes(data.connection))status+=" Для запросов браузера выберите Global, VPN или Smart DNS.";
+  }
+  return {visible:canRegister||canHeal,recoveryVisible:host.supported===true,enabled,linked,registrationStatus,status,
+    registrationLabel:linked?"Отключить связь":"Подключить Chrome",
+    registrationDisabled:inProgress||!canRegister||!registrationKnown||foreign,
+    toggleDisabled:inProgress||!canHeal||enabled===null||(!enabled&&!linked)};
+}
+function renderBrowserRecovery(data){
+  const view=browserRecoveryView(data,busy);
+  $("browser-recovery-section").hidden=!view.visible;
+  if(!view.visible)return;
+  $("browser-link").textContent=view.registrationLabel;
+  $("browser-link").disabled=view.registrationDisabled;
+  $("browser-link").setAttribute("aria-pressed",String(view.linked));
+  $("browser-registration-status").textContent=view.registrationStatus;
+  $("browser-heal-controls").hidden=!view.recoveryVisible;
+  $("browser-heal-toggle").checked=view.enabled===true;
+  $("browser-heal-toggle").indeterminate=view.enabled===null;
+  $("browser-heal-toggle").disabled=view.toggleDisabled;
+  $("browser-recovery-status").textContent=view.status;
+}
+async function changeBrowserRecovery(action,value){
+  if(busy||!current)return;
+  setBusy(true);showNotice("browser-recovery-notice","Сохраняем настройку…");
+  try{
+    const data=await request("/api/v1/actions",{action,value});
+    if(data.ok===false)throw Error(data.error||"Не удалось сохранить настройку");
+    if(data.state)render(data.state);
+    const observed=data.state?.browserRecovery||{};
+    let message="Команда выполнена; состояние пока неизвестно.", uncertain=true;
+    if(action==="browser-integration"&&typeof observed.registered==="boolean"&&typeof observed.managed==="boolean"){
+      message=observed.registered&&observed.managed?"Связь с клиентом настроена. Разрешите расширение Bez в Chrome.":!observed.registered?"Связь с Chrome отключена.":"В Chrome есть другая регистрация Bez.";
+      uncertain=observed.registered&&!observed.managed;
+    }else if(action==="heal"&&typeof observed.enabled==="boolean"){
+      message=observed.enabled?"Восстановление включено в Bez.":"Восстановление выключено.";uncertain=false;
+    }
+    showNotice("browser-recovery-notice",message,uncertain);
+  }catch(error){showNotice("browser-recovery-notice",error.message,true)}
+  finally{setBusy(false);await refresh()}
+}
+$("browser-link").addEventListener("click",()=>changeBrowserRecovery("browser-integration",!browserRecoveryView(current||{},busy).linked));
+$("browser-heal-toggle").addEventListener("change",event=>changeBrowserRecovery("heal",event.target.checked));
 function renderMenu(nodes,parent){
   parent.textContent="";
   for(const node of nodes){
@@ -241,7 +296,7 @@ function render(data){
   renderSupport(data.support);
   if(!data||!data.capabilities||!data.routing)return;
   applyDesktopCapabilities(data);
-  current=data;csrf=data.csrfToken||csrf;renderWsl(data);
+  current=data;csrf=data.csrfToken||csrf;renderWsl(data);renderBrowserRecovery(data);
   $("client-version").textContent="Bez "+(data.clientVersion||"");
   $("status-dot").classList.toggle("running",!!data.running&&data.proxyDiagnostics?.conflict!==true);
   $("status-text").textContent=data.statusLabel||"Состояние неизвестно";

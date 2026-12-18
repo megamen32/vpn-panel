@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -82,6 +83,25 @@ print(json.dumps({'rcode':flags&15,'answers':answers,'transport':transport,'qtyp
 '''
 
 
+PLANNER_PROBE = r'''
+import hashlib,json,pathlib,subprocess,sys
+revision=sys.argv[1]; root=pathlib.Path(sys.argv[2])
+receipt=json.loads((root/'usr/share/vpn-panel/build-receipt.json').read_text())
+binary=root/'usr/bin/bez-plan'; helper=root/'usr/lib/bez/plan-adapter.sh'
+if receipt.get('revision')!=revision:raise RuntimeError('planner receipt source mismatch')
+for path,expected in ((binary,receipt.get('binarySha256',{}).get('bez-plan')),(helper,receipt.get('plannerHelperSha256'))):
+ if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=expected:
+  raise RuntimeError('installed shared planner artifact differs from its receipt')
+metadata=json.loads(subprocess.run([str(binary),'engine-version','--json'],check=True,capture_output=True,text=True,timeout=5).stdout)
+if metadata.get('schema_version')!=1 or metadata.get('engine')!='bez-autoheal' or metadata.get('source_revision')!=revision:
+ raise RuntimeError('executable shared planner source mismatch')
+required={'regional','local_repair','dual_edge','openai_route','codex_route','geo_route'}
+if not required.issubset(set(metadata.get('families',[]))):raise RuntimeError('shared planner lacks required families')
+subprocess.run(['sh','-c','set -e; . "$1"; bez_plan_sync "$1"; bez_plan_sync "$2"','planner-probe',str(helper),str(helper.parent)],check=True,timeout=15)
+print(json.dumps({'sourceRevision':revision,'binarySha256':receipt['binarySha256']['bez-plan'],'helperSha256':receipt['plannerHelperSha256'],'families':metadata['families']}))
+'''
+
+
 class GateError(RuntimeError):
     pass
 
@@ -96,6 +116,11 @@ class RuntimeGate:
         self.phase = "prepare"
         self.name = args.container
         self.owned = False
+        self.container_id = None
+        self.creation_attempted = False
+        self.ownership_token = None
+        self.accepted_restart_count = None
+        self.cleanup_failed = False
         self.work = None
         self.readiness_deadline = None
         self.results = {}
@@ -117,6 +142,59 @@ class RuntimeGate:
     def inspect(self):
         return json.loads(self.run(["docker", "inspect", self.name]))[0]
 
+    def reconcile_created_container(self, expected_id=None):
+        # A failed/timeout create can still leave a running container. Its name
+        # is only a lookup key; ownership requires our unguessable token and
+        # exact private bind source before any cleanup is permitted.
+        reference = expected_id or self.name
+        try:
+            result = command(["docker", "inspect", reference], timeout=10)
+            self.results["create-ownership"] = {"exit": result.returncode}
+            if result.returncode:
+                return False
+            inspected = json.loads(result.stdout)
+            if not isinstance(inspected, list) or len(inspected) != 1 or not isinstance(inspected[0], dict):
+                return False
+            inspected = inspected[0]
+            identity = inspected.get("Id", "")
+            labels = inspected.get("Config", {}).get("Labels") or {}
+            mounts = [mount for mount in inspected.get("Mounts", []) if mount.get("Destination") == "/data"]
+            if (not re.fullmatch(r"[0-9a-f]{64}", identity)
+                    or (expected_id is not None and identity != expected_id)
+                    or inspected.get("Name") != "/" + self.name
+                    or inspected.get("Image") != self.args.image
+                    or labels.get("io.bezrabotnyi.owner") != "vpn-panel-standby-runtime-check"
+                    or labels.get("io.bezrabotnyi.check-token") != self.ownership_token
+                    or len(mounts) != 1 or mounts[0].get("Type") != "bind"
+                    or mounts[0].get("Source") != str(self.work.resolve())):
+                return False
+            self.container_id = identity
+            self.owned = True
+            return True
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+            return False
+
+    def validate_identity(self, inspected, final=False):
+        identity = inspected.get("Id", "")
+        if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
+            raise GateError("container identity is invalid")
+        if self.container_id is None:
+            self.container_id = identity
+        elif identity != self.container_id:
+            raise GateError("container identity changed during acceptance")
+        if inspected.get("Image") != self.args.image:
+            raise GateError("container image does not match prepared candidate")
+        state = inspected["State"]
+        restarts = inspected.get("RestartCount")
+        if type(restarts) is not int or restarts < 0 or restarts >= 3:
+            raise GateError("candidate repeatedly restarted or has invalid restart evidence")
+        if state.get("Status") != "running":
+            raise GateError("candidate stopped during acceptance")
+        healthy = state.get("Health", {}).get("Status") == "healthy"
+        if final and (not healthy or restarts != self.accepted_restart_count):
+            raise GateError("candidate lost health or restarted during canaries")
+        return healthy, restarts
+
     def probe(self, argv, timeout=15, stdin=None, expected=None):
         # A healthy listener can precede usable transport. Retry only bounded
         # readiness probes; every required probe must still succeed.
@@ -137,7 +215,9 @@ class RuntimeGate:
 
     def start_isolated(self):
         self.set_phase("isolated-start")
-        self.work = Path(tempfile.mkdtemp(prefix="standby-runtime-", dir=self.args.data.parent))
+        # Retained ambiguous-create evidence must survive the build script's
+        # cleanup of its disposable source/data staging directory.
+        self.work = Path(tempfile.mkdtemp(prefix="standby-runtime-", dir=self.diagnostics))
         for filename in ("config.json", "options.json", "singbox.json", "proxy-users.json"):
             shutil.copyfile(self.args.data / filename, self.work / filename)
             os.chmod(self.work / filename, 0o600)
@@ -146,11 +226,22 @@ class RuntimeGate:
         options.update(dns_listen_host="0.0.0.0", edge_listen_host="0.0.0.0")
         (self.work / "options.json").write_text(json.dumps(options) + "\n")
         self.name = "vpn-smart-edge-check-" + self.work.name.removeprefix("standby-runtime-")
-        self.owned = True
-        self.run(["docker", "run", "-d", "--name", self.name, "--network", "bridge", "--restart", "no",
-                  "--memory", "2g", "--memory-swap", "2g", "--cpus", "4", "--pids-limit", "256",
-                  "--label", "io.bezrabotnyi.owner=vpn-panel-standby-runtime-check",
-                  "-v", str(self.work) + ":/data", self.args.image], timeout=30)
+        self.ownership_token = secrets.token_hex(16)
+        self.creation_attempted = True
+        try:
+            identity = self.run(["docker", "run", "-d", "--name", self.name, "--network", "bridge", "--restart", "no",
+                                 "--memory", "2g", "--memory-swap", "2g", "--cpus", "4", "--pids-limit", "256",
+                                 "--label", "io.bezrabotnyi.owner=vpn-panel-standby-runtime-check",
+                                 "--label", "io.bezrabotnyi.check-token=" + self.ownership_token,
+                                 "-v", str(self.work.resolve()) + ":/data", self.args.image], timeout=30).strip()
+        except (GateError, OSError, subprocess.SubprocessError):
+            self.reconcile_created_container()
+            raise
+        if not re.fullmatch(r"[0-9a-f]{64}", identity):
+            self.reconcile_created_container()
+            raise GateError("container create returned no exact identity")
+        if not self.reconcile_created_container(identity):
+            raise GateError("created container ownership could not be confirmed")
 
     def check(self):
         if self.args.isolated:
@@ -159,18 +250,18 @@ class RuntimeGate:
         deadline = time.monotonic() + 60
         while True:
             inspected = self.inspect()
-            state = inspected["State"]
-            if state.get("Health", {}).get("Status") == "healthy":
+            healthy, restarts = self.validate_identity(inspected)
+            if healthy:
+                self.accepted_restart_count = restarts
                 break
-            if state["Status"] != "running" or inspected.get("RestartCount", 0) >= 3:
-                raise GateError("candidate stopped or repeatedly restarted")
             if time.monotonic() >= deadline:
                 raise GateError("container health deadline exceeded")
             time.sleep(2)
-        if inspected["Image"] != self.args.image:
-            raise GateError("container image does not match prepared candidate")
+        self.set_phase("shared-planner")
+        planner = json.loads(self.run(["docker", "exec", "-i", self.container_id, "python3", "-",
+                                     self.args.expected_source_revision, "/"], stdin=PLANNER_PROBE, timeout=25))
         self.set_phase("read-options")
-        options = json.loads(self.run(["docker", "exec", self.name, "cat", "/data/options.json"]))
+        options = json.loads(self.run(["docker", "exec", self.container_id, "cat", "/data/options.json"]))
         dns_host = options["dns_listen_host"]
         edge_host = options["edge_listen_host"]
         dns_host = "127.0.0.1" if dns_host in ("", "0.0.0.0") else "::1" if dns_host == "::" else dns_host
@@ -179,17 +270,17 @@ class RuntimeGate:
         for transport in ("udp", "tcp"):
             for label, qtype in (("A", 1), ("AAAA", 28), ("HTTPS", 65)):
                 self.set_phase(f"dns-{transport}-{label}")
-                self.probe(["docker", "exec", "-i", self.name, "python3", "-", dns_host,
+                self.probe(["docker", "exec", "-i", self.container_id, "python3", "-", dns_host,
                           str(options["dns_port"]), str(qtype), transport], stdin=DNS_PROBE, timeout=8)
         for label, host, path, expected in (("minimax", "account.minimax.io", "/", "200"),
                                              ("gstatic", "www.gstatic.com", "/generate_204", "204")):
             self.set_phase("https-" + label)
-            self.probe(["docker", "exec", self.name, "curl", "--noproxy", "*", "-4", "-sS",
+            self.probe(["docker", "exec", self.container_id, "curl", "--noproxy", "*", "-4", "-sS",
                                "-o", "/dev/null", "-w", "%{http_code}", "--connect-timeout", "4", "--max-time", "15",
                                "--connect-to", f"{host}:443:{edge_host}:{options['edge_port']}",
                                f"https://{host}{path}"], timeout=20, expected=expected)
         self.set_phase("policy-status")
-        status = json.loads(self.probe(["docker", "exec", self.name, "python3", "/usr/bin/apply-smartdns-policy.py", "--status"]))
+        status = json.loads(self.probe(["docker", "exec", self.container_id, "python3", "/usr/bin/apply-smartdns-policy.py", "--status"]))
         required = {"policy-revision", "direct-fallback-dot", "dnssec-edns-cache"}
         if status.get("ok") is not True or status.get("appliedPolicyRevision") != self.args.expected_revision:
             raise GateError("resolver did not acknowledge the exact prepared policy revision")
@@ -202,18 +293,19 @@ class RuntimeGate:
         if status.get("fallbackEnabled") != options["fallback_dns_enabled"]:
             raise GateError("fallback enablement does not match target-owned options")
         self.set_phase("final-identity")
-        if self.inspect()["Image"] != self.args.image:
-            raise GateError("candidate identity changed during acceptance")
-        return {"ok": True, "image": self.args.image, "isolated": self.args.isolated,
+        self.validate_identity(self.inspect(), final=True)
+        return {"ok": True, "image": self.args.image, "containerId": self.container_id,
+                "restartCount": self.accepted_restart_count, "isolated": self.args.isolated,
+                "sharedPlanner": planner,
                 "appliedPolicyRevision": status["appliedPolicyRevision"], "rulesCount": status.get("rulesCount"),
                 "directDns": status["directDns"], "fallbackDns": status["fallbackDns"],
                 "fallbackEnabled": status["fallbackEnabled"]}
 
     def save_diagnostics(self, success):
         # Capture before the caller rolls back or this helper removes its candidate.
-        if self.name:
-            for filename, argv in (("container.log", ["docker", "logs", "--tail", "250", self.name]),
-                                   ("container-inspect.json", ["docker", "inspect", self.name])):
+        if self.container_id:
+            for filename, argv in (("container.log", ["docker", "logs", "--tail", "250", self.container_id]),
+                                   ("container-inspect.json", ["docker", "inspect", self.container_id])):
                 try:
                     result = command(argv, timeout=10)
                     path = self.diagnostics / filename
@@ -221,15 +313,26 @@ class RuntimeGate:
                     os.chmod(path, 0o600)
                 except (OSError, subprocess.SubprocessError):
                     pass
+        self.save_result(success)
+
+    def save_result(self, success):
         path = self.diagnostics / "runtime-result.json"
-        path.write_text(json.dumps({"ok": success, "phase": self.phase, "results": self.results}, indent=2) + "\n")
+        path.write_text(json.dumps({"ok": success, "phase": self.phase, "results": self.results,
+                                   "cleanupFailed": self.cleanup_failed,
+                                   "containerId": self.container_id, "candidateName": self.name,
+                                   "creationAttempted": self.creation_attempted, "ownershipToken": self.ownership_token,
+                                   "candidateWork": str(self.work) if self.work else None}, indent=2) + "\n")
         os.chmod(path, 0o600)
 
     def cleanup(self):
         if self.owned:
-            result = command(["docker", "rm", "-f", self.name], timeout=20)
+            result = command(["docker", "rm", "-f", self.container_id], timeout=20)
             if result.returncode:
                 raise GateError("isolated candidate cleanup failed; inspect the owned check container")
+        elif self.creation_attempted:
+            # Keep candidate data and ownership evidence when Docker cannot
+            # establish ownership. Never remove by a potentially foreign name.
+            raise GateError("candidate ownership unconfirmed; private data retained for reconciliation")
         if self.work:
             shutil.rmtree(self.work)
 
@@ -238,6 +341,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
     parser.add_argument("--expected-revision", required=True)
+    parser.add_argument("--expected-source-revision", required=True)
     parser.add_argument("--diagnostics", type=Path, required=True)
     parser.add_argument("--data", type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -246,6 +350,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", args.image) or not re.fullmatch(r"[0-9a-f]{64}", args.expected_revision):
         parser.error("image and policy revision must be immutable identifiers")
+    if not re.fullmatch(r"[0-9a-f]{40}", args.expected_source_revision):
+        parser.error("shared planner source must be an exact Git commit")
     if args.isolated and args.data is None:
         parser.error("isolated checks require private candidate data")
     os.umask(0o077)
@@ -265,6 +371,10 @@ def main(argv=None):
                 gate.cleanup()
             except (GateError, OSError, subprocess.SubprocessError):
                 success = False
+                gate.cleanup_failed = True
+                # Preserve the already captured pre-cleanup logs and phase,
+                # while ensuring the durable result cannot claim acceptance.
+                gate.save_result(False)
                 print(f"STANDBY_FAILURE phase=runtime:cleanup diagnostics={gate.diagnostics}", file=sys.stderr)
     if success:
         print("STANDBY_RUNTIME_RECEIPT " + json.dumps(result, sort_keys=True))

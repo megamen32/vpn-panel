@@ -540,6 +540,64 @@ fn recover_locked(root: &Path) -> Result<bool, String> {
     atomic_json(&path, &journal)?;
     Ok(true)
 }
+/// The store-relative slot a build of this revision lives in.
+pub fn release_slot(manifest: &Manifest) -> PathBuf {
+    PathBuf::from("releases").join(format!("{}-{}", manifest.source_commit, manifest.platform))
+}
+/// What installing a build does with the slot named by its revision.
+#[derive(Debug, PartialEq, Eq)]
+enum Slot {
+    /// No release in the slot yet: stage the build into it.
+    Fresh,
+    /// The slot already holds exactly this build: reuse it.
+    Reuse,
+    /// The slot holds another build of the same revision that nothing points
+    /// to, such as one left after a rolled-back attempt: replace it, so it
+    /// never blocks a later build of that revision.
+    Replace,
+}
+/// The slot keeps its one name per revision, because launchers and the
+/// native job read that exact shape. A slot that fails verification, or that
+/// holds another build and is the current release, is refused.
+fn slot_plan(
+    root: &Path,
+    next: &Path,
+    manifest: &Manifest,
+    current: Option<&Path>,
+) -> Result<Slot, String> {
+    let destination = root.join(next);
+    if !destination.exists() {
+        return Ok(Slot::Fresh);
+    }
+    occupied_slot_plan(
+        verify_bundle(&destination)? == *manifest,
+        current == Some(next),
+        &manifest.platform,
+    )
+}
+fn occupied_slot_plan(same_build: bool, current: bool, platform: &str) -> Result<Slot, String> {
+    match (same_build, current, platform) {
+        (true, _, _) => Ok(Slot::Reuse),
+        // Windows cannot yet prove that no live native process holds the slot.
+        // Never allow same-revision replacement on that platform.
+        (false, false, "macos-arm64" | "macos-x64" | "linux-x64" | "linux-arm64") => {
+            Ok(Slot::Replace)
+        }
+        (false, _, _) => Err("existing runtime release differs from candidate".to_owned()),
+    }
+}
+/// Swap a staged build into an idle slot. The old build is moved aside first
+/// and put back if the new one cannot take its place.
+fn replace_slot(stage: &Path, destination: &Path, releases: &Path) -> Result<(), String> {
+    let retired = temporary(releases, "retired");
+    atomic_rename(destination, &retired)?;
+    if let Err(error) = atomic_rename(stage, destination) {
+        let _ = atomic_rename(&retired, destination);
+        return Err(error);
+    }
+    let _ = fs::remove_dir_all(&retired);
+    Ok(())
+}
 pub fn install_bundle<F>(
     root: &Path,
     source: &Path,
@@ -558,16 +616,12 @@ where
         return Err("native runtime revision changed; installation refused".to_owned());
     }
     let manifest = verify_bundle(source)?;
-    let release_name = format!("{}-{}", manifest.source_commit, manifest.platform);
-    let next = PathBuf::from("releases").join(release_name);
+    let next = release_slot(&manifest);
     let releases = root.join("releases");
     ensure_directory(&releases)?;
     let destination = root.join(&next);
-    if destination.exists() {
-        if verify_bundle(&destination)? != manifest {
-            return Err("existing runtime release differs from candidate".to_owned());
-        }
-    } else {
+    let plan = slot_plan(root, &next, &manifest, previous_target.as_deref())?;
+    if plan != Slot::Reuse {
         let stage = temporary(&releases, "stage");
         fs::create_dir(&stage).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -601,7 +655,10 @@ where
                 return Err("staged runtime verification failed".to_owned());
             }
             sync_directory(&stage)?;
-            atomic_rename(&stage, &destination)?;
+            match plan {
+                Slot::Replace => replace_slot(&stage, &destination, &releases)?,
+                _ => atomic_rename(&stage, &destination)?,
+            }
             sync_directory(&releases)
         })();
         if let Err(error) = staged {
@@ -774,11 +831,15 @@ mod tests {
             Self(path)
         }
         fn bundle(&self, id: char) -> PathBuf {
-            let dir = self.0.join(format!("candidate-{id}"));
+            self.build(id, "")
+        }
+        /// Another build of revision `id`: same commit, different files.
+        fn build(&self, id: char, build: &str) -> PathBuf {
+            let dir = self.0.join(format!("candidate-{id}{build}"));
             fs::create_dir(&dir).unwrap();
             let mut artifacts = BTreeMap::new();
             for name in REQUIRED_FILES {
-                let bytes = format!("native-{id}-{name}\n").into_bytes();
+                let bytes = format!("native-{id}{build}-{name}\n").into_bytes();
                 fs::write(artifact_path(&dir, name), &bytes).unwrap();
                 #[cfg(unix)]
                 fs::set_permissions(artifact_path(&dir, name), fs::Permissions::from_mode(0o755))
@@ -897,6 +958,58 @@ mod tests {
             "a".repeat(40)
         );
         assert!(!recover_interrupted(&root).unwrap());
+    }
+    #[test]
+    fn windows_keeps_different_slot_bytes_even_when_the_pointer_moved() {
+        for platform in ["windows-x64", "windows-arm64"] {
+            assert!(occupied_slot_plan(false, false, platform).is_err());
+            assert!(occupied_slot_plan(false, true, platform).is_err());
+            assert_eq!(
+                occupied_slot_plan(true, false, platform).unwrap(),
+                Slot::Reuse
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn an_idle_build_of_the_same_revision_is_replaced_and_the_current_one_kept() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let b = f.bundle('b');
+        let user = f.build('a', "u");
+        let package = f.build('a', "p");
+        let other = f.build('a', "x");
+        let (a_commit, b_commit) = ("a".repeat(40), "b".repeat(40));
+        install_bundle(&root, &b, None, |_| Ok(())).unwrap();
+        // A rolled-back build keeps its slot; it must not block the next build.
+        assert!(
+            install_bundle(&root, &user, Some(&b_commit), |_| Err("refused".into()))
+                .unwrap_err()
+                .contains("rolled back")
+        );
+        install_bundle(&root, &package, Some(&b_commit), |_| Ok(())).unwrap();
+        let slot = root
+            .join("releases")
+            .join(format!("{a_commit}-{}", host_platform().unwrap()));
+        assert_eq!(current_directory(&root).unwrap().unwrap(), slot);
+        let same_files = |dir: &Path, bundle: &Path| {
+            REQUIRED_FILES.into_iter().all(|name| {
+                fs::read(artifact_path(dir, name)).unwrap()
+                    == fs::read(artifact_path(bundle, name)).unwrap()
+            })
+        };
+        assert!(same_files(&slot, &package));
+        // No slot with another name and no leftover of the replaced build.
+        assert_eq!(fs::read_dir(root.join("releases")).unwrap().count(), 2);
+        // The current release is never replaced by another build of it.
+        assert!(install_bundle(&root, &other, Some(&a_commit), |_| Ok(()))
+            .unwrap_err()
+            .contains("differs"));
+        assert!(same_files(&slot, &package));
+        // A repeat of the current build reuses its slot.
+        install_bundle(&root, &package, Some(&a_commit), |_| Ok(())).unwrap();
+        assert!(same_files(&slot, &package));
     }
     #[test]
     fn existing_release_is_reverified_before_reuse() {

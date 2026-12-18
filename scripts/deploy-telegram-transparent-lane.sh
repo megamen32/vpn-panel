@@ -19,7 +19,14 @@ edge_unit="${TELEGRAM_EDGE_UNIT:-/etc/systemd/system/telegram-transparent-policy
 router="root@10.77.0.10"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
-[[ "$mode" == --dry-run || "$mode" == --apply || "$mode" == --rollback ]] || die "usage: $0 [--dry-run|--apply|--rollback]"
+[[ "$mode" == --dry-run || "$mode" == --apply || "$mode" == --rollback || "$mode" == --update-controller ]] || die "usage: $0 [--dry-run|--apply|--rollback|--update-controller]"
+
+# Existing HAOS lanes need only their router decision loop updated. This mode
+# never generates an edge configuration or invokes any server-88 operation.
+if [[ "$mode" == --update-controller ]]; then
+  [[ "${TELEGRAM_TPROXY_LIVE_APPROVED:-0}" == 1 ]] || die "--update-controller requires TELEGRAM_TPROXY_LIVE_APPROVED=1"
+  exec bash "$script_dir/router-controller-update.sh" telegram "$router"
+fi
 
 sh -n "$panel_dir/deploy/server-88/telegram-transparent-policy.sh"
 sh -n "$panel_dir/deploy/router/telegram-transparent-lane.sh"
@@ -40,6 +47,7 @@ if [[ "$mode" == --rollback ]]; then
 fi
 
 [[ "${TELEGRAM_TPROXY_LIVE_APPROVED:-0}" == 1 ]] || die "--apply requires TELEGRAM_TPROXY_LIVE_APPROVED=1"
+bash "$script_dir/verify-router-planner.sh" "$router"
 
 tmp_config="$(mktemp)"
 trap 'rm -f "$tmp_config"' EXIT

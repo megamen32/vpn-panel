@@ -30,6 +30,9 @@ router_ip=10.77.0.10
 public_edge_ip=203.0.113.1
 nslookup() {
   case "$1" in chatgpt.com) ip=203.0.113.1 ;; *) ip=198.51.100.10 ;; esac
+  if [ "$1" = www.apple.com ]; then
+    case "$FAILURE" in direct-dns) return 1 ;; direct-alias) ip=203.0.113.1 ;; esac
+  fi
   printf 'Server: %s\nAddress: %s#53\n\nName: %s\nAddress: %s\n' "$router_ip" "$router_ip" "$1" "$ip"
 }
 curl() {
@@ -38,7 +41,8 @@ curl() {
     *3126*) phase=fi ;;
     *3127*) phase=us ;;
     *3128*) phase=de ;;
-    *example.com*) phase=direct ;;
+    *www.apple.com/library/test/success.html*) phase=direct ;;
+    *example.com*) phase=example ;;
     *account.minimax.io*) phase=minimax ;;
     *) phase=tls ;;
   esac
@@ -47,18 +51,38 @@ curl() {
 }
 '''
         source += shell_function("dns_a_answers") + "\n" + shell_function("client_canary")
-        source += '\nif ! client_canary; then exit 7; fi\n'
+        # Exercise the actual apply/rollback branch with isolated transport stubs.
+        source += r'''
+action=--apply
+configure_router_dns() { return 0; }
+remote_run() {
+  case "$1" in
+    --public-alias-apply) printf 'applied backup=/fixture/owned-backup\n' ;;
+    --rollback) printf 'fixture rollback: %s\n' "$2" >&2 ;;
+  esac
+}
+'''
+        source += '\ncase "$action" in\n' + DEPLOY.read_text().split('\ncase "$action" in\n', 1)[1]
         return subprocess.run(["bash", "-c", source], env={**os.environ, "FAILURE": failure}, capture_output=True, text=True)
 
-    def test_every_required_https_lane_fails_the_whole_gate(self):
-        for lane in ["tls", "world", "fi", "us", "de", "direct", "minimax"]:
+    def test_every_required_lane_fails_and_restores_the_recorded_backup(self):
+        for lane in ["tls", "world", "fi", "us", "de", "direct", "minimax", "direct-dns", "direct-alias"]:
             with self.subTest(lane=lane):
                 result = self.run_canary(lane)
                 self.assertNotEqual(result.returncode, 0, f"{lane} was silently accepted")
+                self.assertIn("fixture rollback: /fixture/owned-backup", result.stderr)
 
     def test_all_required_lanes_succeed(self):
         result = self.run_canary("")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("LAN canary OK", result.stdout)
+        self.assertNotIn("fixture rollback:", result.stderr)
+
+    def test_unrelated_example_https_outage_does_not_roll_back(self):
+        result = self.run_canary("example")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("LAN canary OK", result.stdout)
+        self.assertNotIn("fixture rollback:", result.stderr)
 
     def test_cleanup_does_not_hide_installer_failure(self):
         source = r'''

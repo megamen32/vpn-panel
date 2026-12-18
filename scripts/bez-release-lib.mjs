@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { validateDesktopSourceProvenance, verifyDesktopInstallers } from "./desktop-installer-artifacts.mjs";
 
 export const RELEASE_SCHEMA = "bez.release.v1";
 export const SOURCE_REPOSITORY = "megamen32/vpn-panel";
@@ -109,6 +110,12 @@ export async function verifyRelease(root, { expectedCommit, envFile, importModul
     throw new Error("Invalid release source receipt");
   }
   if (expectedCommit && manifest.source.commit !== expectedCommit) throw new Error("Release source commit mismatch");
+  if (manifest.desktopInstallerProvenance !== undefined) {
+    validateDesktopSourceProvenance(manifest.desktopInstallerProvenance, manifest.source.commit);
+    await verifyDesktopInstallers(path.join(root, "desktop-installers"), {
+      commit: manifest.source.commit, version: manifest.version, publicSource: manifest.desktopInstallerProvenance,
+    });
+  }
   if (JSON.stringify(manifest.externalRuntimePaths) !== JSON.stringify(EXTERNAL_RUNTIME_PATHS)) {
     throw new Error("Release external runtime path contract mismatch");
   }

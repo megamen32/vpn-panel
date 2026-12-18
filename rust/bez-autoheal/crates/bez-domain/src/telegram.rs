@@ -152,23 +152,27 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID_BYTES && id.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-fn fresh(observed_at_ms: Option<u64>, now_ms: u64, max_age_ms: u64) -> bool {
+pub(crate) fn fresh(observed_at_ms: Option<u64>, now_ms: u64, max_age_ms: u64) -> bool {
     observed_at_ms
         .filter(|observed| *observed > 0)
         .and_then(|observed| now_ms.checked_sub(observed))
         .is_some_and(|age| age <= max_age_ms)
 }
 
+pub(crate) fn is_known_country(country: &str) -> bool {
+    ISO_COUNTRIES
+        .split_ascii_whitespace()
+        .any(|known| known == country)
+}
+
 fn qualified(candidate: &TelegramCandidate, now_ms: u64) -> bool {
     candidate.geo_ok
         && candidate.protocol_ok
         && candidate.protocol_success_streak >= REQUIRED_PROTOCOL_SUCCESSES
-        && candidate.country.as_deref().is_some_and(|country| {
-            country != "RU"
-                && ISO_COUNTRIES
-                    .split_ascii_whitespace()
-                    .any(|known| known == country)
-        })
+        && candidate
+            .country
+            .as_deref()
+            .is_some_and(|country| country != "RU" && is_known_country(country))
         && fresh(candidate.geo_checked_at_ms, now_ms, MAX_GEO_AGE_MS)
         && fresh(
             candidate.protocol_checked_at_ms,

@@ -56,6 +56,10 @@ pub struct MacosXrayPlan {
     pub owner_uid: u32,
     pub physical_interface: String,
     pub socks_port: u16,
+    /// Hash of the source configuration the engine is started from. It is
+    /// published in the state record so readers can tell which configuration
+    /// the running engine loaded.
+    pub config_revision: Option<String>,
     pub prepare_timeout: Duration,
     pub startup_timeout: Duration,
     pub poll_interval: Duration,
@@ -84,9 +88,18 @@ impl MacosXrayPlan {
             owner_uid,
             physical_interface: physical_interface.into(),
             socks_port,
+            config_revision: None,
             prepare_timeout: DEFAULT_PREPARE_TIMEOUT,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             poll_interval: DEFAULT_POLL_INTERVAL,
+        }
+    }
+
+    /// The same plan, recording which source configuration it starts.
+    pub fn with_config_revision(self, revision: impl Into<String>) -> Self {
+        Self {
+            config_revision: Some(revision.into()),
+            ..self
         }
     }
 }
@@ -99,6 +112,9 @@ pub struct XrayState {
     pub child_pid: u32,
     pub interface: String,
     pub physical_interface: String,
+    /// Absent in records written before the engine published its revision.
+    pub config_revision: Option<String>,
+    pub started_at_unix_ms: Option<u64>,
 }
 
 /// Result of a status read.  `NotRunning` corresponds to the old status
@@ -415,6 +431,18 @@ fn state_value(state: &XrayState) -> Value {
         "physical".to_owned(),
         Value::String(state.physical_interface.clone()),
     );
+    let optional = [
+        (
+            "configRevision",
+            state.config_revision.clone().map(Value::String),
+        ),
+        ("startedAtUnixMs", state.started_at_unix_ms.map(Value::from)),
+    ];
+    object.extend(
+        optional
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value))),
+    );
     Value::Object(object)
 }
 
@@ -442,6 +470,11 @@ pub fn parse_state(bytes: &[u8]) -> Result<XrayState, MacosXrayError> {
         child_pid: number_field(object, "childPid")?,
         interface: string_field(object, "interface")?.to_owned(),
         physical_interface: string_field(object, "physical")?.to_owned(),
+        config_revision: object
+            .get("configRevision")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        started_at_unix_ms: object.get("startedAtUnixMs").and_then(Value::as_u64),
     })
 }
 
@@ -559,7 +592,7 @@ impl MacosXrayAdapter {
 
         #[cfg(target_os = "macos")]
         {
-            return apply_macos(plan);
+            apply_macos(plan)
         }
 
         #[cfg(not(target_os = "macos"))]
@@ -576,7 +609,7 @@ impl MacosXrayAdapter {
     ) -> Result<XrayStatus, MacosXrayError> {
         #[cfg(target_os = "macos")]
         {
-            return status_macos(state_path, service_label);
+            status_macos(state_path, service_label)
         }
 
         #[cfg(not(target_os = "macos"))]
@@ -785,6 +818,11 @@ fn apply_macos(plan: &MacosXrayPlan) -> Result<RunningXray, MacosXrayError> {
         child_pid: child.id(),
         interface: tun_name,
         physical_interface: plan.physical_interface.clone(),
+        config_revision: plan.config_revision.clone(),
+        started_at_unix_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok()),
     };
     let state_bytes = render_state(&state)?;
     if let Err(error) = write_atomic(&plan.state_path, &state_bytes, "write Xray state") {
@@ -1115,6 +1153,48 @@ mod line_selector_tests {
 #[cfg(test)]
 mod native_runner_tests {
     use super::*;
+
+    fn tun_state(config_revision: Option<&str>) -> XrayState {
+        XrayState {
+            backend: "xray".into(),
+            pid: 10,
+            child_pid: 11,
+            interface: "utun7".into(),
+            physical_interface: "en0".into(),
+            config_revision: config_revision.map(str::to_owned),
+            started_at_unix_ms: config_revision.map(|_| 1_700_000_000_000),
+        }
+    }
+
+    #[test]
+    fn tun_state_publishes_the_loaded_configuration_revision() {
+        let state = tun_state(Some("revision-a"));
+        let bytes = render_state(&state).unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["configRevision"], "revision-a");
+        assert_eq!(value["startedAtUnixMs"], 1_700_000_000_000_u64);
+        assert_eq!(parse_state(&bytes).unwrap(), state);
+    }
+
+    #[test]
+    fn tun_state_from_an_older_engine_still_parses_without_a_revision() {
+        let bytes = render_state(&tun_state(None)).unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(value.get("configRevision").is_none());
+        assert_eq!(parse_state(&bytes).unwrap(), tun_state(None));
+    }
+
+    #[test]
+    fn a_plan_carries_the_revision_it_was_given() {
+        let plan = MacosXrayPlan::new("/x", "/c", Vec::new(), "/s", "/h", "l", 501, "en0", 1080);
+        assert_eq!(plan.config_revision, None);
+        assert_eq!(
+            plan.with_config_revision("revision-a")
+                .config_revision
+                .as_deref(),
+            Some("revision-a")
+        );
+    }
 
     #[test]
     fn native_readiness_shares_route_ack_and_helper_exit_deadline() {

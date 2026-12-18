@@ -15,14 +15,23 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 mod autoheal;
+mod browser;
 mod configuration;
 mod egress;
 mod healing;
+#[cfg(not(windows))]
+mod launchctl_state;
+mod smart_dns_probe;
+#[cfg(not(windows))]
+pub(crate) use launchctl_state::disabled as desktop_service_disabled;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod macos_runtime;
+#[cfg(windows)]
+mod process_capture;
 pub(crate) mod progress;
 mod route_catalog;
 mod tailscale;
+mod traffic;
 #[cfg(windows)]
 mod windows;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -240,6 +249,7 @@ pub fn supports(args: &[String]) -> bool {
             | "proxy-mode"
             | "telemetry"
             | "smart-dns-health"
+            | "guarded-start"
             | "network"
             | "network-services"
             | "logs"
@@ -270,7 +280,8 @@ pub fn supports(args: &[String]) -> bool {
             | "custom-policy"
             | "update"
             | "policy-sync"
-            | "heal",
+            | "heal"
+            | "browser",
         ) => true,
         Some("status" | "endpoint") => !args.iter().any(|v| v == "--json"),
         _ => false,
@@ -327,22 +338,26 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["cline"]
             | ["hosts"]
             | ["hosts", "status"]
-            | ["smart-dns-health", "get"]
+            | ["smart-dns-health", "get" | "verify"]
             | ["vpn"]
             | ["vpn", "status"]
             | ["route-check", _]
             | ["custom", "show" | "path"]
             | ["heal"]
             | ["heal", "status" | "list"]
+            | ["browser", "status"]
     );
     let cleanup = matches!(
         parts.as_slice(),
         ["off"]
+            | ["off", "--verify"]
+            | ["guarded-start", "recover", _]
             | ["connection" | "tray-connection", "off" | "local"]
             | ["vpn", "off"]
             | ["hosts", "off"]
             | ["service-dns-restore", _]
             | ["telemetry", "off"]
+            | ["browser", "remove"]
     );
     if mutating && !cleanup {
         check_stop()?;
@@ -355,6 +370,13 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
     if !guard() {
         return Err("support_consent_expired".into());
     }
+    if mutating {
+        if cleanup {
+            let _ = configuration::recover_heal_transaction(&root, false);
+        } else {
+            configuration::recover_heal_transaction(&root, true)?;
+        }
+    }
     progress::tracked(&root, &parts, || dispatch(&root, &parts))
 }
 fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
@@ -362,6 +384,9 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     match parts {
         ["help" | "--help" | "-h"] => Ok(help().into()),
         ["heal", rest @ ..] => healing::execute(&root, rest),
+        ["browser", rest @ ..] => {
+            browser::registration(&rest.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+        }
         ["status"] => human_status(&root),
         ["endpoint"] | ["endpoint", "status"] => {
             Ok(format!("{}\n", text(&root.join("endpoint"))?.trim()))
@@ -394,6 +419,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             DesktopSnapshot::read(&root)?.proxy_mode
         )),
         ["proxy-mode", mode @ ("http" | "socks")] => change_proxy_mode(&root, mode),
+        ["smart-dns-health", "verify"] => smart_dns_probe::verify(),
         ["smart-dns-health", "get"] => Ok(format!("{}\n", health_settings()?)),
         ["smart-dns-health", "set", value] => {
             let settings = normalize_health(&serde_json::from_str(value)?)?;
@@ -448,6 +474,17 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         ["service-prepare"] => {
             ensure_daemon(&root)?;
             Ok("bez: local proxy ready\n".into())
+        }
+        #[cfg(target_os = "macos")]
+        ["guarded-start", "recover", episode] => guarded_recovery(&root, episode),
+        ["off", "--verify"] => {
+            if !cfg!(target_os = "macos") {
+                return Err(
+                    "verified guarded shutdown requires native macOS ownership readback".into(),
+                );
+            }
+            shutdown_verified(&root)?;
+            Ok("{\"schema\":\"bez.guarded-off.v1\",\"verified\":true}\n".into())
         }
         ["off"] | ["connection" | "tray-connection", "off"] => {
             shutdown(&root)?;
@@ -585,7 +622,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     }
 }
 fn help() -> &'static str {
-    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed]|<route>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|set <JSON>\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
+    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed]|<route>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -688,9 +725,17 @@ fn text(path: &Path) -> Result<String> {
     Ok(String::from_utf8(read_file(path, MAX_FILE, false)?)?)
 }
 fn optional_json(path: &Path, fallback: Value) -> Result<Value> {
+    revisioned_json(path, fallback).map(|(value, _)| value)
+}
+/// A JSON file and the revision of the very bytes it was parsed from, so a
+/// later comparison speaks about the same file contents as the parsed value.
+fn revisioned_json(path: &Path, fallback: Value) -> Result<(Value, Option<String>)> {
     match read_file(path, MAX_FILE, false) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(_) if !path.exists() => Ok(fallback),
+        Ok(bytes) => Ok((
+            serde_json::from_slice(&bytes)?,
+            Some(bez_platform::runtime_update::hash_bytes(&bytes)),
+        )),
+        Err(_) if !path.exists() => Ok((fallback, None)),
         Err(e) => Err(e),
     }
 }
@@ -733,14 +778,13 @@ fn remove_if_exists(path: &Path) -> Result<()> {
         Err(e) => Err(e.into()),
     }
 }
-struct RuntimeLock {
+pub(crate) struct RuntimeLock {
     _file: File,
 }
 impl RuntimeLock {
     fn acquire(root: &Path) -> Result<Self> {
         Self::acquire_with_timeout(root, Duration::from_secs(5))
     }
-    #[cfg(any(target_os = "macos", all(test, unix)))]
     fn try_acquire(root: &Path) -> Result<Option<Self>> {
         match Self::acquire_with_timeout(root, Duration::ZERO) {
             Ok(lock) => Ok(Some(lock)),
@@ -750,7 +794,30 @@ impl RuntimeLock {
             Err(error) => Err(error),
         }
     }
+    #[cfg(unix)]
+    fn inherited_file() -> Option<File> {
+        use std::os::fd::FromRawFd;
+        let fd = std::env::var("BEZ_RUNTIME_LOCK_FD")
+            .ok()?
+            .parse::<i32>()
+            .ok()?;
+        if fd < 3 {
+            return None;
+        }
+        // The syscall rejects invalid descriptors without constructing an invalid
+        // BorrowedFd. Only the successful, close-on-exec duplicate becomes ours.
+        let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+        if duplicate < 0 {
+            None
+        } else {
+            Some(unsafe { File::from_raw_fd(duplicate) })
+        }
+    }
     fn acquire_with_timeout(root: &Path, timeout: Duration) -> Result<Self> {
+        // Capture before opening anything: a stale descriptor number must not be
+        // recycled by our own open and mistaken for an inherited lock.
+        #[cfg(unix)]
+        let inherited = Self::inherited_file();
         let path = root.join("runtime.lock");
         if let Ok(meta) = fs::symlink_metadata(&path) {
             if !meta.is_file() || meta.file_type().is_symlink() {
@@ -795,15 +862,16 @@ impl RuntimeLock {
             if meta.uid() != uid() || meta.mode() & 0o022 != 0 {
                 return Err("unsafe runtime lock owner".into());
             }
-            // A legacy installer may already hold this exact lock through an inherited fd.
-            if let Ok(fd) = std::env::var("BEZ_RUNTIME_LOCK_FD") {
-                if let Ok(fd) = fd.parse::<i32>() {
-                    if fd >= 3 {
-                        let inherited = fs::metadata(format!("/dev/fd/{fd}"));
-                        if inherited.is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino()) {
-                            return Ok(Self { _file: file });
-                        }
-                    }
+            // macOS /dev/fd path metadata can report a different device from
+            // fstat. Check the actual owned descriptor, including flock ownership;
+            // matching an inode alone does not exclude another open description.
+            if let Some(inherited) = inherited {
+                if inherited
+                    .metadata()
+                    .is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino())
+                    && unsafe { flock(inherited.as_raw_fd(), 2 | 4) } == 0
+                {
+                    return Ok(Self { _file: inherited });
                 }
             }
             let deadline = Instant::now() + timeout;
@@ -820,6 +888,189 @@ impl RuntimeLock {
         Ok(Self { _file: file })
     }
 }
+#[cfg(all(test, unix))]
+mod runtime_lock_tests {
+    use super::*;
+    use std::os::unix::{fs::DirBuilderExt, io::AsRawFd, process::CommandExt};
+
+    fn fixture() -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bez-runtime-lock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::write(root.join("probe"), b"owned descriptor fixture").unwrap();
+        root
+    }
+
+    fn child(root: &Path, case: &str, inherited: Option<i32>) {
+        let output = root.join(format!("{case}.out"));
+        let errors = root.join(format!("{case}.err"));
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "native_cli::runtime_lock_tests::runtime_lock_child_fixture",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("BEZ_TEST_RUNTIME_LOCK_ROOT", root)
+            .env("BEZ_TEST_RUNTIME_LOCK_CASE", case)
+            .env_remove("BEZ_RUNTIME_LOCK_FD")
+            .stdin(Stdio::null())
+            .stdout(File::create(&output).unwrap())
+            .stderr(File::create(&errors).unwrap());
+        if let Some(fd) = inherited {
+            command.env("BEZ_RUNTIME_LOCK_FD", fd.to_string());
+            // Change inheritance only in this owned child, never in the test
+            // process where another parallel test may launch a subprocess.
+            unsafe {
+                command.pre_exec(move || {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let mut process = command.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = process.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = process.kill();
+                let cleanup = Instant::now() + Duration::from_secs(1);
+                while process.try_wait().unwrap().is_none() && Instant::now() < cleanup {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                panic!("owned runtime-lock fixture exceeded its deadline");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(fs::metadata(&output).unwrap().len() < 65_536);
+        assert!(fs::metadata(&errors).unwrap().len() < 65_536);
+        let output = fs::read_to_string(output).unwrap();
+        let errors = fs::read_to_string(errors).unwrap();
+        assert!(status.success(), "{case}: {status}; {output}; {errors}");
+        assert!(output.contains(&format!("runtime-lock-fixture-complete:{case}")));
+    }
+
+    #[test]
+    #[ignore = "owned subprocess entrypoint, executed by the runtime-lock regressions"]
+    fn runtime_lock_child_fixture() {
+        let root = PathBuf::from(std::env::var_os("BEZ_TEST_RUNTIME_LOCK_ROOT").unwrap());
+        let case = std::env::var("BEZ_TEST_RUNTIME_LOCK_CASE").unwrap();
+        // Environment mutation is confined to this exact single-test child.
+        match case.as_str() {
+            "invalid" => std::env::set_var("BEZ_RUNTIME_LOCK_FD", i32::MAX.to_string()),
+            "malformed" => std::env::set_var("BEZ_RUNTIME_LOCK_FD", "not-a-descriptor"),
+            "closed" => {
+                let file = File::open(root.join("probe")).unwrap();
+                std::env::set_var("BEZ_RUNTIME_LOCK_FD", file.as_raw_fd().to_string());
+                drop(file);
+            }
+            _ => {}
+        }
+        let result = RuntimeLock::acquire_with_timeout(&root, Duration::ZERO);
+        if case == "inherited" {
+            let original = std::env::var("BEZ_RUNTIME_LOCK_FD")
+                .unwrap()
+                .parse::<i32>()
+                .unwrap();
+            let guard = result.expect("the actual inherited locked description must be accepted");
+            assert_ne!(guard._file.as_raw_fd(), original);
+            assert_ne!(
+                unsafe { libc::fcntl(guard._file.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC,
+                0
+            );
+            drop(guard);
+            assert!(
+                unsafe { libc::fcntl(original, libc::F_GETFD) } >= 0,
+                "original descriptor was closed"
+            );
+            let contender = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(root.join("runtime.lock"))
+                .unwrap();
+            assert_ne!(
+                unsafe { flock(contender.as_raw_fd(), 2 | 4) },
+                0,
+                "dropping a duplicate released the inherited lock"
+            );
+        } else {
+            let error = result
+                .err()
+                .expect("an unrelated or invalid descriptor cannot bypass the held lock");
+            assert_eq!(
+                error.to_string(),
+                "another Bez operation owns the runtime lock"
+            );
+        }
+        println!("runtime-lock-fixture-complete:{case}");
+    }
+
+    #[test]
+    fn runtime_lock_accepts_actual_inherited_description_without_closing_original() {
+        let root = fixture();
+        let owner = RuntimeLock::acquire_with_timeout(&root, Duration::ZERO).unwrap();
+        child(&root, "inherited", Some(owner._file.as_raw_fd()));
+        drop(owner);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_lock_refuses_same_inode_unlocked_and_mismatched_descriptions() {
+        let root = fixture();
+        let owner = RuntimeLock::acquire_with_timeout(&root, Duration::ZERO).unwrap();
+        let same = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(root.join("runtime.lock"))
+            .unwrap();
+        let other = File::open(root.join("probe")).unwrap();
+        child(&root, "same-inode-unlocked", Some(same.as_raw_fd()));
+        child(&root, "mismatched", Some(other.as_raw_fd()));
+        drop((owner, same, other));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_lock_refuses_invalid_malformed_and_recycled_descriptors() {
+        let root = fixture();
+        let owner = RuntimeLock::acquire_with_timeout(&root, Duration::ZERO).unwrap();
+        for case in ["invalid", "malformed", "closed"] {
+            child(&root, case, None);
+        }
+        drop(owner);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn desktop_operation_lock() -> Result<RuntimeLock> {
+    RuntimeLock::acquire(&state_dir()?)
+}
+#[cfg(not(windows))]
+pub(crate) fn desktop_service_process(output: &str) -> Result<Option<Value>> {
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    {
+        macos_runtime::desktop_service_process(output)
+    }
+    #[cfg(not(any(target_os = "macos", all(test, unix))))]
+    {
+        let _ = output;
+        Err("native GUI process observation requires macOS".into())
+    }
+}
 pub struct ProcessResult {
     pub status: i32,
     pub stdout: String,
@@ -833,22 +1084,41 @@ pub fn run(
 ) -> Result<ProcessResult> {
     run_with_timeout(program, args, input, Duration::from_secs(seconds))
 }
+#[cfg(windows)]
 fn run_with_timeout(
     program: &Path,
     args: &[&str],
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<ProcessResult> {
-    #[cfg(windows)]
-    let args = windows::command_arguments(program, args);
-    #[cfg(windows)]
-    let program = windows::command_path(program)?;
-    let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
+    process_capture::run(
+        &windows::command_path(program)?,
+        windows::command_arguments(program, args),
+        input,
+        timeout,
+    )
+}
+#[cfg(not(windows))]
+fn run_with_timeout(
+    program: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<ProcessResult> {
+    run_with_timeout_guarded(program, args, input, timeout, || true)
+}
+#[cfg(not(windows))]
+fn run_with_timeout_guarded(
+    program: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+    admitted: impl Fn() -> bool,
+) -> Result<ProcessResult> {
+    if !admitted() {
+        return Err("native readback cancelled".into());
     }
+    let mut command = Command::new(program);
     command
         .args(args)
         .stdin(if input.is_some() {
@@ -891,11 +1161,13 @@ fn run_with_timeout(
         None
     };
     let deadline = Instant::now() + timeout;
+    let mut cancelled = false;
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break Some(s);
         }
-        if Instant::now() >= deadline {
+        cancelled = !admitted();
+        if cancelled || Instant::now() >= deadline {
             #[cfg(unix)]
             unsafe {
                 kill(-(child.id() as i32), 9);
@@ -916,7 +1188,11 @@ fn run_with_timeout(
     }
     let (out, out_large) = stdout.join().map_err(|_| "stdout reader failed")??;
     let (err, err_large) = stderr.join().map_err(|_| "stderr reader failed")??;
-    let status = status.ok_or("native operation timed out; inspect helper rollback receipt")?;
+    let status = status.ok_or(if cancelled {
+        "native readback cancelled"
+    } else {
+        "native operation timed out; inspect helper rollback receipt"
+    })?;
     if out_large || err_large {
         return Err("native component exceeded output limit".into());
     }
@@ -1230,26 +1506,136 @@ fn ensure_guard_supervisor(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+#[derive(Debug, PartialEq, Eq)]
+enum DaemonStart {
+    Wait,
+    Bootstrap,
+    Kickstart,
+}
+
+fn daemon_start_action(status: i32, stdout: &str, stderr: &str) -> Result<DaemonStart> {
+    if status == 0 {
+        // launchctl can list a registered job whose process never started.
+        // Look only at the shallowest state, not the nested Mach endpoint state.
+        let states = || {
+            stdout.lines().filter_map(|line| {
+                let content = line.trim_start();
+                let state = content.strip_prefix("state = ")?.trim();
+                Some((line.len() - content.len(), state))
+            })
+        };
+        let idle = states()
+            .min_by_key(|(indent, _)| *indent)
+            .is_some_and(|(indent, state)| {
+                state == "not running"
+                    && states().filter(|(other, _)| *other == indent).count() == 1
+            });
+        return Ok(if idle {
+            DaemonStart::Kickstart
+        } else {
+            DaemonStart::Wait
+        });
+    }
+    if launch_job_absence(status, stdout, stderr, LABEL) {
+        return Ok(DaemonStart::Bootstrap);
+    }
+    Err(format!("cannot inspect the Bez Xray service (launchctl exit {status})").into())
+}
+
+#[cfg(test)]
+mod daemon_start_tests {
+    use super::*;
+
+    #[test]
+    fn loaded_idle_xray_requires_start_even_with_nested_active_state() {
+        let out = "gui/501/com.bezrabotnyi.bez = {\n\tstate = not running\n\truns = 0\n\tproxy = {\n\t\tstate = active\n\t}\n}\n";
+        assert_eq!(
+            daemon_start_action(0, out, "").unwrap(),
+            DaemonStart::Kickstart
+        );
+    }
+
+    #[test]
+    fn running_or_transitioning_xray_is_not_restarted() {
+        for state in ["running", "spawn scheduled", "starting", "stopping"] {
+            let out = format!("gui/501/com.bezrabotnyi.bez = {{\n\tstate = {state}\n}}\n");
+            assert_eq!(daemon_start_action(0, &out, "").unwrap(), DaemonStart::Wait);
+        }
+    }
+
+    #[test]
+    fn nested_or_ambiguous_stopped_state_does_not_kickstart() {
+        for out in [
+            "job = {\n\tstate = running\n\tproxy = {\n\t\tstate = not running\n\t}\n}",
+            "job = {\n\tstate = not running\n\tstate = running\n}",
+        ] {
+            assert_eq!(daemon_start_action(0, out, "").unwrap(), DaemonStart::Wait);
+        }
+    }
+
+    #[test]
+    fn only_a_proven_missing_job_is_bootstrapped() {
+        let absent = format!(
+            "Bad request.\nCould not find service \"{LABEL}\" in domain for user gui: 501\n"
+        );
+        assert_eq!(
+            daemon_start_action(113, "", &absent).unwrap(),
+            DaemonStart::Bootstrap
+        );
+        assert!(daemon_start_action(1, "", "Permission denied").is_err());
+        assert!(daemon_start_action(
+            113,
+            "",
+            "Could not find service \"other\" in domain for user gui: 501"
+        )
+        .is_err());
+    }
+}
+
 fn ensure_daemon(root: &Path) -> Result<()> {
     progress::step(root, ProgressStage::Connecting);
     #[cfg(windows)]
     return windows::ensure_daemon(root);
     check_stop()?;
     ensure_guard_supervisor(root)?;
-    if !loaded()? {
-        let plist = home()?
-            .join("Library/LaunchAgents")
-            .join(format!("{LABEL}.plist"));
-        checked(
-            Path::new("/bin/launchctl"),
-            &[
-                "bootstrap",
-                &format!("gui/{}", uid()),
-                plist.to_str().ok_or("invalid plist path")?,
-            ],
-            None,
-            8,
-        )?;
+    let launchctl = Path::new("/bin/launchctl");
+    let target = launch_target();
+    let observation = run(launchctl, &["print", &target], None, 4)?;
+    let action = daemon_start_action(observation.status, &observation.stdout, &observation.stderr)?;
+    check_stop()?;
+    match action {
+        DaemonStart::Bootstrap => {
+            let plist = home()?
+                .join("Library/LaunchAgents")
+                .join(format!("{LABEL}.plist"));
+            checked(
+                launchctl,
+                &[
+                    "bootstrap",
+                    &format!("gui/{}", uid()),
+                    plist.to_str().ok_or("invalid plist path")?,
+                ],
+                None,
+                8,
+            )?;
+        }
+        DaemonStart::Kickstart => {
+            // No -k: a concurrent launch must not force-restart an active proxy.
+            let started = run(launchctl, &["kickstart", &target], None, 6)?;
+            if started.status != 0 {
+                let current = run(launchctl, &["print", &target], None, 4)?;
+                if daemon_start_action(current.status, &current.stdout, &current.stderr)?
+                    != DaemonStart::Wait
+                {
+                    return Err(format!(
+                        "could not start the stopped Bez Xray service (launchctl exit {})",
+                        started.status
+                    )
+                    .into());
+                }
+            }
+        }
+        DaemonStart::Wait => {}
     }
     wait_ports(root)
 }
@@ -1335,6 +1721,16 @@ pub struct RuntimeConsumers {
     xray_running: bool,
     #[cfg(target_os = "macos")]
     mac: macos_runtime::Snapshot,
+}
+impl RuntimeConsumers {
+    /// The executable a native consumer still runs from, where the platform
+    /// records one. A slot it lives in is in use even when no pointer names it.
+    pub fn native_program(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        return self.mac.program();
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
 }
 pub fn capture_runtime_consumers() -> Result<RuntimeConsumers> {
     #[cfg(windows)]
@@ -1623,6 +2019,172 @@ fn shutdown(root: &Path) -> Result<()> {
         ("Xray shutdown", Box::new(stop_daemon)),
     ])
 }
+#[cfg(target_os = "macos")]
+fn guarded_recovery(root: &Path, episode: &str) -> Result<String> {
+    use bez_domain::guarded_start::{Candidate, Decision, Network, Observation};
+    use bez_runtime::{
+        guarded_start_driver::{step, NativeTrial},
+        guarded_start_journal::TrialJournal,
+    };
+    use std::{
+        io,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct OffOnly<'a>(&'a Path);
+    fn no_activation() -> io::Error {
+        io::Error::other("recovery cannot arm, activate, or confirm a route")
+    }
+    impl NativeTrial for OffOnly<'_> {
+        fn now_ms(&self) -> u64 {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .try_into()
+                .unwrap_or(u64::MAX)
+        }
+        fn shutdown_and_verify(&mut self) -> io::Result<()> {
+            shutdown_verified(self.0).map_err(|error| io::Error::other(error.to_string()))
+        }
+        fn arm(&mut self, _: &Candidate, _: &Network, _: u64) -> io::Result<()> {
+            Err(no_activation())
+        }
+        fn activate(&mut self, _: &Candidate, _: u64) -> io::Result<()> {
+            Err(no_activation())
+        }
+        fn confirm_guard(&mut self, _: &Candidate, _: &Network) -> io::Result<()> {
+            Err(no_activation())
+        }
+    }
+
+    if episode.len() != 32
+        || !episode
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("invalid guarded startup episode identifier".into());
+    }
+    let mut journal = TrialJournal::open(&root.join("guarded-start").join(episode))?;
+    let decision = step(
+        &mut journal,
+        &mut OffOnly(root),
+        &[],
+        None,
+        Observation::Restarted,
+    )?;
+    Ok(format!(
+        "{}\n",
+        json!({
+            "schema":"bez.guarded-recovery.v1",
+            "offReadback": matches!(decision, Decision::ShutDown { .. })
+        })
+    ))
+}
+
+fn proxy_ownership_cleared(caps: &Value) -> bool {
+    caps["state"] == "off"
+        && caps["durableRestore"] == true
+        && caps["writerStopped"] == true
+        && caps["verified"] == true
+        && caps["remainingOwnedGroups"].as_u64() == Some(0)
+        && caps["uncertainGenerations"].as_u64() == Some(0)
+}
+
+fn launch_job_absence(status: i32, stdout: &str, stderr: &str, label: &str) -> bool {
+    if status != 113 || !stdout.trim().is_empty() {
+        return false;
+    }
+    let missing = format!("Could not find service \"{label}\" in domain ");
+    let mut lines = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or("");
+    let message = if first == "Bad request." {
+        lines.next().unwrap_or("")
+    } else {
+        first
+    };
+    message.starts_with(&missing) && lines.next().is_none()
+}
+
+fn shutdown_verified(root: &Path) -> Result<()> {
+    // Use the ordinary product Off path; never substitute stopping the GUI.
+    shutdown(root)?;
+    let proxy = root_proxy("proxy-capabilities", None)?;
+    if !proxy_ownership_cleared(&proxy) || dns_state_present() || legacy_vpn_state_present() {
+        return Err("Bez ownership still present or uncertain after shutdown".into());
+    }
+    // A nonzero launchctl status is not by itself evidence that a job is absent.
+    for (target, label) in [
+        (launch_target(), LABEL),
+        (
+            "system/com.bezrabotnyi.bez-vpn".into(),
+            "com.bezrabotnyi.bez-vpn",
+        ),
+        (
+            "system/com.bezrabotnyi.bez-smart-dns".into(),
+            "com.bezrabotnyi.bez-smart-dns",
+        ),
+    ] {
+        let reply = run(Path::new("/bin/launchctl"), &["print", &target], None, 4)?;
+        if !launch_job_absence(reply.status, &reply.stdout, &reply.stderr, label) {
+            return Err(format!("Bez shutdown could not verify absence of {label}").into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod guarded_off_tests {
+    use super::*;
+    #[test]
+    fn only_a_verified_zero_ownership_record_clears_the_proxy() {
+        let safe = json!({"state":"off","verified":true,"durableRestore":true,"writerStopped":true,
+                          "remainingOwnedGroups":0,"uncertainGenerations":0});
+        assert!(proxy_ownership_cleared(&safe));
+        for (field, value) in [
+            ("remainingOwnedGroups", json!(1)),
+            ("uncertainGenerations", json!(1)),
+            ("state", json!("active")),
+            ("writerStopped", json!(false)),
+        ] {
+            let mut changed = safe.clone();
+            changed[field] = value;
+            assert!(!proxy_ownership_cleared(&changed));
+        }
+        let mut incomplete = safe;
+        incomplete
+            .as_object_mut()
+            .unwrap()
+            .remove("uncertainGenerations");
+        assert!(!proxy_ownership_cleared(&incomplete));
+    }
+
+    #[test]
+    fn launchctl_must_identify_the_exact_absent_job() {
+        let name = "com.bezrabotnyi.bez-vpn";
+        let missing =
+            format!("Bad request.\nCould not find service \"{name}\" in domain for system\n");
+        assert!(launch_job_absence(113, "", &missing, name));
+        assert!(!launch_job_absence(1, "", &missing, name));
+        assert!(!launch_job_absence(
+            113,
+            "",
+            &missing,
+            "com.bezrabotnyi.bez"
+        ));
+        assert!(!launch_job_absence(113, "", "Permission denied", name));
+        assert!(!launch_job_absence(
+            113,
+            "unexpected stdout",
+            &missing,
+            name
+        ));
+    }
+}
+
 fn vpn_off(root: &Path) -> Result<()> {
     vpn_off_mode(root, true)
 }
@@ -2342,28 +2904,6 @@ fn check_traffic(root: &Path) -> Result<String> {
         "✓ Telegram: HTTP {r}\nПроверка завершена успешно\n"
     ))
 }
-fn selected_from_info(output: &str) -> Option<String> {
-    let mut section = "";
-    let mut selected = None;
-    let mut overridden = None;
-    for line in output.lines() {
-        let line = line.trim();
-        if let Some(heading) = line.strip_prefix('-') {
-            section = heading.trim().trim_end_matches(':');
-            continue;
-        }
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-        if fields.len() == 2 && fields[0] == "1" {
-            if section == "Selecting Override" {
-                overridden = Some(fields[1].to_owned());
-            }
-            if section == "Selects" {
-                selected = Some(fields[1].to_owned());
-            }
-        }
-    }
-    overridden.or(selected)
-}
 fn balancer_fallback(config: &Value, group: &str) -> Option<String> {
     config["routing"]["balancers"]
         .as_array()?
@@ -2373,35 +2913,79 @@ fn balancer_fallback(config: &Value, group: &str) -> Option<String> {
         .map(str::to_owned)
 }
 /// Bez disables Xray's observer, so a balancer with no override and no pick
-/// sends its traffic to the configured fallback. A successful readback with
-/// neither therefore names the fallback as the route in use.
+/// sends its traffic to the configured fallback. Only a strictly decoded
+/// reply with both observations empty proves that the fallback is in use.
 fn effective_route(readback: &str, fallback: Option<String>) -> Option<(String, &'static str)> {
-    selected_from_info(readback)
+    autoheal::parse_observation(readback)
+        .ok()?
+        .effective_tag(None)
         .map(|endpoint| (endpoint, "selected"))
         .or_else(|| fallback.map(|endpoint| (endpoint, "fallback")))
 }
 /// Identifies the running engine so a restart, which drops every override,
 /// can be noticed without waiting for the next scheduled round.
-pub fn engine_generation(root: &Path) -> Option<String> {
+/// The engine's own state record: which file it came from and what it says.
+/// A supervisor that died without cleaning up leaves its record behind, so
+/// only a record whose engine process still exists describes the engine.
+fn engine_state(root: &Path) -> Option<(&'static str, Value)> {
+    live_engine_state(root, process_alive)
+}
+fn live_engine_state(root: &Path, alive: impl Fn(u32) -> bool) -> Option<(&'static str, Value)> {
     ["native-xray-proxy-state.json", "native-xray-state.json"]
         .into_iter()
         .find_map(|name| {
-            let value: Value =
-                serde_json::from_slice(&read_file(&root.join(name), 262_144, false).ok()?).ok()?;
-            let child = value["childPid"].as_u64()?;
-            Some(format!(
-                "{name}:{child}:{}:{}",
-                value["startedAtUnixMs"], value["configRevision"]
-            ))
+            serde_json::from_slice(&read_file(&root.join(name), 262_144, false).ok()?)
+                .ok()
+                .filter(|value: &Value| {
+                    value["childPid"]
+                        .as_u64()
+                        .and_then(|pid| u32::try_from(pid).ok())
+                        .is_some_and(&alive)
+                })
+                .map(|value| (name, value))
         })
 }
-fn active_routes(root: &Path, config: &Value, running: bool) -> Vec<Value> {
+fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    return bez_platform::adapters::windows_native::process_running(pid);
+    #[cfg(unix)]
+    return pid > 1
+        && i32::try_from(pid).is_ok_and(|pid| {
+            (unsafe { libc::kill(pid, 0) }) == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        });
+    #[cfg(not(any(unix, windows)))]
+    return pid > 1;
+}
+fn generation_from_state((name, value): &(&str, Value)) -> String {
+    format!(
+        "{name}:{}:{}:{}",
+        value["childPid"], value["startedAtUnixMs"], value["configRevision"]
+    )
+}
+pub fn engine_generation(root: &Path) -> Option<String> {
+    engine_state(root).as_ref().map(generation_from_state)
+}
+/// A fallback read from a configuration describes the running engine only
+/// when that engine was started from the same bytes the configuration was
+/// parsed from; during a reload the old engine may still answer with the
+/// previous configuration's fallback. An engine that records no revision is
+/// never trusted with a fallback.
+fn engine_runs_config(record: Option<&Value>, revision: Option<&str>) -> bool {
+    record
+        .and_then(|value| value["configRevision"].as_str())
+        .is_some_and(|running| revision == Some(running))
+}
+fn active_routes(root: &Path, config: &Value, revision: Option<&str>, running: bool) -> Vec<Value> {
     if !running || !cfg!(any(target_os = "macos", windows)) {
         return Vec::new();
     }
     let configured = autoheal::configured_groups(config);
     let policy = configuration::merged_site_policy(root).ok();
     let allowed = candidates(config);
+    let engine = engine_state(root);
+    let generation = engine.as_ref().map(generation_from_state);
+    let loaded = engine_runs_config(engine.as_ref().map(|(_, record)| record), revision);
     let groups = configured
         .keys()
         .filter(|tag| {
@@ -2431,6 +3015,7 @@ fn active_routes(root: &Path, config: &Value, running: bool) -> Vec<Value> {
             .into_iter()
             .map(|(tag, role)| {
                 let allowed = &allowed;
+                let fallback = loaded.then(|| balancer_fallback(config, &tag)).flatten();
                 scope.spawn(move || {
                     let endpoint = run(
                         &engine_binary(root),
@@ -2441,7 +3026,7 @@ fn active_routes(root: &Path, config: &Value, running: bool) -> Vec<Value> {
                     .ok()
                     .filter(|result| result.status == 0)
                     .and_then(|result| {
-                        effective_route(&result.stdout, balancer_fallback(config, &tag))
+                        effective_route(&result.stdout, fallback)
                     })
                     .filter(|(endpoint, _)| allowed.contains(endpoint));
                     let source = endpoint.as_ref().map(|(_, source)| *source);
@@ -2450,10 +3035,27 @@ fn active_routes(root: &Path, config: &Value, running: bool) -> Vec<Value> {
                 })
             })
             .collect::<Vec<_>>();
-        jobs.into_iter()
+        let routes = jobs
+            .into_iter()
             .filter_map(|job| job.join().ok().flatten())
-            .collect()
+            .collect::<Vec<_>>();
+        // A fallback speaks for the engine checked before the readback; if
+        // another engine answered meanwhile, it may not be that engine's.
+        same_engine_routes(routes, generation == engine_generation(root))
     })
+}
+fn same_engine_routes(routes: Vec<Value>, same_engine: bool) -> Vec<Value> {
+    routes
+        .into_iter()
+        .map(|mut route| {
+            if !same_engine && route["source"] == "fallback" {
+                route["tag"] = Value::Null;
+                route["source"] = Value::Null;
+                route["verified"] = json!(false);
+            }
+            route
+        })
+        .collect()
 }
 pub fn snapshot() -> Result<Value> {
     snapshot_at(&state_dir()?)
@@ -2569,11 +3171,12 @@ fn snapshot_base(root: &Path) -> Result<Value> {
         Ok(value) => (value, None),
         Err(error) => (json!({}), Some(error.to_string())),
     };
-    let (runtime, runtime_error) = match optional_json(&root.join("config.json"), base.clone()) {
-        Ok(value) => (value, None),
-        Err(error) => (json!({}), Some(error.to_string())),
-    };
-    let routes = active_routes(root, &runtime, d.socks_listening);
+    let (runtime, revision, runtime_error) =
+        match revisioned_json(&root.join("config.json"), base.clone()) {
+            Ok((value, revision)) => (value, revision, None),
+            Err(error) => (json!({}), None, Some(error.to_string())),
+        };
+    let routes = active_routes(root, &runtime, revision.as_deref(), d.socks_listening);
     let active = routes
         .iter()
         .find(|r| r["role"] == "Main")
@@ -2623,6 +3226,44 @@ fn refresh_routes(root: &Path) -> Result<String> {
 }
 fn set_country(root: &Path, profile: &str, country: &str, ai: &str) -> Result<String> {
     configuration::set_country(root, profile, country, ai)
+}
+
+pub(crate) fn traffic_snapshot() -> Value {
+    traffic::snapshot()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn schedule_traffic_sample() {
+    traffic::tick();
+}
+
+pub(crate) fn browser_registration(args: &[String]) -> Result<String> {
+    if available() {
+        let mut command = vec!["browser".to_owned()];
+        command.extend_from_slice(args);
+        execute_guarded(&command, || true)
+    } else {
+        browser::registration(args)
+    }
+}
+
+/// Existing desktop maintenance calls this before starting/reconciling consumers.
+#[cfg(target_os = "macos")]
+pub(crate) fn recover_browser_transaction() -> Result<bool> {
+    let root = state_dir()?;
+    if !configuration::heal_transaction_pending(&root) {
+        return Ok(false);
+    }
+    let Some(_lock) = RuntimeLock::try_acquire(&root)? else {
+        return Ok(false);
+    };
+    configuration::recover_heal_transaction(&root, true)?;
+    Ok(true)
+}
+pub(crate) fn browser_recovery_request(
+    action: &crate::browser_recovery::Action,
+) -> crate::browser_recovery::Reply {
+    browser::request(action)
 }
 
 #[cfg(test)]
@@ -2943,10 +3584,16 @@ mod tests {
     #[test]
     fn selector_readback_prefers_observed_override_without_fallback_invention() {
         assert_eq!(
-            selected_from_info("- Selects:\n  1 de-cdn\n- Selecting Override:\n  1 us-cdn\n"),
-            Some("us-cdn".into())
+            effective_route(
+                "- Selects:\n  1 de-cdn\n- Selecting Override:\n  1 us-cdn\n",
+                Some("fallback".into())
+            ),
+            Some(("us-cdn".into(), "selected"))
         );
-        assert_eq!(selected_from_info("- Selects:\n"), None);
+        assert_eq!(
+            effective_route("- Selects:\n", Some("fallback".into())),
+            None
+        );
     }
     #[test]
     fn a_balancer_without_override_or_pick_reports_its_fallback() {
@@ -2959,7 +3606,7 @@ mod tests {
         );
         assert_eq!(
             effective_route(
-                "- Selecting Override:\n  1 fi-relay\n",
+                "- Selecting Override:\n  1 fi-relay\n- Selects:\n  1 \n",
                 balancer_fallback(&config, "bez-de")
             ),
             Some(("fi-relay".into(), "selected"))
@@ -2974,21 +3621,115 @@ mod tests {
         );
     }
     #[test]
+    fn malformed_successful_readback_is_not_an_empty_selection() {
+        for malformed in [
+            "",
+            "command succeeded",
+            "- Selecting Override:\n  1 \n",
+            "- Selects:\n  1 \n",
+            "- Selecting Override:\n- Selects:\n",
+            "- Selecting Override:\n  1 \n- Selects:\n  2 \n",
+            "- Selecting Override:\n  1 \n- Selects:\n  1 \n  1 \n",
+        ] {
+            assert_eq!(
+                effective_route(malformed, Some("de-hysteria2".into())),
+                None,
+                "malformed response was treated as confirmed empty: {malformed:?}"
+            );
+        }
+    }
+    #[test]
+    fn a_fallback_is_dropped_when_the_engine_changed_during_readback() {
+        let routes = vec![
+            json!({"group":"a","tag":"de","source":"selected"}),
+            json!({"group":"b","tag":"nl","source":"fallback"}),
+        ];
+        assert_eq!(same_engine_routes(routes.clone(), true).len(), 2);
+        let kept = same_engine_routes(routes, false);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0]["source"], "selected");
+        assert_eq!(kept[1]["group"], "b");
+        assert!(kept[1]["tag"].is_null());
+        assert!(kept[1]["source"].is_null());
+        assert_eq!(kept[1]["verified"], false);
+    }
+    #[test]
     fn engine_generation_changes_with_the_engine_process() {
         let root = fixture();
         assert_eq!(engine_generation(&root), None);
-        let write = |child: u64| {
+        let write = |started: u64| {
             fs::write(
                 root.join("native-xray-proxy-state.json"),
-                json!({"backend":"native-proxy","childPid":child,"startedAtUnixMs":1,"configRevision":"a"})
+                json!({"backend":"native-proxy","childPid":std::process::id(),"startedAtUnixMs":started,"configRevision":"a"})
                     .to_string(),
             )
             .unwrap()
         };
-        write(7);
+        write(1);
         let first = engine_generation(&root);
-        write(8);
+        write(2);
         assert!(first.is_some() && first != engine_generation(&root));
+    }
+    #[test]
+    fn a_record_left_by_a_dead_supervisor_does_not_hide_the_live_engine() {
+        let root = fixture();
+        let record = |name: &str, child: u32, backend: &str| {
+            fs::write(
+                root.join(name),
+                json!({"backend":backend,"childPid":child,"startedAtUnixMs":1}).to_string(),
+            )
+            .unwrap()
+        };
+        record("native-xray-proxy-state.json", 41, "native-proxy");
+        record("native-xray-state.json", 42, "xray");
+        let alive = |pid: u32| pid == 42;
+        let (name, value) = live_engine_state(&root, alive).unwrap();
+        assert_eq!(
+            (name, value["backend"].as_str()),
+            ("native-xray-state.json", Some("xray"))
+        );
+        assert!(live_engine_state(&root, |_| false).is_none());
+    }
+    #[test]
+    fn a_fallback_is_trusted_only_from_an_engine_started_on_the_current_config() {
+        let root = fixture();
+        fs::write(root.join("config.json"), b"{\"routing\":{}}").unwrap();
+        let state = |revision: &str| {
+            fs::write(
+                root.join("native-xray-proxy-state.json"),
+                json!({"backend":"native-proxy","childPid":std::process::id(),"startedAtUnixMs":1,"configRevision":revision})
+                    .to_string(),
+            )
+            .unwrap()
+        };
+        let (_, parsed) = revisioned_json(&root.join("config.json"), json!({})).unwrap();
+        let parsed = parsed.as_deref();
+        assert!(!engine_runs_config(
+            engine_state(&root).as_ref().map(|(_, record)| record),
+            parsed
+        ));
+        state("older-config");
+        assert!(!engine_runs_config(
+            engine_state(&root).as_ref().map(|(_, record)| record),
+            parsed
+        ));
+        state(&bez_platform::runtime_update::hash_bytes(
+            b"{\"routing\":{}}",
+        ));
+        assert!(engine_runs_config(
+            engine_state(&root).as_ref().map(|(_, record)| record),
+            parsed
+        ));
+        // A newer config.json written after the snapshot parsed its copy does
+        // not make the engine's fallback valid for the parsed copy.
+        assert!(!engine_runs_config(
+            engine_state(&root).as_ref().map(|(_, record)| record),
+            Some("another-parse")
+        ));
+        assert!(!engine_runs_config(
+            engine_state(&root).as_ref().map(|(_, record)| record),
+            None
+        ));
     }
     #[test]
     fn health_validation_keeps_the_total_strict_budget() {
@@ -3027,5 +3768,40 @@ mod tests {
             start.elapsed() < Duration::from_secs(4),
             "a descendant retained the command pipes"
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn traffic_readback_cancellation_kills_and_reaps_the_reader() {
+        let calls = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let result = run_with_timeout_guarded(
+            Path::new("/bin/sleep"),
+            &["10"],
+            None,
+            Duration::from_secs(5),
+            || {
+                let count = calls.get();
+                calls.set(count + 1);
+                count < 2
+            },
+        );
+        assert!(result
+            .err()
+            .is_some_and(|error| error.to_string() == "native readback cancelled"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn process_output_bound_is_preserved_through_the_default_guard() {
+        let count = (MAX_FILE + 1).to_string();
+        let result = run(
+            Path::new("/usr/bin/head"),
+            &["-c", &count, "/dev/zero"],
+            None,
+            5,
+        );
+        assert!(result
+            .err()
+            .is_some_and(|error| error.to_string() == "native component exceeded output limit"));
     }
 }

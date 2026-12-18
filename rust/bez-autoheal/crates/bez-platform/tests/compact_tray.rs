@@ -1,0 +1,525 @@
+use bez_platform::ui::tray::{
+    compact_mac_tray_view, CompactMacTrayView, DesktopMenuNode, DesktopTrayContext,
+    DesktopTraySnapshot,
+};
+use serde_json::{json, Value};
+
+const NOW: u64 = 1_000_000;
+
+fn route(group: &str, role: &str, endpoint: &str) -> Value {
+    json!({
+        "group": group, "role": role, "endpoint": endpoint, "verified": true,
+        "endpointLabel": null,
+        "latencyMs": 42.0, "latencyMeasuredAt": "2026-12-13T12:00:00Z",
+        "latencyAgeSeconds": 20,
+        "speedTestMbps": 37.5, "speedTestMeasuredAt": "2026-12-13T11:55:00Z",
+        "speedTestAgeSeconds": 320,
+        "measurementSource": "endpoint-diagnostics", "measurementScope": "endpoint"
+    })
+}
+
+fn input() -> Value {
+    json!({
+        "schema": "bez.desktop.state.v1", "contractVersion": 1,
+        "clientVersion": "1.4.1", "connection": "local", "routing": {"mode": "smart"},
+        "statusLabel": "Bez: локальный прокси", "connectionStatus": "Локальный прокси",
+        "trayStatus": {
+            "routingMode": "smart", "selectedEndpoint": "manually-selected",
+            "observedAtUnixMs": NOW,
+            "active": route("primary", "Основной", "fi-actual"),
+            "groups": [
+                route("ai", "AI", "us-actual"),
+                route("video", "Видео", "fi-actual"),
+                route("default", "Остальное", "direct")
+            ],
+            "traffic": {
+                "status": "measured", "downloadBytesPerSecond": 2_000_000.0,
+                "uploadBytesPerSecond": 125_000.0, "measuredAtUnixMs": NOW,
+                "ageSeconds": 0, "sampleSeconds": 1.0,
+                "source": "macos-nettop", "scope": "client-process"
+            }
+        },
+        "menu": [
+            {"id":"status","kind":"status","label":"Bez: локальный прокси"},
+            {"id":"release","kind":"status","label":"Bez 1.4.1"},
+            {"id":"network","kind":"status","label":"Сеть: Wi-Fi · abc123"},
+            {"id":"connection-state","kind":"status","label":"Локальный прокси"},
+            {"id":"open","kind":"action","label":"Открыть Bez","enabled":true,"local":"open"},
+            {"id":"routing","kind":"submenu","label":"Маршрутизация","enabled":true,"children":[
+                {"id":"profile:smart","kind":"action","label":"Smart","enabled":true,"checked":true,"payload":{"action":"profile","value":"smart"}},
+                {"id":"profile:full","kind":"action","label":"Full","enabled":false,"payload":{"action":"profile","value":"full"}}
+            ]},
+            {"id":"connection","kind":"submenu","label":"Подключение","enabled":true,"children":[
+                {"id":"connection-mode:local","kind":"action","label":"Локальный proxy","enabled":true,"checked":true,"payload":{"action":"connection","value":"local"}}
+            ]},
+            {"id":"endpoint","kind":"submenu","label":"Выход","enabled":true,"children":[
+                {"id":"endpoint:auto","kind":"action","label":"Авто: задержка","enabled":true,"payload":{"action":"endpoint-auto-ping"}}
+            ]},
+            {"id":"update","kind":"action","label":"Обновить конфигурацию","enabled":true,"payload":{"action":"update"}},
+            {"id":"future-action","kind":"action","label":"Новая возможность","enabled":true,"payload":{"action":"check"}},
+            {"id":"off","kind":"action","label":"Выключить","enabled":true,"payload":{"action":"off"}},
+            {"id":"separator","kind":"separator","label":""},
+            {"id":"quit","kind":"action","label":"Закрыть трей","enabled":true,"local":"quit"}
+        ],
+        "csrfToken": "DEMO-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL"
+    })
+}
+
+fn snapshot(value: Value) -> DesktopTraySnapshot {
+    DesktopTraySnapshot::from_value(value).unwrap()
+}
+
+fn view(value: Value) -> CompactMacTrayView {
+    compact_mac_tray_view(
+        Some(&snapshot(value)),
+        DesktopTrayContext {
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+    )
+}
+
+fn find<'a>(nodes: &'a [DesktopMenuNode], id: &str) -> &'a DesktopMenuNode {
+    nodes
+        .iter()
+        .find(|node| node.id == id)
+        .or_else(|| {
+            nodes.iter().find_map(|node| {
+                if node.children.is_empty() {
+                    None
+                } else {
+                    find_optional(&node.children, id)
+                }
+            })
+        })
+        .unwrap_or_else(|| panic!("missing menu item: {id}"))
+}
+
+fn find_optional<'a>(nodes: &'a [DesktopMenuNode], id: &str) -> Option<&'a DesktopMenuNode> {
+    nodes.iter().find(|node| node.id == id).or_else(|| {
+        nodes
+            .iter()
+            .find_map(|node| find_optional(&node.children, id))
+    })
+}
+
+fn actions(nodes: &[DesktopMenuNode]) -> Vec<(String, Option<Value>, Option<String>, bool)> {
+    let mut result = Vec::new();
+    for node in nodes {
+        if node.kind == "action" {
+            result.push((
+                node.id.clone(),
+                node.payload.clone(),
+                node.local.clone(),
+                node.enabled,
+            ));
+        }
+        result.extend(actions(&node.children));
+    }
+    result.sort_by(|left, right| left.0.cmp(&right.0));
+    result
+}
+
+#[test]
+fn icon_only_status_keeps_connection_and_policy_accessible() {
+    for connection in ["local", "global", "vpn", "smart-dns", "off", "unknown"] {
+        let mut value = input();
+        value["connection"] = json!(connection);
+        let presentation = view(value);
+        assert!(presentation.button_title.is_empty());
+        assert!(!presentation.icon_plan.glyphs.is_empty());
+        assert!(presentation.accessibility_label.contains("Bez"));
+        assert!(presentation
+            .accessibility_label
+            .contains("Маршрутизация: Умная"));
+    }
+    let presentation = view(input());
+    assert_eq!(
+        find(&presentation.menu, "compact-summary").label,
+        "Smart · Локальный прокси"
+    );
+    assert_eq!(
+        presentation
+            .menu
+            .iter()
+            .filter(|node| node.label.contains("Локальный"))
+            .count(),
+        1
+    );
+    assert!(!presentation.menu.iter().any(|node| [
+        "release",
+        "network",
+        "connection-state",
+        "status"
+    ]
+    .contains(&node.id.as_str())));
+    let details = find(&presentation.menu, "compact-details");
+    assert!(details.children.iter().any(|node| node.id == "release"));
+    assert!(details.children.iter().any(|node| node.id == "network"));
+}
+
+#[test]
+fn primary_and_group_routes_are_actual_and_not_selected_policy() {
+    let presentation = view(input());
+    assert_eq!(
+        find(&presentation.menu, "compact-primary").label,
+        "Основной выход: fi-actual"
+    );
+    let groups = find(&presentation.menu, "compact-groups");
+    assert!(groups.children[0].label.contains("AI → us-actual"));
+    assert!(groups.children[1].label.contains("Видео → fi-actual"));
+    assert_eq!(groups.children[2].label, "Остальное → напрямую");
+    assert!(!groups.children.iter().any(|node| node.label.contains('↓')));
+    let mut value = input();
+    value["trayStatus"]["active"] = Value::Null;
+    let presentation = view(value);
+    assert_eq!(
+        find(&presentation.menu, "compact-primary").label,
+        "Основной выход: не определён"
+    );
+    assert!(!find(&presentation.menu, "compact-primary")
+        .label
+        .contains("manually-selected"));
+}
+
+#[test]
+fn unverified_or_blocked_routes_never_inherit_latency_and_speed() {
+    let mut value = input();
+    value["trayStatus"]["active"]["verified"] = json!(false);
+    value["trayStatus"]["groups"][0]["verified"] = json!(false);
+    value["trayStatus"]["groups"][1]["endpoint"] = json!("block");
+    let presentation = view(value);
+    assert_eq!(
+        find(&presentation.menu, "compact-primary").label,
+        "Основной выход: не подтверждён"
+    );
+    assert!(!find(&presentation.menu, "compact-measurements")
+        .label
+        .contains("42"));
+    let groups = find(&presentation.menu, "compact-groups");
+    assert_eq!(groups.children[0].label, "AI → не подтверждён");
+    assert_eq!(groups.children[1].label, "Видео → заблокировано");
+}
+
+#[test]
+fn measurements_keep_age_source_and_last_test_separate_from_live_traffic() {
+    let presentation = view(input());
+    let measurements = &find(&presentation.menu, "compact-measurements").label;
+    assert!(measurements.contains("Задержка: 42 мс (20 с назад)"));
+    assert!(measurements.contains("замер скорости: 37.5 Мбит/с (5 мин назад)"));
+    let tooltip = &presentation.tooltips["compact-measurements"];
+    assert!(tooltip.contains("endpoint-diagnostics"));
+    assert!(tooltip.contains("2026-12-13T11:55:00Z"));
+    let traffic = &find(&presentation.menu, "compact-traffic").label;
+    assert_eq!(traffic, "Трафик Bez: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с");
+    assert!(!traffic.contains("37.5"));
+    assert!(presentation.tooltips["compact-traffic"].contains("процесса Xray"));
+}
+
+#[test]
+fn known_human_label_retains_actual_endpoint_identity_in_tooltip() {
+    let mut value = input();
+    value["trayStatus"]["active"]["endpointLabel"] = json!("Хельсинки · основной");
+    let presentation = view(value);
+    assert_eq!(
+        find(&presentation.menu, "compact-primary").label,
+        "Основной выход: Хельсинки · основной"
+    );
+    assert!(presentation.tooltips["compact-primary"].contains("fi-actual"));
+}
+
+#[test]
+fn missing_and_stale_observations_do_not_render_invented_zeroes_or_current_speed() {
+    let mut value = input();
+    value["trayStatus"]["active"]["latencyMs"] = Value::Null;
+    value["trayStatus"]["active"]["speedTestMbps"] = Value::Null;
+    value["trayStatus"]["traffic"]["status"] = json!("unavailable");
+    value["trayStatus"]["traffic"]["downloadBytesPerSecond"] = Value::Null;
+    value["trayStatus"]["traffic"]["uploadBytesPerSecond"] = Value::Null;
+    let presentation = view(value);
+    assert_eq!(
+        find(&presentation.menu, "compact-traffic").label,
+        "Трафик Bez: нет счётчиков"
+    );
+    assert!(!find(&presentation.menu, "compact-measurements")
+        .label
+        .contains("0 мс"));
+    for field in ["measuredAtUnixMs", "ageSeconds"] {
+        let mut value = input();
+        value["trayStatus"]["traffic"][field] = Value::Null;
+        assert_eq!(
+            find(&view(value).menu, "compact-traffic").label,
+            "Трафик Bez: данные устарели"
+        );
+    }
+    let state = snapshot(input());
+    let presentation = compact_mac_tray_view(
+        Some(&state),
+        DesktopTrayContext {
+            now_unix_ms: NOW + 60_000,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        find(&presentation.menu, "compact-traffic").label,
+        "Трафик Bez: данные устарели"
+    );
+    assert!(find(&presentation.menu, "compact-measurements")
+        .label
+        .contains("1 мин назад"));
+}
+
+#[test]
+fn compaction_preserves_every_shared_action_payload_and_capability() {
+    let state = snapshot(input());
+    let presentation = compact_mac_tray_view(
+        Some(&state),
+        DesktopTrayContext {
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+    );
+    let original = actions(&state.menu);
+    let rendered: Vec<_> = actions(&presentation.menu)
+        .into_iter()
+        .filter(|action| action.0 != "compact-refresh")
+        .collect();
+    assert_eq!(rendered, original);
+    assert!(!find(&presentation.menu, "profile:full").enabled);
+    assert!(find(&presentation.menu, "profile:smart").checked);
+}
+
+#[test]
+fn api_failure_and_busy_disable_product_actions_but_keep_local_recovery() {
+    let state = snapshot(input());
+    for context in [
+        DesktopTrayContext {
+            busy: true,
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+        DesktopTrayContext {
+            api_error: Some("API unavailable"),
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+    ] {
+        let presentation = compact_mac_tray_view(Some(&state), context);
+        for (_, payload, local, enabled) in actions(&presentation.menu) {
+            if payload.is_some() {
+                assert!(!enabled);
+            }
+            if local.is_some() {
+                assert!(enabled);
+            }
+        }
+        assert!(presentation.button_title.is_empty());
+    }
+    let presentation = compact_mac_tray_view(
+        None,
+        DesktopTrayContext {
+            api_error: Some("unavailable"),
+            ..Default::default()
+        },
+    );
+    assert!(actions(&presentation.menu)
+        .iter()
+        .any(|action| action.2.as_deref() == Some("open") && action.3));
+    assert!(actions(&presentation.menu)
+        .iter()
+        .any(|action| action.2.as_deref() == Some("refresh") && action.3));
+    assert!(actions(&presentation.menu)
+        .iter()
+        .any(|action| action.2.as_deref() == Some("quit") && action.3));
+}
+
+#[test]
+fn routine_cli_success_is_not_repeated_as_a_top_level_status() {
+    let state = snapshot(input());
+    let presentation = compact_mac_tray_view(
+        Some(&state),
+        DesktopTrayContext {
+            action_message: Some("bez: connection local"),
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+    );
+    assert!(!presentation
+        .menu
+        .iter()
+        .any(|node| node.label.contains("bez: connection local")));
+    assert_eq!(
+        presentation.tooltips["compact-last-action"],
+        "bez: connection local"
+    );
+    let failed = compact_mac_tray_view(
+        Some(&state),
+        DesktopTrayContext {
+            action_failed: true,
+            action_message: Some("Выход недоступен"),
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+    );
+    assert!(find(&failed.menu, "compact-action-error")
+        .label
+        .contains("Выход недоступен"));
+    assert!(!serde_json::to_string(&presentation)
+        .unwrap()
+        .contains("never-render-or-persist-me"));
+}
+
+#[test]
+fn old_snapshot_is_compatible_but_cannot_claim_new_observations() {
+    let mut value = input();
+    value.as_object_mut().unwrap().remove("trayStatus");
+    let presentation = view(value);
+    assert_eq!(
+        find(&presentation.menu, "compact-primary").label,
+        "Основной выход: не определён"
+    );
+    assert_eq!(
+        find(&presentation.menu, "compact-traffic").label,
+        "Трафик Bez: нет счётчиков"
+    );
+}
+
+#[test]
+fn malformed_or_unbounded_observations_fail_closed_before_rendering() {
+    for field in ["latencyMs", "speedTestMbps"] {
+        let mut value = input();
+        value["trayStatus"]["active"][field] = json!(-1);
+        assert!(DesktopTraySnapshot::from_value(value).is_err());
+    }
+    let mut value = input();
+    value["trayStatus"]["groups"] = json!(vec![route("same", "group", "exit"); 129]);
+    assert!(DesktopTraySnapshot::from_value(value).is_err());
+    let mut value = input();
+    value["trayStatus"]["traffic"]["downloadBytesPerSecond"] = json!(-1);
+    assert!(DesktopTraySnapshot::from_value(value).is_err());
+    let mut value = input();
+    value["trayStatus"]["active"]["endpointLabel"] = json!("bad\0label");
+    assert!(DesktopTraySnapshot::from_value(value).is_err());
+}
+
+#[test]
+fn compact_view_retains_independent_icons_and_metrics_during_actions() {
+    for (routing, left) in [("smart", "circle.lefthalf.filled"), ("full", "circle.fill")] {
+        for (connection, right) in [
+            ("smart-dns", "network"),
+            ("vpn", "shield"),
+            ("local", "arrow.left.arrow.right"),
+        ] {
+            let mut value = input();
+            value["routing"]["mode"] = json!(routing);
+            value["connection"] = json!(connection);
+            let state = snapshot(value);
+            let before = state.clone();
+            for (busy, action_failed) in [(false, false), (true, false), (false, true)] {
+                let presentation = compact_mac_tray_view(
+                    Some(&state),
+                    DesktopTrayContext {
+                        busy,
+                        action_failed,
+                        now_unix_ms: NOW,
+                        ..Default::default()
+                    },
+                );
+                let rendered = serde_json::to_value(&presentation).unwrap();
+                assert_eq!(
+                    rendered["iconPlan"]["glyphs"]
+                        .as_array()
+                        .map(|glyphs| glyphs
+                            .iter()
+                            .map(|glyph| glyph["symbol"].clone())
+                            .collect::<Vec<_>>()),
+                    Some(vec![json!(left), json!(right)]),
+                );
+                assert_eq!(rendered["iconPlan"]["width"], 30);
+                assert_eq!(rendered["iconPlan"]["height"], 18);
+                assert!(presentation.button_title.is_empty());
+                assert!(find(&presentation.menu, "compact-group-0")
+                    .label
+                    .contains("AI → us-actual"));
+                assert_eq!(
+                    find(&presentation.menu, "compact-traffic").label,
+                    "Трафик Bez: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с",
+                );
+            }
+            assert_eq!(
+                state, before,
+                "rendering cannot change routing or connection"
+            );
+        }
+    }
+}
+
+#[test]
+fn compact_view_uses_typed_routing_and_invalidates_icons_on_api_failure() {
+    let mut value = input();
+    // The retained action menu and diagnostic projection may describe an older state.
+    value["routing"]["mode"] = json!("full");
+    let state = snapshot(value);
+    let presentation = compact_mac_tray_view(
+        Some(&state),
+        DesktopTrayContext {
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        find(&presentation.menu, "compact-summary").label,
+        "Full · Локальный прокси"
+    );
+    let unavailable = compact_mac_tray_view(
+        Some(&state),
+        DesktopTrayContext {
+            api_error: Some("API unavailable"),
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+    );
+    let rendered = serde_json::to_value(&unavailable).unwrap();
+    assert_eq!(
+        rendered["iconPlan"]["glyphs"]
+            .as_array()
+            .map(|glyphs| glyphs
+                .iter()
+                .map(|glyph| glyph["symbol"].clone())
+                .collect::<Vec<_>>()),
+        Some(vec![
+            json!("questionmark.circle"),
+            json!("questionmark.circle")
+        ]),
+    );
+    assert_eq!(
+        find(&unavailable.menu, "compact-traffic").label,
+        "Трафик Bez: данные устарели"
+    );
+    assert_eq!(
+        find(&unavailable.menu, "compact-summary").label,
+        "Состояние Bez недоступно"
+    );
+}
+
+#[test]
+fn a_reported_connection_change_shows_its_stage_instead_of_an_unknown_state() {
+    let mut value = input();
+    value["statusLabel"] = json!("Переключаю выход");
+    value["transition"] = json!({"stage": "switching", "active": true});
+    let presentation = view(value);
+    assert_eq!(
+        find(&presentation.menu, "compact-busy").label,
+        "Переключаю выход"
+    );
+    assert!(presentation.tooltip.contains("Переключаю выход"));
+    assert!(!find(&presentation.menu, "profile:smart").enabled);
+
+    let mut finished = input();
+    finished["transition"] = json!({"stage": "ready", "active": false});
+    let presentation = view(finished);
+    assert!(presentation
+        .menu
+        .iter()
+        .all(|node| node.id != "compact-busy"));
+}

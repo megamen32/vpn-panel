@@ -1,6 +1,7 @@
 """Regression tests for loopback Proxy5 country-verifying AUTO gateway."""
 import importlib.util
 from pathlib import Path
+import sys
 from unittest import TestCase, main
 from unittest.mock import patch
 import socket
@@ -11,6 +12,7 @@ import json
 from types import SimpleNamespace
 
 FILE = Path(__file__).parents[1] / "scripts/proxy5_auto_gateway.py"
+sys.path.insert(0, str(FILE.parent))
 spec = importlib.util.spec_from_file_location("proxy5_auto_gateway", FILE)
 gateway = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gateway)
@@ -181,8 +183,15 @@ class TestGateway(TestCase):
 
     def test_refresh_worker_retries_and_heartbeats_only_after_success(self):
         state = gateway.GeoState()
+        clock = [0.0]
+        def elapsed(_timeout):
+            if clock[0] >= 60:
+                raise KeyboardInterrupt
+            clock[0] += 30
+            return False
         with patch.object(state, "refresh", side_effect=[RuntimeError("boom"), 1]) as refresh, \
-             patch.object(gateway.time, "sleep", side_effect=[None, None, KeyboardInterrupt]), \
+             patch.object(state.failure_event, "wait", side_effect=elapsed), \
+             patch.object(gateway.time, "monotonic", side_effect=lambda: clock[0]), \
              patch.object(gateway, "notify_watchdog") as notify, self.assertLogs(level="ERROR"):
             with self.assertRaises(KeyboardInterrupt):
                 gateway.refresh_forever(state, "config.json")

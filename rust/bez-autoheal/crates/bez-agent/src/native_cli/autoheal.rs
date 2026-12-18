@@ -178,7 +178,7 @@ pub(super) fn configured_groups(config: &Value) -> BTreeMap<String, Vec<String>>
     groups.retain(|tag, _| !tag.starts_with("bez-egress-guard-"));
     groups
 }
-fn parse_observation(output: &str) -> Result<SelectorObservation> {
+pub(super) fn parse_observation(output: &str) -> Result<SelectorObservation> {
     let mut section: Option<usize> = None;
     let mut seen = [false; 2];
     let mut rows = [false; 2];
