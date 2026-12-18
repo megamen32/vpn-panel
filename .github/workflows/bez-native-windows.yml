@@ -289,14 +289,38 @@ jobs:
       - name: Build all four native runtime binaries
         run: |
           $ErrorActionPreference='Stop'
-          node scripts/build-native-runtime.mjs --out (Join-Path $env:BEZ_CI_OUT 'runtime') --commit $env:GITHUB_SHA --platform $env:BEZ_PLATFORM --cargo-target-dir $env:CARGO_TARGET_DIR | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'runtime-build.json')
+          # ARM readiness deliberately materializes fixtures in the runner
+          # workspace. Build the candidate from its own exact checkout, just as
+          # we do for the genuine upgrade baseline. Keep the clean-source guard.
+          git status --short --untracked-files=normal
+          if($LASTEXITCODE -ne 0){throw 'Could not inspect fixture checkout'}
+          $candidate=Join-Path $env:RUNNER_TEMP ("bez-candidate-"+$env:BEZ_PLATFORM+"-"+$env:GITHUB_RUN_ATTEMPT)
+          if(Test-Path -LiteralPath $candidate){throw 'Candidate checkout already exists'}
+          git worktree add --detach $candidate $env:GITHUB_SHA
+          if($LASTEXITCODE -ne 0){throw 'Could not check out the exact native candidate'}
+          "BEZ_CANDIDATE_ROOT=$candidate" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          node (Join-Path $candidate 'scripts/build-native-runtime.mjs') --root $candidate --out (Join-Path $env:BEZ_CI_OUT 'runtime') --commit $env:GITHUB_SHA --platform $env:BEZ_PLATFORM --cargo-target-dir $env:CARGO_TARGET_DIR | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'runtime-build.json')
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Build complete native installer
         run: |
           $ErrorActionPreference='Stop'
           $runtime=Join-Path $env:BEZ_CI_OUT ("runtime/"+$env:BEZ_PLATFORM+"/"+$env:GITHUB_SHA)
-          node scripts/build-desktop-installers.mjs --out (Join-Path $env:BEZ_CI_OUT 'installers') --commit $env:GITHUB_SHA --platform $env:BEZ_PLATFORM --native-runtime-dir $runtime --makensis $env:MAKENSIS | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'installer-build.json')
-          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          Push-Location -LiteralPath $env:BEZ_CANDIDATE_ROOT
+          try {
+            npm ci
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            npm run build
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            node scripts/build-desktop-installers.mjs --root $env:BEZ_CANDIDATE_ROOT --out (Join-Path $env:BEZ_CI_OUT 'installers') --commit $env:GITHUB_SHA --platform $env:BEZ_PLATFORM --native-runtime-dir $runtime --makensis $env:MAKENSIS | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'installer-build.json')
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          } finally {
+            Pop-Location
+          }
+      - name: Remove isolated native candidate checkout
+        if: always() && env.BEZ_CANDIDATE_ROOT != ''
+        run: |
+          git worktree remove $env:BEZ_CANDIDATE_ROOT
+          if($LASTEXITCODE -ne 0){throw 'Could not clean the isolated candidate checkout'}
       - name: Verify install, settings, updater lifecycle and native tray
         # Preserve the always() evidence steps if a native provider call stalls.
         timeout-minutes: 30

@@ -98,13 +98,15 @@ fn powershell() -> Result<PathBuf> {
     Ok(os::system_executable("cmd.exe")?
         .parent()
         .ok_or("Windows system directory absent")?
-        .join("WindowsPowerShell/v1.0/powershell.exe"))
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe"))
 }
 fn quote_ps(value: &Path) -> String {
     value.to_string_lossy().replace('\'', "''")
 }
 pub(super) fn launcher() -> Result<PathBuf> {
-    Ok(native_cli::state_dir()?.join("bin/bez.ps1"))
+    Ok(native_cli::state_dir()?.join("bin").join("bez.ps1"))
 }
 fn launcher_source(root: &Path, runtime: &Path) -> Vec<u8> {
     let body = format!(
@@ -151,8 +153,11 @@ pub(super) fn launcher_identity() -> Result<String> {
     )
 }
 fn register_startup() -> Result<()> {
-    let command = format!("\"{}\" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\" runtime start",
-        powershell()?.display(), launcher()?.display());
+    let command = format!(
+        "\"{}\" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\" runtime start",
+        powershell()?.display(),
+        launcher()?.display()
+    );
     checked(
         &os::system_executable("reg.exe")?.to_string_lossy(),
         &[
@@ -178,9 +183,12 @@ $Directory=Join-Path $Programs 'Bez'
 [void][IO.Directory]::CreateDirectory($Directory)
 $Shell=New-Object -ComObject WScript.Shell
 $Shortcut=$Shell.CreateShortcut((Join-Path $Directory 'Bez.lnk'))
-$Shortcut.TargetPath='{}'
-$Shortcut.Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{}" web'
-$Shortcut.WorkingDirectory='{}'
+# WScript.Shell receives absolute normalized Win32 paths, not mixed
+# separators or a command-line string as a shortcut target.
+$Shortcut.TargetPath=[IO.Path]::GetFullPath('{}')
+$Launcher=[IO.Path]::GetFullPath('{}')
+$Shortcut.Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{{0}}" web' -f $Launcher
+$Shortcut.WorkingDirectory=[IO.Path]::GetFullPath('{}')
 $Shortcut.WindowStyle=7
 $Shortcut.Save()
 $Existing=[Environment]::GetEnvironmentVariable('Path','User')
