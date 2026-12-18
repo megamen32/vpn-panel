@@ -28,6 +28,10 @@ on:
         description: Exact earlier public source commit for the real native updater transition
         type: string
         required: true
+      shortcut_probe_only:
+        description: Diagnose Windows COM shortcut save/load only. Never counts as release acceptance.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,8 +41,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  shortcut-probe:
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch' && inputs.shortcut_probe_only
+    name: Shortcut diagnostics only (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Measure native COM save and reload of ASCII and Unicode arguments
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $receipt=& ./tests/fixtures/windows-native-registration.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          $parsed=$receipt|ConvertFrom-Json
+          if(-not $parsed.nativeWindowsApiExecuted -or $parsed.shortcutRoundTrips.Count -ne 2){throw 'Both native diagnostic cases must run'}
+          Write-Host $receipt
+      - name: Run production shortcut bootstrap with Windows PowerShell 5
+        shell: pwsh
+        run: |
+          $ps5=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps5 -NoLogo -NoProfile -File ./tests/fixtures/windows-shortcut-powershell51.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
   native:
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && !inputs.shortcut_probe_only
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
