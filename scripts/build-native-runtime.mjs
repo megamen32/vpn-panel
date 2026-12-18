@@ -71,7 +71,12 @@ export async function pinnedRootArtifacts({root=sourceRoot,commit,platform,from,
 async function defaultDiff(root,from,to,paths){return (await run("git",["diff","--name-only",from,to,"--",...paths],{cwd:root})).stdout;}
 export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDir,rustTarget:requestedTarget,rootFrom}){
  root=path.resolve(root);out=path.resolve(out);
- const exact=async()=>{const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();if(head!==commit||dirty)throw Error("Native release requires clean exact source commit");};
+ const exact=async()=>{
+  const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();
+  if(head!==commit)throw Error("Native release requires exact source commit: HEAD differs");
+  const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();
+  if(dirty)throw Error(`Native release requires clean source: ${JSON.stringify(dirty.split("\n").slice(0,12).map(line=>line.slice(0,250)))}`);
+ };
  await exact();
  const versionSource=await readFile(path.join(root,"src/bez-version.ts"),"utf8");
  const version=versionSource.match(/BEZ_CLIENT_VERSION\s*=\s*["']([0-9]+\.[0-9]+\.[0-9]+)["']/)?.[1];
