@@ -1,0 +1,7 @@
+# These Windows acceptance fixtures are reviewed and executed by exact Git blob hash.
+scripts/fixtures/windows-native-desktop.ps1 text eol=lf
+scripts/fixtures/windows-native-notification.ps1 text eol=lf
+scripts/fixtures/windows-shell-diagnostic.ps1 text eol=lf
+scripts/fixtures/windows-native-privacy-ab.cpp text eol=lf
+scripts/fixtures/windows-native-privacy-ab.ps1 text eol=lf
+tests/fixtures/windows-native-search-identity.ps1 text eol=lf
