@@ -140,6 +140,33 @@ pub fn step(
                 )?;
                 return Err(error);
             }
+            // The acknowledgement can cross the deadline while the native
+            // call is in flight. Re-evaluate the pending trial before recording
+            // success; the native watchdog still owns the crash-safe deadline.
+            let now = driver.now_ms();
+            let recheck = journal.state().and_then(|state| {
+                decide(&state, ordered, Some(network), now, Observation::Tick)
+                    .map_err(io::Error::other)
+            });
+            match recheck {
+                Ok(Decision::Wait) => {}
+                Ok(Decision::ShutDown { record }) => {
+                    let at = match &record {
+                        Some(Event::Failed { at_ms, .. }) => *at_ms,
+                        _ => now,
+                    };
+                    finish_off(journal, driver, record.clone(), at)?;
+                    return Ok(Decision::ShutDown { record });
+                }
+                Ok(_) => {
+                    driver.shutdown_and_verify()?;
+                    return Err(io::Error::other("confirmation lost its pending trial"));
+                }
+                Err(error) => {
+                    driver.shutdown_and_verify()?;
+                    return Err(error);
+                }
+            }
             if let Err(error) = journal.append(event.clone()) {
                 driver.shutdown_and_verify()?;
                 return Err(error);
@@ -176,6 +203,7 @@ mod tests {
         arm_error: bool,
         off_error: bool,
         activate_at: Option<u64>,
+        confirm_at: Option<u64>,
         calls: Vec<&'static str>,
     }
 
@@ -206,6 +234,9 @@ mod tests {
         }
         fn confirm_guard(&mut self, _: &Candidate, _: &Network) -> io::Result<()> {
             self.calls.push("confirm");
+            if let Some(at) = self.confirm_at {
+                self.now = at;
+            }
             Ok(())
         }
     }
@@ -236,6 +267,42 @@ mod tests {
         );
         drop(journal);
         fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn guard_confirmation_that_returns_at_deadline_shuts_down() {
+        fixture(|_, j, n, routes| {
+            let mut d = Mock {
+                confirm_at: Some(60_000),
+                ..Mock::default()
+            };
+            step(j, &mut d, &routes, Some(n), Observation::Tick).unwrap();
+            step(j, &mut d, &routes, Some(n), Observation::Tick).unwrap();
+            d.now = 59_999;
+            let decision = step(
+                j,
+                &mut d,
+                &routes,
+                Some(n),
+                Observation::Healthy {
+                    network: n,
+                    candidate: &routes[0],
+                    started_ms: 0,
+                    observed_ms: 59_999,
+                },
+            )
+            .unwrap();
+            assert!(matches!(
+                decision,
+                Decision::ShutDown {
+                    record: Some(Event::Failed {
+                        reason: Failure::Deadline,
+                        ..
+                    })
+                }
+            ));
+            assert_eq!(d.calls, ["off", "arm", "activate", "confirm", "off"]);
+        });
     }
 
     #[test]
