@@ -50,6 +50,28 @@ function Get-InstallerLauncherInvocation([string[]]$Tokens,[string]$ExpectedPowe
  }
  return [pscustomobject]@{executable=$executable;launcher=$launcher;arguments=@($Tokens[1..($Tokens.Count-1)]);mode=$Mode}
 }
+# Keep only diagnostic predicates for an invalid link; never export its raw
+# arguments. WScript's roundtrip and CommandLineToArgvW are checked separately.
+function Get-InstallerShortcutTextEvidence([string]$Link,[string]$Observed,[string]$Expected) {
+ $unicode=$null
+ if($Link -and (Test-Path -LiteralPath $Link -PathType Leaf)){
+  $bytes=[byte[]]::new(24)
+  $file=[IO.File]::OpenRead($Link)
+  try {
+   if($file.Read($bytes,0,$bytes.Length) -eq $bytes.Length -and [BitConverter]::ToUInt32($bytes,0) -eq 76){
+    $unicode=([BitConverter]::ToUInt32($bytes,20) -band 128) -ne 0
+   }
+  }finally{$file.Dispose()}
+ }
+ return [ordered]@{
+  launcherMatches=[StringComparer]::OrdinalIgnoreCase.Equals($Observed,$Expected)
+  launcherSameLength=$Observed.Length -eq $Expected.Length
+  observedNonAscii=$Observed -match '[^\u0000-\u007f]'
+  expectedNonAscii=$Expected -match '[^\u0000-\u007f]'
+  matchesQuestionMarkReplacement=[StringComparer]::OrdinalIgnoreCase.Equals($Observed,($Expected -replace '[^\u0000-\u007f]','?'))
+  linkUnicode=$unicode
+ }
+}
 function Save-InstallerRegistryValue([string]$Path,[string]$Name) {
  $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Path)
  try {
@@ -361,6 +383,10 @@ try {
   try {
    $link=$shell.CreateShortcut($shortcut)
    $shortcutTokens=Split-InstallerWindowsCommandLine ('"'+$link.TargetPath+'" '+$link.Arguments)
+   if($shortcutTokens.Count -gt 9){
+    $registration.shortcutEvidence=Get-InstallerShortcutTextEvidence $shortcut $shortcutTokens[9] $expectedLauncher
+    $registration.phase='shortcut-observed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
+   }
    $shortcutInvocation=Get-InstallerLauncherInvocation $shortcutTokens $expectedPowerShell $expectedLauncher 'shortcut'
    Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals((Get-InstallerPathKey $link.WorkingDirectory).TrimEnd('\'),(Get-InstallerPathKey $App).TrimEnd('\'))) 'Start Menu shortcut has another working directory'
    # These values are exported only after every token has matched fixed flags,

@@ -3,6 +3,15 @@ $ErrorActionPreference='Stop'
 . (Join-Path $Root 'scripts/test-windows-native-installer.ps1')
 Initialize-InstallerCommandLine
 $passed=0;$nativeCases=0
+# A lossy shortcut is still rejected. Its diagnostic must distinguish
+# character replacement from another launcher without returning either path.
+$expectedProbe='local Тест data/bin/bez.ps1'
+$lossyProbe='local ???? data/bin/bez.ps1'
+$probe=Get-InstallerShortcutTextEvidence '' $lossyProbe $expectedProbe
+if($probe.launcherMatches -or -not $probe.launcherSameLength -or -not $probe.matchesQuestionMarkReplacement -or
+   $probe.observedNonAscii -or -not $probe.expectedNonAscii -or $probe.linkUnicode -ne $null){throw 'Wrong diagnostic for synthetic loss of Unicode'}
+$safeProbe=$probe|ConvertTo-Json -Compress
+if($safeProbe -match 'local|bez.ps1|Тест'){throw 'Shortcut diagnostic disclosed argument values'}
 $shellPath=Join-Path ([IO.Path]::GetFullPath($Scratch)) 'Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
 $launcherPath=Join-Path ([IO.Path]::GetFullPath($Scratch)) "native [qa] O'Brien 測試/bin/bez.ps1"
 function Tokens([string]$Mode='startup'){
@@ -34,7 +43,48 @@ Reject 'different native command' {param($t)$t[10]='web';return ,$t}
 Reject 'empty native action' {param($t)$t[11]='';return ,$t}
 Reject 'unexpected profile option' {param($t)$t[2]='-NoExit';return ,$t}
 Reject 'unquoted embedded command' {param($t)$t[9]+='; Stop-Process';return ,$t}
+$shortcutCases=@()
 if($IsWindows){
+ # Probe exact WScript COM load/save behavior on this architecture before the
+ # full installer exercise, comparing directly before/after persistence.
+ $program=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+ $scratchLinks=Join-Path $Scratch ('bez-shortcut-probe-'+[Guid]::NewGuid().ToString('N'))
+ [void][IO.Directory]::CreateDirectory($scratchLinks)
+ $com=$null
+ try {
+  $com=New-Object -ComObject WScript.Shell
+  foreach($label in @('local ascii data','local Тест data')){
+   $kind=if($label -match '[^\u0000-\u007f]'){'unicode'}else{'ascii'}
+   $work=Join-Path $scratchLinks $label
+   $expected=Join-Path $work 'bin\bez.ps1'
+   [void][IO.Directory]::CreateDirectory((Split-Path -Parent $expected))
+   [IO.File]::WriteAllText($expected,'# Synthetic inert COM roundtrip fixture.')
+   $file=Join-Path $work 'Bez.lnk'
+   $arg='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" web' -f $expected
+   $created=$com.CreateShortcut($file)
+   try {
+    $created.TargetPath=$program
+    $created.Arguments=$arg
+    $created.WorkingDirectory=$work
+    $before=$created.Arguments -ceq $arg
+    $created.Save()
+   }finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($created)}
+   $loaded=$com.CreateShortcut($file)
+   try {
+    $tokens=Split-InstallerWindowsCommandLine ('"'+$loaded.TargetPath+'" '+$loaded.Arguments)
+    $observed=if($tokens.Count -gt 9){$tokens[9]}else{''}
+    $facts=Get-InstallerShortcutTextEvidence $file $observed $expected
+    $facts.assignedExactly=[bool]$before
+    $facts.reloadedExactly=$loaded.Arguments -ceq $arg
+    $facts.kind=$kind
+    $shortcutCases+=[pscustomobject]$facts
+   }finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($loaded)}
+  }
+ }finally{
+  if($com){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($com)}
+  Remove-Item -LiteralPath $scratchLinks -Recurse -Force
+ }
+
  foreach($pair in @(@($shellPath,$launcherPath),@($shellPath.Replace('\','/'),$launcherPath.Replace('\','/')))){
   $command='"'+$pair[0]+'" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$pair[1]+'" runtime start'
   $tokens=Split-InstallerWindowsCommandLine $command
@@ -48,4 +98,4 @@ if($IsWindows){
  $shortcut='"'+$shellPath.Replace('\','/')+'" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "'+$launcherPath.Replace('\','/')+'" web'
  [void](Get-InstallerLauncherInvocation (Split-InstallerWindowsCommandLine $shortcut) $shellPath $launcherPath 'shortcut');$nativeCases++
 }
-[pscustomobject]@{schema='bez.windows.registration.validation.v1';passed=$true;decisionCases=$passed;nativeParserCases=$nativeCases;literalSpecialPaths=$true;unexpectedArgumentsRejected=$true;nativeWindowsApiExecuted=[bool]$IsWindows}|ConvertTo-Json -Compress
+[pscustomobject]@{schema='bez.windows.registration.validation.v1';passed=$true;decisionCases=$passed;nativeParserCases=$nativeCases;shortcutRoundTrips=@($shortcutCases);literalSpecialPaths=$true;unexpectedArgumentsRejected=$true;nativeWindowsApiExecuted=[bool]$IsWindows}|ConvertTo-Json -Compress
