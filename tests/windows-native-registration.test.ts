@@ -21,5 +21,6 @@ test("Windows registration validates exact launcher paths and fixed native actio
     assert.equal(evidence.literalSpecialPaths, true);
     assert.equal(evidence.unexpectedArgumentsRejected, true);
     assert.equal(evidence.nativeParserCases, process.platform === "win32" ? 7 : 0);
+    assert.equal(evidence.shortcutRoundTrips.length, process.platform === "win32" ? 2 : 0);
   } finally { await rm(temporary, {recursive: true, force: true}); }
 });
