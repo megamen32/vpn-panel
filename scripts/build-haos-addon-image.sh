@@ -38,10 +38,24 @@ while [[ $# -gt 0 ]]; do
 done
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-src="$root/deploy/haos/transparent-smart-edge-addon"
+source_repo="${BEZ_SOURCE_REPOSITORY:-$root}"
+source_commit="$(git -C "$source_repo" rev-parse --verify "${BEZ_SOURCE_REVISION:-HEAD}^{commit}")"
+build_context="$(mktemp -d "${TMPDIR:-/tmp}/bez-haos-image.XXXXXXXX")"
+trap 'rm -rf "$build_context"' EXIT
+git -C "$source_repo" archive "$source_commit" \
+    deploy/haos/transparent-smart-edge-addon \
+    deploy/router/telegram-transparent-lane.sh \
+    deploy/server-88/telegram-transparent-lane.json \
+    scripts/render-telegram-lan-policy.py \
+    scripts/telegram-lane-check.sh \
+    scripts/telegram-lane-self-heal.sh \
+    scripts/stage-infrastructure-planner.py | tar -xf - -C "$build_context"
+src="$build_context/deploy/haos/transparent-smart-edge-addon"
+python3 "$build_context/scripts/stage-infrastructure-planner.py" \
+    --source "$source_repo" --revision "$source_commit" --output "$src/shared-autoheal"
 
 # Refuse to build an image with stale checked-in LAN routing artifacts.
-python3 "$root/scripts/render-telegram-lan-policy.py" --check
+python3 "$build_context/scripts/render-telegram-lan-policy.py" --check
 
 [[ -f "$src/Dockerfile" ]] || { printf 'no Dockerfile under %s\n' "$src" >&2; exit 1; }
 [[ -f "$src/config.yaml" ]] || { printf 'no config.yaml under %s\n' "$src" >&2; exit 1; }
@@ -61,6 +75,8 @@ printf 'building %s (%s) from %s\n' "$image" "$platform" "$src"
 docker buildx build \
     --platform "$platform" \
     --provenance=false \
+    --build-arg "BEZ_SOURCE_REVISION=$source_commit" \
+    --label "org.opencontainers.image.revision=$source_commit" \
     --load \
     -t "$image" \
     "$src"

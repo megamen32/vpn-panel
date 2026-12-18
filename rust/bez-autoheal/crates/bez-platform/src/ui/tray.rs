@@ -10,6 +10,13 @@ use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::fmt;
 
+mod compact;
+pub mod icon;
+pub use compact::{
+    compact_mac_tray_view, CompactMacTrayView, DesktopTrafficStatus, DesktopTrayContext,
+    DesktopTrayRoute, DesktopTrayStatus, DesktopTrayTraffic,
+};
+
 pub type EndpointId = String;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -726,6 +733,12 @@ pub struct DesktopMenuNode {
 
 /// Only renderable fields cross into the tray. In particular CSRF tokens from
 /// the desktop state are never retained in the render model or its receipt.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DesktopTrayRouting {
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopTraySnapshot {
@@ -733,9 +746,13 @@ pub struct DesktopTraySnapshot {
     pub contract_version: u32,
     pub client_version: String,
     pub connection: String,
+    #[serde(default)]
+    pub routing: DesktopTrayRouting,
     pub status_label: String,
     pub connection_status: String,
     pub menu: Vec<DesktopMenuNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_status: Option<DesktopTrayStatus>,
     /// The connection change in progress, if the server reports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<TrayTransition>,
@@ -770,10 +787,21 @@ impl DesktopTraySnapshot {
                 return Err("Некорректная подпись состояния Bez".into());
             }
         }
+        if state
+            .routing
+            .mode
+            .as_ref()
+            .is_some_and(|mode| mode.len() > 2048 || mode.chars().any(char::is_control))
+        {
+            return Err("Некорректный профиль маршрутизации Bez".into());
+        }
         let mut budget = 1024;
         let mut ids = std::collections::BTreeSet::new();
         for node in &state.menu {
             validate_desktop_node(node, 0, &mut budget, &mut ids)?;
+        }
+        if let Some(status) = &state.tray_status {
+            status.validate()?;
         }
         Ok(state)
     }

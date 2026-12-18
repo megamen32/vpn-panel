@@ -1,6 +1,7 @@
 //! Compatibility projections for the existing advanced dashboard.
 use super::{operations, ContentType, StatusCode, WebResponse};
 use bez_platform::policy::exit_country as country;
+use bez_platform::ui::desktop_status;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -75,137 +76,24 @@ fn country_model(base: &Value, profile: &str, manual: bool) -> Value {
     json!({"profile":profile,"manual":manual,"main":country::stored_main_country(&settings,profile),
         "available":available,"aiAvailable":ai_available,"ai":ai})
 }
-fn group_metadata(
-    policy: &Value,
-    recommended: &Value,
-) -> (Map<String, Value>, Map<String, Value>, Map<String, Value>) {
-    let mut names = Map::new();
-    let mut strategies = Map::new();
-    let mut enabled = Map::new();
-    // Recommendations retain names for a removed preset's existing history.
-    // Effective rows override display names and also include disabled groups.
-    for (source, active) in [(recommended, false), (policy, true)] {
-        for group in array(&source["groups"]) {
-            let Some(id) = group["id"].as_str() else {
-                continue;
-            };
-            let tag = group["routingTag"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("bez-user-{id}"));
-            names.insert(tag.clone(), group["name"].clone());
-            strategies.insert(tag.clone(), group["strategy"].clone());
-            enabled.insert(tag, json!(active && group["enabled"] != false));
-        }
-    }
-    (names, strategies, enabled)
-}
-pub(super) fn status(mut state: Value) -> Value {
+pub(super) fn status(snapshot: Value) -> Value {
     let config = config();
     let base = base_config();
     let policy =
         crate::native_cli::effective_site_policy().unwrap_or_else(|_| json!({"groups":[]}));
     let recommended =
         json!({"groups":crate::native_cli::historical_site_groups().unwrap_or_else(|_| json!([]))});
-    let (names, strategies, enabled) = group_metadata(&policy, &recommended);
-    let candidates = array(&state["endpoint"]["candidates"]);
-    let mut measurements = Map::new();
-    for row in &candidates {
-        if let Some(id) = row["id"].as_str() {
-            measurements.insert(id.to_owned(), row.clone());
-        }
-    }
-    let selected = state["endpoint"]["selected"]
-        .as_str()
-        .unwrap_or("unknown")
-        .to_owned();
-    let manual =
-        !["auto", "auto-maxspeed", "auto-leastping", "unknown", ""].contains(&selected.as_str());
-    let primary = state["endpoint"]["active"].clone();
-    let mut active = Map::new();
-    let mut routes = array(&state["endpoint"]["routes"]);
-    for row in &mut routes {
-        row["primary"] = json!(row["group"].as_str().or(row["balancer"].as_str()).map_or(
-            row["role"] == "Main",
-            |group| ["bez-de", "bez-all", "manual"].contains(&group)
-        ));
-        if let (Some(group), Some(tag)) = (
-            row["group"].as_str().or(row["balancer"].as_str()),
-            row["tag"].as_str(),
-        ) {
-            active.insert(group.to_owned(), json!(tag));
-        }
-    }
-    // Older native observations used the role but omitted the group identifier.
-    if active.is_empty() {
-        for group in array(&config["routing"]["balancers"]) {
-            let Some(name) = group["tag"].as_str() else {
-                continue;
-            };
-            let role = if ["bez-de", "bez-all", "manual"].contains(&name) {
-                "Main"
-            } else {
-                names.get(name).and_then(Value::as_str).unwrap_or(name)
-            };
-            if let Some(tag) = routes
-                .iter()
-                .find(|row| row["role"] == role)
-                .and_then(|row| row["tag"].as_str())
-            {
-                active.insert(name.into(), json!(tag));
-            }
-        }
-    }
-    state["endpoint"]["mode"] = json!(if manual { "manual" } else { "auto" });
-    state["endpoint"]["primary"] = primary;
-    state["endpoint"]["active"] = Value::Object(active);
-    state["endpoint"]["routes"] = json!(routes);
-    state["endpoint"]["candidates"] = json!(candidates
-        .iter()
-        .filter_map(|row| row["id"].as_str())
-        .collect::<Vec<_>>());
-    let mut transports = Map::new();
-    for outbound in array(&base["outbounds"]) {
-        if let Some(tag) = outbound["tag"].as_str() {
-            transports.insert(tag.into(),json!({"protocol":outbound["protocol"],"network":outbound["streamSettings"]["network"],"security":outbound["streamSettings"]["security"]}));
-        }
-    }
-    state["endpoint"]["transports"] = Value::Object(transports);
-    state["endpoint"]["labels"] = Value::Object(
-        candidates
-            .iter()
-            .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row.get("label")?.clone())))
-            .collect(),
-    );
-    state["measurements"] = Value::Object(measurements);
-    let connection = state["connection"].as_str().unwrap_or("unknown").to_owned();
-    state["scope"] = json!(if connection == "local" {
-        "local"
-    } else if ["global", "vpn", "smart-dns"].contains(&connection.as_str())
-        || crate::native_cli::state_dir().is_ok_and(|root| root.join("proxy-state").exists())
-    {
-        "global"
-    } else {
-        "local"
-    });
-    state["proxyMode"] = state["transport"].clone();
-    state["activeProxy"] = if connection == "global" {
-        state["transport"].clone()
-    } else if connection == "vpn" {
-        json!("vpn")
-    } else if connection == "unknown" {
-        Value::Null
-    } else {
-        json!("off")
-    };
-    for key in ["http", "socks"] {
-        if let Some(value) = state["proxy"][key].as_str() {
-            state["proxy"][key] = json!(value.split_once("://").map_or(value, |(_, tail)| tail));
-        }
-    }
-    if connection == "global" {
-        state["connection"] = state["transport"].clone();
-    }
+    let proxy_configured =
+        crate::native_cli::state_dir().is_ok_and(|root| root.join("proxy-state").exists());
+    let desktop_status::LegacyStatusView { mut state, manual } =
+        desktop_status::legacy_status_view(desktop_status::LegacyStatusInput {
+            state: snapshot,
+            config: &config,
+            base: &base,
+            policy: &policy,
+            recommended: &recommended,
+            proxy_configured,
+        });
     let profile = state["profile"].as_str().unwrap_or("unknown").to_owned();
     state["exitCountry"] = country_model(&base, &profile, manual);
     state["routingRevision"] = json!(bez_platform::runtime_update::hash_bytes(
@@ -221,9 +109,6 @@ pub(super) fn status(mut state: Value) -> Value {
         Path::new("/Library/PrivilegedHelperTools/com.bezrabotnyi.bez").is_file(),
         crate::native_cli::native_runner().is_ok_and(|runner| runner.is_file()),
     );
-    state["siteGroupNames"] = Value::Object(names);
-    state["siteGroupStrategies"] = Value::Object(strategies);
-    state["siteGroupEnabled"] = Value::Object(enabled);
     state["routeHistory"] = history_view(&state["network"], &config);
     state
 }
@@ -699,7 +584,17 @@ mod tests {
             {"id":"bez-ai-us","routingTag":"bez-ai-us","name":"Работа","strategy":"leastping","enabled":false},
             {"id":"abcdef123456","name":"Видео","strategy":"maxspeed"}
         ]});
-        let (names, strategies, enabled) = group_metadata(&policy, &recommended);
+        let view = desktop_status::legacy_status_view(desktop_status::LegacyStatusInput {
+            state: json!({}),
+            config: &Value::Null,
+            base: &Value::Null,
+            policy: &policy,
+            recommended: &recommended,
+            proxy_configured: false,
+        });
+        let names = &view.state["siteGroupNames"];
+        let strategies = &view.state["siteGroupStrategies"];
+        let enabled = &view.state["siteGroupEnabled"];
         assert_eq!(names["bez-ai-us"], "Работа");
         assert_eq!(names["bez-telegram"], "Telegram");
         assert_eq!(names["bez-user-abcdef123456"], "Видео");
@@ -707,7 +602,7 @@ mod tests {
         assert_eq!(enabled["bez-ai-us"], false);
         assert_eq!(enabled["bez-telegram"], false);
         assert_eq!(enabled["bez-user-abcdef123456"], true);
-        assert!(!names.contains_key("bez-de"));
+        assert!(names.get("bez-de").is_none());
     }
 
     #[test]

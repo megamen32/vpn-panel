@@ -16,6 +16,7 @@ const node = (): Node => {
     setAttribute: (name: string, attribute: string) => { value.attributes[name] = attribute; },
     replaceChildren: (...children: Node[]) => { value.children = children; },
     addEventListener: () => {},
+    checked: false, indeterminate: false,
     classList: { toggle: (name: string, on: boolean) => on ? value.classes.add(name) : value.classes.delete(name) },
   });
 };
@@ -26,7 +27,7 @@ function fixture(source: string) {
   assert.ok(start >= 0 && end > start, "the single page must carry the merged dashboard pieces");
   const nodes = new Map<string, Node>();
   const get = (id: string) => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id)!; };
-  const api = runInNewContext(source.slice(start, end) + "\n({renderTransition, renderPacFacts, renderWsl})", {
+  const api = runInNewContext(source.slice(start, end) + "\n({renderTransition, renderPacFacts, renderWsl, renderBrowserRecovery})", {
     document: { getElementById: get, createElement: node },
     request: async () => ({}), sectionNotice: (id: string, text: string) => { get(id).textContent = text; },
     applyDesktopCapabilities: () => {}, bezDesktopState: null, changingConnection: false,
@@ -66,5 +67,20 @@ for (const [name, source] of pages) {
     api.renderWsl({ capabilities: { actions: ["wsl-integration"] }, wsl: { status: "off", enabled: false } });
     assert.equal(get("wsl-section").hidden, false);
     assert.equal(get("wsl-toggle").textContent, "Включить для WSL");
+  });
+
+  test(name + " keeps the Chrome site recovery controls from the old dashboard", () => {
+    const { api, get } = fixture(source);
+    api.renderBrowserRecovery({ capabilities: { actions: [] } });
+    assert.equal(get("browser-recovery-section").hidden, true);
+    api.renderBrowserRecovery({
+      capabilities: { actions: ["browser-integration", "heal"] }, routing: { mode: "smart" }, running: true, connection: "vpn",
+      browserRecovery: { supported: true, registered: true, managed: true, enabled: true },
+    });
+    assert.equal(get("browser-recovery-section").hidden, false);
+    assert.equal(get("browser-link").textContent, "Отключить связь");
+    assert.equal(get("browser-registration-status").textContent, "Связь с клиентом настроена.");
+    assert.equal(get("browser-recovery-status").textContent, "Восстановление включено в Bez.");
+    assert.equal((get("browser-heal-toggle") as unknown as { checked: boolean }).checked, true);
   });
 }

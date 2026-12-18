@@ -9,6 +9,10 @@ on:
     branches: [main]
     paths:
       - "deploy/haos/transparent-smart-edge-addon/**"
+      - "deploy/server-88/telegram-transparent-lane.json"
+      - "rust/bez-autoheal/**"
+      - "deploy/shared/**"
+      - "scripts/stage-infrastructure-planner.py"
       - "config/**"
       - "scripts/**"
       - ".github/workflows/build-haos-addon.yaml"
@@ -16,6 +20,10 @@ on:
     branches: [main]
     paths:
       - "deploy/haos/transparent-smart-edge-addon/**"
+      - "deploy/server-88/telegram-transparent-lane.json"
+      - "rust/bez-autoheal/**"
+      - "deploy/shared/**"
+      - "scripts/stage-infrastructure-planner.py"
       - "config/**"
       - "scripts/**"
       - ".github/workflows/build-haos-addon.yaml"
@@ -68,6 +76,12 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Verify the generated LAN Telegram policy
+        run: python3 scripts/render-telegram-lan-policy.py --check
+
+      - name: Stage the exact shared autoheal source
+        run: python3 scripts/stage-infrastructure-planner.py --revision "$GITHUB_SHA" --output "${APP_PATH}/shared-autoheal"
+
       - name: Build without registry credentials or publication
         uses: home-assistant/builder/actions/build-image@4de35182ce1e329181bffcbcc84d33db5e2c7e10 # 2026.06.0
         with:
@@ -103,6 +117,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Verify the generated LAN Telegram policy
+        run: python3 scripts/render-telegram-lan-policy.py --check
+
+      - name: Stage the exact shared autoheal source
+        run: python3 scripts/stage-infrastructure-planner.py --revision "$GITHUB_SHA" --output "${APP_PATH}/shared-autoheal"
 
       - name: Build and publish the architecture image
         uses: home-assistant/builder/actions/build-image@4de35182ce1e329181bffcbcc84d33db5e2c7e10 # 2026.06.0

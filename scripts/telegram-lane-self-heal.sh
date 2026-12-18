@@ -40,22 +40,38 @@ done
 
 log() { printf '%s telegram-lane-self-heal: %s\n' "$(date -Is)" "$*"; }
 
-mkdir -p "$state_dir"
-exec 9>"$state_dir/lock"
-flock -n 9 || exit 0
+BEZ_PLAN_BIN="${BEZ_PLAN_BIN:-/usr/local/lib/vpn-panel/bez-autoheal}"
+BEZ_PLAN_ADAPTER="${BEZ_PLAN_ADAPTER:-/usr/lib/vpn-panel/plan-adapter.sh}"
+if [[ ! -r "$BEZ_PLAN_ADAPTER" ]]; then
+    log "shared planner adapter unavailable; repair effects withheld"
+    exit 0
+fi
+source "$BEZ_PLAN_ADAPTER"
+dry_state=
+if (( dry_run )); then
+    dry_state="$(mktemp -d "${TMPDIR:-/tmp}/telegram-lane-plan.XXXXXX")"
+    trap 'rm -f "$dry_state/planner.json" "$dry_state/protocol-status.json"; rmdir "$dry_state"' EXIT
+else
+    mkdir -p "$state_dir"
+    exec 9>"$state_dir/lock"
+    flock -n 9 || exit 0
+fi
 state_file="$state_dir/consecutive-failures"
 last_action_file="$state_dir/last-action"
+engine_state="$state_dir/planner.json"
+reservation_state="${dry_state:-$state_dir}/planner.json"
+request_context="haos-stack:$haos_host:$haos_ssh_port:$addon_slug"
 
 protocol_helper="${TELEGRAM_MTPROTO_HELPER:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/telegram-mtproto-probe.py}"
 protocol_deadline="${TELEGRAM_MTPROTO_DEADLINE_SECONDS:-10}"
 protocol_healthy() {
     local rc=0
     timeout 12 python3 "$protocol_helper" --deadline "$protocol_deadline" \
-        --output "$state_dir/protocol-status.json" || rc=$?
+        --output "${dry_state:-$state_dir}/protocol-status.json" || rc=$?
     case "$rc" in
         0) return 0 ;;
         1) log "protocol-degraded: native MTProto response failed; TCP acceptance alone is insufficient" ;;
-        *) log "probe-error: native MTProto monitor failed (exit=$rc)" ;;
+        *) log "probe-error: native MTProto monitor failed (exit=$rc)"; return 2 ;;
     esac
     return 1
 }
@@ -164,62 +180,47 @@ lane_broken() {
     return 0
 }
 
-haos_stack_broken() {
+haos_stack_observation() {
     # Validate the inner HAOS layer itself, not only end-to-end TCP reachability.
     # Expected healthy state: addon container running, TPROXY listener :12555,
     # fwmark rule present and table 100 routes marked traffic locally.
-    timeout "$ssh_command_timeout" ssh -p "$haos_ssh_port" -o BatchMode=yes -o ConnectTimeout=8 "root@$haos_host" \
-        "docker inspect -f '{{.State.Running}}' '$addon_container' 2>/dev/null | grep -qx true && \
+    local rc=0 name
+    management_ok=null
+    local_ok=null
+    timeout "$ssh_command_timeout" ssh -p "$haos_ssh_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 "root@$haos_host" \
+        "if docker inspect -f '{{.State.Running}}' '$addon_container' 2>/dev/null | grep -qx true && \
          docker exec '$addon_container' /usr/bin/healthcheck.sh >/dev/null 2>&1 && \
          ss -lntup 2>/dev/null | grep -q ':12555' && \
          ip rule 2>/dev/null | grep -Eq 'fwmark 0x1.*lookup 100|fwmark 0x1.*table 100' && \
-         ip route show table 100 2>/dev/null | grep -q ." \
-        >/dev/null 2>&1 || return 0
+         ip route show table 100 2>/dev/null | grep -q .; then exit 0; else exit 10; fi" \
+        >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+        0) management_ok=true ;;
+        10) management_ok=true; local_ok=false; return 0 ;;
+        *) log "HAOS management observation unavailable (exit=$rc); preserving runtime"; return 0 ;;
+    esac
     # Require a real UDP DNS response, not merely an accepting TCP socket.
     # SERVFAIL still proves the local resolver responds; upstream outages are
     # handled by endpoint selection rather than repeated LAN restarts.
-    local name
+    command -v dig >/dev/null 2>&1 || { log 'local DNS probe unavailable'; return 0; }
     for name in example.com github.com; do
         if dig +time=3 +tries=1 "@$haos_host" "$name" A | grep -q 'HEADER'; then
-            return 1
+            local_ok=true
+            return 0
         fi
     done
     log "local DNS produced no response for either probe"
-    return 0
-}
-
-haos_recent_critical_errors() {
-    # Treat a burst of fresh transport/DNS failures as degraded even when some
-    # Telegram TCP handshakes still succeed. Keep the window short to avoid
-    # reacting to historical noise.
-    local n
-    n="$(timeout "$ssh_command_timeout" ssh -p "$haos_ssh_port" -o BatchMode=yes -o ConnectTimeout=8 "root@$haos_host" \
-        "docker logs --since 6m '$addon_container' 2>&1 | grep -Eic 'dns.*timeout|connection reset by peer|i/o timeout|context deadline exceeded|network is unreachable|dial tcp.*timeout' || true" 2>/dev/null || echo 0)"
-    [[ "$n" =~ ^[0-9]+$ ]] || n=0
-    if (( n >= 6 )); then
-        log "HAOS Smart Edge degraded: $n critical transport/DNS errors in last 6m"
-        return 0
-    fi
-    return 1
-}
-
-haos_reachable() {
-    timeout 8 bash -c "exec 3<>/dev/tcp/$haos_host/$haos_ssh_port" 2>/dev/null
+    local_ok=false
 }
 
 restart_addon() {
-    timeout "$restart_command_timeout" ssh -p "$haos_ssh_port" -o BatchMode=yes -o ConnectTimeout=10 \
+    timeout "$restart_command_timeout" ssh -p "$haos_ssh_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
         "root@$haos_host" "ha apps restart '$addon_slug' >/dev/null"
 }
 
-failures=0
-if [[ -s "$state_file" ]]; then
-    failures="$(cat "$state_file")"
-fi
-[[ "$failures" =~ ^[0-9]+$ ]] || failures=0
-
-stack_bad=0
-if haos_reachable; then
+haos_stack_observation
+local_checked=$(( $(date +%s) * 1000 ))
+if [[ "$management_ok" == true ]]; then
     # The Store app is recreated by Supervisor on upgrades. Reapply its finite
     # product budget through the existing local-stack guard, never a new daemon.
     # Both 512 and 768 MiB killed sing-box (2026-10-27; anon RSS reached
@@ -228,76 +229,75 @@ if haos_reachable; then
     if (( dry_run )); then
         log "dry-run: would apply Smart Edge resource budget (1280 MiB, no swap)"
     else
-        timeout "$ssh_command_timeout" ssh -p "$haos_ssh_port" -o BatchMode=yes -o ConnectTimeout=8 \
+        timeout "$ssh_command_timeout" ssh -p "$haos_ssh_port" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
             "root@$haos_host" "docker inspect '$addon_container' >/dev/null 2>&1 && docker update --memory 1280m --memory-swap 1280m --cpus 2 --pids-limit 128 --blkio-weight 100 '$addon_container' >/dev/null" \
             || { log "Smart Edge resource budget could not be applied; continue local health diagnosis"; }
     fi
-    if haos_stack_broken; then
-        stack_bad=1
-    fi
+fi
+
+upstream_ok=null
+if [[ "$local_ok" == true ]]; then
+    protocol_rc=0
+    protocol_healthy || protocol_rc=$?
+    case "$protocol_rc" in 0) upstream_ok=true ;; 1) upstream_ok=false ;; esac
+fi
+now_ms=$(( $(date +%s) * 1000 ))
+
+if [[ -e "$engine_state" || -L "$engine_state" ]]; then
+    saved="$(bez_plan_state "$engine_state")" || { log 'invalid planner state; effects withheld'; exit 0; }
 else
-    log "HAOS management unreachable; preserve runtime and retry next cycle"
-    exit 0
-fi
-
-if (( stack_bad == 0 )); then
-    # An upstream/provider outage cannot be repaired by restarting healthy LAN
-    # DNS. Log end-to-end degradation, but leave working sessions untouched.
-    if lane_broken; then
-        log "upstream TCP lane degraded but local stack healthy; no restart"
+    # One-time legacy wire decoder. Preserve a recent or future reservation;
+    # subsequent decisions consume only the opaque state returned by Rust.
+    failures=0; last_action=0
+    for legacy in "$state_file" "$last_action_file"; do
+        bez_plan_state_path "$legacy" || { log 'invalid legacy state; effects withheld'; exit 0; }
+    done
+    [[ ! -e "$state_file" ]] || failures="$(cat "$state_file")" || exit 0
+    [[ ! -e "$last_action_file" ]] || last_action="$(cat "$last_action_file")" || exit 0
+    if [[ ! "$failures" =~ ^[0-9]+$ || ! "$last_action" =~ ^[0-9]+$ ]]; then
+        log 'invalid legacy state; effects withheld'; exit 0
     fi
-    if ! protocol_healthy; then
-        log "local stack healthy; preserve DNS, HAOS and LAN rules despite protocol degradation"
-    fi
-    if (( failures > 0 )); then
-        log "local stack healthy again after $failures failed cycle(s)"
-    fi
-    printf '0\n' > "$state_file"
+    saved="$(jq -cn --arg context "$request_context" --argjson failures "$failures" --argjson last "$last_action" \
+        '{context:$context,target:"haos_stack",local_failures:$failures,last_local_checked_at_ms:null,
+          last_local_ok:null,last_attempt_ms:(if $last > 0 then $last*1000 else null end),last_action_checked_at_ms:null}')" || exit 0
+fi
+request="$(jq -cn --arg context "$request_context" --argjson now "$now_ms" --argjson checked "$local_checked" \
+    --argjson state "$saved" --argjson prerequisite "$management_ok" --argjson local "$local_ok" \
+    --argjson upstream "$upstream_ok" --argjson failures "$failures_before_action" --argjson cooldown "$cooldown_seconds" \
+    '{schema_version:1,family:"local_repair",now_ms:$now,context:$context,state:$state,target:"haos_stack",desired_enabled:true,
+      prerequisite:{ok:$prerequisite,checked_at_ms:$checked},local:{ok:$local,checked_at_ms:$checked},
+      upstream:{ok:$upstream,checked_at_ms:$now},policy:{failures_before_action:$failures,cooldown_ms:($cooldown*1000),max_observation_age_ms:180000}}')" || exit 0
+if ! bez_plan_call local_repair "$request" "$reservation_state"; then
+    log 'shared planner unavailable; local repair withheld'
     exit 0
 fi
-
-failures=$((failures + 1))
-printf '%s\n' "$failures" > "$state_file"
-log "lane degraded, consecutive cycles: $failures/$failures_before_action"
-
-if (( failures < failures_before_action )); then
-    exit 0
-fi
-
-now="$(date +%s)"
-last_action=0
-if [[ -s "$last_action_file" ]]; then
-    last_action="$(cat "$last_action_file")"
-fi
-[[ "$last_action" =~ ^[0-9]+$ ]] || last_action=0
-if (( now - last_action < cooldown_seconds )); then
-    log "cooldown active ($((cooldown_seconds - (now - last_action)))s left); skipping restart"
-    exit 0
-fi
-
-if ! haos_reachable; then
-    log "HAOS $haos_host:$haos_ssh_port unreachable; a restart cannot help"
-    exit 0
-fi
-
-if (( dry_run )); then
-    log "dry-run: would restart $addon_container on $haos_host"
-    exit 0
-fi
-
-log "restarting $addon_container on $haos_host"
-printf '%s\n' "$now" > "$last_action_file"
-if restart_addon >/dev/null; then
-    sleep 25
-    if haos_stack_broken; then
-        log "restart performed but local stack still broken; next cycles will re-evaluate"
-    elif lane_broken; then
-        log "restart performed; local stack healthy, upstream TCP lane degraded"
-    elif protocol_healthy; then
-        log "restart performed; lane healthy again"
-    else
-        log "restart performed; local stack healthy, protocol degraded; no further restart"
-    fi
-else
-    log "restart command failed"
-fi
+log "shared engine: $BEZ_PLAN_ACTION ($BEZ_PLAN_REASON); local=$local_ok upstream=$upstream_ok"
+case "$BEZ_PLAN_ACTION:$BEZ_PLAN_TARGET" in
+    hold:haos_stack)
+        if [[ "$local_ok" == true ]] && lane_broken; then
+            log 'upstream TCP lane degraded but local stack healthy; no restart'
+        fi
+        ;;
+    restart:haos_stack)
+        if (( dry_run )); then
+            log "dry-run: would restart $addon_container on $haos_host"
+            exit 0
+        fi
+        # Another owner may already have repaired the local stack during the
+        # observation. The reservation stays durable if this precondition moved.
+        haos_stack_observation
+        if [[ "$management_ok" != true || "$local_ok" != false ]]; then
+            log 'local restart precondition changed; effect withheld'
+            exit 0
+        fi
+        log "restarting $addon_container on $haos_host"
+        if restart_addon >/dev/null; then
+            sleep 25
+            haos_stack_observation
+            log "restart performed; local=$local_ok; next scheduled round re-evaluates"
+        else
+            log 'restart command failed; reservation retained'
+        fi
+        ;;
+    *) log 'unexpected shared planner effect; withheld' ;;
+esac

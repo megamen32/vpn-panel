@@ -7,7 +7,7 @@ import { BEZ_CONFIRMATION_JS } from "./bez-confirmation-ui.js";
 import { BEZ_PLATFORM_UI_JS } from "./bez-platform-ui.js";
 import { BEZ_SUPPORT_BANNER_HTML, BEZ_SUPPORT_HTML, BEZ_SUPPORT_JS } from "./bez-support-ui.js";
 import { BEZ_WEB_BASE_CSS } from "./bez-web-ui.js";
-import { BEZ_MERGED_UI_JS, BEZ_PAC_FACT_HTML, BEZ_PAC_WARNING_HTML, BEZ_STAGES_CSS, BEZ_STAGES_HTML, BEZ_WSL_HTML } from "./bez-merged-ui.js";
+import { BEZ_MERGED_UI_JS, BEZ_PAC_FACT_HTML, BEZ_PAC_WARNING_HTML, BEZ_STAGES_CSS, BEZ_STAGES_HTML, BEZ_WSL_HTML, BEZ_BROWSER_RECOVERY_HTML } from "./bez-merged-ui.js";
 import { BEZ_PAC_TEMPLATE } from "./bez-pac.js";
 import { macosSupportPython } from "./macos-support.js";
 import { BEZ_CLIENT_VERSION } from "./bez-version.js";
@@ -677,6 +677,7 @@ PAGE = r'''<!doctype html>
     <div id="advanced" data-page hidden>
     <div class="advanced-links" role="navigation" aria-label="Расширенные настройки"><a href="#support-settings">Поддержка</a><a href="#profiles">Подключение</a><a href="#app-updates">Обновления</a><a href="#connection-tools">Соединение</a><a href="#networks">Сетевые подключения</a><a href="#endpoints">Маршруты</a><a href="#diagnostics">История</a><a href="#smart">Правила</a><a href="#hosts">Hosts</a></div>
     ${BEZ_SUPPORT_HTML}
+    ${BEZ_BROWSER_RECOVERY_HTML}
     ${BEZ_WSL_HTML}
     <section id="profiles">
       <div class="section-bar">
@@ -956,6 +957,9 @@ function formatEndpointTransport(endpoint, tag) {
   const info = (endpoint.transports || {})[tag];
   return info ? String(info.network || "tcp").toUpperCase() + " / " + String(info.security || "none").toUpperCase() : "неизвестно";
 }
+function friendlyEndpointName(endpoint, id) {
+  return endpoint?.labels?.[id] || (id === "bez-system" ? "Системный выход" : id);
+}
 function renderEndpointCandidates(endpoint, active) {
   const list = document.getElementById("candidate-list");
   const focusedTag = list.contains(document.activeElement) ? document.activeElement.dataset.endpoint : null;
@@ -981,7 +985,8 @@ function renderEndpointCandidates(endpoint, active) {
     if (reachable === false) node.classList.add("failed");
 
     const name = document.createElement("span");
-    name.textContent = tag === "bez-system" ? "Системный выход" : tag;
+    name.textContent = friendlyEndpointName(endpoint, tag);
+    if (name.textContent !== tag) name.title = tag;
     node.disabled = tag === "bez-system";
     node.appendChild(name);
     const roles = pinned ? ["Закреплён"] : [...new Set(routes.map(route => route.role))];
@@ -1039,17 +1044,18 @@ function renderEndpoints(endpoint, running) {
   const modeStatus = (running ? "Активный режим · " : "Сохранённый режим · ") + modeName;
   const modeLabel = document.getElementById("endpoint-current");
   if (modeLabel.textContent !== modeStatus) modeLabel.textContent = modeStatus;
-  document.getElementById("fact-endpoint").textContent = endpoint.primary || (running ? "Пока не определён" : "Выключен");
+  document.getElementById("fact-endpoint").textContent = endpoint.primary ? friendlyEndpointName(endpoint, endpoint.primary) : (running ? "Пока не определён" : "Выключен");
   document.getElementById("fact-transport").textContent = endpoint.primary ? formatEndpointTransport(endpoint, endpoint.primary) : "";
   document.getElementById("fact-extra-routes").textContent = active.filter(route => !route.primary)
-    .map(route => route.role + " — " + (route.tag === "bez-system" ? "Системный выход" : route.tag)).join(" · ");
+    .map(route => route.role + " — " + friendlyEndpointName(endpoint, route.tag)).join(" · ");
   const transports = endpoint.transports || {};
   const select = document.getElementById("endpoint-select");
   const editedEndpoint = select.dataset.dirty === "true" && endpoint.candidates.includes(select.value) ? select.value : null;
   select.replaceChildren();
   endpoint.candidates.forEach(function (tag) {
     const option = document.createElement("option");
-    option.value = tag; option.textContent = tag + (transports[tag] ? " · " + formatEndpointTransport(endpoint, tag) : "");
+    option.value = tag; option.textContent = friendlyEndpointName(endpoint, tag);
+    if (option.textContent === tag && transports[tag]) option.textContent += " · " + formatEndpointTransport(endpoint, tag);
     if (editedEndpoint ? editedEndpoint === tag : endpoint.mode === "manual" && endpoint.selected === tag) option.selected = true;
     select.appendChild(option);
   });
@@ -1088,7 +1094,7 @@ function render(data) {
   document.getElementById("status-dot").classList.toggle("running", running);
   document.getElementById("status-text").textContent = running ? "Bez запущен" : "Bez выключен";
   renderPacFacts(data);
-  renderWsl(bezDesktopState);
+  renderWsl(bezDesktopState); renderBrowserRecovery(bezDesktopState);
   watchTransition(renderTransition(data.transition) || changingConnection);
   document.getElementById("fact-profile").textContent = (profileNames[data.profile] || data.profile) + (running ? "" : " · сохранён");
   renderEndpoints(data.endpoint, running);
@@ -1156,6 +1162,21 @@ function render(data) {
   renderCustomStatus();
   applyDesktopCapabilities();
 }
+function diagnosticsScheduleText(schedule) {
+  switch (schedule?.status) {
+    case "waiting": return [
+      schedule.deferredGroups > 0 ? "Не проверено групп в последнем раунде: " + schedule.deferredGroups : "",
+      "Следующая фоновая проверка около " + formatChecked(schedule.nextCheckAt),
+    ].filter(Boolean).join(" · ");
+    case "running": return "Идёт фоновая проверка";
+    case "disabled": return "Фоновые проверки выключены";
+    case "paused": return "Фоновые проверки на паузе";
+    case "engine-stopped": return "Фоновая проверка ждёт включения Xray";
+    case "unconfigured": return "Фоновая проверка ждёт конфигурации Xray";
+    case "unavailable": return "Расписание недоступно";
+    default: return "";
+  }
+}
 function renderAutoHeal(data) {
   document.getElementById("auto-heal-toggle").checked = Boolean(data.enabled);
   const interval = document.getElementById("auto-heal-interval");
@@ -1179,7 +1200,7 @@ function renderAutoHeal(data) {
   else if (state.status === "unavailable" || state.status === "degraded") message = state.detail || "Нет подтверждённого работоспособного маршрута";
   else if (state.status === "error") message = state.detail || "Ошибка автолечения";
   if (state.lastRollbackError) message += " · Предыдущий возврат маршрута не подтверждён (" + formatChecked(state.lastRollbackError.at) + ")";
-  document.getElementById("auto-heal-status").textContent = message;
+  document.getElementById("auto-heal-status").textContent = [message, diagnosticsScheduleText(state.checkSchedule)].filter(Boolean).join(" · ");
   if (quickCheckAt && state.lastCheck && state.lastCheck >= quickCheckAt && !state.healing && !["checking", "idle"].includes(state.status)) {
     sectionNotice("quick-notice", "Последняя проверка маршрутов. " + message, ["unavailable","degraded","error"].includes(state.status));
     quickCheckAt = null;
@@ -1423,10 +1444,10 @@ function renderDiagnostics(data) {
     const ok = data.day ? item.succeeded > 0 : (item.reachable ?? item.ok);
     const state = data.day ? item.succeeded + "/" + item.samples + " успешно" : ok ? "Работает" : (item.error || "Ошибка");
     const group = historyGroupLabel(item.group,current?.siteGroupNames||{}) || "—";
-    const speedLabel = item.speedMbps != null ? item.speedMbps + " Мбит/с" + (selected?.source === "precise" ? " · 4 МиБ" : "")
+    const speedLabel = item.endpoint === "bez-system" ? "Системный выход · не VPN" : item.speedMbps != null ? item.speedMbps + " Мбит/с" + (selected?.source === "precise" ? " · 4 МиБ" : "")
       : item.speedStatus === "short" ? "≈ " + item.speedEstimateMbps + " Мбит/с · " + item.speedProbeBytes / 1024 + " КиБ"
       : ({failed: "Замер не удался", budget: "Пропущен по лимиту", deferred: "Отложен до следующей проверки"}[item.speedStatus] || "Нет замера");
-    [item.endpoint, group, state, item.latencyMs == null ? "—" : item.latencyMs + " мс", item.exitIp || "—", speedLabel, formatChecked(item.checkedAt)].forEach(function (value, index) {
+    [friendlyEndpointName(current?.endpoint, item.endpoint), group, state, item.latencyMs == null ? "—" : item.latencyMs + " мс", item.exitIp || "—", speedLabel, formatChecked(item.checkedAt)].forEach(function (value, index) {
       const cell = document.createElement("td");
       if (index === 2) {
         const status = document.createElement("span"); status.className = "health " + (ok ? "ok" : "failed");
@@ -1437,7 +1458,7 @@ function renderDiagnostics(data) {
         cell.textContent = value;
         if (index === 5) {
           if (item.speedCheckedAt) cell.title = "Замер скорости в " + formatChecked(item.speedCheckedAt);
-          if (!data.day && available.has(item.endpoint)) {
+          if (!data.day && item.endpoint !== "bez-system" && available.has(item.endpoint)) {
             const action = document.createElement("button");
             action.type = "button";
             action.className = "secondary";
@@ -1486,7 +1507,7 @@ function renderDiagnostics(data) {
   const running = data.running ? [checkName, formatChecked(data.startedAt), diagnosticPhases[data.phase], showProgress ? data.done + "/" + data.total : ""].filter(Boolean).join(" · ") : "";
   const lastIncomplete = !data.running && runs[0] && !runs[0].completed
     ? "Последняя попытка в " + formatChecked(runs[0].finishedAt) + " не завершилась" : "";
-  const next = data.nextCheckAt ? "Следующий фоновый прогон в " + formatChecked(data.nextCheckAt) : "";
+  const next = diagnosticsScheduleText(data.checkSchedule);
   sectionNotice("diagnostics-notice", [running, lastIncomplete, next, data.queued ? "Ручная проверка в очереди" : "", data.storageError].filter(Boolean).join(". "), Boolean(data.storageError));
 }
 async function refreshDiagnostics() {

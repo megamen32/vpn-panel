@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import type { SmartEdgeTarget } from "../src/smart-edge-config.js";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
@@ -20,9 +23,17 @@ const mobileRelayIds = [
 ];
 
 test("opposite-region public edges forward mobile relay SNI to the primary RU ingress", async () => {
-  const { DEFAULT_SMART_EDGE_TARGETS } = await import("../src/smart-edge-config.js");
-  const vusa = DEFAULT_SMART_EDGE_TARGETS.find((target) => target.id === "vusa");
-  const vpn2 = DEFAULT_SMART_EDGE_TARGETS.find((target) => target.id === "vpn2");
+  // The target module snapshots its environment on import. Use a fresh process
+  // with the checked-in sample so this test never depends on private host data.
+  const source = new URL("../src/smart-edge-config.ts", import.meta.url).href;
+  const fixture = fileURLToPath(new URL("../config/infrastructure.example.json", import.meta.url));
+  const targets = JSON.parse(execFileSync(process.execPath, [
+    "--import", "tsx", "--input-type=module", "-e",
+    "const { DEFAULT_SMART_EDGE_TARGETS } = await import(process.argv[1]); console.log(JSON.stringify(DEFAULT_SMART_EDGE_TARGETS));",
+    source,
+  ], { encoding: "utf8", env: { ...process.env, VPN_PANEL_INFRA_CONFIG: fixture } })) as SmartEdgeTarget[];
+  const vusa = targets.find((target) => target.id === "vusa");
+  const vpn2 = targets.find((target) => target.id === "vpn2");
   assert.ok(vusa);
   assert.ok(vpn2);
   assert.equal(vpn2.streamConfigPath, "/etc/nginx/stream-smart-edge.conf");
@@ -32,11 +43,16 @@ test("opposite-region public edges forward mobile relay SNI to the primary RU in
     { sni: ".t.gptadmin.example.com", backend: "127.0.0.1:8446", label: "GPTAdmin tunnel" },
     { sni: ".v.gptadmin.example.com", backend: "127.0.0.1:8445", label: "GPTAdmin vhost" },
   ]);
-  assert.deepEqual(vusa.specialRoutes.filter((route) => route.label?.startsWith("Mobile ")), deMobileRelayRoutes);
-  assert.deepEqual(vpn2.specialRoutes.filter((route) => route.label?.startsWith("Mobile ")), usMobileRelayRoutes);
+  const exampleRoutes = (region: "de" | "us") => ["Smart", "Full"].map((kind) => ({
+    sni: `${kind.toLowerCase()}-${region}.runet.example.com`,
+    backend: "192.0.2.17:443",
+    label: `Mobile ${kind} ${region.toUpperCase()} relay`,
+  }));
+  assert.deepEqual(vusa.specialRoutes.filter((route) => route.label?.startsWith("Mobile ")), exampleRoutes("de"));
+  assert.deepEqual(vpn2.specialRoutes.filter((route) => route.label?.startsWith("Mobile ")), exampleRoutes("us"));
 
-  // The CLI owns the deployed nginx stream config and must not drift from the
-  // application-side target shown in the admin panel.
+  // Check the legacy CLI's production aliases separately from the sample.
+  // Both surfaces must retain the opposite-region routing and shared ingress.
   const deployScript = await readFile(new URL("../scripts/smart-edge-deploy.mjs", import.meta.url), "utf8");
   for (const route of [...deMobileRelayRoutes, ...usMobileRelayRoutes]) {
     assert.match(deployScript, new RegExp(`sni: '${route.sni.replaceAll(".", "\\.")}'.+backend: '${route.backend}'`));

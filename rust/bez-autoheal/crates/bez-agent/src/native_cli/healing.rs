@@ -24,7 +24,7 @@ fn target(value: &str) -> Result<(String, String)> {
     let host = SiteHost::parse(&url)?.as_str().to_owned();
     Ok((host, url.split('#').next().unwrap_or(&url).to_owned()))
 }
-fn state(root: &Path) -> Result<Value> {
+pub(super) fn state(root: &Path) -> Result<Value> {
     let value = optional_json(
         &root.join("heal-rules.json"),
         json!({"enabled":false,"rules":[]}),
@@ -63,7 +63,7 @@ fn add_rule(current: &Value, host: &str, now: u64) -> Result<Value> {
     rules.push(json!({"host":host,"route":"proxy","createdAt":now,"expiresAt":now+86_400,"directFailures":2,"proxySuccesses":0}));
     Ok(json!({"enabled":true,"rules":rules}))
 }
-fn stamp() -> u64 {
+pub(super) fn stamp() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -120,52 +120,245 @@ fn probe(root: &Path, url: &str, proxy: bool) -> bool {
         .and_then(|r| r.stdout.trim().parse::<u16>().ok())
         .is_some_and(|code| (200..400).contains(&code) || matches!(code, 401 | 403))
 }
-fn test(root: &Path, value: &str) -> Result<String> {
-    let (host, url) = target(value)?;
-    let previous = state(root)?;
-    let direct = (0..2).filter(|_| probe(root, &url, false)).count();
-    if direct > 0 {
-        audit(root, &host, &format!("no-change direct={direct}/2"))?;
-        return Ok(format!(
-            "bez heal: {host}: правило не требуется, прямой путь {direct}/2\n"
-        ));
-    }
-    if !DesktopSnapshot::read(root)?.socks_listening {
-        return Err("enable a Bez connection before testing a proxy repair".into());
-    }
-    check_stop()?;
-    let mut next = add_rule(&previous, &host, stamp())?;
-    configuration::write_heal_policy(root, &next)?;
-    let proxy = (0..2).filter(|_| probe(root, &url, true)).count();
-    if proxy == 2 {
-        if let Some(rule) = next["rules"]
-            .as_array_mut()
-            .and_then(|rules| rules.iter_mut().find(|rule| rule["host"] == host))
-        {
-            rule["proxySuccesses"] = json!(2);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RepairOutcome {
+    DirectAvailable { host: String, successes: usize },
+    Repaired { host: String, expires_at: u64 },
+    ProxyFailed { host: String, successes: usize },
+}
+
+fn cli_outcome(outcome: RepairOutcome) -> String {
+    match outcome {
+        RepairOutcome::DirectAvailable { host, successes } => {
+            format!("bez heal: {host}: правило не требуется, прямой путь {successes}/2\n")
         }
-        if let Err(error) = atomic_write(&root.join("heal-rules.json"), &serde_json::to_vec(&next)?)
-        {
-            configuration::write_heal_policy(root, &previous)?;
-            return Err(format!(
-                "repair receipt could not be saved; previous policy restored: {error}"
-            )
-            .into());
+        RepairOutcome::Repaired { host, .. } => {
+            format!("bez heal: {host} → proxy на 24 часа; HTTPS 2/2\n")
         }
-        if state(root)? != next {
-            return Err("repair receipt readback mismatch".into());
+        RepairOutcome::ProxyFailed { host, successes } => {
+            format!("bez heal: {host}: proxy {successes}/2; предыдущие правила восстановлены\n")
         }
-        audit(root, &host, "proxy ttl=86400")?;
-        Ok(format!("bez heal: {host} → proxy на 24 часа; HTTPS 2/2\n"))
-    } else {
-        configuration::write_heal_policy(root, &previous)
-            .map_err(|error| format!("repair verification failed; rollback failed: {error}"))?;
-        audit(root, &host, &format!("restored direct=0/2 proxy={proxy}/2"))?;
-        Ok(format!(
-            "bez heal: {host}: proxy {proxy}/2; предыдущие правила восстановлены\n"
-        ))
     }
 }
+
+/// Effects are injected so rollback/STOP and successful evidence can be tested
+/// without mutating a real route or making network requests.
+trait RepairIo {
+    fn read_policy(&mut self) -> Result<Value>;
+    fn probe(&mut self, proxy: bool) -> bool;
+    fn ready(&mut self) -> Result<()>;
+    fn verify_route(&mut self, host: &str) -> Result<()>;
+    fn write_policy(&mut self, policy: &Value) -> Result<()>;
+    fn commit_receipt(&mut self, policy: &Value) -> Result<()>;
+    fn rollback_policy(&mut self, policy: &Value) -> Result<()> {
+        self.write_policy(policy)
+    }
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn audit(&mut self, host: &str, outcome: &str) -> Result<()>;
+}
+
+fn existing_expiry(policy: &Value, host: &str, now: u64) -> Option<u64> {
+    (policy["enabled"] == true).then_some(())?;
+    policy["rules"].as_array()?.iter().find_map(|rule| {
+        (rule["host"] == host && rule["route"] == "proxy")
+            .then(|| rule["expiresAt"].as_u64().filter(|expiry| *expiry > now))
+            .flatten()
+    })
+}
+
+fn run_repair(
+    io: &mut impl RepairIo,
+    host: &str,
+    now: u64,
+    reuse_existing: bool,
+) -> Result<RepairOutcome> {
+    let previous = io.read_policy()?;
+    if let Some(expires_at) = reuse_existing
+        .then(|| existing_expiry(&previous, host, now))
+        .flatten()
+    {
+        // A live Smart DNS rule can affect direct DNS resolution. Reverify its
+        // installed proxy route without mislabelling that as a fresh direct test
+        // or silently extending the already bounded lifetime.
+        io.ready()?;
+        io.verify_route(host)?;
+        let proxy = (0..2).filter(|_| io.probe(true)).count();
+        io.ready()?;
+        return Ok(if proxy == 2 {
+            RepairOutcome::Repaired {
+                host: host.into(),
+                expires_at,
+            }
+        } else {
+            RepairOutcome::ProxyFailed {
+                host: host.into(),
+                successes: proxy,
+            }
+        });
+    }
+    let direct = (0..2).filter(|_| io.probe(false)).count();
+    if direct > 0 {
+        io.audit(host, &format!("no-change direct={direct}/2"))?;
+        return Ok(RepairOutcome::DirectAvailable {
+            host: host.into(),
+            successes: direct,
+        });
+    }
+    io.ready()?;
+    let mut next = add_rule(&previous, host, now)?;
+    if let Err(error) = io.write_policy(&next) {
+        io.rollback_policy(&previous).map_err(|rollback| {
+            format!("repair apply failed: {error}; rollback failed: {rollback}")
+        })?;
+        return Err(format!("repair apply failed; previous policy restored: {error}").into());
+    }
+    let result = (|| -> Result<RepairOutcome> {
+        io.verify_route(host)?;
+        let proxy = (0..2).filter(|_| io.probe(true)).count();
+        if proxy != 2 {
+            return Ok(RepairOutcome::ProxyFailed {
+                host: host.into(),
+                successes: proxy,
+            });
+        }
+        io.ready()?;
+        let rule = next["rules"]
+            .as_array_mut()
+            .and_then(|rules| rules.iter_mut().find(|rule| rule["host"] == host))
+            .ok_or("repair receipt host is missing")?;
+        rule["proxySuccesses"] = json!(2);
+        let expires_at = rule["expiresAt"]
+            .as_u64()
+            .ok_or("repair receipt expiry is missing")?;
+        io.commit_receipt(&next)?;
+        io.audit(host, "proxy ttl=86400")?;
+        io.finish()?;
+        Ok(RepairOutcome::Repaired {
+            host: host.into(),
+            expires_at,
+        })
+    })();
+    match result {
+        Ok(outcome @ RepairOutcome::Repaired { .. }) => Ok(outcome),
+        Ok(outcome @ RepairOutcome::ProxyFailed { successes, .. }) => {
+            io.rollback_policy(&previous)
+                .map_err(|error| format!("repair verification failed; rollback failed: {error}"))?;
+            io.audit(host, &format!("restored direct=0/2 proxy={successes}/2"))?;
+            Ok(outcome)
+        }
+        Ok(_) => unreachable!("only proxy outcomes follow a tentative rule"),
+        Err(error) => {
+            io.rollback_policy(&previous).map_err(|rollback| {
+                format!("repair failed: {error}; rollback failed: {rollback}")
+            })?;
+            Err(format!("repair failed; previous policy restored: {error}").into())
+        }
+    }
+}
+
+struct LocalRepair<'a> {
+    root: &'a Path,
+    url: String,
+    browser: bool,
+    guard: Option<&'a mut dyn FnMut() -> Result<()>>,
+    transaction: Option<configuration::HealTransaction>,
+}
+
+impl RepairIo for LocalRepair<'_> {
+    fn read_policy(&mut self) -> Result<Value> {
+        state(self.root)
+    }
+    fn probe(&mut self, proxy: bool) -> bool {
+        probe(self.root, &self.url, proxy)
+    }
+    fn ready(&mut self) -> Result<()> {
+        if !DesktopSnapshot::read(self.root)?.socks_listening {
+            return Err("enable a Bez connection before testing a proxy repair".into());
+        }
+        check_stop()?;
+        if let Some(guard) = self.guard.as_mut() {
+            guard()?;
+        }
+        Ok(())
+    }
+    fn verify_route(&mut self, host: &str) -> Result<()> {
+        if self.browser && configuration::route_check(self.root, host)?["mode"] != "proxy" {
+            return Err("browser recovery did not select a verified proxy route".into());
+        }
+        Ok(())
+    }
+    fn write_policy(&mut self, policy: &Value) -> Result<()> {
+        if self.transaction.is_none() {
+            self.transaction = Some(configuration::HealTransaction::begin(self.root)?);
+        }
+        configuration::write_heal_policy_transaction(
+            self.root,
+            policy,
+            self.transaction
+                .as_mut()
+                .ok_or("heal transaction missing")?,
+        )
+        .map(|_| ())
+    }
+    fn rollback_policy(&mut self, _policy: &Value) -> Result<()> {
+        if let Some(transaction) = self.transaction.take() {
+            transaction.rollback()?;
+        }
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<()> {
+        self.transaction
+            .as_mut()
+            .ok_or("heal transaction missing")?
+            .commit()?;
+        self.transaction = None;
+        Ok(())
+    }
+    fn commit_receipt(&mut self, policy: &Value) -> Result<()> {
+        self.transaction
+            .as_mut()
+            .ok_or("heal transaction missing")?
+            .write_file("heal-rules.json", &serde_json::to_vec(policy)?)?;
+        if state(self.root)? != *policy {
+            return Err("repair receipt readback mismatch".into());
+        }
+        Ok(())
+    }
+    fn audit(&mut self, host: &str, outcome: &str) -> Result<()> {
+        audit(self.root, host, outcome)
+    }
+}
+
+fn test(root: &Path, value: &str) -> Result<String> {
+    let (host, url) = target(value)?;
+    let mut io = LocalRepair {
+        root,
+        url,
+        browser: false,
+        guard: None,
+        transaction: None,
+    };
+    run_repair(&mut io, &host, stamp(), false).map(cli_outcome)
+}
+
+pub(super) fn browser_test(
+    root: &Path,
+    host: &str,
+    guard: &mut dyn FnMut() -> Result<()>,
+) -> Result<RepairOutcome> {
+    let (host, url) = target(host)?;
+    let mut io = LocalRepair {
+        root,
+        url,
+        browser: true,
+        guard: Some(guard),
+        transaction: None,
+    };
+    run_repair(&mut io, &host, stamp(), true)
+}
+
 fn replay_targets(value: &Value) -> Result<Vec<String>> {
     let entries = value["log"]["entries"]
         .as_array()
@@ -288,5 +481,164 @@ mod tests {
         assert_eq!(next["rules"][1]["expiresAt"], 86500);
         let full = json!({"rules":(0..25).map(|id|json!({"host":format!("h{id}.example.org"),"expiresAt":200})).collect::<Vec<_>>()});
         assert!(add_rule(&full, "new.example.org", 100).is_err());
+    }
+}
+
+#[cfg(test)]
+mod browser_recovery_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    struct Fake {
+        policy: Value,
+        probes: VecDeque<bool>,
+        writes: Vec<Value>,
+        fail_receipt: bool,
+        fail_finish: bool,
+        ready_calls: usize,
+        stop_after_write: bool,
+        route_valid: bool,
+    }
+    impl Fake {
+        fn new(probes: &[bool]) -> Self {
+            Self {
+                policy: json!({"enabled":true,"rules":[]}),
+                probes: probes.iter().copied().collect(),
+                writes: Vec::new(),
+                fail_receipt: false,
+                fail_finish: false,
+                ready_calls: 0,
+                stop_after_write: false,
+                route_valid: true,
+            }
+        }
+    }
+    impl RepairIo for Fake {
+        fn read_policy(&mut self) -> Result<Value> {
+            Ok(self.policy.clone())
+        }
+        fn probe(&mut self, _: bool) -> bool {
+            self.probes.pop_front().unwrap()
+        }
+        fn ready(&mut self) -> Result<()> {
+            self.ready_calls += 1;
+            if self.stop_after_write && !self.writes.is_empty() {
+                Err("STOP".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn verify_route(&mut self, _: &str) -> Result<()> {
+            if self.route_valid {
+                Ok(())
+            } else {
+                Err("protected route".into())
+            }
+        }
+        fn write_policy(&mut self, policy: &Value) -> Result<()> {
+            self.writes.push(policy.clone());
+            self.policy = policy.clone();
+            Ok(())
+        }
+        fn commit_receipt(&mut self, policy: &Value) -> Result<()> {
+            if self.fail_receipt {
+                return Err("readback mismatch".into());
+            }
+            self.policy = policy.clone();
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<()> {
+            if self.fail_finish {
+                Err("retirement failed".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn audit(&mut self, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn browser_recovery_needs_two_proxy_successes_after_two_direct_failures() {
+        let mut io = Fake::new(&[false, false, true, true]);
+        assert_eq!(
+            run_repair(&mut io, "example.org", 100, false).unwrap(),
+            RepairOutcome::Repaired {
+                host: "example.org".into(),
+                expires_at: 86_500
+            }
+        );
+        assert_eq!(io.policy["rules"][0]["proxySuccesses"], 2);
+        assert_eq!(io.writes.len(), 1);
+        let mut direct = Fake::new(&[false, true]);
+        assert!(matches!(
+            run_repair(&mut direct, "example.org", 100, false).unwrap(),
+            RepairOutcome::DirectAvailable { successes: 1, .. }
+        ));
+        assert!(direct.writes.is_empty());
+    }
+
+    #[test]
+    fn browser_recovery_rolls_back_partial_proxy_receipt_and_stop_failures() {
+        for failure in ["proxy", "receipt", "stop", "route", "finish"] {
+            let mut io = Fake::new(if failure == "proxy" {
+                &[false, false, true, false]
+            } else {
+                &[false, false, true, true]
+            });
+            let previous = io.policy.clone();
+            io.fail_receipt = failure == "receipt";
+            io.fail_finish = failure == "finish";
+            io.stop_after_write = failure == "stop";
+            io.route_valid = failure != "route";
+            let result = run_repair(&mut io, "example.org", 100, false);
+            if failure == "proxy" {
+                assert!(matches!(
+                    result.unwrap(),
+                    RepairOutcome::ProxyFailed { successes: 1, .. }
+                ));
+            } else {
+                assert!(result.is_err(), "{failure}");
+            }
+            assert_eq!(io.policy, previous, "{failure}");
+            assert_eq!(io.writes.len(), 2, "{failure}");
+        }
+    }
+
+    #[test]
+    fn browser_recovery_reuses_verified_live_rule_without_extending_expiry() {
+        let mut io = Fake::new(&[true, true]);
+        io.policy = json!({"enabled":true,"rules":[{"host":"example.org","route":"proxy","expiresAt":500}]});
+        assert_eq!(
+            run_repair(&mut io, "example.org", 100, true).unwrap(),
+            RepairOutcome::Repaired {
+                host: "example.org".into(),
+                expires_at: 500
+            }
+        );
+        assert!(io.writes.is_empty());
+        assert_eq!(io.policy["rules"][0]["expiresAt"], 500);
+    }
+
+    #[test]
+    fn browser_recovery_typed_outcome_preserves_existing_cli_text() {
+        assert_eq!(
+            cli_outcome(RepairOutcome::Repaired {
+                host: "example.org".into(),
+                expires_at: 86_500
+            }),
+            "bez heal: example.org → proxy на 24 часа; HTTPS 2/2\n"
+        );
+        assert!(cli_outcome(RepairOutcome::DirectAvailable {
+            host: "example.org".into(),
+            successes: 1
+        })
+        .contains("прямой путь 1/2"));
+        assert!(cli_outcome(RepairOutcome::ProxyFailed {
+            host: "example.org".into(),
+            successes: 0
+        })
+        .contains("предыдущие правила восстановлены"));
     }
 }

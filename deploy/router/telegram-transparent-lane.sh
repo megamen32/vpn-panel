@@ -16,6 +16,9 @@ TABLE="100"
 EDGE_HOST="${TELEGRAM_TPROXY_EDGE_HOST:-10.77.0.12}"
 TPROXY_PORT="12555"
 BACKUP_PATTERN="/etc/vpn-panel-telegram-lane/backups/telegram_<UTC>.state"
+STATE_DIR="${TELEGRAM_TPROXY_STATE_DIR:-/var/run/vpn-panel-telegram-lane}"
+PLANNER_HELPER="${BEZ_PLAN_ADAPTER:-/usr/lib/vpn-panel/plan-adapter.sh}"
+if [ ! -r "$PLANNER_HELPER" ]; then PLANNER_HELPER="$(dirname "$0")/../shared/bez-plan-adapter.sh"; fi
 
 # Generated address fields: scripts/render-telegram-lan-policy.py
 ipv4="91.108.56.0/22 91.108.4.0/22 91.108.8.0/22 91.108.16.0/22 91.108.12.0/22 149.154.160.0/20 91.105.192.0/23 91.108.20.0/22 185.76.151.0/24 194.221.250.50/32 95.161.64.100/32"
@@ -38,11 +41,30 @@ rollback() {
   ipset destroy "$SET6" 2>/dev/null || true
 }
 
-probe_edge() {
+probe_edge() (
   # BusyBox nc on OpenWrt has no -z/-w (and there is no timeout applet):
-  # connect with immediate stdin EOF — 0 when the edge accepts, nonzero otherwise.
-  nc "$EDGE_HOST" "$TPROXY_PORT" </dev/null >/dev/null 2>&1
-}
+  # terminate only this probe, including the timer's own sleep on early success.
+  nc "$EDGE_HOST" "$TPROXY_PORT" </dev/null >/dev/null 2>&1 &
+  probe_pid=$!
+  (
+    timer_sleep=
+    trap '[ -z "$timer_sleep" ] || { kill "$timer_sleep" 2>/dev/null || :; wait "$timer_sleep" 2>/dev/null || :; }; exit 0' TERM INT HUP
+    sleep 3 & timer_sleep=$!
+    wait "$timer_sleep" || exit 0
+    timer_sleep=
+    kill -KILL "$probe_pid" 2>/dev/null || :
+  ) &
+  timer_pid=$!
+  trap 'kill "$timer_pid" "$probe_pid" 2>/dev/null || :; wait "$timer_pid" 2>/dev/null || :; wait "$probe_pid" 2>/dev/null || :' EXIT
+  trap 'exit 143' TERM HUP
+  trap 'exit 130' INT
+  result=0
+  wait "$probe_pid" || result=$?
+  kill "$timer_pid" 2>/dev/null || :
+  wait "$timer_pid" 2>/dev/null || :
+  trap - EXIT
+  exit "$result"
+)
 
 lane_active() {
   # Read once, then compare in one awk process: never fork per address on this
@@ -92,17 +114,40 @@ apply() {
   ip route replace default via "$EDGE_HOST" dev br-lan table "$TABLE"
 }
 
-watchdog() {
-  cleanup_legacy_github
-  while :; do
-    if probe_edge; then
-      # A transient Xray restart must self-heal instead of leaving Telegram direct.
-      if ! lane_active; then
-        LIVE_APPLY=1 apply
+watchdog_round() {
+  [ -r "$PLANNER_HELPER" ] || { echo 'Shared planner adapter unavailable; Telegram steering unchanged' >&2; return 1; }
+  . "$PLANNER_HELPER"
+  # Context is an address identity, never shell or JSON source.
+  case "$EDGE_HOST" in ''|*[!0-9A-Za-z._:-]*) return 1 ;; esac
+  opaque_state=$(bez_plan_state "$STATE_DIR/planner.json") || return 1
+  edge_ok=false
+  if probe_edge; then edge_ok=true; fi
+  edge_checked="$(date +%s)000"
+  policy_ok=false
+  if lane_active; then policy_ok=true; fi
+  now_ms="$(date +%s)000"
+  request=$(printf '{"family":"local_repair","schema_version":1,"now_ms":%s,"context":"telegram-table100:%s:12555","target":"router_telegram_lane","desired_enabled":true,"prerequisite":{"ok":%s,"checked_at_ms":%s},"local":{"ok":%s,"checked_at_ms":%s},"upstream":null,"state":%s}' \
+    "$now_ms" "$EDGE_HOST" "$edge_ok" "$edge_checked" "$policy_ok" "$now_ms" "$opaque_state")
+  bez_plan_call local_repair "$request" "$STATE_DIR/planner.json" || { echo 'Shared planner failed; Telegram steering unchanged' >&2; return 1; }
+  case "$BEZ_PLAN_ACTION:$BEZ_PLAN_TARGET" in
+    repair:router_telegram_lane) LIVE_APPLY=1 apply ;;
+    hold:router_telegram_lane)
+      if [ "$edge_ok" = false ] && lane_configured; then
+        echo "HAOS Telegram TPROXY unavailable; leaving Telegram steering unchanged" >&2
       fi
-    elif lane_configured; then
-      echo "HAOS Telegram TPROXY unavailable; leaving Telegram steering unchanged" >&2
-    fi
+      ;;
+    *) echo 'Unexpected planner intent; Telegram steering unchanged' >&2; return 1 ;;
+  esac
+}
+
+watchdog() {
+  umask 077
+  mkdir -p "$STATE_DIR"
+  exec 9>"$STATE_DIR/lock"
+  flock -n 9 || return 0
+  if [ "$MODE" = --watchdog-once ]; then watchdog_round; return; fi
+  while :; do
+    watchdog_round || echo 'Telegram policy observation failed; retrying next cycle' >&2
     sleep 10
   done
 }
@@ -129,11 +174,11 @@ case "$MODE" in
   --apply)
     apply
     ;;
-  --watchdog)
+  --watchdog|--watchdog-once)
     watchdog
     ;;
   *)
-    echo "usage: $0 [--dry-run|--check|--rollback|--apply]" >&2
+    echo "usage: $0 [--dry-run|--check|--rollback|--apply|--watchdog|--watchdog-once]" >&2
     exit 2
     ;;
 esac

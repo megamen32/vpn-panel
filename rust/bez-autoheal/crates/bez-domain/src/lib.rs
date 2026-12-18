@@ -6,7 +6,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod codex;
+pub mod geo;
+pub mod guarded_start;
+pub mod infrastructure;
 pub mod macos_reducer;
+pub mod openai;
 pub mod telegram;
 
 pub use macos_reducer::{

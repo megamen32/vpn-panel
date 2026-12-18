@@ -304,6 +304,22 @@ pub(super) fn arguments(payload: &Value) -> Result<Vec<String>, &'static str> {
                 "off"
             },
         ],
+        "browser-integration" => vec![
+            "browser",
+            if payload["value"] == true {
+                "install"
+            } else {
+                "remove"
+            },
+        ],
+        "heal" => vec![
+            "heal",
+            if payload["value"] == true {
+                "on"
+            } else {
+                "off"
+            },
+        ],
         "hosts-target" => vec!["hosts", value],
         "hosts-group" => vec![
             "hosts-group",
@@ -329,6 +345,23 @@ pub(super) fn arguments(payload: &Value) -> Result<Vec<String>, &'static str> {
         _ => return Err("unsupported_action"),
     };
     Ok(args.into_iter().map(str::to_owned).collect())
+}
+
+/// Project observed settings without turning a failed read into an enabled/disabled claim.
+pub(super) fn browser_recovery_state(
+    platform: &str,
+    registration: Option<&Value>,
+    healing: Option<&Value>,
+) -> Value {
+    let registration_supported = matches!(platform, "macos" | "linux");
+    let supported = platform == "macos";
+    json!({
+        "supported": supported,
+        "registrationSupported": registration_supported,
+        "registered": registration.and_then(|value| value["registered"].as_bool()),
+        "managed": registration.and_then(|value| value["managed"].as_bool()),
+        "enabled": if supported { healing.and_then(|value| value["enabled"].as_bool()) } else { None },
+    })
 }
 
 /// Capabilities come from available native effects, independently of probe mode.
@@ -397,6 +430,18 @@ pub(super) fn capabilities(state: &mut Value, supports: impl Fn(&[String]) -> bo
         if supported(json!({"action":action})) {
             actions.push(action);
         }
+    }
+    if state["browserRecovery"]["registrationSupported"] == true
+        && supported(json!({"action":"browser-integration","value":true}))
+        && supported(json!({"action":"browser-integration","value":false}))
+    {
+        actions.push("browser-integration");
+    }
+    if state["browserRecovery"]["supported"] == true
+        && supported(json!({"action":"heal","value":true}))
+        && supported(json!({"action":"heal","value":false}))
+    {
+        actions.push("heal");
     }
     if supported(json!({"action":"auto-update","value":true})) {
         actions.push("auto-update");
@@ -591,5 +636,67 @@ mod tests {
         let parsed = bez_platform::ui::tray::DesktopTraySnapshot::from_value(state)
             .expect("unknown OS state must not emit null booleans in the native menu");
         assert_eq!(parsed.button_title(), "Bez · ?");
+    }
+    #[test]
+    fn browser_recovery_actions_are_bounded_and_platform_gated() {
+        for (action, enabled, expected) in [
+            ("browser-integration", true, vec!["browser", "install"]),
+            ("browser-integration", false, vec!["browser", "remove"]),
+            ("heal", true, vec!["heal", "on"]),
+            ("heal", false, vec!["heal", "off"]),
+        ] {
+            let payload = json!({"action":action,"value":enabled});
+            assert_eq!(arguments(&payload).unwrap(), expected);
+            let mut snapshot = state();
+            snapshot["browserRecovery"] = browser_recovery_state("macos", None, None);
+            capabilities(&mut snapshot, |_| true);
+            assert_eq!(validate_action(&payload, &snapshot, &contract()), Ok(()));
+            assert_eq!(
+                validate_action(
+                    &json!({"action":action,"value":"true"}),
+                    &snapshot,
+                    &contract()
+                ),
+                Err("invalid_value")
+            );
+        }
+        let mut snapshot = state();
+        snapshot["browserRecovery"] = browser_recovery_state("linux", None, None);
+        capabilities(&mut snapshot, |_| true);
+        assert!(contains(
+            &snapshot["capabilities"]["actions"],
+            &json!("browser-integration")
+        ));
+        assert!(!contains(
+            &snapshot["capabilities"]["actions"],
+            &json!("heal")
+        ));
+        snapshot["browserRecovery"] = browser_recovery_state("windows", None, None);
+        capabilities(&mut snapshot, |_| true);
+        assert!(!contains(
+            &snapshot["capabilities"]["actions"],
+            &json!("browser-integration")
+        ));
+        assert!(!contains(
+            &snapshot["capabilities"]["actions"],
+            &json!("heal")
+        ));
+    }
+
+    #[test]
+    fn browser_recovery_state_preserves_actual_disabled_and_unknown_values() {
+        let registration = json!({"registered":true,"managed":false});
+        let heal = json!({"enabled":false,"rules":[]});
+        let view = browser_recovery_state("macos", Some(&registration), Some(&heal));
+        assert_eq!(view["registered"], true);
+        assert_eq!(view["managed"], false);
+        assert_eq!(view["enabled"], false);
+        assert_eq!(view["supported"], true);
+        let unavailable = browser_recovery_state("macos", None, None);
+        assert!(unavailable["enabled"].is_null());
+        assert!(unavailable["registered"].is_null());
+        assert!(unavailable["managed"].is_null());
+        let background_only = json!({"backgroundEnabled":true});
+        assert!(browser_recovery_state("macos", None, Some(&background_only))["enabled"].is_null());
     }
 }

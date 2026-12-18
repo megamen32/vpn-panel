@@ -3,6 +3,12 @@
 //! Network changes happen only after a menu click and through the API owner.
 #[path = "bez_tray/http.rs"]
 mod http;
+#[cfg(target_os = "macos")]
+#[path = "bez_tray/macos_icon.rs"]
+mod macos_icon;
+#[cfg(any(windows, test))]
+#[path = "bez_tray/registration.rs"]
+mod registration;
 #[cfg(windows)]
 #[path = "bez_tray/windows.rs"]
 mod windows;
@@ -69,9 +75,14 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::http::{self, ActionOutcome, Client};
-    use bez_platform::ui::tray::{DesktopMenuNode, DesktopTraySnapshot};
+    use super::macos_icon;
+    use bez_platform::ui::tray::{
+        compact_mac_tray_view, CompactMacTrayView, DesktopMenuNode, DesktopTrayContext,
+        DesktopTraySnapshot,
+    };
     use serde_json::{json, Value};
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Write};
@@ -113,7 +124,10 @@ mod macos {
         busy: bool,
         menu_open: bool,
         dirty: bool,
+        last_render_second: u64,
         last_receipt_second: u64,
+        rendered_symbols: Vec<String>,
+        icon_error: Option<String>,
     }
 
     thread_local! {
@@ -141,10 +155,12 @@ mod macos {
     }
 
     unsafe fn class(name: &str) -> Id {
-        objc_getClass(CString::new(name).expect("Objective-C class name").as_ptr())
+        let name = CString::new(name).expect("Objective-C class name");
+        objc_getClass(name.as_ptr())
     }
     unsafe fn selector(name: &str) -> Sel {
-        sel_registerName(CString::new(name).expect("Objective-C selector").as_ptr())
+        let name = CString::new(name).expect("Objective-C selector");
+        sel_registerName(name.as_ptr())
     }
     unsafe fn send0<T>(object: Id, selector: Sel) -> T {
         let function: unsafe extern "C" fn(Id, Sel) -> T = transmute(objc_msgSend as *const ());
@@ -221,7 +237,13 @@ mod macos {
         }
     }
 
-    unsafe fn add_node(menu: Id, node: &DesktopMenuNode, target: Id, busy: bool) {
+    unsafe fn add_node(
+        menu: Id,
+        node: &DesktopMenuNode,
+        target: Id,
+        busy: bool,
+        tooltips: &BTreeMap<String, String>,
+    ) {
         if node.kind == "separator" {
             let item = send0::<Id>(class("NSMenuItem"), selector("separatorItem"));
             let _: () = send_id(menu, selector("addItem:"), item);
@@ -249,6 +271,10 @@ mod macos {
             selector("setState:"),
             if node.checked { 1 } else { 0 },
         );
+        let _: () = send_id(item, selector("setIdentifier:"), string(&node.id));
+        if let Some(tooltip) = tooltips.get(&node.id) {
+            let _: () = send_id(item, selector("setToolTip:"), string(tooltip));
+        }
         if actionable {
             let _: () = send_id(item, selector("setTarget:"), target);
             let represented = json!({"payload":node.payload,"local":node.local}).to_string();
@@ -262,7 +288,7 @@ mod macos {
             let submenu = new_object("NSMenu");
             let _: () = send_bool(submenu, selector("setAutoenablesItems:"), false);
             for child in &node.children {
-                add_node(submenu, child, target, busy);
+                add_node(submenu, child, target, busy, tooltips);
             }
             let _: () = send_id(item, selector("setSubmenu:"), submenu);
             release(submenu);
@@ -271,139 +297,128 @@ mod macos {
         release(item);
     }
 
-    fn local_node(id: &str, title: &str, action: &str) -> DesktopMenuNode {
-        DesktopMenuNode {
-            id: id.into(),
-            kind: "action".into(),
-            label: title.into(),
-            enabled: true,
-            checked: false,
-            payload: None,
-            local: Some(action.into()),
-            children: vec![],
-        }
+    fn presentation(state: &NativeState) -> CompactMacTrayView {
+        compact_mac_tray_view(
+            state.snapshot.as_ref(),
+            DesktopTrayContext {
+                busy: state.busy,
+                api_error: state.api_error.as_deref(),
+                action_message: state.action_message.as_deref(),
+                action_failed: state.action_failed,
+                now_unix_ms: now_millis(),
+            },
+        )
     }
 
-    fn label_node(id: &str, title: String) -> DesktopMenuNode {
-        DesktopMenuNode {
-            id: id.into(),
-            kind: "status".into(),
-            label: title,
-            enabled: false,
-            checked: false,
-            payload: None,
-            local: None,
-            children: vec![],
-        }
-    }
-
-    fn rendered_nodes(state: &NativeState) -> Vec<DesktopMenuNode> {
-        let mut nodes = state
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.menu.clone())
-            .unwrap_or_default();
-        if let Some(error) = &state.api_error {
-            nodes.insert(
-                0,
-                label_node("tray-api-error", format!("⚠ {}", http::display_text(error))),
-            );
-        }
-        let stage = state
-            .snapshot
-            .as_ref()
-            .filter(|snapshot| state.busy && snapshot.transition_active())
-            .map(|snapshot| snapshot.status_label.clone());
-        if let Some(message) = stage.as_ref().or(state.action_message.as_ref()) {
-            nodes.insert(
-                0,
-                label_node("tray-action-result", http::display_text(message)),
-            );
-        }
-        if nodes.is_empty() {
-            nodes.push(label_node("tray-loading", "Получаю состояние Bez…".into()));
-        }
-        // Keep access and exit available when the API is starting or degraded.
-        nodes.push(local_node("tray-refresh", "Обновить состояние", "refresh"));
-        if !nodes
-            .iter()
-            .any(|node| node.local.as_deref() == Some("open"))
-        {
-            nodes.push(local_node("tray-open", "Открыть Bez", "open"));
-        }
-        if !nodes
-            .iter()
-            .any(|node| node.local.as_deref() == Some("quit"))
-        {
-            nodes.push(local_node("tray-quit", "Закрыть трей", "quit"));
-        }
-        fn availability(nodes: &mut [DesktopMenuNode], unavailable: bool) {
-            for node in nodes {
-                if unavailable && node.payload.is_some() {
-                    node.enabled = false;
+    /// Keep observations current while an open menu retains its action targets.
+    /// Action payloads are rebuilt only after close, avoiding a changed click target.
+    unsafe fn update_open_menu(
+        menu: Id,
+        nodes: &[DesktopMenuNode],
+        tooltips: &BTreeMap<String, String>,
+    ) {
+        let count = send0::<isize>(menu, selector("numberOfItems"));
+        for index in 0..count {
+            let item = send_i64::<Id>(menu, selector("itemAtIndex:"), index);
+            let identifier = send0::<Id>(item, selector("identifier"));
+            if identifier.is_null() {
+                continue;
+            }
+            let raw = send0::<*const c_char>(identifier, selector("UTF8String"));
+            if raw.is_null() {
+                continue;
+            }
+            let id = CStr::from_ptr(raw).to_string_lossy();
+            let Some(node) = nodes.iter().find(|node| node.id == id.as_ref()) else {
+                let _: () = send_bool(item, selector("setEnabled:"), false);
+                let _: () = send_id(item, selector("setToolTip:"), ptr::null_mut());
+                // A disappeared observation must not retain an old confirmed
+                // route. Preserve action objects, but invalidate read-only rows.
+                if send0::<Id>(item, selector("representedObject")).is_null() {
+                    let _: () = send_id(
+                        item,
+                        selector("setTitle:"),
+                        string("Данные больше недоступны"),
+                    );
+                    let submenu = send0::<Id>(item, selector("submenu"));
+                    if !submenu.is_null() {
+                        update_open_menu(submenu, &[], tooltips);
+                    }
                 }
-                availability(&mut node.children, unavailable);
+                continue;
+            };
+            if matches!(node.kind.as_str(), "status" | "submenu") {
+                let _: () = send_id(item, selector("setTitle:"), string(&node.label));
+                let tooltip = tooltips
+                    .get(&node.id)
+                    .map(|tooltip| string(tooltip))
+                    .unwrap_or(ptr::null_mut());
+                let _: () = send_id(item, selector("setToolTip:"), tooltip);
+            }
+            // Never enable a stale action while retaining its old represented object.
+            if !node.enabled {
+                let _: () = send_bool(item, selector("setEnabled:"), false);
+            }
+            if node.kind == "submenu" {
+                let submenu = send0::<Id>(item, selector("submenu"));
+                if !submenu.is_null() {
+                    update_open_menu(submenu, &node.children, tooltips);
+                }
             }
         }
-        availability(&mut nodes, state.busy || state.api_error.is_some());
-        nodes
     }
 
-    fn title(state: &NativeState) -> &str {
-        let staged = state
-            .snapshot
-            .as_ref()
-            .filter(|snapshot| snapshot.transition_active());
-        if let Some(snapshot) = staged {
-            snapshot.button_title()
-        } else if state.busy {
-            "Bez · …"
-        } else if state.api_error.is_some() || state.action_failed {
-            "Bez · !"
-        } else {
-            state
-                .snapshot
-                .as_ref()
-                .map(DesktopTraySnapshot::button_title)
-                .unwrap_or("Bez · …")
+    fn tooltip(state: &NativeState, view: &CompactMacTrayView) -> String {
+        match &state.icon_error {
+            Some(error) => format!("{}\n{}", view.tooltip, http::display_text(error)),
+            None => view.tooltip.clone(),
         }
-    }
-
-    fn tooltip(state: &NativeState) -> String {
-        if let Some(error) = &state.api_error {
-            return format!("Bez: {error}");
-        }
-        let mut parts = state
-            .snapshot
-            .as_ref()
-            .map(|snapshot| {
-                vec![
-                    snapshot.status_label.clone(),
-                    snapshot.connection_status.clone(),
-                ]
-            })
-            .unwrap_or_else(|| vec!["Bez: получаю состояние".into()]);
-        if let Some(message) = &state.action_message {
-            parts.push(message.clone());
-        }
-        parts.join("\n")
     }
 
     unsafe fn render(state: &mut NativeState) {
-        let _: () = send_id(state.button, selector("setTitle:"), string(title(state)));
+        let refresh_only = !state.dirty;
+        let view = presentation(state);
+        let _: () = send_id(
+            state.button,
+            selector("setTitle:"),
+            string(&view.button_title),
+        );
+        let _: () = send_id(
+            state.button,
+            selector("setAccessibilityLabel:"),
+            string(&view.accessibility_label),
+        );
+        match macos_icon::compose(&view.icon_plan) {
+            Ok(image) => {
+                let _: () = send_i64(state.button, selector("setImagePosition:"), 1);
+                image.install_on(state.button);
+                state.rendered_symbols = image.rendered_symbols.clone();
+                state.icon_error = None;
+            }
+            Err(error) => {
+                // AppKit or symbol failure must not make the menu unreachable.
+                let _: () = send_i64(state.button, selector("setImagePosition:"), 0);
+                let _: () = send_id(state.button, selector("setImage:"), ptr::null_mut());
+                let _: () = send_id(state.button, selector("setTitle:"), string("!"));
+                state.rendered_symbols.clear();
+                state.icon_error = Some(error);
+            }
+        }
         let _: () = send_id(
             state.button,
             selector("setToolTip:"),
-            string(&tooltip(state)),
+            string(&tooltip(state, &view)),
         );
-        if state.menu_open {
-            return;
-        }
-        let _: () = send0(state.menu, selector("removeAllItems"));
-        for node in rendered_nodes(state) {
-            add_node(state.menu, &node, state.target, state.busy);
+        if state.menu_open || refresh_only {
+            update_open_menu(state.menu, &view.menu, &view.tooltips);
+        } else {
+            let _: () = send0(state.menu, selector("removeAllItems"));
+            for node in &view.menu {
+                add_node(state.menu, node, state.target, state.busy, &view.tooltips);
+            }
         }
         state.dirty = false;
+        state.last_render_second = now_millis() / 1000;
     }
 
     fn receipt_path() -> Result<PathBuf, String> {
@@ -425,9 +440,15 @@ mod macos {
     }
 
     unsafe fn write_receipt(state: &NativeState) -> Result<(), String> {
+        let presentation = presentation(state);
         let window = send0::<Id>(state.button, selector("window"));
         let visible = send0::<bool>(state.status_item, selector("isVisible"));
         let window_visible = !window.is_null() && send0::<bool>(window, selector("isVisible"));
+        let (has_image, template, width, height) = macos_icon::readback(state.button);
+        let title_empty = send0::<usize>(
+            send0::<Id>(state.button, selector("title")),
+            selector("length"),
+        ) == 0;
         let path = receipt_path()?;
         let parent = path.parent().ok_or("invalid tray receipt path")?;
         if !parent.is_dir() {
@@ -436,10 +457,18 @@ mod macos {
         let body = json!({
             "schema":"bez.tray.state.v1", "renderer":"rust-appkit", "pid":std::process::id(),
             "observedAtMs":now_millis(), "statusItemVisible":visible, "buttonWindowVisible":window_visible,
-            "title":title(state), "tooltip":tooltip(state), "apiConnected":state.api_error.is_none() && state.snapshot.is_some(),
+            "title":if title_empty { "" } else { "!" }, "tooltip":tooltip(state, &presentation),
+            "accessibilityLabel":presentation.accessibility_label,
+            "apiConnected":state.api_error.is_none() && state.snapshot.is_some(),
+            "iconOnly":title_empty && has_image, "templateImage":template,
+            "imageSize":{"width":width,"height":height},
+            "statusItemLength":send0::<f64>(state.status_item, selector("length")),
+            "iconPlan":presentation.icon_plan, "renderedSymbols":state.rendered_symbols, "iconError":state.icon_error,
             "connection":state.snapshot.as_ref().map(|value| &value.connection),
+            "routing":state.snapshot.as_ref().map(|value| &value.routing),
             "clientVersion":state.snapshot.as_ref().map(|value| &value.client_version),
-            "busy":state.busy, "menuOpen":state.menu_open, "menu":rendered_nodes(state),
+            "busy":state.busy, "menuOpen":state.menu_open, "menu":presentation.menu,
+            "lastRenderedSecond":state.last_render_second,
             "lastAction":state.action_message, "lastActionFailed":state.action_failed
         });
         let temporary = parent.join(format!(".tray-state-{}.tmp", std::process::id()));
@@ -539,10 +568,12 @@ mod macos {
                     }
                 }
             }
-            if state.dirty {
+            let second = now_millis() / 1000;
+            // A long action may delay worker snapshots. Age-sensitive labels and
+            // tooltips still expire on the AppKit timer, with stable click targets.
+            if state.dirty || state.last_render_second != second {
                 render(state);
             }
-            let second = now_millis() / 1000;
             if state.last_receipt_second != second {
                 let _ = write_receipt(state);
                 state.last_receipt_second = second;
@@ -674,13 +705,15 @@ mod macos {
         let app = send0::<Id>(class("NSApplication"), selector("sharedApplication"));
         let _: bool = send_i64(app, selector("setActivationPolicy:"), 1);
         let status_bar = send0::<Id>(class("NSStatusBar"), selector("systemStatusBar"));
-        let status_item = send_f64::<Id>(status_bar, selector("statusItemWithLength:"), -1.0);
+        let status_item = send_f64::<Id>(status_bar, selector("statusItemWithLength:"), 30.0);
         assert!(!status_item.is_null(), "cannot create Bez status item");
         let _: Id = send0(status_item, selector("retain"));
         let _: () = send_bool(status_item, selector("setVisible:"), true);
         let button = send0::<Id>(status_item, selector("button"));
         assert!(!button.is_null(), "cannot create Bez status button");
         let _: () = send_id(button, selector("setAccessibilityLabel:"), string("Bez"));
+        // NSImageOnly: the two symbols occupy a fixed 30-point status item.
+        let _: () = send_i64(button, selector("setImagePosition:"), 1);
         let menu = new_object("NSMenu");
         let target = delegate();
         let _: () = send_bool(menu, selector("setAutoenablesItems:"), false);
@@ -705,7 +738,10 @@ mod macos {
                 busy: false,
                 menu_open: false,
                 dirty: true,
+                last_render_second: 0,
                 last_receipt_second: 0,
+                rendered_symbols: Vec::new(),
+                icon_error: None,
             };
             render(&mut state);
             *slot.borrow_mut() = Some(state);

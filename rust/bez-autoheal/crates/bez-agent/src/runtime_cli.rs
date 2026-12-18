@@ -1,7 +1,10 @@
 //! Native desktop lifecycle and verified complete-client updates.
+#[cfg(not(windows))]
+mod macos_services;
+mod root_code;
 #[cfg(windows)]
 mod windows;
-use crate::native_cli::{self, Result};
+use crate::native_cli::{self, Error, Result};
 use bez_platform::runtime_update::{self, Manifest};
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
@@ -53,6 +56,14 @@ fn stop_latch() -> Result<()> {
 }
 pub fn execute(args: &[String]) -> Result<String> {
     let p = args.iter().map(String::as_str).collect::<Vec<_>>();
+    // Install/recover already hold this operation lock through their native
+    // consumer transaction. Direct GUI commands must use the same exclusion.
+    #[cfg(not(windows))]
+    let _gui_lock = if gui_service_mutation(&p) {
+        Some(native_cli::desktop_operation_lock()?)
+    } else {
+        None
+    };
     match p.as_slice(){
         ["runtime","identity"]|["runtime","identity","--json"]=>Ok(format!("{}\n",json!({
             "schema":"bez.runtime.identity.v1","version":env!("BEZ_RELEASE_VERSION"),
@@ -144,6 +155,13 @@ pub fn execute(args: &[String]) -> Result<String> {
         _=>Err("usage: bez runtime identity|verify [DIR]|install DIR --expected COMMIT|recover; bez tray start|stop|status; bez auto-update on|off|status|check|now".into())
     }
 }
+#[cfg(not(windows))]
+fn gui_service_mutation(parts: &[&str]) -> bool {
+    matches!(
+        parts,
+        ["runtime", "start" | "stop"] | ["web"] | ["tray"] | ["tray", "start" | "stop"]
+    )
+}
 fn trusted_packaged_file(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -173,37 +191,176 @@ fn trusted_packaged_file(path: &Path) -> Result<()> {
         Err("root component verification requires macOS".into())
     }
 }
-pub(crate) fn verify_privileged_runtime(manifest: &Manifest) -> Result<()> {
+const ROOT_COMPONENTS: [&str; 2] = ["bez-native-xray", "bez-native-dns"];
+const PACKAGE_REQUIRED: &str = "системные компоненты этой сборки требуют актуального пакета Bez; установите пакет перед обновлением клиента";
+const ROOT_PACKAGE: &str = "/Library/Application Support/BezVPN/runtime";
+
+/// Checks that a candidate runtime in `candidate` carries the same root
+/// programs as the installed package. Root components run from the package,
+/// so a user-only update must not claim newer privileged code; a rebuild of
+/// unchanged sources is the same program and needs no new package.
+pub(crate) fn verify_privileged_runtime(manifest: &Manifest, candidate: &Path) -> Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
-    let package = Path::new("/Library/Application Support/BezVPN/runtime");
+    let package = Path::new(ROOT_PACKAGE);
     trusted_packaged_file(&package.join(runtime_update::MANIFEST))?;
     let installed = runtime_update::read_manifest(package)?;
-    for name in ["bez-native-xray", "bez-native-dns"] {
-        trusted_packaged_file(&package.join(name))?;
-    }
-    privileged_components_match(manifest, &installed)?;
+    ROOT_COMPONENTS
+        .iter()
+        .try_for_each(|name| trusted_packaged_file(&package.join(name)))?;
+    changed_root_components(manifest, &installed)
+        .and_then(|changed| {
+            changed.into_iter().try_for_each(|name| {
+                same_root_program(manifest, candidate, &installed, package, name)
+            })
+        })
+        .map_err(|error| refused_for(&installed, error))?;
     // Read the files again against the root-owned package receipt before changing
-    // user consumers. A user-only update must not claim newer privileged code.
-    runtime_update::verify_bundle(package)?;
+    // user consumers. Every compared program was checked against `installed`, so
+    // the decision holds only while that same package is still in place.
+    same_package(&installed, &runtime_update::verify_bundle(package)?)
+}
+/// The package read at the start of a check must still be the one in place at
+/// its end; programs from two packages never add up to one approval.
+fn same_package(compared: &Manifest, present: &Manifest) -> Result<()> {
+    if compared == present {
+        Ok(())
+    } else {
+        Err("пакет Bez сменился во время проверки обновления; повторите обновление".into())
+    }
+}
+/// Root components whose recorded file differs from the package. A different
+/// platform or a missing component always needs the package.
+fn changed_root_components(
+    candidate: &Manifest,
+    installed: &Manifest,
+) -> Result<Vec<&'static str>> {
+    if candidate.platform != installed.platform {
+        return Err(PACKAGE_REQUIRED.into());
+    }
+    ROOT_COMPONENTS
+        .iter()
+        .map(|name| {
+            let expected = candidate
+                .artifacts
+                .get(*name)
+                .ok_or("native root artifact is absent")?;
+            let packaged = installed
+                .artifacts
+                .get(*name)
+                .ok_or("packaged root artifact is absent")?;
+            Ok((*name, expected != packaged))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|all| {
+            all.into_iter()
+                .filter(|(_, changed)| *changed)
+                .map(|(name, _)| name)
+                .collect()
+        })
+}
+fn same_root_program(
+    manifest: &Manifest,
+    candidate: &Path,
+    installed: &Manifest,
+    package: &Path,
+    name: &str,
+) -> Result<()> {
+    const MAX_ROOT_BYTES: u64 = 128 << 20;
+    let candidate_bytes = read_small(
+        &runtime_update::artifact_path(candidate, name),
+        MAX_ROOT_BYTES,
+    )?;
+    let recorded = manifest
+        .artifacts
+        .get(name)
+        .ok_or("native root artifact is absent")?;
+    if runtime_update::hash_bytes(&candidate_bytes) != recorded.sha256 {
+        return Err(format!("runtime artifact verification failed: {name}").into());
+    }
+    let packaged_bytes = read_small(&package.join(name), MAX_ROOT_BYTES)?;
+    let packaged = installed
+        .artifacts
+        .get(name)
+        .ok_or("packaged root artifact is absent")?;
+    if runtime_update::hash_bytes(&packaged_bytes) != packaged.sha256 {
+        return Err("пакет Bez сменился во время проверки обновления; повторите обновление".into());
+    }
+    if root_code::same_program(&candidate_bytes, &packaged_bytes) {
+        Ok(())
+    } else {
+        Err(PACKAGE_REQUIRED.into())
+    }
+}
+/// Before downloading an update: reject a platform change at once, and skip a
+/// release whose root programs were already found to differ from the package.
+/// The install compares the downloaded files.
+fn precheck_privileged_runtime(manifest: &Manifest, refusal: &Value) -> Result<()> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let installed = runtime_update::read_manifest(Path::new(ROOT_PACKAGE))?;
+    let changed =
+        changed_root_components(manifest, &installed).map_err(|e| refused_for(&installed, e))?;
+    if !changed.is_empty() && package_requirement_known(refusal, manifest, &installed) {
+        return Err(package_refusal(&installed));
+    }
     Ok(())
 }
-fn privileged_components_match(candidate: &Manifest, installed: &Manifest) -> Result<()> {
-    for name in ["bez-native-xray", "bez-native-dns"] {
-        let expected = candidate
-            .artifacts
-            .get(name)
-            .ok_or("native root artifact is absent")?;
-        let packaged = installed
-            .artifacts
-            .get(name)
-            .ok_or("packaged root artifact is absent")?;
-        if candidate.platform != installed.platform || expected != packaged {
-            return Err("системные компоненты этой сборки требуют актуального пакета Bez; установите пакет перед обновлением клиента".into());
-        }
+/// A refusal names the package its programs were compared with, so the record
+/// kept for the next attempt is the package of that comparison, not whatever
+/// package is installed when the record is written. Two builds of one revision
+/// differ in their programs, so both sides are identified by their whole
+/// receipt, not by the source commit alone.
+#[derive(Debug)]
+struct PackageRefusal {
+    commit: String,
+    receipt: String,
+}
+impl std::fmt::Display for PackageRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{PACKAGE_REQUIRED} (пакет {})", self.commit)
     }
-    Ok(())
+}
+impl std::error::Error for PackageRefusal {}
+fn receipt_digest(manifest: &Manifest) -> String {
+    runtime_update::hash_bytes(&serde_json::to_vec(manifest).unwrap_or_default())
+}
+fn package_refusal(installed: &Manifest) -> Error {
+    Box::new(PackageRefusal {
+        commit: installed.source_commit.clone(),
+        receipt: receipt_digest(installed),
+    })
+}
+fn refused_for(installed: &Manifest, error: Error) -> Error {
+    if error.to_string() == PACKAGE_REQUIRED {
+        package_refusal(installed)
+    } else {
+        error
+    }
+}
+/// The refused release and the package it was compared with live in their own
+/// file, so a later check or a failed manifest fetch does not forget them.
+const PACKAGE_REFUSAL_FILE: &str = "runtime-package-refusal.json";
+fn refusal_record(release: &Manifest, package: &str) -> Value {
+    json!({"schema":2,"release":receipt_digest(release),"package":package})
+}
+fn package_requirement_known(refusal: &Value, manifest: &Manifest, installed: &Manifest) -> bool {
+    *refusal == refusal_record(manifest, &receipt_digest(installed))
+}
+fn read_package_refusal() -> Value {
+    native_cli::state_dir()
+        .ok()
+        .and_then(|root| read_small(&root.join(PACKAGE_REFUSAL_FILE), 4 * 1024).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null)
+}
+fn remember_package_refusal(release: &Manifest, refusal: &PackageRefusal) -> Result<()> {
+    write_private(
+        &native_cli::state_dir()?.join(PACKAGE_REFUSAL_FILE),
+        &serde_json::to_vec(&refusal_record(release, &refusal.receipt))?,
+    )
 }
 
 fn authorize_components() -> Result<String> {
@@ -292,6 +449,25 @@ fn stop_service(label: &str) -> Result<()> {
         return Err("cannot stop native desktop service".into());
     }
     Ok(())
+}
+pub(crate) fn browser_host_binary() -> Result<PathBuf> {
+    let root = runtime_root()?;
+    if runtime_update::current_directory(&root)?.is_none() {
+        return Err("install the stable Bez runtime before browser registration".into());
+    }
+    let binary = stable_binary("bez")?;
+    let metadata = fs::metadata(&binary)?;
+    if !metadata.is_file() {
+        return Err("installed browser host is not a regular executable".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err("installed browser host is not executable".into());
+        }
+    }
+    Ok(binary)
 }
 fn stable_binary(name: &str) -> Result<PathBuf> {
     if !runtime_update::REQUIRED_FILES.contains(&name) {
@@ -600,18 +776,77 @@ fn verify_identity(directory: &Path, manifest: &Manifest) -> Result<()> {
 fn install(directory: &Path, expected: Option<&str>) -> Result<String> {
     install_with_start(directory, expected, false)
 }
+/// The current release, when it is another build of the very revision being
+/// installed and still passes every check the new build would. Installing then
+/// keeps that release instead of replacing it in place: its slot is in use, and
+/// the two builds are the same revision with the same root programs.
+fn same_revision_release<F>(
+    package: &Manifest,
+    current: Option<(PathBuf, Manifest)>,
+    accepted: F,
+) -> Option<PathBuf>
+where
+    F: Fn(&Path, &Manifest) -> bool,
+{
+    current
+        .filter(|(dir, release)| {
+            matches!(package.platform.as_str(), "macos-arm64" | "macos-x64")
+                && release.source_commit == package.source_commit
+                && release.platform == package.platform
+                && release != package
+                && accepted(dir, release)
+        })
+        .map(|(dir, _)| dir)
+}
+/// A slot about to be replaced is in use when a native consumer still runs
+/// from it, even after the pointer moved away (an interrupted rollback).
+/// Replacing it would change what that job runs without restarting it.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn slot_held_by_other_build(
+    program: Option<&Path>,
+    slot: &Path,
+    held: Option<&Manifest>,
+    manifest: &Manifest,
+) -> bool {
+    program.is_some_and(|program| program.starts_with(slot))
+        && held.is_some_and(|held| held != manifest)
+}
 fn install_with_start(
     directory: &Path,
     expected: Option<&str>,
     start_services: bool,
 ) -> Result<String> {
     native_cli::client_configuration()?;
+    let package = runtime_update::verify_bundle(directory)?;
+    verify_identity(directory, &package)?;
+    verify_privileged_runtime(&package, directory)?;
+    let current = runtime_update::current_directory(&runtime_root()?)?
+        .and_then(|dir| runtime_update::verify_bundle(&dir).ok().map(|m| (dir, m)));
+    let kept = same_revision_release(&package, current, |dir, release| {
+        verify_identity(dir, release).is_ok() && verify_privileged_runtime(release, dir).is_ok()
+    });
+    let directory = kept.as_deref().unwrap_or(directory);
     let manifest = runtime_update::verify_bundle(directory)?;
-    verify_identity(directory, &manifest)?;
-    verify_privileged_runtime(&manifest)?;
     #[cfg(any(target_os = "macos", windows))]
     let mut consumers = native_cli::capture_runtime_consumers()?;
-    let backups = capture_services()?;
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let root = runtime_root()?;
+        let slot = root.join(runtime_update::release_slot(&manifest));
+        let held = slot
+            .exists()
+            .then(|| runtime_update::verify_bundle(&slot).ok())
+            .flatten();
+        if slot_held_by_other_build(
+            consumers.native_program().as_deref(),
+            &slot,
+            held.as_ref(),
+            &manifest,
+        ) {
+            return Err("native Xray still runs another build of this revision from its slot; reconnect or repair Bez before installing".into());
+        }
+    }
+    let mut backups = capture_services()?;
     let web_was_loaded = backups[0].loaded || start_services;
     let tray_was_loaded = backups[1].loaded || start_services;
     let mut consumers_touched = false;
@@ -625,12 +860,12 @@ fn install_with_start(
                 native_cli::reload_runtime_consumers(&mut consumers)?;
             }
             if web_was_loaded {
-                reload_service(WEB_LABEL)?;
+                reload_transaction_service(&mut backups, WEB_LABEL)?;
                 wait_web(Some(&manifest.source_commit), Duration::from_secs(15))?;
             }
             if tray_was_loaded {
                 let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
-                reload_service(TRAY_LABEL)?;
+                reload_transaction_service(&mut backups, TRAY_LABEL)?;
                 wait_native_tray(
                     started,
                     Duration::from_secs(10),
@@ -689,6 +924,9 @@ fn install_with_start(
         }
     }
 }
+#[cfg(not(windows))]
+type ServiceBackup = macos_services::Backup;
+#[cfg(windows)]
 #[derive(Clone)]
 struct ServiceBackup {
     label: &'static str,
@@ -698,58 +936,19 @@ struct ServiceBackup {
 }
 #[cfg(not(windows))]
 fn capture_services() -> Result<Vec<ServiceBackup>> {
-    let domain = format!("gui/{}", uid()?);
-    let disabled = run_launch(&["print-disabled", &domain], 5)?.stdout;
-    [WEB_LABEL, TRAY_LABEL]
-        .into_iter()
-        .map(|label| {
-            let path = plist(label)?;
-            let bytes = if path.exists() {
-                Some(read_small(&path, 64 * 1024)?)
-            } else {
-                None
-            };
-            Ok(ServiceBackup {
-                label,
-                bytes,
-                loaded: loaded(label)?,
-                disabled: disabled
-                    .lines()
-                    .any(|line| line.contains(&format!("\"{label}\"")) && line.contains("=> true")),
-            })
-        })
-        .collect()
+    macos_services::capture()
 }
 #[cfg(not(windows))]
 fn restore_services(backups: &[ServiceBackup]) -> Result<()> {
-    for old in backups {
-        if loaded(old.label)? {
-            let r = run_launch(&["bootout", &job(old.label)?], 5)?;
-            if r.status != 0 {
-                return Err("cannot stop failed native service for rollback".into());
-            }
-        }
-        let path = plist(old.label)?;
-        if let Some(bytes) = &old.bytes {
-            write_private(&path, bytes)?;
-        } else if path.exists() {
-            fs::remove_file(&path)?;
-        }
-        let verb = if old.disabled { "disable" } else { "enable" };
-        let r = run_launch(&[verb, &job(old.label)?], 5)?;
-        if r.status != 0 {
-            return Err("cannot restore service enable state".into());
-        }
-        if old.loaded {
-            let domain = format!("gui/{}", uid()?);
-            let path = path.to_string_lossy();
-            let r = run_launch(&["bootstrap", &domain, &path], 8)?;
-            if r.status != 0 {
-                return Err("cannot restore previous native service".into());
-            }
-        }
-    }
-    Ok(())
+    macos_services::restore(backups)
+}
+#[cfg(not(windows))]
+fn reload_transaction_service(backups: &mut [ServiceBackup], label: &'static str) -> Result<()> {
+    macos_services::reload(backups, label)
+}
+#[cfg(windows)]
+fn reload_transaction_service(_backups: &mut [ServiceBackup], label: &'static str) -> Result<()> {
+    reload_service(label)
 }
 #[cfg(windows)]
 fn capture_services() -> Result<Vec<ServiceBackup>> {
@@ -767,7 +966,7 @@ fn bootstrap(directory: &Path) -> Result<String> {
     native_cli::client_configuration()?;
     let manifest = runtime_update::verify_bundle(directory)?;
     verify_identity(directory, &manifest)?;
-    verify_privileged_runtime(&manifest)?;
+    verify_privileged_runtime(&manifest, directory)?;
     let root = runtime_root()?;
     let prior = runtime_update::current_manifest(&root)?;
     let expected = prior.as_ref().map(|m| m.source_commit.as_str());
@@ -1182,6 +1381,7 @@ fn upgrade(_background: bool) -> Result<String> {
     platform_required()?;
     stop_latch()?;
     recover_pending_runtime()?;
+    let refusal = read_package_refusal();
     save_update("checking", None, None)?;
     let mut latest = None;
     let result = (|| -> Result<String> {
@@ -1196,9 +1396,9 @@ fn upgrade(_background: bool) -> Result<String> {
             return Ok(format!("bez: актуальная версия {}\n", manifest.version));
         }
         // The small authenticated manifest already identifies both privileged
-        // helpers. Reject a required macOS package change before downloading any
-        // binaries; the final install repeats the check to close a later race.
-        verify_privileged_runtime(&manifest)?;
+        // helpers. Reject a known macOS package change before downloading any
+        // binaries; the final install compares the root programs themselves.
+        precheck_privileged_runtime(&manifest, &refusal)?;
         let expected = current.as_ref().map(|m| m.source_commit.as_str());
         let root = runtime_root()?;
         let stage = root.join(format!(
@@ -1265,12 +1465,41 @@ fn upgrade(_background: bool) -> Result<String> {
         attempt
     })();
     if let Err(error) = &result {
+        if let (Some(release), Some(refusal)) =
+            (latest.as_ref(), error.downcast_ref::<PackageRefusal>())
+        {
+            let _ = remember_package_refusal(release, refusal);
+        }
         let _ = save_update("error", latest.as_ref(), Some(error.to_string()));
     }
     result
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn gui_mutation_lock_covers_direct_writers_without_nested_install_lock() {
+        for parts in [
+            vec!["runtime", "start"],
+            vec!["runtime", "stop"],
+            vec!["web"],
+            vec!["tray"],
+            vec!["tray", "start"],
+            vec!["tray", "stop"],
+        ] {
+            assert!(gui_service_mutation(&parts), "{parts:?}");
+        }
+        for parts in [
+            vec!["runtime", "install", "/bundle", "--expected", "old"],
+            vec!["runtime", "bootstrap", "/bundle"],
+            vec!["runtime", "recover"],
+            vec!["runtime", "verify"],
+            vec!["tray", "status"],
+            vec!["auto-update", "run"],
+        ] {
+            assert!(!gui_service_mutation(&parts), "{parts:?}");
+        }
+    }
     #[cfg(unix)]
     #[test]
     fn legacy_updated_status_completion_preserves_a_newer_update_attempt() {
@@ -1586,10 +1815,175 @@ mod tests {
         value["artifacts"]["bez"]["sha256"] = json!("b".repeat(64));
         value["artifacts"]["bez-tray"]["sha256"] = json!("b".repeat(64));
         let client_only: Manifest = serde_json::from_value(value.clone()).unwrap();
-        assert!(privileged_components_match(&client_only, &installed).is_ok());
+        assert!(changed_root_components(&client_only, &installed)
+            .unwrap()
+            .is_empty());
         value["artifacts"]["bez-native-dns"]["sha256"] = json!("c".repeat(64));
-        let root_changed: Manifest = serde_json::from_value(value).unwrap();
-        assert!(privileged_components_match(&root_changed, &installed).is_err());
+        let root_changed: Manifest = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            changed_root_components(&root_changed, &installed).unwrap(),
+            vec!["bez-native-dns"]
+        );
+        value["platform"] = json!("macos-x64");
+        let other_platform: Manifest = serde_json::from_value(value).unwrap();
+        assert!(changed_root_components(&other_platform, &installed).is_err());
+    }
+
+    #[test]
+    fn a_release_already_refused_for_its_root_programs_is_not_downloaded_again() {
+        let artifact = json!({"sha256":"a".repeat(64),"bytes":10});
+        let manifest: Manifest = serde_json::from_value(json!({"schema":"bez.runtime.v1",
+            "sourceCommit":"b".repeat(40),"version":"1.4.2","platform":"macos-arm64",
+            "artifacts":{"bez":artifact.clone(),"bez-tray":artifact.clone(),
+                "bez-native-xray":artifact.clone(),"bez-native-dns":artifact}}))
+        .unwrap();
+        let package = |commit: char| -> Manifest {
+            let mut value = serde_json::to_value(&manifest).unwrap();
+            value["sourceCommit"] = json!(commit.to_string().repeat(40));
+            serde_json::from_value(value).unwrap()
+        };
+        let (old, new) = (package('d'), package('e'));
+        // The record names the package of the failed comparison, carried by the
+        // refusal itself, even if another package is installed by then.
+        let refusal = package_refusal(&old);
+        let compared = refusal.downcast_ref::<PackageRefusal>().unwrap();
+        assert!(refusal.to_string().contains(PACKAGE_REQUIRED));
+        let refused = refusal_record(&manifest, &compared.receipt);
+        assert!(package_requirement_known(&refused, &manifest, &old));
+        assert!(!package_requirement_known(&refused, &manifest, &new));
+        let other_release = refusal_record(&package('c'), &receipt_digest(&old));
+        assert!(!package_requirement_known(&other_release, &manifest, &old));
+        // Another build of the same package revision, or of the same release
+        // revision, is compared again rather than matched by its commit.
+        let rebuilt = |of: &Manifest| -> Manifest {
+            let mut value = serde_json::to_value(of).unwrap();
+            value["artifacts"]["bez-native-xray"]["sha256"] = json!("f".repeat(64));
+            serde_json::from_value(value).unwrap()
+        };
+        assert!(!package_requirement_known(
+            &refused,
+            &manifest,
+            &rebuilt(&old)
+        ));
+        assert!(!package_requirement_known(
+            &refused,
+            &rebuilt(&manifest),
+            &old
+        ));
+        // A record written by an earlier client, keyed by commits only, is ignored.
+        let legacy = json!({"release":manifest.source_commit,"package":old.source_commit});
+        assert!(!package_requirement_known(&legacy, &manifest, &old));
+        // A check or a failed fetch writes the update status, never this record.
+        assert!(!package_requirement_known(&Value::Null, &manifest, &old));
+    }
+
+    #[test]
+    fn a_slot_a_native_job_still_runs_from_is_not_replaced() {
+        let build = |sha: char| -> Manifest {
+            let artifact = json!({"sha256":sha.to_string().repeat(64),"bytes":10});
+            serde_json::from_value(json!({"schema":"bez.runtime.v1",
+                "sourceCommit":"e".repeat(40),"version":"1.4.2",
+                "platform":"macos-arm64","artifacts":{"bez":artifact.clone(),
+                "bez-tray":artifact.clone(),"bez-native-xray":artifact.clone(),
+                "bez-native-dns":artifact}}))
+            .unwrap()
+        };
+        let (package, other) = (build('p'), build('u'));
+        let slot = Path::new("/store/releases/eee-macos-arm64");
+        let inside = slot.join("bez-native-xray");
+        let elsewhere = Path::new("/store/releases/ddd-macos-arm64/bez-native-xray");
+        assert!(slot_held_by_other_build(
+            Some(&inside),
+            slot,
+            Some(&other),
+            &package
+        ));
+        assert!(!slot_held_by_other_build(
+            Some(&inside),
+            slot,
+            Some(&package),
+            &package
+        ));
+        assert!(!slot_held_by_other_build(
+            Some(elsewhere),
+            slot,
+            Some(&other),
+            &package
+        ));
+        assert!(!slot_held_by_other_build(
+            None,
+            slot,
+            Some(&other),
+            &package
+        ));
+        assert!(!slot_held_by_other_build(
+            Some(&inside),
+            slot,
+            None,
+            &package
+        ));
+    }
+    #[test]
+    fn a_current_build_of_the_same_revision_is_kept_only_when_it_passes() {
+        let build = |commit: char, sha: char| -> Manifest {
+            let artifact = json!({"sha256":sha.to_string().repeat(64),"bytes":10});
+            serde_json::from_value(json!({"schema":"bez.runtime.v1",
+                "sourceCommit":commit.to_string().repeat(40),"version":"1.4.2",
+                "platform":"macos-arm64","artifacts":{"bez":artifact.clone(),
+                "bez-tray":artifact.clone(),"bez-native-xray":artifact.clone(),
+                "bez-native-dns":artifact}}))
+            .unwrap()
+        };
+        let package = build('e', 'p');
+        let dir = PathBuf::from("/store/releases/current");
+        let current = |m: Manifest| Some((dir.clone(), m));
+        let yes = |_: &Path, _: &Manifest| true;
+        let no = |_: &Path, _: &Manifest| false;
+        assert_eq!(
+            same_revision_release(&package, current(build('e', 'u')), yes),
+            Some(dir.clone())
+        );
+        // A build that fails the checks, the same build, another revision or no
+        // release at all leaves the package to install as usual.
+        assert_eq!(
+            same_revision_release(&package, current(build('e', 'u')), no),
+            None
+        );
+        assert_eq!(
+            same_revision_release(&package, current(build('e', 'p')), yes),
+            None
+        );
+        assert_eq!(
+            same_revision_release(&package, current(build('d', 'u')), yes),
+            None
+        );
+        assert_eq!(same_revision_release(&package, None, yes), None);
+        // Non-macOS installers must never report success for a different build.
+        for platform in ["windows-x64", "windows-arm64"] {
+            let windows = |commit, sha| Manifest {
+                platform: platform.into(),
+                ..build(commit, sha)
+            };
+            assert_eq!(
+                same_revision_release(&windows('e', 'p'), current(windows('e', 'u')), yes),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn root_programs_from_two_packages_never_add_up_to_one_approval() {
+        let artifact = json!({"sha256":"a".repeat(64),"bytes":10});
+        let compared: Manifest = serde_json::from_value(json!({"schema":"bez.runtime.v1",
+            "sourceCommit":"d".repeat(40),"version":"1.4.1","platform":"macos-arm64",
+            "artifacts":{"bez":artifact.clone(),"bez-tray":artifact.clone(),
+                "bez-native-xray":artifact.clone(),"bez-native-dns":artifact}}))
+        .unwrap();
+        assert!(same_package(&compared, &compared.clone()).is_ok());
+        let mut value = serde_json::to_value(&compared).unwrap();
+        value["artifacts"]["bez-native-dns"]["sha256"] = json!("f".repeat(64));
+        let replaced: Manifest = serde_json::from_value(value).unwrap();
+        assert!(same_package(&compared, &replaced).is_err());
     }
 
     #[test]

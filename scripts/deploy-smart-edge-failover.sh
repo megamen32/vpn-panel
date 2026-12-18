@@ -5,7 +5,17 @@ source_dir="$script_dir/../deploy/router/transparent-smart-edge"
 pool_source="$script_dir/../deploy/router/dhcp/smart-dns-pool.sh"
 mode="${1:---check}"
 router=root@10.77.0.10
-[[ "$mode" == --check || "$mode" == --apply ]] || { echo "usage: $0 [--check|--apply]" >&2; exit 2; }
+[[ "$mode" == --check || "$mode" == --apply || "$mode" == --update-controller ]] || { echo "usage: $0 [--check|--apply|--update-controller]" >&2; exit 2; }
+# A packaged source release may supply the exact revision exported by the
+# canonical policy owner. Both authenticated consumers are still read afresh.
+if [[ "$mode" == --update-controller ]]; then
+  expected_revision="${SMART_EDGE_POLICY_REVISION:-}"
+  if [[ -z "$expected_revision" ]]; then
+    expected_revision="$("$script_dir/../node_modules/.bin/tsx" "$script_dir/../src/cli/export-smart-dns-policy.ts" --revision)"
+  fi
+  [[ "$expected_revision" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid canonical SmartDNS policy revision' >&2; exit 1; }
+  exec bash "$script_dir/router-controller-update.sh" smart-edge "$router" "$expected_revision"
+fi
 sh -n "$source_dir/failover.sh"
 sh -n "$source_dir/failover.init"
 sh -n "$source_dir/public-ingress-failover.sh"
@@ -23,6 +33,7 @@ if [[ "$mode" == --check ]]; then
     echo 'Smart Edge failover: синтаксис и возможности роутера проверены; изменений нет.'
     exit 0
 fi
+bash "$script_dir/verify-router-planner.sh" "$router"
 stage="/tmp/vpn-panel-failover-install-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 ssh "$router" "umask 077; mkdir '$stage'"
 trap 'ssh "$router" "rm -rf '\''$stage'\''" >/dev/null 2>&1 || true' EXIT

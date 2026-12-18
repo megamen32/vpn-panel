@@ -32,7 +32,10 @@ async fn live() -> Result<Value, WebResponse> {
     }
 }
 fn context(snapshot: &Value) -> Value {
-    let mut routes=snapshot["endpoint"]["routes"].as_array().into_iter().flatten().map(|row|{
+    // A group riding its configured fallback is where traffic goes, not a
+    // selection anyone made, so it is no evidence that Quick Setup owns it.
+    let mut routes=snapshot["endpoint"]["routes"].as_array().into_iter().flatten()
+        .filter(|row| row["source"] != "fallback").map(|row|{
         json!({"group":row.get("group").or(row.get("balancer")),"tag":row["tag"],"role":row["role"]})
     }).collect::<Vec<_>>();
     routes.sort_by_key(Value::to_string);
@@ -684,5 +687,18 @@ mod tests {
         assert!(owns_recovery(&before, &after, &receipt));
         after["quickRevision"] = json!("foreign");
         assert!(!owns_recovery(&before, &after, &receipt));
+    }
+    #[test]
+    fn a_selection_lost_to_its_fallback_is_not_owned() {
+        let before = json!({"connection":"global","transport":"socks","quickRevision":"a",
+            "endpoint":{"routes":[{"group":"main","tag":"de","source":"selected"}]}});
+        let mut after = before.clone();
+        after["endpoint"]["routes"][0]["source"] = json!("fallback");
+        assert!(!same_scope(&before, &after));
+        assert!(!owns_recovery(
+            &before,
+            &after,
+            &json!({"status":"healthy","changedGroups":0})
+        ));
     }
 }

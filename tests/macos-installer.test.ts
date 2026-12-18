@@ -600,7 +600,7 @@ test("bez registers the full native Web UI and preserves an explicit recovery as
 
 test("bez dashboard distinguishes the main, AI and manually pinned routes", () => {
   const webUi = macosBezWebUiPython("https://vpn.example.com");
-  const renderer = ["formatEndpointTransport", "renderEndpointCandidates", "renderEndpoints"].map(name => {
+  const renderer = ["formatEndpointTransport", "friendlyEndpointName", "renderEndpointCandidates", "renderEndpoints"].map(name => {
     const start = webUi.indexOf("function " + name + "(");
     const end = webUi.indexOf("\n}", start) + 2;
     assert.ok(start >= 0 && end > start, "Missing standalone renderer " + name);
@@ -629,6 +629,7 @@ test("bez dashboard distinguishes the main, AI and manually pinned routes", () =
   const document = { activeElement: null, createElement: () => new Element(), getElementById: (id: string) => nodes[id] };
   const endpoint = {
     mode: "auto", selected: "auto-maxspeed", strategy: "maxspeed",
+    labels: { de: "Германия", us: "США" },
     transports: { de: {network: "tcp", security: "reality"}, us: {network: "xhttp", security: "tls"} },
     candidates: ["reserve", "us", "de"], primary: "de" as string | null,
     routes: [
@@ -643,10 +644,11 @@ test("bez dashboard distinguishes the main, AI and manually pinned routes", () =
   assert.equal(nodes["endpoint-current"].textContent, "Активный режим · Auto Speed");
   assert.equal(nodes["endpoint-auto"].aria.get("aria-pressed"), "false");
   assert.equal(nodes["endpoint-auto-speed"].aria.get("aria-pressed"), "true");
-  assert.equal(nodes["fact-endpoint"].textContent, "de");
-  assert.equal(nodes["fact-extra-routes"].textContent, "AI / США — us");
+  assert.equal(nodes["fact-endpoint"].textContent, "Германия");
+  assert.equal(nodes["fact-extra-routes"].textContent, "AI / США — США");
   assert.equal(nodes["fact-transport"].textContent, "TCP / REALITY");
-  assert.deepEqual(routes.map(row => row.children[0].textContent), ["de", "us", "reserve"]);
+  assert.deepEqual(routes.map(row => row.children[0].textContent), ["Германия", "США", "reserve"]);
+  assert.deepEqual(routes.map(row => row.dataset.endpoint), ["de", "us", "reserve"]);
   assert.equal(routes[0].attributes.has("current"), true);
   assert.equal(routes[1].attributes.has("secondary-route"), true);
   assert.equal(routes[2].children.some(child => child.className === "candidate-role"), false);

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -55,6 +56,10 @@ func parseTailConfig(raw []byte) (tailConfig, error) {
 }
 
 func init() {
+	// Metadata admission must not initialize a private dataplane configuration.
+	if len(os.Args) == 3 && os.Args[1] == "engine-version" && os.Args[2] == "--json" {
+		return
+	}
 	path, explicit := os.LookupEnv("VPN_LANE_TAIL_CONFIG")
 	if !explicit && os.Getenv("HAOS_TAIL") != "1" {
 		return
@@ -65,9 +70,14 @@ func init() {
 	if !explicit {
 		path = "/lane/tail-config.json"
 	}
-	raw, err := os.ReadFile(path)
+	file, err := openRegular(nil, path, syscall.O_RDONLY, 0, false)
 	if err != nil {
 		log.Fatal("cannot read private tail route configuration")
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, ipcLimit+1))
+	file.Close()
+	if err != nil || len(raw) > ipcLimit {
+		log.Fatal("private tail route configuration is unreadable or too large")
 	}
 	configuredTail, err = parseTailConfig(raw)
 	if err != nil {

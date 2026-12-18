@@ -16,8 +16,8 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -27,19 +27,61 @@ SERVICE = "proxy5-auto-us.service"
 LIB = Path("/usr/local/lib/vpn-panel")
 FILES = {
     LIB / "proxy5_auto_gateway.py": "scripts/proxy5_auto_gateway.py",
+    LIB / "geo_gateway_adapter.py": "scripts/geo_gateway_adapter.py",
     LIB / "telegram_gateway_adapter.py": "scripts/telegram_gateway_adapter.py",
     LIB / "telegram-transparent-lane.json": "deploy/server-88/telegram-transparent-lane.json",
     LIB / "bez-autoheal": None,
+    Path("/usr/lib/vpn-panel/plan-adapter.sh"): "deploy/shared/bez-plan-adapter.sh",
+    LIB / "telegram-lane-self-heal.sh": "scripts/telegram-lane-self-heal.sh",
     Path("/etc/systemd/system") / SERVICE: "deploy/server-100/systemd/" + SERVICE,
 }
 
 
+def regular_file(path, *, missing_ok=False):
+    """Admit an owned ordinary file without following links or waiting on FIFOs."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError as error:
+        if missing_ok:
+            return None
+        raise RuntimeError("Release file is missing: " + str(path)) from error
+    except OSError as error:
+        raise RuntimeError("Release path is not an accessible regular file: " + str(path)) from error
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("Release path is not a regular file: " + str(path))
+        source = os.fdopen(descriptor, "rb")
+        descriptor = None
+        with source:
+            return source.read(), info
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    value = regular_file(path, missing_ok=True)
+    return hashlib.sha256(value[0]).hexdigest() if value is not None else None
 
 
 def installed_manifest(targets=FILES):
     return {str(path): sha(path) for path in targets}
+
+
+def validate_engine_identity(metadata, revision):
+    families = {"regional", "local_repair", "dual_edge", "openai_route", "codex_route", "geo_route"}
+    if (not isinstance(metadata, dict) or type(metadata.get("schema_version")) is not int
+            or metadata["schema_version"] != 1 or metadata.get("engine") != "bez-autoheal"
+            or metadata.get("source_revision") != revision
+            or not isinstance(metadata.get("families"), list)
+            or not all(isinstance(item, str) for item in metadata["families"])
+            or not families <= set(metadata["families"])
+            or not isinstance(metadata.get("capabilities"), list)
+            or "durable_path_sync" not in metadata["capabilities"]
+            or metadata.get("geo_max_input_bytes", 0) != 4 * 1024 * 1024):
+        raise RuntimeError("Rust engine identity or required shared capabilities do not match this release")
+    return metadata
 
 
 def assert_manifest(expected, targets=FILES):
@@ -48,11 +90,13 @@ def assert_manifest(expected, targets=FILES):
 
 
 def atomic_install(path, source, mode, owner=None):
+    content = regular_file(source)[0]
+    regular_file(path, missing_ok=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=".geo-autoheal-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as output:
-            output.write(source.read_bytes())
+            output.write(content)
             output.flush()
             os.fsync(output.fileno())
         os.chmod(temporary, mode)
@@ -68,7 +112,11 @@ def rollback(changed, candidates, backup, before, metadata=None):
     """Restore only our own revisions, preserving any subsequent deployment."""
     conflicts = []
     for path in reversed(changed):
-        if sha(path) != candidates[str(path)]:
+        try:
+            matches = sha(path) == candidates[str(path)]
+        except RuntimeError:
+            matches = False
+        if not matches:
             conflicts.append(str(path))
             continue
         if before[str(path)] is None:
@@ -93,16 +141,18 @@ def wait_ready(timeout=110):
             with urllib.request.urlopen("http://127.0.0.1:21181/status", timeout=3) as response:
                 status = json.load(response)
             telegram = status.get("telegram", {})
+            geo = status.get("geoEngine") or {}
             if (all(status.get("groups", {}).get(group, {}).get("ready") for group in ("US", "DE", "FI", "WORLD"))
+                    and geo.get("engine") == "bez-domain" and geo.get("ready") is True and not geo.get("error")
                     and telegram.get("enabled") and telegram.get("ready")
                     and telegram.get("engine") == "bez-domain" and not status.get("refreshError")):
                 return {"groups": {group: value["ready"] for group, value in status["groups"].items()},
-                        "telegram": telegram, "stale": status.get("stale"),
+                        "telegram": telegram, "geoEngine": geo, "stale": status.get("stale"),
                         "persistenceError": status.get("persistenceError")}
         except (OSError, ValueError):
             pass
         time.sleep(2)
-    raise RuntimeError("Gateway bundle did not pass regional and Telegram readiness")
+    raise RuntimeError("Gateway bundle did not pass shared geographic and Telegram readiness")
 
 
 def main():
@@ -121,11 +171,18 @@ def main():
         parser.error("--source, --engine and a full --revision are required")
     sources = {path: args.source / relative if relative else args.engine for path, relative in FILES.items()}
     for source in sources.values():
-        if not source.is_file():
-            raise RuntimeError("Incomplete gateway release bundle: " + str(source))
-    for source in (args.source / "scripts/proxy5_auto_gateway.py", args.source / "scripts/telegram_gateway_adapter.py"):
-        ast.parse(source.read_text(), filename=str(source))
-    json.loads((args.source / "deploy/server-88/telegram-transparent-lane.json").read_text())
+        regular_file(source)
+    for source in (path for path in sources.values() if path.suffix == ".py"):
+        ast.parse(regular_file(source)[0].decode(), filename=str(source))
+    for source in (path for path in sources.values() if path.suffix == ".sh"):
+        subprocess.run(["bash", "-n"], input=regular_file(source)[0], check=True, timeout=5)
+    json.loads(regular_file(args.source / "deploy/server-88/telegram-transparent-lane.json")[0])
+    identity = subprocess.run([str(args.engine.resolve()), "engine-version", "--json"],
+                              stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=3,
+                              env={**os.environ, "TOKIO_WORKER_THREADS": "2"}, check=True)
+    if len(identity.stdout.encode()) > 16 * 1024:
+        raise RuntimeError("Rust engine identity response exceeds limit")
+    engine_identity = validate_engine_identity(json.loads(identity.stdout), args.revision)
     result = subprocess.run([str(args.engine.resolve()), "gateway-plan", "--json"],
                             input=json.dumps({"schema_version": 1, "now_ms": int(time.time() * 1000),
                                               "current": None, "candidates": []}),
@@ -134,10 +191,16 @@ def main():
     plan = json.loads(result.stdout)
     if plan.get("schema_version") != 1 or plan.get("selected") is not None or plan.get("eligible") != []:
         raise RuntimeError("Rust engine does not support the gateway plan contract")
+    from geo_gateway_adapter import GeoGatewayAdapter, milliseconds
+    geographic = GeoGatewayAdapter(str(args.engine.resolve()))
+    geographic.set_candidates({})
+    geo_plan = geographic.plan("view", milliseconds(time.time()), 24)
+    if geo_plan is None or geographic.error or geo_plan["best_id"] is not None:
+        raise RuntimeError("Rust engine does not support the geographic plan contract")
     candidate_hashes = {str(path): sha(source) for path, source in sources.items()}
     if not args.apply:
         print(json.dumps({"revision": args.revision, "candidate": candidate_hashes,
-                          "installed": installed_manifest(), "applied": False}, indent=2))
+                          "installed": installed_manifest(), "engine": engine_identity, "applied": False}, indent=2))
         return
     if os.geteuid() != 0 or socket.gethostname() not in ("vpnuser-server-100", "server-100"):
         raise RuntimeError("Apply is limited to root on server-100")
@@ -154,11 +217,15 @@ def main():
         backup.mkdir(mode=0o700)
         metadata = {}
         for path in FILES:
-            if path.exists():
-                stat = path.stat()
-                metadata[str(path)] = {"mode": stat.st_mode & 0o777, "uid": stat.st_uid, "gid": stat.st_gid}
-                shutil.copy2(path, backup / path.name)
-        receipt = {"sourceRevision": args.revision, "before": expected, "candidate": candidate_hashes,
+            original = regular_file(path, missing_ok=True)
+            if original is not None:
+                content, info = original
+                metadata[str(path)] = {"mode": info.st_mode & 0o777, "uid": info.st_uid, "gid": info.st_gid}
+                saved = backup / path.name
+                saved.write_bytes(content)
+                saved.chmod(info.st_mode & 0o777)
+                os.utime(saved, ns=(info.st_atime_ns, info.st_mtime_ns))
+        receipt = {"sourceRevision": args.revision, "engine": engine_identity, "before": expected, "candidate": candidate_hashes,
                    "beforeMetadata": metadata, "backup": str(backup), "status": "installing"}
         receipt_path = backup / "receipt.json"
         receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
@@ -167,7 +234,7 @@ def main():
             for path, source in sources.items():
                 if sha(path) != expected[str(path)] or sha(source) != candidate_hashes[str(path)]:
                     raise RuntimeError("Source or target changed during release")
-                atomic_install(path, source, 0o755 if path.name == "bez-autoheal" else 0o644)
+                atomic_install(path, source, 0o755 if path.name == "bez-autoheal" or path.suffix == ".sh" else 0o644)
                 changed.append(path)
             restart()
             receipt["readiness"] = wait_ready()

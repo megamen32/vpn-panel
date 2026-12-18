@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { plannerBinary } from "./helpers/bez-plan.ts";
 
 const script = path.join(process.cwd(), "deploy/router/transparent-smart-edge/failover.sh");
 const regions = { world: "125", fi: "126", us: "127", de: "128", ru: "130" };
@@ -32,6 +33,11 @@ def cfg(package):
  p=r/'config'/package
  pending=r/(package+'.pending')
  return load(pending if pending.exists() else p)
+if command=='date':
+ if args==['+%s']:
+  clock=r/'clock'; now=int(clock.read_text()) if clock.exists() else 1800000000
+  clock.write_text(str(now+10)); print(now); sys.exit(0)
+ os.execv('/bin/date',['date',*args])
 if command=='probe':
  if 'egress' in args:
   state=load(r/'egress')
@@ -95,7 +101,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   for (const dir of ["bin", "config", "init.d"]) await mkdir(path.join(root, dir));
   const program = path.join(root, "mock.py");
   await writeFile(program, mock);
-  for (const command of ["uci", "ip", "fw4", "nft", "probe", "dnsmasq", "curl", "nc", "nslookup"]) {
+  for (const command of ["uci", "ip", "fw4", "nft", "probe", "dnsmasq", "curl", "nc", "nslookup", "date"]) {
     const destination = path.join(root, command === "dnsmasq" ? "init.d" : "bin", command);
     await writeFile(destination, `#!/bin/sh\nexec python3 "$FAILOVER_TEST_ROOT/mock.py" ${command} "$@"\n`, { mode: 0o700 });
   }
@@ -141,6 +147,8 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
         SMART_EDGE_FAILOVER_STATE_DIR: `${root}/state`,
         SMART_EDGE_FAILOVER_BACKUP_ROOT: `${root}/backups`,
         SMART_EDGE_FAILOVER_PROBE_COMMAND: probeCommand,
+        BEZ_PLAN_BIN: plannerBinary(),
+        BEZ_PLAN_ADAPTER: path.join(process.cwd(), "deploy/shared/bez-plan-adapter.sh"),
       },
     });
   }
@@ -196,4 +204,3 @@ test("a shared foreign outage does not switch the gateway", async (t) => {
   assert.deepEqual(await f.read("config/dhcp"), f.dhcp);
   assert.ok(!(await f.calls()).some((c: string[]) => c.includes("reload")));
 });
-

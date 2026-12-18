@@ -74,10 +74,36 @@ $env:BEZ_HOME=$AppDir
 $env:BEZ_RUNTIME_ROOT=Join-Path $AppDir 'runtime'
 $env:BEZ_XRAY_CONFIG=Join-Path $AppDir 'config.json'
 $Executable=Join-Path $PayloadDir 'bez.exe'
+function Protect-NativeDiagnostic([string]$Text,[string[]]$Secrets,[int]$Limit=4096) {
+ $safe=[string]$Text
+ foreach($secret in @($Secrets|Where-Object {$_}|Sort-Object -Property Length -Descending)){
+  $safe=$safe.Replace($secret,'[redacted]').Replace([Uri]::EscapeDataString($secret),'[redacted]')
+ }
+ $safe=[regex]::Replace($safe,'(?i)\b(?:https?|socks5?)://[^\s''"<>]+','[redacted url]')
+ $safe=[regex]::Replace($safe,'(?i)\b(?:bearer|basic)\s+[^\s''"<>]+','[redacted authorization]')
+ $safe=[regex]::Replace($safe,'(?i)\b(?:password|passwd|configToken|access_token|refresh_token|secret|uuid)\s*[:=]\s*["'']?[^,\s"''}]+','[redacted credential]')
+ $safe=[regex]::Replace($safe,'[\x00-\x08\x0b\x0c\x0e-\x1f]','?')
+ if($safe.Length -gt $Limit){$safe=$safe.Substring(0,$Limit)}
+ return $safe.Trim()
+}
+function Write-NativeCommandDiagnostic([string[]]$Arguments,[string]$Phase,$Code,[string]$Output) {
+ # Keep the UI generic. Private, bounded diagnostics identify the operation that
+ # failed or remained running, without recording arguments or provisioning data.
+ try {
+  if(-not $Arguments.Count -or @('runtime','profile','policy-sync','auto-update') -cnotcontains $Arguments[0]){return}
+  $operation=''
+  if($Arguments.Count -gt 1 -and @('verify','identity','bootstrap','smart','all','on') -ccontains $Arguments[1]){$operation=$Arguments[1]}
+  $record=[ordered]@{schema='bez.windows.native.command.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;command=$Arguments[0];operation=$operation;phase=$Phase;nativeExitCode=$Code;observedAt=[DateTime]::UtcNow.ToString('o');output=(Protect-NativeDiagnostic $Output @([string]$provision.configToken) 4096)}
+  Write-Private (Join-Path $AppDir 'native-command.json') ($record|ConvertTo-Json -Compress)
+ } catch {}
+}
 function Invoke-Bez([string[]]$Arguments) {
  $previous=$ErrorActionPreference
  $ErrorActionPreference='Continue'
+ Write-NativeCommandDiagnostic $Arguments 'started' $null ''
  try {$output=(& $Executable @Arguments 2>&1|Out-String);$code=$LASTEXITCODE} finally {$ErrorActionPreference=$previous}
+ $phase=if($code -eq 0){'completed'}else{'failed'}
+ Write-NativeCommandDiagnostic $Arguments $phase $code $(if($code -eq 0){''}else{$output})
  if($code -ne 0){throw ('Native installation step failed: '+$Arguments[0]+' (exit '+$code+')')}
  return $output
 }

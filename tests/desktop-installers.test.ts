@@ -1,14 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mkdtemp,writeFile,mkdir,readFile,rm} from "node:fs/promises";
+import {readdir,mkdtemp,writeFile,mkdir,readFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {existsSync} from "node:fs";
-import {copyDesktopInstallers} from "../scripts/desktop-installer-artifacts.mjs";
+import {copyDesktopInstallers,installerPlatforms} from "../scripts/desktop-installer-artifacts.mjs";
 import {parseArgs,renderTemplate,verifyFile,macosNativeComponentSource,windowsInstallerSource,windowsArchiveExtractionSource} from "../scripts/build-desktop-installers.mjs";
 const sha="a".repeat(40),version="1.3.0";
+test("release staging CLI parses installer selection without starting a build",()=>{
+ const noInstallers=spawnSync(process.execPath,[
+  "scripts/stage-bez-release.mjs","--commit",sha,"--out","unused",
+  "--installer-platforms","macos-arm64",
+ ],{encoding:"utf8",timeout:10000});
+ assert.equal(noInstallers.status,1,noInstallers.stdout+noInstallers.stderr);
+ assert.match(noInstallers.stderr,/--installer-platforms requires --installers/);
+
+ const withInstallers=spawnSync(process.execPath,[
+  "scripts/stage-bez-release.mjs","--commit","main","--out","unused",
+  "--installers","unused","--installer-platforms","macos-arm64,macos-x64",
+ ],{encoding:"utf8",timeout:10000});
+ assert.equal(withInstallers.status,1,withInstallers.stdout+withInstallers.stderr);
+ assert.match(withInstallers.stderr,/Provide the full 40-character source commit/);
+});
 test("installer packaging requires HTTPS origin and pinned source",()=>{
  assert.throws(()=>parseArgs(["--platform","windows-x64","--out","out","--commit",sha,"--base-url","http://example.com"]));
  assert.throws(()=>parseArgs(["--platform","windows-x64","--out","out","--commit","main"]));
@@ -29,6 +44,28 @@ test("all desktop packages are bound to exact release bytes and source before pu
   const windows=path.join(source,version,"Bez-1.3.0-windows-x64.exe");await writeFile(windows,"tampered");
   await assert.rejects(copyDesktopInstallers(source,path.join(root,"tampered"),{commit:sha,version}),/hash mismatch/);
   await assert.rejects(verifyFile(windows,"0".repeat(64)),/SHA-256 mismatch/);
+ }finally{await rm(root,{recursive:true,force:true})}
+});
+test("a release can publish an explicit subset of desktop packages",async()=>{
+ assert.deepEqual(installerPlatforms(undefined),["macos-arm64","macos-x64","windows-arm64","windows-x64"]);
+ assert.deepEqual(installerPlatforms("macos-x64, macos-arm64"),["macos-arm64","macos-x64"]);
+ assert.throws(()=>installerPlatforms(""),/platform/);
+ assert.throws(()=>installerPlatforms("macos-arm64,linux-x64"),/platform/);
+ assert.throws(()=>installerPlatforms("macos-arm64,macos-arm64"),/platform/);
+ const root=await mkdtemp(path.join(tmpdir(),"bez-packages-subset-"));const source=path.join(root,"source");
+ try{
+  await mkdir(path.join(source,version),{recursive:true});
+  for(const platform of ["macos-arm64","macos-x64"]){
+   const file="Bez-"+version+"-"+platform+".pkg",bytes=Buffer.from(platform);
+   await writeFile(path.join(source,version,file),bytes);
+   await writeFile(path.join(source,version,file+".json"),JSON.stringify({schema:"bez.desktop.installer.v1",sourceCommit:sha,platform,version,file,size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),signing:"unsigned"}));
+  }
+  const target=path.join(root,"target"),platforms=installerPlatforms("macos-arm64,macos-x64");
+  assert.deepEqual(await copyDesktopInstallers(source,target,{commit:sha,version,platforms}),platforms);
+  assert.deepEqual((await readdir(path.join(target,"desktop-installers",version))).sort(),["Bez-1.3.0-macos-arm64.pkg","Bez-1.3.0-macos-arm64.pkg.json","Bez-1.3.0-macos-x64.pkg","Bez-1.3.0-macos-x64.pkg.json"]);
+  await assert.rejects(copyDesktopInstallers(source,path.join(root,"all"),{commit:sha,version}),/All four/);
+  const incomplete=installerPlatforms("macos-x64,windows-x64");
+  await assert.rejects(copyDesktopInstallers(source,path.join(root,"mixed"),{commit:sha,version,platforms:incomplete}),/Every requested/);
  }finally{await rm(root,{recursive:true,force:true})}
 });
 

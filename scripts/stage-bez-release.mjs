@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { projectRoot } from "./build.mjs";
-import { copyDesktopInstallers } from "./desktop-installer-artifacts.mjs";
+import { copyDesktopInstallers, installerPlatforms } from "./desktop-installer-artifacts.mjs";
 import {
   collectArtifacts, compiledVersion, EXTERNAL_RUNTIME_PATHS, MANIFEST_NAME,
   preflightModules, RELEASE_SCHEMA, SOURCE_REPOSITORY, verifyRelease,
 } from "./bez-release-lib.mjs";
 
-export async function stageRelease({ commit, out, root = projectRoot, envFile, installers }) {
-  if (!commit || !out) throw new Error("Usage: stage-bez-release.mjs --commit COMMIT --out DIRECTORY [--env-file FILE]");
+export async function stageRelease({ commit, out, root = projectRoot, envFile, installers, publicExport, installerPlatforms: platformList }) {
+  if (!commit || !out) throw new Error("Usage: stage-bez-release.mjs --commit COMMIT --out DIRECTORY [--env-file FILE] [--installers DIR [--installer-platforms LIST] [--public-export DIR]]");
+  if (publicExport && !installers) throw new Error("--public-export requires --installers");
+  if (platformList !== undefined && !installers) throw new Error("--installer-platforms requires --installers");
+  const selectedPlatforms = installerPlatforms(platformList);
   root = path.resolve(root);
   out = path.resolve(root, out);
   // Only an immutable object ID is accepted, never a moving branch or dirty tree.
@@ -27,6 +31,22 @@ export async function stageRelease({ commit, out, root = projectRoot, envFile, i
     execFileSync("git", ["archive", "--format=tar", "--output=" + archive, commit], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
     execFileSync("tar", ["-xf", archive, "-C", stage], { stdio: ["ignore", "pipe", "pipe"] });
     await rm(archive);
+    let publicSource;
+    if (publicExport) {
+      const sourceRoot=await realpath(root),scratchRoot=await realpath(tmpdir());
+      const relative=path.relative(sourceRoot,scratchRoot);
+      if(!relative||(!relative.startsWith(".."+path.sep)&&relative!==".."&&!path.isAbsolute(relative))) {
+        throw new Error("Set TMPDIR outside the canonical checkout for public source provenance");
+      }
+      const proofScratch=await mkdtemp(path.join(scratchRoot,"bez-desktop-provenance-"));
+      try {
+        await chmod(proofScratch,0o700);
+        publicSource = JSON.parse(execFileSync("python3", [path.join(stage, "scripts/verify-desktop-source-provenance.py"),
+          "--source", root, "--commit", commit, "--public-export", path.resolve(publicExport), "--scratch", proofScratch], {
+          encoding: "utf8", timeout: 240_000, maxBuffer: 1024 * 1024,
+        }));
+      } finally { await rm(proofScratch,{recursive:true,force:true}); }
+    }
     // Keep runtime dependencies pinned to this archive's own lockfile.
     execFileSync("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], {
       cwd: stage, stdio: ["ignore", "pipe", "pipe"], timeout: 180_000, maxBuffer: 8 * 1024 * 1024,
@@ -36,13 +56,14 @@ export async function stageRelease({ commit, out, root = projectRoot, envFile, i
     });
     const version = await compiledVersion(stage);
     preflightModules(stage, { envFile });
-    if (installers) await copyDesktopInstallers(installers,stage,{commit,version});
+    if (installers) await copyDesktopInstallers(installers,stage,{commit,version,publicSource,platforms:selectedPlatforms});
     const manifest = {
       schema: RELEASE_SCHEMA,
       source: { repository: SOURCE_REPOSITORY, commit },
       version,
       artifacts: await collectArtifacts(stage),
       externalRuntimePaths: EXTERNAL_RUNTIME_PATHS,
+      ...(publicSource ? { desktopInstallerProvenance: publicSource } : {}),
     };
     await writeFile(path.join(stage, MANIFEST_NAME), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
     await verifyRelease(stage, { expectedCommit: commit, envFile });
@@ -60,7 +81,7 @@ export async function stageRelease({ commit, out, root = projectRoot, envFile, i
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const options = {};
-    const names = { "--commit": "commit", "--out": "out", "--env-file": "envFile", "--installers": "installers" };
+    const names = { "--commit": "commit", "--out": "out", "--env-file": "envFile", "--installers": "installers", "--public-export": "publicExport", "--installer-platforms": "installerPlatforms" };
     const args = process.argv.slice(2);
     for (let i = 0; i < args.length; i += 1) {
       const name = names[args[i]];

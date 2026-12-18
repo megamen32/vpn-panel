@@ -2,7 +2,7 @@
   "schema": "bez.desktop.contract.v1",
   "stateSchema": "bez.desktop.state.v1",
   "contractVersion": 1,
-  "clientVersion": "1.4.2",
+  "clientVersion": "1.4.3",
   "profiles": [
     {
       "id": "smart",
@@ -165,6 +165,12 @@
       "value": "none"
     },
     "auto-update": {
+      "value": "boolean"
+    },
+    "browser-integration": {
+      "value": "boolean"
+    },
+    "heal": {
       "value": "boolean"
     },
     "check": {

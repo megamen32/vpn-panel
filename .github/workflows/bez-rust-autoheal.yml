@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "rust/bez-autoheal/**"
+      - "browser/bez-recovery/**"
       - "config/**"
       - "scripts/**"
       - ".github/workflows/bez-rust-autoheal.yml"
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - "rust/bez-autoheal/**"
+      - "browser/bez-recovery/**"
       - "config/**"
       - "scripts/**"
       - ".github/workflows/bez-rust-autoheal.yml"

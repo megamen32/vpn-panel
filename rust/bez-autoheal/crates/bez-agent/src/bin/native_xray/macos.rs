@@ -548,7 +548,8 @@ fn run(binary: &Path, config: &Path) -> Result<i32> {
         uid,
         &physical,
         socks,
-    );
+    )
+    .with_config_revision(source_revision.clone());
     let mut child = MacosXrayAdapter
         .apply(&plan)
         .map_err(|error| error.to_string())?;
