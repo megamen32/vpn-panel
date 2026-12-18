@@ -10,7 +10,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-$Utf8=New-Object Text.UTF8Encoding($false)
+$Utf8=[Text.UTF8Encoding]::new($false)
 function Assert-Regular([string]$Path) {
  $item=Get-Item -LiteralPath $Path
  if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Installer payload must be a regular file'}
@@ -19,10 +19,10 @@ function Assert-Regular([string]$Path) {
 function Set-PrivateDirectory([string]$Path) {
  [void][IO.Directory]::CreateDirectory($Path)
  if((Get-Item -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Installer directory must not be a reparse point'}
- $security=New-Object Security.AccessControl.DirectorySecurity
+ $security=[Security.AccessControl.DirectorySecurity]::new()
  $security.SetAccessRuleProtection($true,$false)
- foreach($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User,(New-Object Security.Principal.SecurityIdentifier('S-1-5-18')),(New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))) {
-  $security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')))
+ foreach($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'),[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+  $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
  }
  Set-Acl -LiteralPath $Path -AclObject $security
 }
@@ -44,7 +44,14 @@ function Assert-Artifact([string]$Name,$Expected) {
  $path=Join-Path $PayloadDir $Name
  $item=Assert-Regular $path
  if([long]$Expected.bytes -le 0 -or [long]$Expected.bytes -gt 268435456 -or $item.Length -ne [long]$Expected.bytes -or [string]$Expected.sha256 -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid installer artifact receipt'}
- if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$Expected.sha256){throw 'Installer artifact digest mismatch'}
+ # Stream the same SHA-256 without a dependency on Get-FileHash module discovery.
+ $stream=[IO.File]::OpenRead($path)
+ try {
+  $sha256=[Security.Cryptography.SHA256]::Create()
+  try {$actual=[BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}
+  finally {$sha256.Dispose()}
+ } finally {$stream.Dispose()}
+ if($actual -cne [string]$Expected.sha256){throw 'Installer artifact digest mismatch'}
 }
 if($ExpectedCommit -cnotmatch '^[0-9a-f]{40}$' -or $ExpectedVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $ExpectedPlatform -cnotmatch '^windows-(x64|arm64)$'){throw 'Invalid installer release identity'}
 $PayloadDir=[IO.Path]::GetFullPath($PayloadDir)

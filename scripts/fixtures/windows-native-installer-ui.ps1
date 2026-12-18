@@ -95,6 +95,8 @@ public static class BezInstallerUi {
  }
 }
 '@
+. (Join-Path $PSScriptRoot 'windows-installer-browser-ownership.ps1')
+$ownedBrowsers=@{}
 $browserNames=@('msedge.exe','chrome.exe','firefox.exe','iexplore.exe')
 $priorBrowsers=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -in $browserNames})
 if($priorBrowsers.Count){throw 'An existing browser session prevents isolated installer UI acceptance'}
@@ -123,6 +125,7 @@ function Record-InstallerUiState($State) {
 }
 try {
  if(-not $process.Start()){throw 'The actual NSIS executable did not start'}
+ $installerBorn=$process.StartTime.ToUniversalTime()
  [void]$seenInstallerPids.Add($process.Id)
  $deadline=[DateTime]::UtcNow.AddSeconds(150)
  do {
@@ -137,6 +140,8 @@ try {
     }
    }
   }while($changed)
+  $confirmedInstaller=@($rows | Where-Object {$_.ProcessId -eq $process.Id -and [Math]::Abs(($_.CreationDate.ToUniversalTime()-$installerBorn).TotalMilliseconds) -lt 1})
+  Update-InstallerBrowserOwnership $rows $ownedBrowsers $started $session $browserNames ([int[]]@($confirmedInstaller | ForEach-Object {$_.ProcessId}))
   foreach($row in $rows){if($owned.Contains([int]$row.ProcessId) -and $row.Name -ieq 'powershell.exe'){[void]$seenInstallerPids.Add([int]$row.ProcessId)}}
   if(-not $result.installButtonQueued){
    $windows=@([BezInstallerUi]::Find([int[]]@($owned),$WindowTitle,$ButtonText))
@@ -170,15 +175,30 @@ try {
   $result.ownedInstallerProcessesStopped=$true
  }catch{$errors.Add('Installer cleanup: '+$_.Exception.Message)}
  try {
+  # Keep the original isolation failure for unknown browsers; do not kill them.
   Start-Sleep -Milliseconds 750
-  $newBrowsers=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -in $browserNames -and $_.SessionId -eq $session -and $_.CreationDate.ToUniversalTime() -ge $started})
-  $roots=@($newBrowsers|Where-Object {$_.CommandLine -match 'http://127\.0\.0\.1:28110/?(?:["\s]|$)'})
-  foreach($row in $roots){
-   $browser=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
-   if($browser -and $browser.StartTime.ToUniversalTime() -ge $started){$browser.Kill($true);[void]$browser.WaitForExit(5000);$browser.Dispose()}
-  }
-  $remaining=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -in $browserNames -and $_.SessionId -eq $session -and $_.CreationDate.ToUniversalTime() -ge $started})
-  if($remaining.Count){throw 'New browser processes could not be attributed to and cleaned with the installer URL'}
+  $cleanupDeadline=[DateTime]::UtcNow.AddSeconds(8)
+  do {
+   $rows=@(Get-CimInstance Win32_Process)
+   Update-InstallerBrowserOwnership $rows $ownedBrowsers $started $session $browserNames
+   $remaining=@($rows | Where-Object {$_.Name -in $browserNames -and $_.SessionId -eq $session -and $_.CreationDate.ToUniversalTime() -ge $started})
+   foreach($row in $remaining){
+    $id=[int]$row.ProcessId
+    $born=$row.CreationDate.ToUniversalTime()
+    if(-not $ownedBrowsers.ContainsKey($id) -or $ownedBrowsers[$id] -ne $born){continue}
+    $browser=Get-Process -Id $id -ErrorAction SilentlyContinue
+    if(-not $browser){continue}
+    try {
+     if(-not $browser.HasExited -and [Math]::Abs(($browser.StartTime.ToUniversalTime()-$born).TotalMilliseconds) -lt 1){
+      $browser.Kill()
+     }
+    }catch [InvalidOperationException] {if(-not $browser.HasExited){throw}}
+    finally {$browser.Dispose()}
+   }
+   if(-not $remaining.Count){break}
+   Start-Sleep -Milliseconds 250
+  }while([DateTime]::UtcNow -lt $cleanupDeadline)
+  if($remaining.Count){throw 'New browser processes could not be attributed to and cleaned with the installer URL or its verified descendants'}
   $result.ownedBrowserProcessesStopped=$true
  }catch{$errors.Add('Browser cleanup: '+$_.Exception.Message)}
  $process.Dispose()
