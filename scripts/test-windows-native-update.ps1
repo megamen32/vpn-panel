@@ -10,6 +10,7 @@ if(-not $IsWindows){throw 'Native updater acceptance requires Windows'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Native updater temporary trust requires a disposable GitHub-hosted runner'}
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Native updater temporary trust requires the hosted runner administrator context'}
+. (Join-Path $PSScriptRoot 'fixtures/windows-powershell51-environment.ps1')
 $Utf8=[Text.UTF8Encoding]::new($false)
 $PayloadDir=[IO.Path]::GetFullPath($PayloadDir)
 $BaselineRuntime=[IO.Path]::GetFullPath($BaselineRuntime)
@@ -53,6 +54,7 @@ function Write-UpdatePhase([string]$Phase){
 function Invoke-Native([string]$File,[string[]]$Arguments,[int]$Seconds=45,[switch]$AllowFailure){
  $info=[Diagnostics.ProcessStartInfo]::new()
  $info.FileName=$File;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
+ Set-BezWindowsPowerShell51Environment $info
  $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
  $info.StandardOutputEncoding=$Utf8;$info.StandardErrorEncoding=$Utf8
  foreach($argument in $Arguments){[void]$info.ArgumentList.Add($argument)}

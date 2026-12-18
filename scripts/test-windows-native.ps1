@@ -11,6 +11,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 if(-not $IsWindows){throw 'This smoke test requires real Windows'}
+. (Join-Path $PSScriptRoot 'fixtures/windows-powershell51-environment.ps1')
 $Utf8=[Text.UTF8Encoding]::new($false)
 $Lf=[string][char]10
 $PayloadDir=[IO.Path]::GetFullPath($PayloadDir)
@@ -43,6 +44,7 @@ function Invoke-Bounded(
 ) {
  $start=[Diagnostics.ProcessStartInfo]::new()
  $start.FileName=$File
+ Set-BezWindowsPowerShell51Environment $start
  $start.UseShellExecute=$false
  $start.CreateNoWindow=$true
  $start.RedirectStandardInput=$true
