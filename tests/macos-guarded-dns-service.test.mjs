@@ -91,3 +91,11 @@ test("the packaged watchdog arm admits only exact root package bytes, preserving
   assert.match(watch,/actual == expected/);
   assert.match(watch,/try installedWatchdogDigest\(\) == digestFromArm/);
 });
+
+test("watchdog publishes only the exact root route and DNS checkpoint booleans", () => {
+  const watch=read("scripts/macos-canary/BezCanaryWatchdog.swift");
+  const fixture=read("scripts/check-macos-packaged-go-fault.py");
+  assert.match(watch,/for key in \["guardedRouteCheckpointVerified", "guardedDNSCheckpointVerified"\]/);
+  assert.match(watch,/if let observed = exactBoolean\(proof\[key\]\) \{ witness\[key\] = observed \}/);
+  assert.match(fixture,/"guardedRouteCheckpointVerified": True, "guardedDNSCheckpointVerified": True/);
+});

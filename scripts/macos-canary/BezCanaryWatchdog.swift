@@ -1096,10 +1096,15 @@ func expiredSetupFileReplay(_ lease: Lease, _ directory: URL) throws -> Object? 
                   exactBoolean(proof["activationPermitted"]) == false,
                   digest(try setupEnrollmentBytes(stopURL, max: 4096, privateRequired: true)) == digest(stop)
             else { throw Failure("Guarded root readback was not verified") }
-            receipt["guardedNetworkWitness"] = ["status":"root-readback-observed",
+            var witness: Object = ["status":"root-readback-observed",
                 "routePreimageMatches":exactBoolean(proof["routePreimageMatches"]) == true,
                 "dnsPreimageMatches":exactBoolean(proof["dnsPreimageMatches"]) == true,
                 "activationPermitted":false]
+            // Relay actual root claims, never synthesize missing evidence.
+            for key in ["guardedRouteCheckpointVerified", "guardedDNSCheckpointVerified"] {
+                if let observed = exactBoolean(proof[key]) { witness[key] = observed }
+            }
+            receipt["guardedNetworkWitness"] = witness
         } catch { receipt["guardedNetworkWitness"] = ["status":"root-readback-unverified","activationPermitted":false] }
     }
     return receipt

@@ -25,7 +25,7 @@ while uptime() < fault + 100:
         proof = replay.pop("guardedNetworkWitness", None)
         assert proof == {"status": "root-readback-observed", "routePreimageMatches": True,
                          "dnsPreimageMatches": True, "activationPermitted": False,
-                         "guardedRouteCheckpointVerified": True}, proof
+                         "guardedRouteCheckpointVerified": True, "guardedDNSCheckpointVerified": True}, proof
         assert replay == {"status": "acknowledged-files-restored", "restored": 3,
                           "alreadyBefore": 2, "unacknowledged": 0, "servicesRestarted": False}, replay
         activation = case.joinpath("active-generation").read_text().strip()
