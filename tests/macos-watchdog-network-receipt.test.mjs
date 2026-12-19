@@ -46,3 +46,13 @@ test("guarded native integration checks actual runtime descriptor and exact ABSE
   assert.match(helper,/verify-routes-off.*guarded-utun/);
   assert.doesNotMatch(shell,/kickstart/);
 });
+
+test("guarded fault and receipt use a single cross-process Darwin clock and safe empty diagnostics",()=>{
+  const shell=read("scripts/check-macos-guarded-utun-safeoff.sh");
+  const candidate=read("scripts/check-macos-watchdog-file.mjs");
+  const clock=read("scripts/macos-fixture-uptime.py");
+  assert.match(candidate,/macos-fixture-uptime\.py/);
+  assert.match(shell,/run_path\("scripts\/macos-fixture-uptime\.py"\)\["uptime_seconds"\]/);
+  assert.match(shell,/status=\{\}; receipt=\{\}/);
+  assert.match(clock,/mach_absolute_time/);
+});

@@ -64,7 +64,11 @@ case "$1" in
       else
         /usr/bin/sudo -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bez fixture-network-apply
       fi
+      if [[ "$BEZ_JOINT_GUARDED_FD" == 1 ]]; then
+        /usr/bin/python3 -I scripts/macos-fixture-uptime.py "$BEZ_JOINT_EXPIRY_FAULT_CLOCK"
+      else
       /usr/bin/python3 -I -c 'import sys,time; open(sys.argv[1],"x").write(str(time.monotonic()))' "$BEZ_JOINT_EXPIRY_FAULT_CLOCK"
+      fi
     fi
     kill -KILL "$PPID"
     ;;

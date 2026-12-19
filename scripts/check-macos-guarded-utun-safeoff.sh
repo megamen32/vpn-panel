@@ -121,11 +121,16 @@ set -e
 [[ -f "$lease/setup-binding.json" && ! -L "$cli" && -f "$web" && "$(cat "$app/config.json")" == "candidate configuration" ]]
 # No heartbeat or manual expiry. Check exact watcher and file contents ourselves.
 python3 -I - "$lease" "$app" "$cli" "$web" "$BEZ_JOINT_EXPIRY_FAULT_CLOCK" <<'PY'
-import json, os, pathlib, subprocess, sys, time
+import json, os, pathlib, runpy, subprocess, sys, time
+uptime=runpy.run_path("scripts/macos-fixture-uptime.py")["uptime_seconds"]
 lease, app, cli, web = map(pathlib.Path,sys.argv[1:5])
 fault=float(pathlib.Path(sys.argv[5]).read_text())
+first=uptime()
+if not 0<=first-fault<=20:
+    raise SystemExit("fault clock is outside the initial Darwin boot-relative window")
 end=fault+100
-while time.monotonic()<end:
+status={}; receipt={}
+while uptime()<end:
     result=subprocess.run([str(lease/"watchdog"),"status","--dir",str(lease)],capture_output=True,check=True,timeout=5)
     status=json.loads(result.stdout)
     receipt=status.get("receipt",{})
@@ -137,7 +142,7 @@ while time.monotonic()<end:
         assert proof=={"status":"root-readback-observed","routePreimageMatches":True,"dnsPreimageMatches":True,"activationPermitted":False,"guardedRouteCheckpointVerified":True}, replay
         assert replay=={"status":"acknowledged-files-restored","restored":3,"alreadyBefore":2,"unacknowledged":0,"servicesRestarted":False}, replay
         state=json.loads((lease/"state.json").read_text())
-        observed=time.monotonic()
+        observed=uptime()
         elapsed=observed-state["expiredAtUptime"]
         fault_elapsed=observed-fault
         assert 0<elapsed<=fault_elapsed and 0<fault_elapsed<=100, (elapsed,fault_elapsed)
@@ -150,7 +155,7 @@ else:
     print(json.dumps({"phase":status.get("phase"),"watchdogAlive":status.get("watchdogAlive"),
         "manualStop":status.get("manualStop"),"cleanupPhase":receipt.get("cleanupPhase"),
         "safeOff":receipt.get("safeOff"),"stablePasses":receipt.get("stablePasses"),
-        "cleanupObservedUptime":receipt.get("cleanupObservedUptime"),"observedUptime":time.monotonic(),
+        "cleanupObservedUptime":receipt.get("cleanupObservedUptime"),"observedUptime":uptime(),
         "errors":[str(error).replace(str(pathlib.Path.home()),"<home>")[:160]
                   for error in receipt.get("errors",[])[:5]]}), file=sys.stderr)
     raise SystemExit("real watchdog did not return a file recovery receipt")
