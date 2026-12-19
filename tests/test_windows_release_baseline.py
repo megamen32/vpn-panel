@@ -91,3 +91,14 @@ class DispatchEnrollmentTests(unittest.TestCase):
         self.assertIn("RUSTUP_TOOLCHAIN: stable", producer)
         self.assertLess(producer.index("rustup update stable --no-self-update"),
                         producer.index("cargo fetch --locked"))
+
+    def test_verifier_error_reports_only_a_bounded_public_reason(self):
+        for message, reason in [
+            ("unknown flag: --signer-digest\nSecret token and local path", "unsupported_cli"),
+            ("HTTP 403: Resource not accessible by integration\nSecret", "github_access"),
+            ("GitHub lookup returned no attestations\nSecret", "no_attestation"),
+            ("certificate identity does not match\nSecret", "verification_rejected"),
+            ("arbitrary content: Private value", "verifier_error"),
+        ]:
+            with self.subTest(reason=reason):
+                self.assertEqual(baseline.verification_failure_reason(message), reason)

@@ -36,6 +36,19 @@ def attestation_args(archive, publisher):
             "--predicate-type", "https://slsa.dev/provenance/v1", "--deny-self-hosted-runners"]
 
 
+def verification_failure_reason(stderr):
+    text = stderr.casefold()
+    checks = (
+        ("unsupported_cli", ("unknown flag", "unknown command")),
+        ("github_access", ("http 401", "http 403", "not accessible by integration")),
+        ("no_attestation", ("no attestations", "no matching attestations")),
+        ("verification_rejected", ("does not match", "failed verification",
+                                   "no valid attestations", "verification failed")),
+    )
+    return next((reason for reason, markers in checks if any(m in text for m in markers)),
+                "verifier_error")
+
+
 def verify_archive(archive, publisher):
     # Resolve a trusted runner tool, not executable names from the archive/worktree.
     located = shutil.which("gh")
@@ -45,8 +58,15 @@ def verify_archive(archive, publisher):
     for name in ("RUNNER_TEMP", "GITHUB_WORKSPACE"):
         if os.environ.get(name) and gh.is_relative_to(Path(os.environ[name]).resolve()):
             raise ValueError("gh CLI cannot come from checkout or artifact storage")
-    sp.run([gh, *attestation_args(archive, publisher)], check=True, timeout=30,
-           stdout=sp.DEVNULL, stderr=sp.DEVNULL, cwd=archive.parent)
+    try:
+        result = sp.run([gh, *attestation_args(archive, publisher)], check=False, timeout=30,
+                        stdout=sp.DEVNULL, stderr=sp.PIPE, cwd=archive.parent)
+    except sp.TimeoutExpired:
+        raise ValueError("attestation verification timed out") from None
+    if result.returncode:
+        # Never print verifier output, response data or local runner paths.
+        reason = verification_failure_reason(result.stderr[:8192].decode("utf-8", "replace"))
+        raise ValueError(f"attestation verification declined ({reason}, exit {result.returncode})")
 
 
 def sha(path):
