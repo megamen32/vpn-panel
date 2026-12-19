@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { plannerBinary } from "./helpers/bez-plan.ts";
 
 const script = path.join(process.cwd(), "scripts/deploy-codex-proxy-autoheal.sh");
@@ -87,14 +87,19 @@ if command=='systemctl':
   if status_path.exists():
    original=status_path.read_bytes();data=json.loads(original)
    assert 'codex_proxy_observation_sha256='+hashlib.sha256(original).hexdigest() in result.stdout.splitlines()
+   if (r/'witness-clock').exists():
+    (r/'witness-receipt.json').write_text(json.dumps({
+     'started':data.get('started_at_ms'),'observed':data.get('observed_at_ms'),
+     'completed':data.get('completed_at_ms'),'digest':hashlib.sha256(original).hexdigest()}))
    if mode=='stale':
     for key in ('started_at_ms','observed_at_ms','completed_at_ms'):data[key]-=180000
    if mode=='future':data['completed_at_ms']+=180000
+   if mode=='time_order':data['observed_at_ms']=data['started_at_ms']-1
    if mode=='wrong_source':data['source_revision']='f'*40
    if mode=='wrong_invocation':data['invocation_id']='a'*32
    if mode=='local_unknown':data['local_ok']=None
    if mode=='wrong_plan':data['plan']['reason']='repair_cooldown'
-   if mode in ('malformed','stale','future','wrong_source','wrong_invocation','local_unknown','wrong_plan'):
+   if mode in ('malformed','stale','future','time_order','wrong_source','wrong_invocation','local_unknown','wrong_plan'):
     status_path.write_text('{broken' if mode=='malformed' else json.dumps(data))
    marker='codex_proxy_observation_sha256='+hashlib.sha256(status_path.read_bytes()).hexdigest()
    if mode!='healthy_missing_journal':
@@ -120,7 +125,66 @@ if command=='systemctl':
 sys.exit(2)
 `;
 
-async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
+// This watchdog covers the entire mocked deployment (admission, controller
+// start, receipt validation and rollback), not any one product deadline.
+// Leave room for interpreter startup and cleanup under parallel CI load.
+const FIXTURE_WATCHDOG_MS = 60_000;
+
+function requireFixtureExit<T extends { error?: Error; signal: NodeJS.Signals | null; status: number | null }>(result: T): T {
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, "deployment fixture was interrupted");
+  assert.notEqual(result.status, null, "deployment fixture did not report an exit status");
+  return result;
+}
+
+test("test process watchdog failures cannot count as rollback rejections", () => {
+  const hung = spawnSync(process.execPath, ["-e", "setInterval(() => {}, 1_000)"], {
+    encoding: "utf8", timeout: 50,
+  });
+  assert.equal((hung.error as NodeJS.ErrnoException | undefined)?.code, "ETIMEDOUT");
+  assert.throws(() => requireFixtureExit(hung), /ETIMEDOUT/);
+  const rejected = spawnSync(process.execPath, ["-e", "process.exit(1)"], { encoding: "utf8" });
+  assert.equal(requireFixtureExit(rejected).status, 1);
+});
+
+// Only subprocesses of this owned mock fixture receive the clock module.
+const fixtureClock = String.raw`
+import os,time
+wall_origin=int(os.environ["CODEX_TEST_WALL_ORIGIN_NS"])
+elapsed_origin=int(os.environ["CODEX_TEST_ELAPSED_ORIGIN_NS"])
+def fixture_wall_ns():
+    return wall_origin + (time.monotonic_ns() - elapsed_origin)
+time.time_ns=fixture_wall_ns
+time.time=lambda: fixture_wall_ns()/1_000_000_000
+`;
+
+async function installFixtureClock(root: string, origin?: number) {
+  // Obtain the shared origin in Python: its monotonic clock is used for all
+  // fixture wall-clock projections, including GNU date's exact ms query.
+  const anchor = requireFixtureExit(spawnSync("python3",
+    ["-c", "import time;print(time.time_ns(),time.monotonic_ns())"],
+    { encoding: "utf8", timeout: 5_000 }));
+  assert.equal(anchor.status, 0, anchor.stderr);
+  const [wall, elapsed] = anchor.stdout.trim().split(" ");
+  assert.match(wall, /^[0-9]+$/);
+  assert.match(elapsed, /^[0-9]+$/);
+  await writeFile(path.join(root, "bin", "sitecustomize.py"), fixtureClock, { mode: 0o600 });
+  const date = "#!/bin/sh\n" +
+    "if [ \"$#\" = 1 ] && [ \"$1\" = +%s%3N ]; then\n" +
+    "  exec python3 -c 'import time;print(time.time_ns()//1000000)'\n" +
+    "fi\nexec /usr/bin/date \"$@\"\n";
+  await writeFile(path.join(root, "bin", "date"), date, { mode: 0o700 });
+  return {
+    PYTHONPATH: path.join(root, "bin"),
+    CODEX_TEST_WALL_ORIGIN_NS: origin === undefined ? wall : String(BigInt(origin) * 1_000_000n),
+    CODEX_TEST_ELAPSED_ORIGIN_NS: elapsed,
+  };
+}
+
+async function fixture(
+  t: { after: (fn: () => Promise<void>) => void },
+  clock: { origin?: number; real?: boolean } = {},
+) {
   const root = await mkdtemp(path.join(os.tmpdir(), "codex-planner-deploy-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const dir of ["bin", "installed", "systemd", "lib", "state"]) await mkdir(path.join(root, dir), { mode: 0o700 });
@@ -128,12 +192,27 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   for (const command of ["ssh", "scp", "install", "chown", "systemctl", "systemd-analyze", "curl", "logger", "retry-sleep", "journalctl"]) {
     await writeFile(path.join(root, "bin", command), `#!/bin/sh\nexec python3 "$CODEX_DEPLOY_TEST_ROOT/mock.py" ${command} "$@"\n`, { mode: 0o700 });
   }
+  if (clock.real) {
+    // Recorder only: delegate to the real clock, report and return its exact
+    // value. This witness gets no sitecustomize or simulated timestamps.
+    await writeFile(path.join(root, "witness-clock"), "", { mode: 0o600 });
+    await writeFile(path.join(root, "bin", "date"), String.raw`#!/bin/sh
+if [ "$#" = 1 ] && [ "$1" = +%s%3N ]; then
+  value="$(/usr/bin/date "$@")" || exit $?
+  printf '%s\n' "$value" >>"$CODEX_DEPLOY_TEST_ROOT/witness-clock" || exit $?
+  printf '%s\n' "$value"
+else
+  exec /usr/bin/date "$@"
+fi
+`, { mode: 0o700 });
+  }
+  const clockEnv = clock.real ? { PYTHONPATH: "" } : await installFixtureClock(root, clock.origin);
   const native = plannerBinary();
   const version = spawnSync(native, ["engine-version", "--json"], { encoding: "utf8", timeout: 5_000 });
   assert.equal(version.status, 0, version.stderr);
   const revision = String(JSON.parse(version.stdout).source_revision);
   const env = {
-    ...process.env, PATH: `${root}/bin:${process.env.PATH}`, CODEX_DEPLOY_TEST_ROOT: root,
+    ...process.env, ...clockEnv, PATH: `${root}/bin:${process.env.PATH}`, CODEX_DEPLOY_TEST_ROOT: root,
     CODEX_PROXY_AUTOHEAL_REMOTE: "owned-fixture", CODEX_PROXY_AUTOHEAL_LIVE_APPROVED: "1",
     CODEX_PROXY_AUTOHEAL_SYSTEMD_DIR: `${root}/systemd`, CODEX_PROXY_AUTOHEAL_LIB_DIR: `${root}/lib`,
     CODEX_PROXY_AUTOHEAL_RECEIPT_ROOT: `${root}/receipts`, CODEX_PROXY_AUTOHEAL_STAGE_ROOT: `${root}/stage`,
@@ -147,12 +226,27 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
     CODEX_PROXY_AUTOHEAL_RETRY_DELAY_SECONDS: "0",
   };
   // Exercise private receipt creation even when the enclosing CI uses 0077.
-  const run = (args = ["apply"], overrides: Record<string, string> = {}) => spawnSync("bash", ["-c", 'umask 022; exec bash "$@"', "owned-deploy", script, ...args], {
-    encoding: "utf8", timeout: 25_000, env: { ...env, ...overrides },
-  });
+  const run = (args = ["apply"], overrides: Record<string, string> = {}) => requireFixtureExit(
+    spawnSync("bash", ["-c", 'umask 022; exec bash "$@"', "owned-deploy", script, ...args], {
+      encoding: "utf8", timeout: FIXTURE_WATCHDOG_MS, env: { ...env, ...overrides },
+    }),
+  );
   const calls = async (): Promise<string[][]> => (await readFile(path.join(root, "calls"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
-  return { root, run, calls, revision, tagged: /^[0-9a-f]{40}$/.test(revision), native };
+  return { root, run, calls, revision, env, tagged: /^[0-9a-f]{40}$/.test(revision), native };
 }
+
+test("fixture wall time shares a chosen origin across Bash and Python; elapsed time still advances", async t => {
+  const origin = 1_700_000_000_000;
+  const f = await fixture(t, { origin });
+  const result = spawnSync("bash", ["-c", 'date +%s%3N; sleep 0.05; python3 -c "import time;print(time.time_ns()//1000000)"'], {
+    env: f.env, encoding: "utf8", timeout: 5_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const [before, after] = result.stdout.trim().split("\n").map(Number);
+  assert.ok(before >= origin && before < origin + 10_000, `fixture clock ignored origin: ${before}`);
+  assert.ok(after >= before + 50 && after < origin + 10_000, `fixture clock did not advance: ${before} → ${after}`);
+});
 
 test("native source admission precedes timer activation and preserves an unknown build", async t => {
   const f = await fixture(t);
@@ -190,15 +284,71 @@ async function localProxy(t: { after: (fn: () => void) => void }): Promise<strin
   return `http://127.0.0.1:${address.port}`;
 }
 
-test("fresh source-bound upstream-only hold installs as degraded and preserves the proxy PID", async t => {
-  const f = await fixture(t);
+const WITNESS_ATTEMPTS = 3;
+const CHRONOLOGY_REJECTION = "controller acceptance failed: stale or invalid observation time";
+type WitnessFailure = { status: number | null; stdout: string; stderr: string };
+type ClockReceipt = { started: number; observed: number; completed: number; digest: string };
+
+function witnessClockInversion(attempt: number, result: WitnessFailure, trace: string, receipt: ClockReceipt) {
+  if (attempt < 1 || attempt >= WITNESS_ATTEMPTS || result.status !== 1
+      || result.stderr.trim() !== CHRONOLOGY_REJECTION
+      || typeof receipt?.digest !== "string" || !/^[a-f0-9]{64}$/.test(receipt.digest)
+      || !result.stdout.split(/\r?\n/).includes(`codex_proxy_observation_sha256=${receipt.digest}`)) {
+    return null;
+  }
+  const samples = trace.trim().split("\n");
+  if (samples.length !== 3 || samples.some(value => !/^[0-9]{1,16}$/.test(value))) return null;
+  const [parent, started, observed] = samples.map(Number);
+  const completed = receipt.completed;
+  if (![parent, started, observed, completed].every(value => Number.isSafeInteger(value) && value > 0)
+      || started !== receipt.started || observed !== receipt.observed) {
+    return null;
+  }
+  return (started < parent || observed < started || completed < observed)
+    ? { parent, started, observed, completed, digest: receipt.digest }
+    : null;
+}
+
+test("real-clock witness retry requires matching causal inversion evidence and is bounded", () => {
+  const digest = "a".repeat(64);
+  const failure = { status: 1, stdout: `codex_proxy_observation_sha256=${digest}\n`,
+    stderr: CHRONOLOGY_REJECTION + "\n" };
+  const receipt = { started: 100, observed: 110, completed: 120, digest };
+  assert.ok(witnessClockInversion(1, failure, "105\n100\n110\n", receipt));
+  assert.ok(witnessClockInversion(2, failure, "90\n100\n110\n", { ...receipt, completed: 109 }));
+  assert.equal(witnessClockInversion(3, failure, "105\n100\n110\n", receipt), null);
+  for (const [result, trace, proof] of [
+    [{ ...failure, stderr: "another failure" }, "105\n100\n110\n", receipt],
+    [{ ...failure, stderr: CHRONOLOGY_REJECTION + "\ncleanup failed" }, "105\n100\n110\n", receipt],
+    [{ ...failure, stdout: "" }, "105\n100\n110\n", receipt],
+    [failure, "105\n100\n", receipt],
+    [failure, "105\n99\n110\n", receipt],
+    [failure, "90\n100\n110\n", receipt],
+    [failure, "105\n100\n110\n", { ...receipt, observed: NaN }],
+  ] as const) {
+    assert.equal(witnessClockInversion(1, result, trace, proof), null);
+  }
+});
+
+async function assertDegradedHold(t: TestContext, real: boolean, attempt = 1): Promise<boolean> {
+  const f = await fixture(t, { real });
   const proxy = await localProxy(t);
   await writeFile(path.join(f.root, "observation-case"), "upstream_only");
   const result = f.run(["apply"], { CODEX_PROXY_AUTOHEAL_PROXY_URL: proxy });
+  if (real && f.tagged && result.stderr.trim() === CHRONOLOGY_REJECTION) {
+    const trace = await readFile(path.join(f.root, "witness-clock"), "utf8").catch(() => "");
+    const receipt = await readFile(path.join(f.root, "witness-receipt.json"), "utf8")
+      .then(value => JSON.parse(value) as ClockReceipt).catch(() => null);
+    const evidence = receipt && witnessClockInversion(attempt, result, trace, receipt);
+    if (evidence) {
+      t.diagnostic(`real-clock witness attempt ${attempt}/${WITNESS_ATTEMPTS}: verified causal inversion; fresh fixture retry: ${JSON.stringify(evidence)}`);
+      return false;
+    }
+  }
   if (!f.tagged) {
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /source admission failed/);
-    return;
+    return true;
   }
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const accepted = JSON.parse(await readFile(path.join(f.root, "receipts/owned-case/acceptance.json"), "utf8"));
@@ -216,9 +366,20 @@ test("fresh source-bound upstream-only hold installs as degraded and preserves t
   const start = calls.findIndex(c => c[0] === "systemctl" && c[1] === "start" && c.includes("codex-proxy-autoheal.service"));
   const enable = calls.findIndex(c => c[0] === "systemctl" && c[1] === "enable" && c.includes("codex-proxy-autoheal.timer"));
   assert.ok(start >= 0 && enable > start);
+  return true;
+}
+
+test("fresh source-bound upstream-only hold installs as degraded and preserves the proxy PID", async t => {
+  assert.ok(await assertDegradedHold(t, false));
+});
+test("real-clock witness: fresh upstream-only hold preserves the proxy PID", async t => {
+  for (let attempt = 1; attempt <= WITNESS_ATTEMPTS; attempt++) {
+    if (await assertDegradedHold(t, true, attempt)) return;
+  }
+  assert.fail("real-clock witness did not complete successfully");
 });
 
-for (const mode of ["planner_error", "planner_malformed", "local_failure", "stale", "future", "wrong_source", "wrong_invocation", "malformed", "local_unknown", "wrong_plan", "changed_pid", "late_failure", "healthy_missing_journal", "healthy_wrong_journal", "healthy_wrong_boot", "healthy_other_invocation", "healthy_hung_journal"]) {
+for (const mode of ["planner_error", "planner_malformed", "local_failure", "stale", "future", "time_order", "wrong_source", "wrong_invocation", "malformed", "local_unknown", "wrong_plan", "changed_pid", "late_failure", "healthy_missing_journal", "healthy_wrong_journal", "healthy_wrong_boot", "healthy_other_invocation", "healthy_hung_journal"]) {
   test(`controller admission rolls back ${mode} while retaining the target process`, async t => {
     const f = await fixture(t);
     const proxy = await localProxy(t);
@@ -231,6 +392,9 @@ for (const mode of ["planner_error", "planner_malformed", "local_failure", "stal
     }));
     const result = f.run(["apply"], { CODEX_PROXY_AUTOHEAL_PROXY_URL: proxy });
     assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    if (f.tagged && ["stale", "future", "time_order"].includes(mode)) {
+      assert.match(result.stderr, /stale or invalid observation time/);
+    }
     assert.equal(await readFile(path.join(f.root, "installed/bez-plan"), "utf8"), "previous artifact\n");
     assert.equal(await readFile(path.join(f.root, "installed/plan-adapter.sh"), "utf8"), "previous helper\n");
     const states = JSON.parse(await readFile(path.join(f.root, "unit-state"), "utf8"));

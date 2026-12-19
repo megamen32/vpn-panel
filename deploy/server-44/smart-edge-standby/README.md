@@ -12,6 +12,11 @@ adapted consistently in generation, validation and container health checks.
 Clash control stays loopback `127.0.0.1:19095`; internal proxy is `:24128`.
 The DNS edge answer remains `203.0.113.1` for router translation.
 
+The standby uses the same explicit `gateway` / `smart` / `dns_only` routing
+settings as the HAOS image. Existing options without these keys receive those
+defaults; existing listeners and independent upstreams are not changed. The
+shared entrypoint rejects unsupported combinations before starting services.
+
 This deployment changes neither the router nor the existing server44 Xray,
 sing-box or Telegram interception. Telegram interception is disabled inside
 the new container. Router failover must independently prove any reused lane.

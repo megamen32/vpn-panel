@@ -501,6 +501,50 @@ pub fn compile_smart_dns_config(
     }))
 }
 
+/// Build an opt-in transport candidate for the existing Go resolver.
+/// System DNS must not be changed before the resolver and synthetic route
+/// are both verified. The legacy desktop compiler is unchanged.
+pub fn compile_smart_dns_go_transport(
+    payload: &Value,
+    platform: &str,
+    cache_path: &Path,
+    socks_port: u16,
+    go_resolver: std::net::SocketAddrV4,
+) -> Result<Value, SmartDnsCompilerError> {
+    let port = go_resolver.port();
+    if *go_resolver.ip() != std::net::Ipv4Addr::LOCALHOST
+        || port < 1024
+        || port == SMART_DNS_MACOS_PORT
+        || port == socks_port
+    {
+        return Err(SmartDnsCompilerError::InvalidInput(
+            "Go Smart DNS needs a dedicated 127.0.0.1 resolver port".into(),
+        ));
+    }
+    let mut config = compile_smart_dns_config(payload, platform, cache_path, socks_port)?;
+    let origin = config["dns"]["servers"][0].clone();
+    // Queries from the DNS listener use only Go. The explicit upstream tag
+    // remains for origin/dial resolution after a connection reaches TUN;
+    // asking Go to resolve that origin would return the synthetic IP again.
+    config["dns"] = json!({
+        "servers": [
+            {
+                "type": "udp",
+                "tag": "go-policy",
+                "server": go_resolver.ip().to_string(),
+                "server_port": port
+            },
+            origin
+        ],
+        "final": "go-policy",
+        "disable_cache": true
+    });
+    if let Some(object) = config.as_object_mut() {
+        object.remove("experimental");
+    }
+    Ok(config)
+}
+
 fn string_list(value: &Value) -> Result<Vec<String>, SmartDnsCompilerError> {
     let values = value
         .as_array()

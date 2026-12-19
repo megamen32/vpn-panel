@@ -14,6 +14,9 @@ on:
       - "tests/fixtures/windows-native-readiness.ps1"
       - "tests/fixtures/windows-native-search-identity.ps1"
       - "tests/windows-native-readiness.test.ts"
+      - "tests/smart-dns-acceptance.test.mjs"
+      - "tests/fixtures/*smart-dns*.mjs"
+      - "tests/fixtures/windows-smart-dns-snapshot.ps1"
       - "src/windows-*.ts"
       - "src/bez-native-runtime.ts"
       - "config/**"
@@ -258,6 +261,14 @@ jobs:
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bez-tray registration::tests -- --nocapture 2>&1 | Tee-Object -FilePath $trayLog
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           if(-not (Select-String -LiteralPath $trayLog -Pattern 'test result: ok\. 3 passed' -Quiet)){throw 'Native tray recovery regressions did not execute'}
+      - name: Verify Smart DNS acceptance receipt fixtures without changing the runner network
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null; $parseErrors=$null
+          $null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE 'tests/fixtures/windows-smart-dns-snapshot.ps1'),[ref]$tokens,[ref]$parseErrors)
+          if($parseErrors.Count){throw ($parseErrors | Out-String)}
+          node --test tests/smart-dns-acceptance.test.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'smart-dns-receipt-fixtures.log')
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Exercise Windows NRPT apply and restore
         env:
           BEZ_WINDOWS_NRPT_ACCEPTANCE: "1"

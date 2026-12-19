@@ -13,6 +13,18 @@ EMPTY_PROXY_USERS_PATH=/etc/transparent-smart-edge/proxy-users.empty.json
 
 # shellcheck source=/dev/null
 source /usr/lib/transparent-smart-edge-options.sh
+# shellcheck source=/dev/null
+source /usr/lib/bez/plan-adapter.sh
+
+# Validate the selected role before touching any runtime or network state.
+if ! routing_action="$(validate_routing_profile "$OPTIONS_PATH")"; then
+    printf 'unsupported or invalid routing profile (this adapter serves only gateway / smart / dns_only)\n' >&2
+    exit 2
+fi
+if [[ "${1:-}" == --check-routing-profile ]]; then
+    printf '%s\n' "$routing_action"
+    exit 0
+fi
 
 require_port() {
     local name="$1"

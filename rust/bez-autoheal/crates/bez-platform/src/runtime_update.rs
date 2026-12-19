@@ -13,6 +13,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub mod macos_go_dns_candidate;
+
 pub const SCHEMA: &str = "bez.runtime.v1";
 pub const MANIFEST: &str = "runtime-manifest.json";
 pub const REQUIRED_FILES: [&str; 4] = ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"];

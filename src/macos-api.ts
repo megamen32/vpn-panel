@@ -9,6 +9,7 @@ import { z } from "zod";
 import type { DbPool } from "./db.js";
 import { BEZ_CLI_VERSION, bezMacInstallerScript, macHostsScript } from "./macos-installer.js";
 import { loadSmartDnsPolicy, type SmartDnsPolicy } from "./smart-dns-policy.js";
+import { projectDesktopSmartDnsPolicy, type ReviewedDesktopSmartDnsPolicy } from "./desktop-smart-dns-publication.js";
 import { RU_GEO_ASSETS, type RuGeoAsset } from "./ru-geo.js";
 import { macosEndpointDisplayNames, macosXraySubscription } from "./subscriptions.js";
 import type { SecureConfig } from "./secure-config.js";
@@ -20,6 +21,8 @@ export type MacosRouteDependencies = {
   pool: DbPool;
   secure: SecureConfig;
   loadPolicy?: () => Promise<SmartDnsPolicy>;
+  /** Trusted backend only; no provider means no desktop publication. */
+  loadReviewedDesktopSmartDnsPolicy?: (accountId: string) => Promise<ReviewedDesktopSmartDnsPolicy | null>;
   geoDir?: string;
 };
 
@@ -208,7 +211,7 @@ export function registerMacosRoutes(app: FastifyInstance, dependencies: MacosRou
     }
   });
 
-  const clientPolicy = async (request: FastifyRequest, reply: FastifyReply) => {
+  const clientPolicy = (desktopOptInAllowed: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
     const token = bearerToken(request.headers);
     const bundle = token && await bundleForClientToken(dependencies.pool, token);
     if (!bundle) {
@@ -219,7 +222,7 @@ export function registerMacosRoutes(app: FastifyInstance, dependencies: MacosRou
         .send({ error: "unauthorized" });
     }
     const publication = await loadBezPublication().catch(() => null);
-    const schema = (request.query as {schema?:unknown}).schema;
+    const {schema, desktopSmartDns: wantsDesktopSmartDns} = request.query as {schema?:unknown;desktopSmartDns?:unknown};
     if (schema !== undefined && schema !== "1" && schema !== "2") {
       return reply.code(400).header("cache-control","no-store").send({error:"unsupported policy schema"});
     }
@@ -229,15 +232,28 @@ export function registerMacosRoutes(app: FastifyInstance, dependencies: MacosRou
       });
     }
     const routeCatalog = buildRouteCatalog(bundle);
-    return reply
+    reply
       .type("application/json; charset=utf-8")
       .header("cache-control", "no-store")
-      .header("x-bez-route-catalog-revision", routeCatalog.revision)
-      .send({ ...await loadPolicy(), protectedDirectCidrs: [...BEZ_CONTROL_DIRECT_CIDRS], routeCatalog,
+      .header("x-bez-route-catalog-revision", routeCatalog.revision);
+    const policy = await loadPolicy();
+    const provider = dependencies.loadReviewedDesktopSmartDnsPolicy;
+    const project = async () => {
+      if (!desktopOptInAllowed || schema !== "2" || wantsDesktopSmartDns !== "1" || !bundle.accountId || !provider) return null;
+      try {
+        return projectDesktopSmartDnsPolicy(bundle.accountId, policy, await provider(bundle.accountId));
+      } catch {
+        // A missing/unavailable publication must not change existing policy or auth.
+        return null;
+      }
+    };
+    const desktopSmartDns = await project();
+    return reply
+      .send({ ...policy, ...(desktopSmartDns ? {desktopSmartDns} : {}), protectedDirectCidrs: [...BEZ_CONTROL_DIRECT_CIDRS], routeCatalog,
         ...(schema === "2" ? { endpointLabels: macosEndpointDisplayNames(bundle, dependencies.secure) } : {}),
         bezRecommendations: publication && (schema === "2" ? publication : legacyBezPublication(publication)) });
   };
-  app.get("/api/user/client-policy", clientPolicy);
+  app.get("/api/user/client-policy", clientPolicy(true));
   // Kept for already-installed macOS dashboards.
-  app.get("/api/user/macos-policy", clientPolicy);
+  app.get("/api/user/macos-policy", clientPolicy(false));
 }

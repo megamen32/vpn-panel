@@ -1,4 +1,8 @@
 #[cfg(unix)]
+#[path = "../desktop_dns_bundle.rs"]
+#[allow(dead_code)]
+mod desktop_dns_bundle;
+#[cfg(unix)]
 #[path = "native_dns/macos.rs"]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;

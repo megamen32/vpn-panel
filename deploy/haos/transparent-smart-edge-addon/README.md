@@ -127,6 +127,34 @@ earlier policy generation cannot refill it.
 The snapshot location is configurable through `SMARTDNS_CACHE_FILE`; the
 config path itself remains configurable through `SMART_DNS_CONFIG`.
 
+## Routing role
+
+This image and the server 44 standby share the LAN gateway adapter. Their
+supported settings are `routing_profile: gateway`, `routing_policy: smart`
+and `dns_integration: dns_only`. Omitted settings default to these values.
+`dns_only` means clients point their DNS at the LAN service; there is no new TUN
+or host DNS takeover. Existing forwarding for selected synthetic destinations
+and the two independent upstream configurations are unchanged.
+
+The shared planner validates the configuration before either image starts any
+services. `/usr/bin/run.sh --check-routing-profile` validates the mounted options
+without starting services. Standalone, DNS+TUN and Full are not supported by
+this adapter: it rejects them rather than silently falling back to Smart.
+
+Home Assistant exposes only that supported tuple. If an earlier UI saved
+`routing_policy: full` (or a different role/integration), check the saved
+options and explicitly restore the supported values before starting the add-on.
+Neither a config check nor the startup guard rewrites those values; migrate
+only the conflicting keys, keeping DNS binds, upstreams and other options.
+
+The legacy Go resolver can default unmatched DNS names to the proxy via
+`localDefaultRoute`. That is a DNS-answer policy, retains direct exceptions,
+and can be replaced by synchronized policy. It is not a full network tunnel:
+the selected synthetic address reaches the existing TLS forwarding path,
+not arbitrary destination IPs, protocols or traffic that bypasses DNS.
+A real gateway Full mode requires a separate LAN traffic adapter and tests
+for ingress scoping, routing, and rollback without taking over the host.
+
 ## DoH upstream circuit breaker
 
 After three consecutive DoH transport failures, the failed upstream is bypassed
@@ -147,6 +175,7 @@ do not require HAOS or change the default Rust toolchain:
 (cd smartedge && RUSTUP_TOOLCHAIN=1.82.0 go test -race ./...)
 (cd smartdns && gofmt -l .)
 ./tests/options-false.test.sh
+bash ./tests/routing-profile.test.sh
 ```
 
 The Codex adapter fixtures use the real planner. `BEZ_PLAN_TEST_BIN` may point

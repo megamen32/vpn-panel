@@ -1,0 +1,21 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {parseReceipt} from "../scripts/check-macos-launch-requirement.mjs";
+
+test("requires both positive controls and both crossed denials; parse failures do not count",()=>{
+  const text="match-a:ran\nmatch-b:ran\ncross-a:denied\ncross-b:denied\n";
+  assert.doesNotThrow(()=>parseReceipt(text));
+  for (const bad of [text.replace("cross-a:denied","cross-a:ran"),text.replace("match-a:ran",""),text+text,""]) {
+    assert.throws(()=>parseReceipt(bad),/incomplete/);
+  }
+});
+
+test("direct-launch fixture only runs on explicit dispatch or the exact dedicated push ref",async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const source=await readFile(new URL("../.github/workflows/bez-native-macos.yml",import.meta.url),"utf8");
+  const step=source.split("      - name: Probe public macOS direct-launch constraints (compatibility only)\n")[1]?.split("      - name: ")[0]??"";
+  const condition=(step.match(/^        if: (.+)$/m)??[])[1];
+  assert.equal(condition,"(github.event_name == 'workflow_dispatch' && inputs.launch_requirement_fixture) || (github.event_name == 'push' && github.ref == 'refs/heads/acceptance/macos-launch-constraint')");
+  assert.match(source,/if: github\.event\.repository\.private == false/);
+  assert.match(source,/launch_requirement_fixture:\n\s+description: Run disposable launch-constraint API fixture\n\s+type: boolean\n\s+default: false/);
+});

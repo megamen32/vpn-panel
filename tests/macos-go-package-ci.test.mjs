@@ -1,0 +1,34 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {readFile,mkdtemp,writeFile,mkdir,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {verifyPayload} from "../scripts/check-macos-go-package.mjs";
+
+test("package fixture verifies exact receipt, payload, architecture and release identity", async t => {
+  const dir=await mkdtemp(join(tmpdir(),"bez-go-pkg-test-"));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const payload=join(dir,"Payload");
+  await mkdir(payload);
+  const bytes=Buffer.alloc(40);
+  for (const [offset,value] of [[0,0xfeedfacf],[4,0x0100000c],[12,2],[16,1],[20,8]]) bytes.writeUInt32LE(value,offset);
+  const commit="a".repeat(40);
+  const artifact={name:"bez-smart-dns-go",bytes:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex")};
+  const receipt={schema:"bez.smart-dns-go.candidate.v1",sourceCommit:commit,platform:"macos-arm64",goVersion:"go1.26.4",artifact,runtimeAdmitted:false};
+  const manifest=Buffer.from(JSON.stringify(receipt));
+  await writeFile(join(payload,artifact.name),bytes,{mode:0o700});
+  await writeFile(join(payload,"candidate.json"),manifest);
+  await verifyPayload(payload,commit,"macos-arm64",manifest);
+  await assert.rejects(verifyPayload(payload,"b".repeat(40),"macos-arm64",manifest));
+  await assert.rejects(verifyPayload(payload,commit,"macos-x64",manifest));
+  await writeFile(join(payload,"extra"),"extra");
+  await assert.rejects(verifyPayload(payload,commit,"macos-arm64",manifest));
+  await rm(join(payload,"extra"));
+  bytes[39]^=1;
+  await writeFile(join(payload,artifact.name),bytes);
+  await assert.rejects(verifyPayload(payload,commit,"macos-arm64",manifest));
+  const altered=Buffer.concat([await readFile(join(payload,"candidate.json")),Buffer.from(" ")]);
+  await writeFile(join(payload,"candidate.json"),altered);
+  await assert.rejects(verifyPayload(payload,commit,"macos-arm64",manifest));
+});

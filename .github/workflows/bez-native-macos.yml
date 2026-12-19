@@ -1,0 +1,85 @@
+name: Bez native macOS
+
+on:
+  push:
+    branches: [main, 'acceptance/**']
+    paths:
+      - 'rust/bez-autoheal/**'
+      - 'scripts/smartdns-go/**'
+      - 'scripts/stage-standalone-smart-dns-go.mjs'
+      - 'scripts/check-macos-go-package.mjs'
+      - 'tests/macos-go-package-ci.test.mjs'
+      - 'tests/macos-native-ci.test.mjs'
+      - 'tests/smart-dns-go-staging.test.mjs'
+      - '.github/workflows/bez-native-macos.yml'
+  workflow_dispatch:
+    inputs:
+      launch_requirement_fixture:
+        description: Run disposable launch-constraint API fixture
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bez-native-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native:
+    if: github.event.repository.private == false
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-x64
+            runner: macos-15-intel
+            arch: x86_64
+          - platform: macos-arm64
+            runner: macos-15
+            arch: arm64
+    env:
+      CARGO_BUILD_JOBS: "2"
+      BEZ_EXPECTED_ARCH: ${{ matrix.arch }}
+      BEZ_PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: false
+      - name: Confirm native runner and check build-only staging
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$BEZ_EXPECTED_ARCH"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --test tests/macos-native-ci.test.mjs tests/smart-dns-go-staging.test.mjs tests/macos-go-package-ci.test.mjs
+          node scripts/stage-standalone-smart-dns-go.mjs --commit "$GITHUB_SHA" --platform "$BEZ_PLATFORM" --out "$RUNNER_TEMP/bez-go-dns-candidate"
+      - name: Expand and verify unsigned Go DNS compatibility fixture
+        run: |
+          set -euo pipefail
+          node scripts/check-macos-go-package.mjs "$RUNNER_TEMP/bez-go-dns-candidate" "$GITHUB_SHA" "$BEZ_PLATFORM" "$RUNNER_TEMP/bez-go-dns-package-fixture"
+      - name: Probe public macOS direct-launch constraints (compatibility only)
+        if: (github.event_name == 'workflow_dispatch' && inputs.launch_requirement_fixture) || (github.event_name == 'push' && github.ref == 'refs/heads/acceptance/macos-launch-constraint')
+        run: |
+          set -euo pipefail
+          node --test tests/macos-launch-requirement-fixture.test.mjs
+          node scripts/check-macos-launch-requirement.mjs "$BEZ_EXPECTED_ARCH"
+      - name: Test native candidate without changing the runner network
+        working-directory: rust/bez-autoheal
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.82.0 --profile minimal
+          cargo +1.82.0 test --locked -p bez-agent --bin bez-native-dns desktop_dns_plan
+          cargo +1.82.0 test --locked -p bez-agent --test runtime_entrypoint
+          cargo +1.82.0 test --locked -p bez-platform --test smart_dns_go_transport
+          cargo +1.82.0 test --locked -p bez-platform --lib runtime_update

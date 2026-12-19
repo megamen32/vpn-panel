@@ -23,8 +23,26 @@ test("native Intel canary refuses a non-Darwin host before creating a run or tou
 });
 
 
+const safetyFixtureTimeoutMs = 15000;
+
+function fixtureFailure(result: {
+ error?: Error & {code?: string}; signal: string | null; status: number | null;
+ stderr: string; stdout: string;
+}, timeoutMs: number): string {
+ const failure = result.error?.code || result.error?.name || "fixture failed";
+ const tail = [result.stderr, result.stdout].filter(Boolean).join("\n").slice(-4096).trimEnd();
+ return `${failure}; signal=${result.signal ?? "none"}; exit=${result.status ?? "none"}; fixture deadline=${timeoutMs}ms${tail ? "\n" + tail : ""}`;
+}
+
 test("native canary safety helpers reject expired/replaced leases and preserve independent settings",()=>{
- const result=spawnSync("python3",[resolve("tests/macos_intel_canary_safety.py")],
-  {encoding:"utf8",timeout:15000});
- assert.equal(result.status,0,result.stderr||result.stdout);
+ const result=spawnSync("python3",["-u",resolve("tests/macos_intel_canary_safety.py"),"-v"],
+  {encoding:"utf8",timeout:safetyFixtureTimeoutMs});
+ assert.equal(result.status,0,fixtureFailure(result,safetyFixtureTimeoutMs));
+});
+
+test("fixture child failure reports the timeout and last completed case",()=>{
+ const fixture = {error: Object.assign(new Error("spawn timed out"),{code:"ETIMEDOUT"}),
+  signal:"SIGTERM",status:null,stderr:"case_one ... ok\ncase_two ... ",stdout:""};
+ assert.match(fixtureFailure(fixture,15000),/ETIMEDOUT.*SIGTERM.*15000ms/);
+ assert.match(fixtureFailure(fixture,15000),/case_two/);
 });

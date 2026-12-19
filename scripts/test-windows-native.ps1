@@ -180,6 +180,11 @@ try {
  Assert-True ($launched.sourceCommit -ceq $ExpectedCommit) 'Stable Windows launcher did not resolve the installed runtime'
  $report.installerPassed=$true
 
+ $smartDnsRequest=Invoke-Bounded -File $powershell -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$launcher,'connection','smart-dns') -AllowFailure
+ Assert-True ($smartDnsRequest.Code -ne 0 -and $smartDnsRequest.Stderr.Contains('bez-native-dns') -and $smartDnsRequest.Stderr.Contains('network settings unchanged')) 'Installed native launcher must explain unavailable Smart DNS without activating another mode'
+ Assert-True (-not (Test-Path -LiteralPath (Join-Path $app 'runtime-jobs\xray-supervisor.json'))) 'Unavailable Smart DNS unexpectedly started the VPN engine'
+ $report.smartDnsUnavailablePassed=$true
+
  $settings=[ordered]@{
   'state'=('mode=smart'+$Lf);'endpoint'=('auto-maxspeed'+$Lf);'proxy-mode'=('mode=socks'+$Lf)
   'ports'=('socks=59198'+$Lf+'http=59199'+$Lf);'auto-update'=('enabled=0'+$Lf)

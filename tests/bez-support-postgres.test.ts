@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { initializeFixtureDatabase } from "./helpers/fixture-initdb.mjs";
 import { join } from "node:path";
 import net from "node:net";
 import { randomInt } from "node:crypto";
@@ -47,9 +48,7 @@ test("support HTTP lifecycle uses isolated PostgreSQL: consent, authorization, o
   let server:ChildProcess|undefined, pool:pg.Pool|undefined;
   const app=Fastify();
   try {
-    const data=join(directory,"data");
-    const init=spawnSync(join(bin,"initdb"),["-D",data,"-U","bez_fixture","-A","trust","--no-locale","--encoding=UTF8"],{encoding:"utf8",timeout:15000});
-    assert.equal(init.status,0,init.stderr);
+    const data=initializeFixtureDatabase(bin,directory);
     const port=await unusedPort();
     server=spawn(join(bin,"postgres"),["-D",data,"-h","127.0.0.1","-p",String(port),"-c","unix_socket_directories=","-c","max_connections=8","-c","shared_buffers=16MB","-c","fsync=off"],{stdio:["ignore","ignore","pipe"]});
     let log="";

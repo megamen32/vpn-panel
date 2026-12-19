@@ -1,6 +1,77 @@
 # Dot-sourced by test-windows-native.ps1. This executes the actual installed
 # Windows client against a private TLS origin; no public endpoint or account is
 # needed. Invoke-Bounded/Write-Json/Assert-True belong to that smoke harness.
+function Get-NativeSystemProxyReadback {
+ # Legacy /api/status projects a global connection as its transport (http/socks).
+ # Only the canonical state exposes the connection mode this gate validates.
+ $status=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 10 -NoProxy
+ $mode=if($null -ne $status -and $status.PSObject.Properties['connection']){$status.connection}else{$null}
+ $owned=if($null -ne $status -and $status.PSObject.Properties['proxyManaged']){$status.proxyManaged}else{$null}
+ $proxy=Get-WinInetEvidenceField $status 'proxy'
+ return [ordered]@{
+  running=(Get-WinInetEvidenceField $status 'running') -ceq $true
+  proxyReadbackAvailable=(Get-WinInetEvidenceField $proxy 'readbackAvailable') -ceq $true
+  connectionMode=if($mode -is [string] -and $mode -cin @('off','local','global','smart-dns','vpn')){$mode}else{'unknown'}
+  proxyManaged=$owned -is [bool] -and $owned
+ }
+}
+function Get-WinInetEvidenceField($Value,[string]$Name) {
+ if($null -ne $Value -and $Value.PSObject.Properties[$Name]) {return $Value.$Name}
+}
+function ConvertTo-NativeWinInetFailureEvidence($Readback,$Journal,$Registry,[bool]$JournalExists,[bool]$OwnedProcess,[bool]$HttpListener,[bool]$SocksListener,[string]$Expected) {
+ $applied=Get-WinInetEvidenceField $Journal 'applied'
+ $journalServer=Get-WinInetEvidenceField $applied 'server'
+ $server=Get-WinInetEvidenceField $Registry 'server'
+ $journalKnown=(Get-WinInetEvidenceField $Journal 'schema') -ceq 'bez.windows.proxy.v1' -and $journalServer -is [string]
+ $registryReadable=$null -ne $Registry
+ $enabled=(Get-WinInetEvidenceField $Registry 'enabled') -eq 1
+ return [ordered]@{
+  schema='bez.windows.wininet-failure.v1'
+  connectionIsGlobal=$Readback.connectionMode -ceq 'global'
+  proxyManaged=[bool]$Readback.proxyManaged
+  proxyReadbackAvailable=[bool]$Readback.proxyReadbackAvailable
+  runtimeRunning=[bool]$Readback.running
+  journalExists=$JournalExists
+  journalReadable=$journalKnown
+  journalMatchesExpected=$journalKnown -and $journalServer -ceq $Expected
+  registryReadable=$registryReadable
+  registryProxyEnabled=$registryReadable -and $enabled
+  registryMatchesExpected=$registryReadable -and $enabled -and $server -ceq $Expected
+  registryMatchesJournal=$registryReadable -and $journalKnown -and $enabled -and $server -ceq $journalServer
+  ownedProcessPresent=$OwnedProcess
+  ownedHttpListener=$HttpListener
+  ownedSocksListener=$SocksListener
+ }
+}
+function Save-NativeWinInetFailureEvidence($Readback,[string]$App,[string]$Directory,$Engine,[int]$HttpPort,[int]$SocksPort) {
+ $journalPath=Join-Path $App 'windows-proxy.json'
+ $journalExists=Test-Path -LiteralPath $journalPath -PathType Leaf
+ $journal=$null;$registry=$null;$owned=$false;$http=$false;$socks=$false
+ if($journalExists){
+  try {
+   $info=Get-Item -LiteralPath $journalPath -ErrorAction Stop
+   if($info.Length -le 262144 -and -not ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+    $journal=[IO.File]::ReadAllText($journalPath)|ConvertFrom-Json
+   }
+  } catch {}
+ }
+ try {
+  $key=Get-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop
+  $registry=[pscustomobject]@{server=$key.GetValue('ProxyServer',$null);enabled=$key.GetValue('ProxyEnable',$null)}
+ } catch {}
+ try {
+  $process=Get-Process -Id ([int]$Engine.childPid) -ErrorAction Stop
+  $expectedExe=Join-Path $App 'bin\xray.exe'
+  $owned=[string]::Equals($process.Path,$expectedExe,[StringComparison]::OrdinalIgnoreCase)
+  if($owned){
+   $ports=@(Get-NetTCPConnection -OwningProcess $process.Id -LocalAddress '127.0.0.1' -LocalPort @($HttpPort,$SocksPort) -State Listen -ErrorAction Stop | Select-Object -ExpandProperty LocalPort)
+   $http=$ports -contains $HttpPort;$socks=$ports -contains $SocksPort
+  }
+ } catch {}
+ $expected='http=127.0.0.1:'+$HttpPort+';https=127.0.0.1:'+$HttpPort
+ $evidence=ConvertTo-NativeWinInetFailureEvidence $Readback $journal $registry $journalExists $owned $http $socks $expected
+ Write-Json (Join-Path $Directory 'wininet-status-readback.json') $evidence
+}
 function Invoke-NativeTransportAcceptance([string]$Bez,[string]$App,[string]$Directory) {
  $Utf8=[Text.UTF8Encoding]::new($false)
  [void][IO.Directory]::CreateDirectory($Directory)
@@ -133,8 +204,14 @@ try {
   Assert-True ($response.Stdout -ceq $proof) 'Real HTTPS CONNECT request through native Windows HTTP returned the wrong content'
   $result.httpConnectPassed=$true
   [void](Invoke-Bounded -File $Bez -Arguments @('connection','http') -Seconds 25)
-  $status=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/status' -TimeoutSec 10 -NoProxy
-  Assert-True ($status.connection -ceq 'global' -and $status.proxyManaged -eq $true) 'WinINet proxy was not owned and verified by the native Windows adapter'
+  $readback=Get-NativeSystemProxyReadback
+  if($readback.connectionMode -cne 'global' -or -not $readback.proxyManaged){
+   # Capture readback before teardown; diagnostics cannot change the gate.
+   try { Save-NativeWinInetFailureEvidence $readback $App $Directory $engine $http $socks } catch {}
+  } else {
+   Write-Json (Join-Path $Directory 'wininet-status-readback.json') $readback
+  }
+  Assert-True ($readback.connectionMode -ceq 'global' -and $readback.proxyManaged) ('WinINet proxy was not owned and verified by the native Windows adapter (connection='+$readback.connectionMode+', proxyManaged='+$readback.proxyManaged+')')
   $journal=[IO.File]::ReadAllText((Join-Path $App 'windows-proxy.json'))|ConvertFrom-Json
   Assert-True ($journal.applied.server -ceq ('http=127.0.0.1:'+$http+';https=127.0.0.1:'+$http)) 'Windows adapter applied an unexpected system proxy'
   $result.systemProxyReadbackPassed=$true
