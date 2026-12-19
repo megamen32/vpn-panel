@@ -22,6 +22,8 @@ jobs:
           - {runner: windows-latest, platform: windows-x64, arch: x64, target: x86_64-pc-windows-msvc}
           - {runner: windows-11-arm, platform: windows-arm64, arch: arm64, target: aarch64-pc-windows-msvc}
     env:
+      # Match the existing full native cold build, not the old checkout override.
+      RUSTUP_TOOLCHAIN: stable
       CARGO_BUILD_JOBS: "2"
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       BEZ_BASELINE_COMMIT: d74a3987e2e0d44197fed8625b80b34a182be273
@@ -50,6 +52,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Baseline checkout failed' }
           Push-Location (Join-Path $source rust/bez-autoheal)
           try {
+            rustup update stable --no-self-update
+            if ($LASTEXITCODE -ne 0) { throw 'Could not provision stable toolchain' }
+            cargo --version
+            if ($LASTEXITCODE -ne 0) { throw 'Cargo toolchain unavailable' }
             rustup target add $env:BEZ_RUST_TARGET
             if ($LASTEXITCODE -ne 0) { throw 'Could not provision exact Rust target' }
             cargo fetch --locked --target $env:BEZ_RUST_TARGET

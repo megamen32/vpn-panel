@@ -81,3 +81,13 @@ class DispatchEnrollmentTests(unittest.TestCase):
         self.assertIn("${{ inputs.release_baseline_publisher }}", step)
         self.assertNotIn("vars.", step)
         self.assertNotIn("github.sha", step)
+
+    def test_publisher_fetch_uses_same_stable_toolchain_as_cold_consumer(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        producer = (workflows / "acceptance-windows-release-baseline.yml").read_text()
+        consumer = (workflows / "bez-native-windows.yml").read_text()
+        native = consumer.split("\n  native:\n", 1)[1]
+        self.assertIn("RUSTUP_TOOLCHAIN: stable", native)
+        self.assertIn("RUSTUP_TOOLCHAIN: stable", producer)
+        self.assertLess(producer.index("rustup update stable --no-self-update"),
+                        producer.index("cargo fetch --locked"))
