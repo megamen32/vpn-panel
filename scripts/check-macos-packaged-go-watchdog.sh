@@ -3,8 +3,10 @@ set -euo pipefail
 umask 077
 [[ "$(uname -s)" == Darwin && "${GITHUB_ACTIONS:-}" == true &&
    "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
-   "${GITHUB_REF:-}" == refs/heads/acceptance/macos-packaged-go-watchdog &&
+   "${GITHUB_REF:-}" == refs/heads/acceptance/macos-packaged-go-watchdog-intel &&
    -n "${RUNNER_TEMP:-}" ]]
+[[ "$(uname -m)" == "$BEZ_PACKAGE_ARCH" ]]
+[[ "$BEZ_PACKAGE_ARCH" == x86_64 && "$BEZ_PACKAGE_PLATFORM" == macos-x64 ]]
 phase=preflight
 trap 'rc=$?; [[ "$rc" == 0 ]] || printf "packaged Go native lab failed at %s (code %s)\n" "$phase" "$rc" >&2' EXIT
 uid="$(id -u)"; login="$(id -un)"
@@ -64,7 +66,7 @@ done
 /bin/launchctl print "gui/$uid" >/dev/null
 phase=verify-and-install-real-pkg
 shopt -s nullglob
-packages=("$out"/*/Bez-*-macos-*-go-dns-candidate.pkg)
+packages=("$out"/*/Bez-*-"$BEZ_PACKAGE_PLATFORM"-go-dns-candidate.pkg)
 [[ "${#packages[@]}" == 1 ]]
 pkg="${packages[0]}"
 /usr/sbin/pkgutil --expand-full "$pkg" "$out/expanded"
@@ -84,6 +86,7 @@ assert.equal(receipt.sha256,digest(readFileSync(pkg)));
 const candidate=JSON.parse(readFileSync(join(runtime,"bez-smart-dns-go.candidate.json")));
 const executable=readFileSync(join(runtime,"bez-smart-dns-go"));
 assert.equal(candidate.sourceCommit,sha);
+assert.equal(candidate.platform,process.env.BEZ_PACKAGE_PLATFORM);
 assert.equal(candidate.runtimeAdmitted,false);
 assert.equal(candidate.artifact.name,"bez-smart-dns-go");
 assert.equal(candidate.artifact.bytes,executable.length);
