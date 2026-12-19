@@ -7,6 +7,8 @@ pub mod routing;
 pub mod site_rules;
 pub mod smart_dns;
 pub mod system_route;
+pub mod windows_full_tun;
+pub mod windows_smart_dns_worker;
 
 pub use exit_country::{AiCountry, ExitCountry, ExitCountrySettings};
 pub use hosts::{HostsEdge as PolicyHostsEdge, HostsInput, HostsPlan as PolicyHostsPlan};

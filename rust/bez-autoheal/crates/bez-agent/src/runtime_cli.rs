@@ -84,6 +84,12 @@ pub fn execute(args: &[String]) -> Result<String> {
             let recovered=recover_runtime()?;
             Ok(format!("{}\n",json!({"recovered":recovered})))
         }
+        #[cfg(not(windows))]
+        ["runtime","recover-guarded",previous,interrupted]=>{
+            platform_required()?;
+            let recovered=recover_guarded_runtime(previous,interrupted)?;
+            Ok(format!("{}\n",json!({"recovered":recovered})))
+        }
         ["runtime","start"]=>{
             platform_required()?;ensure_service(WEB_LABEL,true)?;wait_web(None,Duration::from_secs(15))?;
             ensure_service(TRAY_LABEL,true)?;
@@ -611,6 +617,32 @@ fn recover_runtime() -> Result<bool> {
         },
     )?)
 }
+#[cfg(not(windows))]
+fn recover_guarded_runtime(previous: &str, interrupted: &str) -> Result<bool> {
+    stop_latch()?;
+    let _desktop = native_cli::desktop_operation_lock()?;
+    stop_latch()?;
+    #[cfg(target_os = "macos")]
+    let mut consumers = native_cli::capture_runtime_consumers()?;
+    Ok(runtime_update::recover_expected_interrupted_with(
+        &runtime_root()?,
+        previous,
+        interrupted,
+        |_verified_previous| {
+            (|| -> Result<()> {
+                stop_latch()?;
+                #[cfg(target_os = "macos")]
+                native_cli::reload_runtime_consumers(&mut consumers)?;
+                stop_latch()?;
+                reload_loaded_services()?;
+                stop_latch()?;
+                Ok(())
+            })()
+            .map_err(|error| error.to_string())
+        },
+    )?)
+}
+
 fn recover_pending_runtime() -> Result<()> {
     recover_runtime()?;
     Ok(())

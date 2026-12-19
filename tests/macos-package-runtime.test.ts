@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, symlinkSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, symlinkSync, existsSync, readFileSync, readlinkSync, realpathSync, lstatSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { macosPrivilegeSetupShell, macosPrivilegeRootSetupShell, macosPackageOwnershipRepairShell } from "../src/macos-privileges.js";
@@ -99,18 +100,62 @@ test("packaged client has a setup entrypoint and uses its selected interpreter i
   assert.doesNotMatch(cli.slice(cli.indexOf("BEZ_RUNTIME_DIR=")), /\/usr\/bin\/python3[ \t]+-/);
 });
 function setupFixture(scenario: string) {
-  const root = mkdtempSync(join(tmpdir(), "bez-setup-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "bez-setup-"));
   const app = join(root, "app"), cliDir = join(root, "bin");
-  mkdirSync(app); mkdirSync(cliDir);
+  mkdirSync(app, { mode: 0o700 }); mkdirSync(cliDir, { mode: 0o700 });
+  const recoveryFiles = {
+    WEB_PYTHON_PLIST_PATH: join(app, "python-recovery.plist"),
+    WEB_OLD_PYTHON_PLIST_PATH: join(root, "old-python.plist"),
+    WEB_OLD_AUTOHEAL_PLIST_PATH: join(root, "old-autoheal.plist"),
+    PYTHON_ARCHIVE: join(app, "com.bezrabotnyi.bez-web-python.previous.plist"),
+    AUTOHEAL_ARCHIVE: join(app, "com.bezrabotnyi.bez-rust-autoheal.previous.plist"),
+  };
+  if (scenario === "failed-migration") {
+    for (const [name, path] of Object.entries(recoveryFiles)) {
+      if (name !== "AUTOHEAL_ARCHIVE") writeFileSync(path, "old-" + name);
+    }
+    writeFileSync(join(app, "proxy-state"), "old-proxy");
+    writeFileSync(join(app, "xray.plist"), "old-xray-plist");
+  }
   const source = join(root, "candidate"), cli = join(cliDir, "bez"), config = join(app, "config"), state = join(app, "state");
   writeFileSync(source, String.raw`#!/bin/bash
 printf '%s|%s|%s\n' "$1" "@{BEZ_ONLINE_BOOTSTRAP:-unset}" "@{BEZ_SETUP_APPLY:-unset}" > "$TEST_ROOT/calls"
-printf new-config > "$TEST_ROOT/app/config"
+if [[ "$SCENARIO" == interrupted ]]; then
+  eval "$TEST_SETUP_WRITES"
+  printf new-config > "$TEST_ROOT/app/.config-owned"
+  chmod 600 "$TEST_ROOT/app/.config-owned"
+  setup_replace_managed "$TEST_ROOT/app/.config-owned" "$CONFIG_PATH" || exit 9
+  printf new-web > "$TEST_ROOT/app/.web-owned"
+  chmod 600 "$TEST_ROOT/app/.web-owned"
+  setup_replace_managed "$TEST_ROOT/app/.web-owned" "$WEB_PLIST_PATH" || exit 9
+else
+  printf new-config > "$TEST_ROOT/app/config"
+fi
 if [[ "$1" == install ]]; then printf global > "$TEST_ROOT/app/state"; fi
-case "$SCENARIO" in failed|rollback-failed|failed-global|failed-foreign) exit 7 ;; esac
+if [[ "$SCENARIO" == failed-migration ]]; then
+  printf new-recovery > "$WEB_PYTHON_PLIST_PATH"
+  mv -f "$WEB_OLD_PYTHON_PLIST_PATH" "$PYTHON_ARCHIVE"
+  mv -f "$WEB_OLD_AUTOHEAL_PLIST_PATH" "$AUTOHEAL_ARCHIVE"
+  printf new-proxy > "$PROXY_STATE"
+  printf new-xray > "$PLIST_PATH"
+fi
+if [[ "$SCENARIO" == interrupted ]]; then
+  kill -KILL "$PPID"
+  exit 7
+fi
+case "$SCENARIO" in failed-linked-launcher|failed-migration|failed|rollback-failed|failed-global|failed-foreign) exit 7 ;; esac
 `.replaceAll("@{", "$" + "{"), { mode: 0o700 });
-  writeFileSync(cli, "old-client");
-  writeFileSync(config, "old-config");
+  if (scenario === "interrupted" || scenario === "failed-linked-launcher") {
+    const prior = join(cliDir, "previous-bez");
+    writeFileSync(prior, "old-linked-client");
+    symlinkSync("./previous-bez", cli);
+    const runtime = join(root, ".local/lib/bez-rust");
+    mkdirSync(runtime, { recursive: true });
+    symlinkSync("releases/old-macos-x64", join(runtime, "current"));
+  } else {
+    writeFileSync(cli, "old-client", { mode: 0o700 });
+  }
+  writeFileSync(config, "old-config", { mode: 0o600 });
   writeFileSync(state, "all");
   if (scenario === "failed-global" || scenario === "failed-foreign") writeFileSync(join(app, "proxy-state"), "old-proxy");
   const env = {
@@ -120,23 +165,33 @@ case "$SCENARIO" in failed|rollback-failed|failed-global|failed-foreign) exit 7 
     WEB_PLIST_PATH: join(app, "web.plist"), TRAY_PLIST_PATH: join(app, "tray.plist"), GEO_DIR: join(app, "geo"),
     LABEL: "xray", WEB_LABEL: "web", TRAY_LABEL: "tray", LAUNCH_DOMAIN: "gui/1000",
     BEZ_SETUP_STAGED_CLI: source, CLI_VERSION: "test", CLI_LATEST_VERSION: scenario === "wrong-version" ? "other" : "test",
-    TEST_ROOT: root, SCENARIO: scenario,
+    WEB_PYTHON_LABEL: "old-python", WEB_OLD_AUTOHEAL_LABEL: "old-autoheal",
+    ...recoveryFiles,
+    HOME: root, TEST_ROOT: root, SCENARIO: scenario, BEZ_PYTHON: "/usr/bin/python3",
+    TEST_SETUP_WRITES: macosPackagedSetupShell.slice(0, macosPackagedSetupShell.indexOf("\nsetup_bez()")),
   };
   const assignments = Object.entries(env).map(([k, v]) => "export " + k + "=" + quote(v)).join("\n");
   const funcs = String.raw`
 need_macos() { :; }
 die() { echo "$*" >&2; exit 1; }
-id() { echo 1000; }
-stat() { echo 1000; }
+id() { /usr/bin/id "$@"; }
+stat() { /usr/bin/id -u; }
 installed() { [[ "$SCENARIO" != fresh ]]; }
-loaded() { [[ "$SCENARIO" == failed-global || "$SCENARIO" == failed-foreign ]]; }
+loaded() { [[ "$SCENARIO" == failed-global || "$SCENARIO" == failed-foreign || "$SCENARIO" == failed-migration ]]; }
 web_loaded() { return 1; }
 tray_loaded() { return 1; }
 restore_proxies() { :; }
-system_proxy_active() { [[ "$SCENARIO" == failed-global ]]; }
+system_proxy_active() { [[ "$SCENARIO" == failed-global || "$SCENARIO" == failed-migration ]]; }
 read_ports() { :; }
 apply_proxies() { cp "$PROXY_STATE" "$TEST_ROOT/restored-proxy"; }
-launchctl() { :; }
+launchctl() {
+  if [[ "$1" == print ]]; then
+    [[ "$SCENARIO" == failed-migration && ! -e "$TEST_ROOT/calls" && ( "$2" == */old-python || "$2" == */old-autoheal ) ]]
+  elif [[ "$1" == bootstrap ]]; then
+    printf '%s|%s
+' "$3" "$(cat "$3")" >> "$TEST_ROOT/restored-jobs"
+  fi
+}
 wait_proxy() { :; }
 activate_native_cli() {
   printf '%s|%s' "$(cat "$CONFIG_PATH")" "$(cat "$STATE_PATH")" > "$TEST_ROOT/native-activation"
@@ -147,10 +202,34 @@ cp() {
   command cp "$@"
 }
 `.replaceAll("@{", "$" + "{");
-  const result = spawnSync("/bin/bash", ["-c", "set -euo pipefail\n" + assignments + "\n" + funcs + "\n" + macosPackagedSetupShell + "\nsetup_bez", source], { encoding: "utf8" });
+  const lock = join(app, "runtime.lock");
+  const wrapper = "import fcntl, os, sys; fd=os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); fcntl.flock(fd, fcntl.LOCK_EX); os.set_inheritable(fd,True); os.environ['BEZ_RUNTIME_LOCK_FD']=str(fd); os.execv('/bin/bash',['/bin/bash', *sys.argv[2:]])";
+  const result = spawnSync("/usr/bin/python3", ["-c", wrapper, lock, "-c", "set -euo pipefail\n" + assignments + "\n" + funcs + "\n" + macosPackagedSetupShell + "\nsetup_bez", source], { encoding: "utf8" });
   const details = { ...result, nativeActivation: existsSync(join(root, "native-activation")) ? readFileSync(join(root, "native-activation"), "utf8") : "", restoredProxy: existsSync(join(root, "restored-proxy")) ? readFileSync(join(root, "restored-proxy"), "utf8") : "", cli: readFileSync(cli, "utf8"), config: readFileSync(config, "utf8"), state: readFileSync(state, "utf8"), calls: existsSync(join(root, "calls")) ? readFileSync(join(root, "calls"), "utf8").trim() : "", backups: readdirSync(cliDir).filter(x => x.startsWith(".bez-setup.")) };
+  const recovery = Object.fromEntries(Object.entries(recoveryFiles).map(([name, path]) =>
+    [name, existsSync(path) ? readFileSync(path, "utf8") : null]));
+  const jobs = join(root, "restored-jobs");
+  const restoredJobs = existsSync(jobs) ? readFileSync(jobs, "utf8").trimEnd().split("\n")
+    .map(line => line.replace(root + "/", "")) : [];
+  const restoredLauncherLink = lstatSync(cli).isSymbolicLink() ? readlinkSync(cli) : null;
+  const stage = details.backups[0] ? join(cliDir, details.backups[0]) : null;
+  const receipt = stage ? join(stage, "preimage-v1") : null;
+  const preimage = receipt && existsSync(receipt) ? readFileSync(receipt, "utf8").split(String.fromCharCode(0)) : [];
+  const savedLauncher = stage ? join(stage, "file-0") : null;
+  const savedLauncherLink = savedLauncher && lstatSync(savedLauncher, { throwIfNoEntry: false })?.isSymbolicLink() ? readlinkSync(savedLauncher) : null;
+  let afterReplay = null;
+  if (scenario === "interrupted" && receipt && existsSync(receipt)) {
+    const stop = join(root, "Library/Application Support/BezCanary/STOP.json");
+    mkdirSync(join(root, "Library/Application Support/BezCanary"), { recursive: true, mode: 0o700 });
+    writeFileSync(stop, "external STOP", { mode: 0o600 });
+    const sha = createHash("sha256").update(readFileSync(receipt)).digest("hex");
+    const result = spawnSync("/bin/bash", ["-c", "set -euo pipefail\n" + assignments + "\n" + macosPackagedSetupShell + '\nsetup_recover_files "$1" "$2"', "recovery", details.backups[0], sha], { encoding: "utf8" });
+    afterReplay = {status:result.status, stderr:result.stderr, stdout:result.stdout,
+      launcher:lstatSync(cli).isSymbolicLink() ? readlinkSync(cli) : null,
+      config:readFileSync(config,"utf8"), web:existsSync(join(app,"web.plist")), stop:readFileSync(stop,"utf8")};
+  }
   rmSync(root, { recursive: true, force: true });
-  return details;
+  return { ...details, recovery, restoredJobs, preimage, savedLauncherLink, restoredLauncherLink, afterReplay };
 }
 test("setup updates existing state and uses Global on a fresh install", () => {
   const existing = setupFixture("existing");
@@ -186,6 +265,59 @@ test("failed setup restores previous CLI and config and retains evidence if roll
   assert.match(failed.stderr, /rollback failed/);
   assert.equal(failed.backups.length, 1);
 });
+test("failed setup restores migrated recovery plists, previously loaded agents and proxy preimage", () => {
+  const result = setupFixture("failed-migration");
+  assert.notEqual(result.status, 0);
+  assert.equal(result.cli, "old-client");
+  assert.equal(result.config, "old-config");
+  assert.equal(result.restoredProxy, "old-proxy");
+  assert.deepEqual(result.recovery, {
+    WEB_PYTHON_PLIST_PATH: "old-WEB_PYTHON_PLIST_PATH",
+    WEB_OLD_PYTHON_PLIST_PATH: "old-WEB_OLD_PYTHON_PLIST_PATH",
+    WEB_OLD_AUTOHEAL_PLIST_PATH: "old-WEB_OLD_AUTOHEAL_PLIST_PATH",
+    PYTHON_ARCHIVE: "old-PYTHON_ARCHIVE",
+    AUTOHEAL_ARCHIVE: null,
+  });
+  assert.deepEqual(result.restoredJobs, [
+    "app/xray.plist|old-xray-plist",
+    "old-python.plist|old-WEB_OLD_PYTHON_PLIST_PATH",
+    "old-autoheal.plist|old-WEB_OLD_AUTOHEAL_PLIST_PATH",
+  ]);
+  assert.deepEqual(result.backups, []);
+});
+test("setup rollback restores the original native launcher link instead of its target bytes",()=>{
+  const result = setupFixture("failed-linked-launcher");
+  assert.notEqual(result.status, 0);
+  assert.equal(result.restoredLauncherLink, "./previous-bez");
+  assert.equal(result.cli, "old-linked-client");
+  assert.deepEqual(result.backups, []);
+});
+
+test("a killed setup leaves previous launcher, runtime pointer and app recovery evidence",()=>{
+  const result = setupFixture("interrupted");
+  assert.notEqual(result.status, 0);
+  assert.match(result.cli, /^#!\/bin\/bash/);
+  assert.equal(result.config, "new-config");
+  assert.equal(result.backups.length, 1);
+  assert.equal(result.savedLauncherLink, "./previous-bez");
+  const [schema,uid,candidateSha,installed,xray,web,tray,python,autoheal,global,runtimeKind,runtimeTarget,...rows] = result.preimage;
+  assert.equal(schema, "bez.setup.preimage.v1");
+  assert.equal(uid, String(process.getuid!()));
+  assert.match(candidateSha, /^[a-f0-9]{64}$/);
+  assert.deepEqual([installed,xray,web,tray,python,autoheal,global], ["1","0","0","0","0","0","0"]);
+  assert.deepEqual([runtimeKind,runtimeTarget], ["symlink","releases/old-macos-x64"]);
+  assert.deepEqual(rows.slice(0,2), ["link","./previous-bez"]);
+  assert.ok(rows.some(x=>/^[a-f0-9]{64}$/.test(x)));
+  assert.equal(result.afterReplay?.status,0,result.afterReplay?.stderr);
+  const proof=JSON.parse(result.afterReplay!.stdout);
+  assert.equal(proof.restored,3);
+  assert.equal(proof.servicesRestarted,false);
+  assert.equal(result.afterReplay?.launcher,"./previous-bez");
+  assert.equal(result.afterReplay?.config,"old-config");
+  assert.equal(result.afterReplay?.web,false);
+  assert.equal(result.afterReplay?.stop,"external STOP");
+});
+
 test("setup version mismatch is rejected before replacing the CLI", () => {
   const result = setupFixture("wrong-version");
   assert.notEqual(result.status, 0);

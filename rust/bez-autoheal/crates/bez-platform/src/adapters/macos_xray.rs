@@ -45,6 +45,27 @@ const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(220);
 /// `prepared_config` must already contain the TUN inbound and its routing
 /// policy.  `physical_interface` and the helper route set are likewise
 /// selected before this adapter is called.
+#[derive(Clone, Eq, PartialEq)]
+struct NativeGuardedBinding([u8; 65]);
+impl std::fmt::Debug for NativeGuardedBinding {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("NativeGuardedBinding([redacted])")
+    }
+}
+impl NativeGuardedBinding {
+    fn parse(value: &str) -> Result<Self, MacosXrayError> {
+        if value.len() != 64
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(MacosXrayError::Protocol("invalid native guarded binding"));
+        }
+        let mut frame = [b'\n'; 65];
+        frame[..64].copy_from_slice(value.as_bytes());
+        Ok(Self(frame))
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MacosXrayPlan {
     pub binary: PathBuf,
@@ -60,6 +81,7 @@ pub struct MacosXrayPlan {
     /// published in the state record so readers can tell which configuration
     /// the running engine loaded.
     pub config_revision: Option<String>,
+    guarded_binding: Option<NativeGuardedBinding>,
     pub prepare_timeout: Duration,
     pub startup_timeout: Duration,
     pub poll_interval: Duration,
@@ -89,12 +111,19 @@ impl MacosXrayPlan {
             physical_interface: physical_interface.into(),
             socks_port,
             config_revision: None,
+            guarded_binding: None,
             prepare_timeout: DEFAULT_PREPARE_TIMEOUT,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             poll_interval: DEFAULT_POLL_INTERVAL,
         }
     }
 
+    /// Staged opt-in: the root helper independently proves route ownership and
+    /// the enrollment behind this opaque value; no route input comes from here.
+    pub fn with_guarded_binding(mut self, binding: &str) -> Result<Self, MacosXrayError> {
+        self.guarded_binding = Some(NativeGuardedBinding::parse(binding)?);
+        Ok(self)
+    }
     /// The same plan, recording which source configuration it starts.
     pub fn with_config_revision(self, revision: impl Into<String>) -> Self {
         Self {
@@ -939,8 +968,9 @@ pub struct TunLease {
 fn receive_tun(
     plan: &MacosXrayPlan,
 ) -> Result<(std::os::unix::net::UnixStream, Child, TunLease), MacosXrayError> {
+    use std::io::Write;
     use std::os::unix::net::UnixStream;
-    let (channel, sender) = UnixStream::pair().map_err(|source| MacosXrayError::Io {
+    let (mut channel, sender) = UnixStream::pair().map_err(|source| MacosXrayError::Io {
         operation: "create Xray helper channel",
         path: None,
         source,
@@ -963,7 +993,11 @@ fn receive_tun(
     let mut helper = Command::new("/usr/bin/sudo")
         .args(["-k", "-n"])
         .arg(&plan.helper)
-        .arg("native-fd")
+        .arg(if plan.guarded_binding.is_some() {
+            "native-watchdog-fd"
+        } else {
+            "native-fd"
+        })
         .stdin(Stdio::null())
         .stdout(Stdio::from(sender))
         .stderr(Stdio::inherit())
@@ -973,6 +1007,17 @@ fn receive_tun(
             path: Some(plan.helper.clone()),
             source,
         })?;
+    if let Some(binding) = &plan.guarded_binding {
+        if let Err(source) = channel.write_all(&binding.0) {
+            drop(channel);
+            let _ = wait_for_helper(&mut helper, Duration::from_secs(2));
+            return Err(MacosXrayError::Io {
+                operation: "send exact guarded FD binding",
+                path: None,
+                source,
+            });
+        }
+    }
     match receive_tun_fd(&channel) {
         Ok(tun) => Ok((channel, helper, tun)),
         Err(error) => {
@@ -1357,5 +1402,21 @@ mod system_route_tests {
             config["routing"]["balancers"][0]["fallbackTag"],
             "bez-system"
         );
+    }
+}
+
+#[cfg(test)]
+mod guarded_binding_tests {
+    use super::*;
+    #[test]
+    fn exact_binding_encodes_only_lowercase_digest_and_final_delimiter() {
+        let value = "a".repeat(64);
+        let frame = NativeGuardedBinding::parse(&value).unwrap();
+        assert_eq!(&frame.0[..64], value.as_bytes());
+        assert_eq!(frame.0[64], b'\n');
+        assert!(!format!("{frame:?}").contains(&value));
+        for invalid in [value.to_uppercase(), format!("{value}\n"), "0/0".into()] {
+            assert!(NativeGuardedBinding::parse(&invalid).is_err());
+        }
     }
 }

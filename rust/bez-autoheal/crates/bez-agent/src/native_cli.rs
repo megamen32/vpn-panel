@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 mod autoheal;
 mod browser;
 mod configuration;
+mod configured;
 mod egress;
 mod healing;
 #[cfg(not(windows))]
@@ -34,6 +35,8 @@ mod tailscale;
 mod traffic;
 #[cfg(windows)]
 mod windows;
+mod windows_dispatch;
+pub(crate) use windows_dispatch::smart_dns_unavailable;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 const HELPER: &str = "/Library/PrivilegedHelperTools/com.bezrabotnyi.bez";
@@ -309,11 +312,36 @@ pub fn execute(args: &[String]) -> Result<String> {
     execute_guarded(args, || true)
 }
 pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<String> {
+    if let Some(message) = smart_dns_unavailable(cfg!(windows), args) {
+        return Err(message.into());
+    }
     if !supports(args) {
         return Err("native command is unavailable".into());
     }
     let root = state_dir()?;
     let parts: Vec<&str> = args.iter().map(String::as_str).collect();
+    let configured_activation = matches!(
+        parts.as_slice(),
+        ["connection" | "tray-connection", "configured"]
+    );
+    let parts = match parts.as_slice() {
+        ["connection", "configured", "--plan"] => {
+            if !guard() {
+                return Err("support_consent_expired".into());
+            }
+            return Ok(format!(
+                "{}\n",
+                serde_json::to_string(&configured::load(&root)?)?
+            ));
+        }
+        [command @ ("connection" | "tray-connection"), "configured"] => {
+            vec![
+                *command,
+                configured::activation_mode(&configured::load(&root)?)?,
+            ]
+        }
+        _ => parts,
+    };
     let mutating = !matches!(
         parts.as_slice(),
         ["help" | "--help" | "-h"]
@@ -370,12 +398,18 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
     if !guard() {
         return Err("support_consent_expired".into());
     }
+    if configured_activation {
+        configured::verify_installed_policy(&root)?;
+    }
     if mutating {
         if cleanup {
             let _ = configuration::recover_heal_transaction(&root, false);
         } else {
             configuration::recover_heal_transaction(&root, true)?;
         }
+    }
+    if configured_activation {
+        configured::verify_installed_policy(&root)?;
     }
     progress::tracked(&root, &parts, || dispatch(&root, &parts))
 }
@@ -1806,7 +1840,13 @@ fn native_tun_arguments(args: &[String]) -> bool {
         || (args
             .first()
             .is_some_and(|a| a.ends_with("/bez-native-xray"))
-            && args.get(1).is_some_and(|mode| mode == "run"))
+            && (args.get(1).is_some_and(|mode| mode == "run")
+                || (args.len() == 5
+                    && args[1] == "run-guarded"
+                    && args[4].len() == 64
+                    && args[4]
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))))
 }
 fn xray_job_is_native() -> Result<bool> {
     let path = xray_job()?;
@@ -2188,6 +2228,29 @@ mod guarded_off_tests {
 fn vpn_off(root: &Path) -> Result<()> {
     vpn_off_mode(root, true)
 }
+fn route_off_readback_opt_in() -> Result<bool> {
+    let marker =
+        Path::new("/Library/Application Support/BezVPN/native-route-off-verification.enabled");
+    let metadata = match fs::symlink_metadata(marker) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 || metadata.nlink() != 1 {
+            return Err("untrusted native route-off verification marker".into());
+        }
+    }
+    if !metadata.is_file()
+        || read_file(marker, 64, false)? != b"bez.native-route-off-verification.v1\n"
+    {
+        return Err("invalid native route-off verification marker".into());
+    }
+    Ok(true)
+}
+
 fn vpn_off_mode(root: &Path, resume_local: bool) -> Result<()> {
     #[cfg(windows)]
     {
@@ -2201,8 +2264,29 @@ fn vpn_off_mode(root: &Path, resume_local: bool) -> Result<()> {
             Box::new(|| {
                 if xray_job_is_native()? {
                     let previous = read_file(&xray_job()?, MAX_FILE, false)?;
+                    // Capture the exact native interface before issuing stop,
+                    // but do not let an observation error prevent clean-off.
+                    let route_proof = route_off_readback_opt_in().and_then(|enabled| {
+                        if enabled {
+                            native_interface(root)?.map(Some).ok_or_else(|| {
+                                "cannot identify exact native tunnel for route-off proof".into()
+                            })
+                        } else {
+                            Ok(None)
+                        }
+                    });
                     write_xray_job(root, false)?;
                     stop_daemon()?;
+                    if let Some(interface) = route_proof? {
+                        let response = privileged(
+                            "native-route-off-check",
+                            Some(format!("{interface}\n").as_bytes()),
+                            6,
+                        )?;
+                        if response.stdout != "native-route-off-verified\n" {
+                            return Err("native route-off checkpoint was not verified".into());
+                        }
+                    }
                     if resume_local && check_stop().is_ok() {
                         if let Err(error) = ensure_daemon(root) {
                             atomic_write(&xray_job()?, &previous)?;
@@ -3364,6 +3448,11 @@ mod tests {
         };
         assert!(!native_tun_arguments(&args("proxy")));
         assert!(native_tun_arguments(&args("run")));
+        let mut guarded = args("run-guarded");
+        guarded.push("a".repeat(64));
+        assert!(native_tun_arguments(&guarded));
+        *guarded.last_mut().unwrap() = "../wrong".into();
+        assert!(!native_tun_arguments(&guarded));
         assert!(!native_tun_arguments(&args("status")));
         assert!(native_tun_arguments(&[
             "python3".into(),

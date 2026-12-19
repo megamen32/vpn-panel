@@ -188,6 +188,16 @@ export async function buildInstaller(options){
    const input=path.join(runtime,name+".swift");await writeFile(input,macosNativeComponentSource(name,source));
    await run("xcrun",["swiftc","-target",arch+"-apple-macos12.0",input,"-o",path.join(runtime,name)],{timeout:180000,maxBuffer:1024*1024});
   }
+  // Named package-only capability; the v1 runtime manifest/Go signed format
+  // are intentionally unchanged. The installer checks these exact bytes.
+  const watchdog=path.join(runtime,"bez-canary-watchdog");
+  await run("xcrun",["swiftc","-target",arch+"-apple-macos12.0","-O",
+    path.join(root,"scripts/macos-canary/BezCanaryWatchdog.swift"),"-o",watchdog],
+    {timeout:180000,maxBuffer:1024*1024});
+  await chmod(watchdog,0o755);
+  const watchdogBytes=await readFile(watchdog);
+  if(!watchdogBytes.length||watchdogBytes.length>8*1024*1024)throw Error("Invalid macOS watchdog payload size");
+  await writeFile(path.join(runtime,"bez-canary-watchdog.sha256"),createHash("sha256").update(watchdogBytes).digest("hex")+"\n",{mode:0o644});
   const app=path.join(payload,"Applications/Bez.app/Contents");
   await mkdir(path.join(app,"MacOS"),{recursive:true});
   const setup=renderTemplate(await readFile(path.join(root,"scripts/desktop/BezSetup.swift.in"),"utf8"),values);

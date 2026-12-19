@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { bezMacInstallerScript } from "../src/macos-installer.js";
@@ -15,17 +15,17 @@ function shippedFunction(name: string) {
 }
 
 function rollbackFixture(scenario: string) {
-  const root = mkdtempSync(join(tmpdir(), "bez-rollback-ready-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "bez-rollback-ready-")));
   const app = join(root, "app"), bin = join(root, "bin"), cliDir = join(root, "cli");
-  for (const path of [app, bin, cliDir]) mkdirSync(path);
+  for (const path of [app, bin, cliDir]) mkdirSync(path, {mode:0o700});
   const source = join(root, "candidate"), cli = join(cliDir, "bez");
   const portProbe = spawnSync("python3", ["-c",
     "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()"],
     { encoding: "utf8", timeout: 3000 });
   assert.equal(portProbe.status, 0, portProbe.stderr);
   const port = portProbe.stdout.trim();
-  writeFileSync(cli, "old-client");
-  writeFileSync(join(app, "config"), "old-config");
+  writeFileSync(cli, "old-client", {mode:0o700});
+  writeFileSync(join(app, "config"), "old-config", {mode:0o600});
   writeFileSync(join(app, "state"), "off");
   writeFileSync(source, `#!/bin/bash
 set -euo pipefail
@@ -54,6 +54,9 @@ def child(argv):
     with (root/"child.log").open("ab") as log:
         process=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True)
     with (root/"child-pids").open("a") as pids: pids.write(str(process.pid)+"\n")
+if args[0]=="print" and args[-1] in (os.environ["LAUNCH_DOMAIN"]+"/"+os.environ["WEB_PYTHON_LABEL"], os.environ["LAUNCH_DOMAIN"]+"/"+os.environ["WEB_OLD_AUTOHEAL_LABEL"]):
+    # This fixture starts with neither legacy job loaded.
+    sys.exit(1)
 if args[0]=="bootstrap" and args[-1]==os.environ["WEB_PLIST_PATH"]:
     path=root/"web-count"; count=int(path.read_text())+1 if path.exists() else 1; path.write_text(str(count))
     if count==1: sys.exit(70)
@@ -68,19 +71,23 @@ elif args[0]=="print":
 sys.exit(0)
 `, { mode: 0o700 });
   const variables = {
-    TEST_ROOT: root, SCENARIO: scenario, WEB_PORT: port, CLI_DIR: cliDir, CLI_PATH: cli, APP_DIR: app,
+    HOME: root, BEZ_PYTHON: "/usr/bin/python3", TEST_ROOT: root, SCENARIO: scenario, WEB_PORT: port, CLI_DIR: cliDir, CLI_PATH: cli, APP_DIR: app,
     BASE_CONFIG_PATH: join(app, "base"), CONFIG_PATH: join(app, "config"), STATE_PATH: join(app, "state"),
     PROXY_STATE: join(app, "proxy-state"), PORT_STATE: join(app, "ports"), XRAY_BIN: join(app, "xray"),
     WEB_UI_PATH: join(app, "web"), WEB_LOG_PATH: join(root, "web.log"), TRAY_BIN: join(app, "tray"), TRAY_SOURCE: join(app, "tray.swift"),
     PLIST_PATH: join(app, "core.plist"), WEB_PLIST_PATH: join(app, "web.plist"), TRAY_PLIST_PATH: join(app, "tray.plist"),
     GEO_DIR: join(app, "geo"), LABEL: "fixture.core", WEB_LABEL: "fixture.web", TRAY_LABEL: "fixture.tray",
+    WEB_PYTHON_LABEL: "fixture.python", WEB_OLD_AUTOHEAL_LABEL: "fixture.old-autoheal",
+    WEB_PYTHON_PLIST_PATH: join(app, "python.plist"),
+    WEB_OLD_PYTHON_PLIST_PATH: join(app, "old-python.plist"),
+    WEB_OLD_AUTOHEAL_PLIST_PATH: join(app, "old-autoheal.plist"),
     LAUNCH_DOMAIN: "gui/1000", BEZ_SETUP_STAGED_CLI: source, CLI_VERSION: "test", CLI_LATEST_VERSION: "test",
   };
   const fixtures = `
 need_macos() { :; }
 die() { echo "$*" >&2; exit 1; }
-id() { echo 1000; }
-stat() { echo 1000; }
+id() { /usr/bin/id "$@"; }
+stat() { /usr/bin/id -u; }
 installed() { return 0; }
 loaded() { return 1; }
 web_loaded() { return 0; }
@@ -97,11 +104,14 @@ wait_proxy() { touch "$TEST_ROOT/unexpected-core"; return 1; }
     + "\n" + fixtures + isolateStop(shippedFunction("wait_web") + shippedFunction("wait_tray")
       + "\n" + macosPackagedSetupShell) + "\nsetup_bez\n";
   try {
-    const result = spawnSync("/bin/bash", ["-c", shell, source], {
+    const lock = join(app, "runtime.lock");
+    const lockWrapper = "import fcntl, os, sys; fd=os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); fcntl.flock(fd, fcntl.LOCK_EX); os.set_inheritable(fd,True); os.environ['BEZ_RUNTIME_LOCK_FD']=str(fd); os.execv('/bin/bash',['/bin/bash', *sys.argv[2:]])";
+    const result = spawnSync("/usr/bin/python3", ["-c", lockWrapper, lock, "-c", shell, source], {
       encoding: "utf8", timeout: 20_000,
       env: { ...process.env, PATH: bin + ":/usr/bin:/bin", http_proxy: "", https_proxy: "", ALL_PROXY: "", NO_PROXY: "*" },
     });
     assert.equal(result.error, undefined, result.stderr);
+    assert.ok(existsSync(join(root, "launch-calls")), `setup never reached launchctl: ${result.stderr}`);
     const ready = spawnSync("/usr/bin/curl", ["-q", "--noproxy", "*", "-fsS", "--max-time", "1",
       "http://127.0.0.1:" + port + "/"], { encoding: "utf8", timeout: 2000 });
     return { ...result, childLog: existsSync(join(root, "child.log")) ? readFileSync(join(root, "child.log"), "utf8") : "", httpReady: ready.status === 0, trayReady: existsSync(join(root, "tray-ready")),

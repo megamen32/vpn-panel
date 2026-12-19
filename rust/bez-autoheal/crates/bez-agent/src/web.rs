@@ -935,6 +935,9 @@ async fn native_command_guarded(
         return Err(WebResponse::new(StatusCode::Forbidden,ContentType::Json,
             "{\"ok\":false,\"code\":\"support_consent_expired\",\"error\":\"Согласие на помощь истекло или отозвано\"}"));
     }
+    if let Some(message) = crate::native_cli::smart_dns_unavailable(cfg!(windows), &arguments) {
+        return Err(native_failure("windows_smart_dns_unavailable", message));
+    }
     if !native_supports(&arguments) {
         return Err(unsupported_action_response());
     }

@@ -12,6 +12,8 @@ pub mod guarded_start;
 pub mod infrastructure;
 pub mod macos_reducer;
 pub mod openai;
+pub mod routing_profile;
+pub mod standalone_dns_policy;
 pub mod telegram;
 
 pub use macos_reducer::{

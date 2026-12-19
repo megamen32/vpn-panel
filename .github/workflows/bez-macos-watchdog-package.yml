@@ -1,0 +1,56 @@
+name: Bez native watchdog release package
+on:
+  push:
+    branches: ['acceptance/macos-watchdog-package']
+    paths:
+      - '.github/workflows/bez-macos-watchdog-package.yml'
+      - 'scripts/check-macos-watchdog-package.sh'
+      - 'tests/macos-watchdog-package-native.test.mjs'
+      - 'scripts/build-desktop-installers.mjs'
+      - 'scripts/macos-canary/BezCanaryWatchdog.swift'
+      - 'src/macos-privileges.ts'
+      - 'src/macos-native-xray.ts'
+      - 'rust/bez-autoheal/crates/bez-agent/src/bin/native_xray/**'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event.repository.private == false
+    runs-on: "${{ matrix.runner }}"
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    env:
+      CARGO_BUILD_JOBS: "2"
+      RUSTUP_TOOLCHAIN: "1.82.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build exact native desktop package
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --test tests/macos-watchdog-package-native.test.mjs
+          rustup toolchain install 1.82.0 --profile minimal
+          case "$(uname -m)" in
+            arm64) platform=macos-arm64 ;;
+            x86_64) platform=macos-x64 ;;
+            *) exit 2 ;;
+          esac
+          npm ci
+          npm run build
+          out="$RUNNER_TEMP/bez-watchdog-release"
+          mkdir -m 700 "$out"
+          node scripts/build-desktop-installers.mjs --platform "$platform" --out "$out" --commit "$GITHUB_SHA" > "$out/build.json"
+      - name: Verify and install the real package only on the disposable runner
+        run: |
+          set -euo pipefail
+          /bin/bash scripts/check-macos-watchdog-package.sh "$RUNNER_TEMP/bez-watchdog-release"

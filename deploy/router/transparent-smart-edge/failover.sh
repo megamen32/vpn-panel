@@ -20,20 +20,26 @@ if [ ! -r "$planner_helper" ]; then planner_helper="$(dirname "$0")/../../shared
 egress_probe_series=${SMART_EDGE_FAILOVER_EGRESS_PROBE_SERIES:-3}
 mode=--once
 dry_run=0
+verify_candidate_tls=0
 target=
 restore_dir=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run) dry_run=1 ;;
+        --verify-candidate-tls) verify_candidate_tls=1 ;;
         --once|--watch|--status) mode=$1 ;;
         --force) mode=--force; shift; target=${1:-} ;;
         --restore) mode=--restore; shift; restore_dir=${1:-} ;;
-        *) echo "Usage: $0 [--once|--watch|--status|--force primary|backup|--restore SNAPSHOT] [--dry-run]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--once|--watch|--status|--force primary|backup|--restore SNAPSHOT] [--dry-run] [--verify-candidate-tls with --force]" >&2; exit 2 ;;
     esac
     shift
 done
 [ "$mode" != --force ] || { [ "$target" = primary ] || [ "$target" = backup ]; } || exit 2
 [ "$mode" != --restore ] || [ -n "$restore_dir" ] || exit 2
+[ "$verify_candidate_tls" = 0 ] || [ "$mode" = --force ] || {
+    echo '--verify-candidate-tls requires --force' >&2
+    exit 2
+}
 
 log() { printf '%s Smart Edge: %s\n' "$(date -Iseconds)" "$*"; }
 save_phase() {
@@ -209,12 +215,32 @@ readback() {
     nft list table inet fw4 | grep -F "$selected_ip:$edge_port" >/dev/null || return 1
 }
 
+# Optional operator canary. Start a new TLS connection directly to the
+# selected endpoint, preserving URL/SNI. No DNS answer, curlrc setting, or
+# HTTP reply from the previous endpoint is evidence for this candidate.
+candidate_tls_witness() (
+    [ "$verify_candidate_tls" = 1 ] || exit 0
+    evidence=$(curl --disable --noproxy '*' --proto '=https' --silent --show-error \
+        --output /dev/null --write-out '%{http_code} %{remote_ip} %{remote_port} %{ssl_verify_result}' \
+        --connect-timeout 2 --max-time 6 \
+        --connect-to "discord.com:443:$selected_ip:$edge_port" \
+        https://discord.com/api/v10/gateway 2>/dev/null) || evidence=''
+    case "$evidence" in
+        [1-5][0-9][0-9]" $selected_ip $edge_port 0")
+            log "candidate TLS witness verified: $selected_ip:$edge_port"
+            exit 0 ;;
+    esac
+    log "candidate TLS witness failed: $selected_ip:$edge_port" >&2
+    exit 1
+)
+
 switch_target() {
     requested=$1; reason=$2
     select_target "$requested"
     each_mapping check_section || return 1
     [ -z "$(uci -q changes firewall)$(uci -q changes dhcp)" ] || { log 'Есть несохранённые изменения UCI; переключение отложено.' >&2; return 1; }
     if [ "$dry_run" = 1 ]; then
+        candidate_tls_witness || return 1
         log "Проверка без изменений: переключение на $requested ($selected_dns, TLS $selected_ip:$edge_port), причина=$reason."
         return 0
     fi
@@ -230,7 +256,8 @@ switch_target() {
         fw4 check >/dev/null 2>&1 &&
         uci commit firewall &&
         fw4 reload >/dev/null 2>&1 &&
-        readback; then
+        readback &&
+        candidate_tls_witness; then
         trap - HUP INT TERM
         printf '%s\n' committed >"$receipt/outcome"
         save_phase "$requested" checking

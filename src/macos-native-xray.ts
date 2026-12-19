@@ -27,10 +27,22 @@ export const nativeXrayHelperShell = String.raw`bez_native_xray_trusted() (
   [[ -x "$support/runtime/bez-native-xray" ]]
 )
 case "$1" in
-  native-check|native-fd)
+  native-check|native-fd|native-watchdog-enroll|native-watchdog-readback|native-route-off-check|native-watchdog-fd)
     bez_native_xray_trusted || { echo "bez: untrusted native Xray broker" >&2; exit 1; }
     if [[ "$1" == native-check ]]; then
       exec "$support/runtime/bez-native-xray" check --owner-uid __BEZ_PROXY_UID__
+    fi
+    if [[ "$1" == native-watchdog-enroll ]]; then
+      exec "$support/runtime/bez-native-xray" enroll-watchdog --owner-uid __BEZ_PROXY_UID__
+    fi
+    if [[ "$1" == native-watchdog-readback ]]; then
+      exec "$support/runtime/bez-native-xray" readback-watchdog --owner-uid __BEZ_PROXY_UID__
+    fi
+    if [[ "$1" == native-route-off-check ]]; then
+      exec "$support/runtime/bez-native-xray" verify-routes-off --owner-uid __BEZ_PROXY_UID__
+    fi
+    if [[ "$1" == native-watchdog-fd ]]; then
+      exec "$support/runtime/bez-native-xray" guarded-lend --owner-uid __BEZ_PROXY_UID__
     fi
     exec "$support/runtime/bez-native-xray" lend --owner-uid __BEZ_PROXY_UID__
     ;;

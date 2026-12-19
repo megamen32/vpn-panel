@@ -37,11 +37,34 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             let _ = policy.routes()?;
             Ok(0)
         }
-        ["lend", "--owner-uid", uid] => {
-            lend(owner_argument(uid)?)?;
+        ["authorize-guarded-dns", "--owner-uid", uid] => {
+            authorize_guarded_dns(owner_argument(uid)?)?;
             Ok(0)
         }
-        ["run", binary, config] => run(Path::new(binary), Path::new(config)),
+        ["verify-routes-off", "--owner-uid", uid] => {
+            verify_routes_off(owner_argument(uid)?)?;
+            Ok(0)
+        }
+        ["readback-watchdog", "--owner-uid", uid] => {
+            readback_watchdog(owner_argument(uid)?)?;
+            Ok(0)
+        }
+        ["enroll-watchdog", "--owner-uid", uid] => {
+            enroll_watchdog(owner_argument(uid)?)?;
+            Ok(0)
+        }
+        ["lend", "--owner-uid", uid] => {
+            lend(owner_argument(uid)?, false)?;
+            Ok(0)
+        }
+        ["guarded-lend", "--owner-uid", uid] => {
+            lend(owner_argument(uid)?, true)?;
+            Ok(0)
+        }
+        ["run", binary, config] => run(Path::new(binary), Path::new(config), None),
+        ["run-guarded", binary, config, binding] => {
+            run(Path::new(binary), Path::new(config), Some(binding))
+        }
         ["status", config] => status(Path::new(config)),
         ["--help"] => {
             println!("bez-native-xray run <xray> <config> | status <config> | plan-routes");
@@ -180,6 +203,348 @@ fn authorization(uid: u32, channel: &UnixStream) -> Result<()> {
     if stop_requested(uid) {
         return Err("manual STOP latch blocks native Xray".into());
     }
+    Ok(())
+}
+
+// These are kernel observations, never caller supplied. A reboot or backward
+// uptime invalidates the short receipt rather than starting a fresh window.
+fn enrollment_clock() -> Result<(u64, u64)> {
+    let output = command(
+        "/usr/sbin/sysctl",
+        &["-n", "kern.boottime"],
+        None,
+        Duration::from_secs(2),
+    )?;
+    let text = std::str::from_utf8(&output).map_err(|_| "invalid boot observation")?;
+    let boot: u64 = text
+        .split_once("sec = ")
+        .and_then(|(_, tail)| tail.split(',').next())
+        .and_then(|seconds| seconds.trim().parse().ok())
+        .filter(|seconds| *seconds > 0)
+        .ok_or("missing kernel boot identity")?;
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) } != 0
+        || time.tv_sec < 0
+        || !(0..1_000_000_000).contains(&time.tv_nsec)
+    {
+        return Err("native enrollment clock unavailable".into());
+    }
+    let now_ms = (time.tv_sec as u64)
+        .checked_mul(1000)
+        .and_then(|value| value.checked_add(time.tv_nsec as u64 / 1_000_000))
+        .ok_or("invalid native enrollment clock")?;
+    Ok((boot, now_ms))
+}
+
+// The root helper authenticates the fixed installing account, and the root
+// writer is the sole source of freshness. The binding is opaque: a user file
+// or PID is never elevated to an authority and this command cannot activate.
+fn read_fixed_root_request(limit: usize) -> Result<String> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut bytes = Vec::new();
+    while bytes.len() <= limit {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("root request timed out")?;
+        let mut descriptor = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let result =
+            unsafe { libc::poll(&mut descriptor, 1, left.as_millis().max(1) as libc::c_int) };
+        if result < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if result <= 0 || descriptor.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+            return Err("root request did not complete".into());
+        }
+        let mut buffer = [0; 66];
+        let count = unsafe { libc::read(0, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if count < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if count < 0 {
+            return Err("cannot read root request".into());
+        }
+        if count == 0 {
+            return String::from_utf8(bytes).map_err(|_| "invalid root request encoding".into());
+        }
+        bytes.extend_from_slice(&buffer[..count as usize]);
+    }
+    Err("root request exceeds its bound".into())
+}
+
+fn verify_routes_off(uid: u32) -> Result<()> {
+    if unsafe { libc::getuid() } != 0
+        || unsafe { libc::geteuid() } != 0
+        || std::env::var("SUDO_UID")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            != Some(uid)
+    {
+        return Err("native route-off readback denied".into());
+    }
+    let _ = read_policy(uid)?;
+    let directory = Path::new(SUPPORT);
+    let approval = directory.join("native-route-off-verification.enabled");
+    trusted_metadata(&approval, false)?;
+    if read_bounded(&approval, 64)? != b"bez.native-route-off-verification.v1\n" {
+        return Err("native route-off verification not provisioned".into());
+    }
+    let request = read_fixed_root_request(16)?;
+    let expected = request
+        .strip_suffix('\n')
+        .ok_or("invalid native route-off request")?;
+    let lock_path = directory.join("native-xray.lock");
+    trusted_metadata(&lock_path, false)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&lock_path)
+        .map_err(|error| error.to_string())?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+        return Err("native route writer has not quiesced".into());
+    }
+    let path = directory.join("native-xray-route-preimage");
+    trusted_metadata(&path, false)?;
+    let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+    if metadata.mode() & 0o777 != 0o600 || metadata.nlink() != 1 {
+        return Err("untrusted native route-off witness".into());
+    }
+    let checkpoint = read_bounded(&path, 65536)?;
+    let output = command(
+        "/usr/sbin/netstat",
+        &["-rn", "-f", "inet"],
+        None,
+        Duration::from_secs(3),
+    )?;
+    super::route_preimage::check_owned_off_preimage(
+        std::str::from_utf8(&checkpoint)
+            .map_err(|_| "invalid native route-off witness encoding")?,
+        uid,
+        expected,
+        std::str::from_utf8(&output).map_err(|_| "invalid native route readback encoding")?,
+    )?;
+    println!("native-route-off-verified");
+    Ok(())
+}
+
+fn read_watchdog_binding() -> Result<String> {
+    let request = read_fixed_root_request(65)?;
+    let binding = request
+        .strip_suffix('\n')
+        .ok_or("invalid watchdog enrollment framing")?;
+    if binding.len() != 64
+        || !binding
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("invalid watchdog enrollment binding".into());
+    }
+    Ok(binding.to_owned())
+}
+
+fn root_route_observation(uid: u32) -> Result<(Vec<String>, String, usize)> {
+    let routes: Vec<_> = read_policy(uid)?
+        .routes()?
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let command = command(
+        "/usr/sbin/netstat",
+        &["-rn", "-f", "inet"],
+        None,
+        Duration::from_secs(3),
+    )?;
+    let table =
+        std::str::from_utf8(&command).map_err(|_| "invalid native route observation encoding")?;
+    let absent = super::route_preimage::absent_count(table, routes.iter().map(String::as_str))?;
+    let fingerprint = bez_platform::runtime_update::hash_bytes(routes.join("\n").as_bytes());
+    Ok((routes, fingerprint, absent))
+}
+
+fn root_dns_observation() -> Result<(String, usize)> {
+    let input = Path::new(SUPPORT).join("smart-dns-preferences");
+    trusted_metadata(&input, false)?;
+    let executable = input.to_str().ok_or("invalid fixed DNS readback path")?;
+    let bytes = command(
+        executable,
+        &["watchdog-preimage"],
+        None,
+        Duration::from_secs(3),
+    )?;
+    let decoded: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid DNS preimage readback")?;
+    if decoded["schema"].as_str() != Some("bez.native-watchdog-dns-preimage.v1")
+        || decoded["location"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .is_none()
+    {
+        return Err("unverified DNS preimage scope".into());
+    }
+    let count = decoded["services"]
+        .as_object()
+        .map(|services| services.len())
+        .filter(|count| (1..=256).contains(count))
+        .ok_or("invalid DNS preimage count")?;
+    Ok((bez_platform::runtime_update::hash_bytes(&bytes), count))
+}
+
+fn readback_watchdog(uid: u32) -> Result<()> {
+    use super::watchdog_enrollment::Enrollment;
+    if unsafe { libc::getuid() } != 0
+        || unsafe { libc::geteuid() } != 0
+        || std::env::var("SUDO_UID")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            != Some(uid)
+    {
+        return Err("native watchdog readback denied".into());
+    }
+    let binding = read_watchdog_binding()?;
+    let path = Path::new(SUPPORT).join(format!("native-watchdog-enrollment-{uid}"));
+    trusted_metadata(&path, false)?;
+    let meta = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+    if meta.mode() & 0o777 != 0o600 || meta.nlink() != 1 {
+        return Err("untrusted native watchdog receipt".into());
+    }
+    let bytes = read_bounded(&path, 320)?;
+    let receipt = Enrollment::decode(
+        std::str::from_utf8(&bytes).map_err(|_| "invalid watchdog receipt encoding")?,
+    )?;
+    let (routes, scope, absent) = root_route_observation(uid)?;
+    let (dns_scope, dns_count) = root_dns_observation()?;
+    let (boot, now) = enrollment_clock()?;
+    if !receipt.allows_route_readback(uid, &binding, boot, now, &scope, routes.len())
+        || read_bounded(&path, 320)? != bytes
+    {
+        return Err("native watchdog readback does not match the exact expired root scope".into());
+    }
+    let checkpoint_verified =
+        guarded_route_checkpoint_verified(uid, &bytes, &routes, routes.len() == absent)?;
+    let dns_checkpoint = Path::new(SUPPORT).join("native-watchdog-dns-generation");
+    let dns_writer_verified = match fs::symlink_metadata(&dns_checkpoint) {
+        Ok(_) => {
+            read_guarded_root_file(&dns_checkpoint, 256)?
+                == format!(
+                    "bez.native-watchdog-dns-generation.v1\n{uid}\n{}\n",
+                    bez_platform::runtime_update::hash_bytes(&bytes)
+                )
+                .as_bytes()
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.to_string()),
+    };
+    println!(
+        "{}",
+        serde_json::json!({"schema":"bez.native-watchdog-network-readback.v1",
+        "expectedRoutesAbsent":routes.len(),"confirmedRoutesAbsent":absent,
+         "routePreimageMatches":routes.len()==absent,"dnsPreimageMatches":receipt.exact_dns_scope(&dns_scope, dns_count),
+        "expectedDNSServices":receipt.expected_dns_count(),"observedDNSServices":dns_count,
+        "guardedRouteCheckpointVerified":checkpoint_verified,
+        "guardedDNSCheckpointVerified":dns_writer_verified,
+        "activationPermitted":false})
+    );
+    Ok(())
+}
+
+fn enroll_watchdog(uid: u32) -> Result<()> {
+    use super::watchdog_enrollment::Enrollment;
+    if unsafe { libc::getuid() } != 0
+        || unsafe { libc::geteuid() } != 0
+        || std::env::var("SUDO_UID")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            != Some(uid)
+        || stop_requested(uid)
+    {
+        return Err("native watchdog enrollment denied".into());
+    }
+    let _ = read_policy(uid)?;
+    let directory = Path::new(SUPPORT);
+    let approval = directory.join("native-watchdog-enrollment.enabled");
+    trusted_metadata(&approval, false)?;
+    let mode = fs::symlink_metadata(&approval).map_err(|error| error.to_string())?;
+    if mode.mode() & 0o777 != 0o600
+        || mode.nlink() != 1
+        || read_bounded(&approval, 64)? != b"bez.native-watchdog-enrollment.v1\n"
+    {
+        return Err("native watchdog enrollment is not provisioned".into());
+    }
+    let binding = read_watchdog_binding()?;
+    let (routes, scope, absent) = root_route_observation(uid)?;
+    let (dns_scope, dns_count) = root_dns_observation()?;
+    if absent != routes.len() {
+        return Err("native watchdog enrollment found an existing exact route".into());
+    }
+    let (boot, now_ms) = enrollment_clock()?;
+    let receipt = Enrollment::issue_scoped(
+        uid,
+        &binding,
+        boot,
+        now_ms,
+        &scope,
+        routes.len(),
+        &dns_scope,
+        dns_count,
+    )?;
+    let path = directory.join(format!("native-watchdog-enrollment-{uid}"));
+    let previous = fs::symlink_metadata(&path);
+    match previous {
+        Ok(meta) => {
+            if meta.uid() != 0
+                || meta.mode() & 0o777 != 0o600
+                || meta.nlink() != 1
+                || !meta.is_file()
+            {
+                return Err("untrusted previous watchdog enrollment".into());
+            }
+            let bytes = read_bounded(&path, 320)?;
+            let previous = Enrollment::decode(
+                std::str::from_utf8(&bytes).map_err(|_| "invalid watchdog receipt encoding")?,
+            )?;
+            if !previous.matches(uid, &binding, boot, now_ms)
+                || !previous.exact_scope(&scope, routes.len())
+                || !previous.exact_dns_scope(&dns_scope, dns_count)
+                || stop_requested(uid)
+            {
+                return Err("prior watchdog enrollment cannot be renewed or replaced".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let temp = directory.join(format!(
+                ".native-watchdog-enrollment-{uid}.{}",
+                std::process::id()
+            ));
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&temp)
+                .map_err(|error| error.to_string())?;
+            let result = (|| -> Result<()> {
+                file.write_all(receipt.encode().as_bytes())
+                    .map_err(|error| error.to_string())?;
+                file.sync_all().map_err(|error| error.to_string())?;
+                if stop_requested(uid) {
+                    return Err("STOP arrived before watchdog enrollment commit".into());
+                }
+                // no-overwrite publication; concurrent issuers cannot replace.
+                fs::hard_link(&temp, &path).map_err(|error| error.to_string())?;
+                Ok(())
+            })();
+            fs::remove_file(&temp).map_err(|error| error.to_string())?;
+            result?;
+            fs::File::open(directory)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|error| error.to_string())?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    println!("native-watchdog-enrollment-bound");
     Ok(())
 }
 
@@ -373,7 +738,245 @@ fn caller_alive(channel: &UnixStream) -> bool {
         )
 }
 
-fn lend(uid: u32) -> Result<()> {
+// Called only under the existing root-owned broker lock and before any
+// explicit route add. Retain the checkpoint until exact absence is observed.
+fn record_route_preimage(
+    uid: u32,
+    interface: &str,
+    intended: &[String],
+    table: &str,
+) -> Result<()> {
+    let directory = Path::new(SUPPORT);
+    let path = directory.join("native-xray-route-preimage");
+    match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.uid() != 0
+                || meta.mode() & 0o777 != 0o600
+                || meta.nlink() != 1
+                || !meta.is_file()
+            {
+                return Err("untrusted retained native route preimage".into());
+            }
+            let bytes = read_bounded(&path, 65536)?;
+            let previous = std::str::from_utf8(&bytes)
+                .map_err(|_| "invalid native route preimage encoding")?;
+            super::route_preimage::check_retained_preimage(previous, uid, table)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.to_string()),
+    }
+    let record = super::route_preimage::absent_preimage(uid, interface, intended)?;
+    let temp = directory.join(format!(
+        ".native-xray-route-preimage.{}",
+        std::process::id()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&temp)
+        .map_err(|error| error.to_string())?;
+    let write = (|| -> std::io::Result<()> {
+        file.write_all(record.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temp, &path)?;
+        fs::File::open(directory)?.sync_all()
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    write.map_err(|error| error.to_string())
+}
+
+const SYNTHETIC_GUARDED_ROUTE: &str = "198.18.254.249/32";
+const GUARDED_ROUTE_GENERATION: &str = "native-xray-guarded-route-generation";
+fn read_guarded_root_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    trusted_metadata(path, false)?;
+    let meta = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if meta.mode() & 0o777 != 0o600 || meta.nlink() != 1 {
+        return Err("untrusted guarded root checkpoint".into());
+    }
+    read_bounded(path, limit)
+}
+
+fn matches_product_scope(uid: u32, hash: &str) -> Result<Option<bool>> {
+    let path = Path::new(SUPPORT).join("native-watchdog-product-routes.approved");
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+        Ok(_) => (),
+    }
+    let bytes = read_guarded_root_file(&path, 96)?;
+    Ok(Some(
+        bytes == format!("bez.native-route-scope.v1\n{uid}:{hash}\n").as_bytes(),
+    ))
+}
+
+fn authorize_guarded_dns(uid: u32) -> Result<()> {
+    use super::watchdog_enrollment::Enrollment;
+    if unsafe { libc::getuid() } != 0
+        || unsafe { libc::geteuid() } != 0
+        || std::env::var("SUDO_UID")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            != Some(uid)
+        || stop_requested(uid)
+    {
+        return Err("guarded DNS ownership denied".into());
+    }
+    let binding = read_watchdog_binding()?;
+    let directory = Path::new(SUPPORT);
+    let path = directory.join(format!("native-watchdog-enrollment-{uid}"));
+    let bytes = read_guarded_root_file(&path, 320)?;
+    let receipt = Enrollment::decode(
+        std::str::from_utf8(&bytes).map_err(|_| "invalid guarded DNS receipt")?,
+    )?;
+    let (routes, scope, absent) = root_route_observation(uid)?;
+    if matches_product_scope(uid, &scope)? != Some(true)
+        || absent != 0
+        || !guarded_route_checkpoint_verified(uid, &bytes, &routes, true)?
+    {
+        return Err("guarded DNS has no exact root-approved current route generation".into());
+    }
+    let checkpoint = read_guarded_root_file(&directory.join("native-xray-route-preimage"), 65536)?;
+    let interface = std::str::from_utf8(&checkpoint)
+        .map_err(|_| "invalid guarded DNS route scope")?
+        .lines()
+        .nth(2)
+        .ok_or("guarded DNS route scope has no interface")?;
+    let table = command(
+        "/usr/sbin/netstat",
+        &["-rn", "-f", "inet"],
+        None,
+        Duration::from_secs(3),
+    )?;
+    if !super::route_preimage::all_scoped_routes_owned(
+        std::str::from_utf8(&table).map_err(|_| "invalid guarded DNS route observation")?,
+        routes.iter().map(String::as_str),
+        interface,
+    )? {
+        return Err("guarded DNS route moved or was replaced".into());
+    }
+    let (dns_scope, dns_count) = root_dns_observation()?;
+    let (boot, now) = enrollment_clock()?;
+    if !receipt.matches(uid, &binding, boot, now)
+        || !receipt.exact_scope(&scope, routes.len())
+        || !receipt.exact_dns_scope(&dns_scope, dns_count)
+        || stop_requested(uid)
+        || read_guarded_root_file(&path, 320)? != bytes
+        || read_guarded_root_file(&directory.join("native-xray-route-preimage"), 65536)?
+            != checkpoint
+    {
+        return Err("guarded DNS pre-effect witness has changed or expired".into());
+    }
+    println!(
+        "guarded-dns-preimage-bound:{}",
+        bez_platform::runtime_update::hash_bytes(&bytes)
+    );
+    Ok(())
+}
+
+fn guarded_fd_generation(uid: u32, channel: &mut UnixStream) -> Result<String> {
+    use super::watchdog_enrollment::Enrollment;
+    channel
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| error.to_string())?;
+    let mut request = [0u8; 65];
+    channel
+        .read_exact(&mut request)
+        .map_err(|_| "missing exact guarded FD binding")?;
+    let binding = std::str::from_utf8(&request)
+        .map_err(|_| "invalid guarded FD binding encoding")?
+        .strip_suffix('\n')
+        .ok_or("invalid guarded FD binding framing")?;
+    let path = Path::new(SUPPORT).join(format!("native-watchdog-enrollment-{uid}"));
+    let bytes = read_guarded_root_file(&path, 320)?;
+    let receipt = Enrollment::decode(
+        std::str::from_utf8(&bytes).map_err(|_| "invalid guarded FD receipt encoding")?,
+    )?;
+    let (routes, scope, absent) = root_route_observation(uid)?;
+    let allowed = match matches_product_scope(uid, &scope)? {
+        Some(approved) => approved,
+        None => routes.as_slice() == [SYNTHETIC_GUARDED_ROUTE], // isolated fixture only
+    };
+    if !allowed || routes.is_empty() || absent != routes.len() {
+        return Err("guarded FD scope is not exactly root-approved and absent".into());
+    }
+    let (dns_scope, dns_count) = root_dns_observation()?;
+    let (boot, now) = enrollment_clock()?;
+    if !receipt.matches(uid, binding, boot, now)
+        || !receipt.exact_scope(&scope, routes.len())
+        || !receipt.exact_dns_scope(&dns_scope, dns_count)
+        || stop_requested(uid)
+        || read_guarded_root_file(&path, 320)? != bytes
+    {
+        return Err("guarded FD request does not match the live enrolled network preimages".into());
+    }
+    Ok(bez_platform::runtime_update::hash_bytes(&bytes))
+}
+
+fn record_guarded_route_generation(generation: &str, checkpoint: &[u8]) -> Result<()> {
+    let directory = Path::new(SUPPORT);
+    let path = directory.join(GUARDED_ROUTE_GENERATION);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let digest = bez_platform::runtime_update::hash_bytes(checkpoint);
+    writeln!(
+        file,
+        "bez.guarded-route-generation.v1\n{generation}\n{digest}"
+    )
+    .map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
+    fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| error.to_string())
+}
+
+fn guarded_route_checkpoint_verified(
+    uid: u32,
+    root_receipt: &[u8],
+    routes: &[String],
+    table_absent: bool,
+) -> Result<bool> {
+    let directory = Path::new(SUPPORT);
+    let path = directory.join(GUARDED_ROUTE_GENERATION);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+        Ok(_) => (),
+    }
+    let data = read_guarded_root_file(&path, 256)?;
+    let text = std::str::from_utf8(&data).map_err(|_| "invalid guarded route generation")?;
+    let checkpoint = read_guarded_root_file(&directory.join("native-xray-route-preimage"), 65536)?;
+    let expected = format!(
+        "bez.guarded-route-generation.v1\n{}\n{}\n",
+        bez_platform::runtime_update::hash_bytes(root_receipt),
+        bez_platform::runtime_update::hash_bytes(&checkpoint)
+    );
+    let checkpoint_text =
+        std::str::from_utf8(&checkpoint).map_err(|_| "invalid guarded route preimage")?;
+    // Compare the entire normalized broker policy scope, not a subset inferred
+    // from a caller-selected route, and preserve the original root generation.
+    Ok(table_absent
+        && text == expected
+        && checkpoint_text
+            .lines()
+            .nth(1)
+            .and_then(|value| value.parse::<u32>().ok())
+            == Some(uid)
+        && checkpoint_text
+            .lines()
+            .skip(3)
+            .eq(routes.iter().map(String::as_str)))
+}
+
+fn lend(uid: u32, guarded: bool) -> Result<()> {
     let duplicate = unsafe { libc::dup(1) };
     if duplicate < 0 {
         return Err("missing native Xray socket channel".into());
@@ -408,6 +1011,24 @@ fn lend(uid: u32) -> Result<()> {
     if stop_requested(uid) {
         return Err("manual STOP latch blocks native Xray".into());
     }
+    let approval = Path::new(SUPPORT).join("native-watchdog-enrollment.enabled");
+    let generation = if guarded {
+        if read_guarded_root_file(&approval, 64)? != b"bez.native-watchdog-enrollment.v1\n" {
+            return Err("guarded native FD fixture is not provisioned".into());
+        }
+        let generation = guarded_fd_generation(uid, &mut channel)?;
+        if fs::symlink_metadata(Path::new(SUPPORT).join(GUARDED_ROUTE_GENERATION)).is_ok() {
+            return Err("guarded native FD generation already attempted".into());
+        }
+        Some(generation)
+    } else {
+        match fs::symlink_metadata(&approval) {
+            Ok(_) => return Err("guarded native route activation requires authoritative same-generation DNS readback".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.to_string()),
+        }
+        None
+    };
     let (name, tun) = create_utun()?;
     command(
         "/sbin/ifconfig",
@@ -439,6 +1060,26 @@ fn lend(uid: u32) -> Result<()> {
     // The listener's ACK starts the route phase. A slow Xray boot must
     // not consume the bounded time needed for the complete policy route set.
     let deadline = Instant::now() + NATIVE_XRAY_ROUTE_SETUP_TIMEOUT;
+    // This writer can add absent routes only. Do not start a partial commit
+    // over any exact existing route, even if a different interface owns it.
+    let route_before = command(
+        "/usr/sbin/netstat",
+        &["-rn", "-f", "inet"],
+        None,
+        remaining(deadline, Duration::from_secs(3))?,
+    )?;
+    let intended: Vec<_> = routes.iter().map(ToString::to_string).collect();
+    let route_before =
+        std::str::from_utf8(&route_before).map_err(|_| "native route table is not UTF-8")?;
+    super::route_preimage::require_absent(route_before, intended.iter().map(String::as_str))?;
+    record_route_preimage(uid, &name, &intended, route_before)?;
+    if let Some(ref generation) = generation {
+        let route_checkpoint = read_guarded_root_file(
+            &Path::new(SUPPORT).join("native-xray-route-preimage"),
+            65536,
+        )?;
+        record_guarded_route_generation(generation, &route_checkpoint)?;
+    }
     let mut rollback = RouteRollback {
         name: name.clone(),
         routes: Vec::new(),
@@ -509,7 +1150,7 @@ impl Drop for TemporaryConfig {
     }
 }
 
-fn run(binary: &Path, config: &Path) -> Result<i32> {
+fn run(binary: &Path, config: &Path, guarded_binding: Option<&str>) -> Result<i32> {
     let uid = unsafe { libc::getuid() };
     if uid == 0 || unsafe { libc::geteuid() } != uid {
         return Err("native Xray must run as the installing user".into());
@@ -550,6 +1191,12 @@ fn run(binary: &Path, config: &Path) -> Result<i32> {
         socks,
     )
     .with_config_revision(source_revision.clone());
+    let plan = match guarded_binding {
+        Some(binding) => plan
+            .with_guarded_binding(binding)
+            .map_err(|error| error.to_string())?,
+        None => plan,
+    };
     let mut child = MacosXrayAdapter
         .apply(&plan)
         .map_err(|error| error.to_string())?;

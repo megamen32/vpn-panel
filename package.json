@@ -10,6 +10,8 @@
     "migrate": "tsx src/cli/migrate.ts",
     "import:xray": "tsx src/cli/import-xray-clients.ts",
     "test": "tsx --test --test-concurrency=4 tests/*.test.ts",
+    "test:paired": "tsx --test --test-concurrency=2 tests/*.test.ts",
+    "test:serial": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "write:xray-relay-config": "tsx src/cli/write-xray-relay-config.ts",
     "validate:xray": "tsx src/cli/validate-xray-routing.ts",
     "validate:compact-geo": "bash scripts/deploy-compact-xray-geo.sh --dry-run",

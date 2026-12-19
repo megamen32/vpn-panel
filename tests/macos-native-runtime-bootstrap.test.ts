@@ -10,7 +10,7 @@ test("packaged setup adopts the verified native runtime and keeps one-time insta
   assert.match(script,/BEZ_RUST_ADAPTER=1 BEZ_SETUP_APPLY=1/);
   const native=script.indexOf("# Native installed commands enter Rust before legacy setup locks.");
   assert.ok(native>=0 && native<script.indexOf("# Global has one deadline"));
-  assert.match(script.slice(native,script.indexOf("# Global has one deadline")),/setup\|setup-privileges\|install\|web-rollback/);
+  assert.match(script.slice(native,script.indexOf("# Global has one deadline")),/setup\|setup-recover\|setup-privileges\|install\|web-rollback/);
   assert.equal(spawnSync("bash",["-n"],{input:script,encoding:"utf8"}).status,0);
 });
 test("default desktop service uses native serve and visible quit-aware tray", () => {

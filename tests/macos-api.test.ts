@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fastify from "fastify";
 import { registerMacosRoutes } from "../src/macos-api.js";
+import { desktopRuleDigest } from "../src/desktop-smart-dns-publication.js";
 import { MACOS_CONFIG_TOKEN } from "../src/macos-token.js";
 import type { SecureConfig } from "../src/secure-config.js";
 import { normalizeSmartDnsPolicy } from "../src/smart-dns-policy.js";
@@ -312,4 +313,53 @@ test("client policy reports an unsupported legacy client instead of dropping an 
     if(previous===undefined)delete process.env.VPN_PANEL_BEZ_RECOMMENDATIONS_PATH;else process.env.VPN_PANEL_BEZ_RECOMMENDATIONS_PATH=previous;
     rmSync(directory,{recursive:true,force:true});
   }
+});
+
+test("desktop Smart DNS publication requires backend receipt, schema and authenticated audience", async () => {
+  const app = fastify();
+  const reviewedRow = {id:"desktop-reviewed",text:"reviewed.example.com",match:"suffix",through:["vpn2"],conditions:["externalDns","internalDns"]} as const;
+  const privateRow = {id:"private-lan",text:"private-name.example.com",match:"exact",through:["direct"],conditions:["internalDns"]} as const;
+  const scopedPolicy = normalizeSmartDnsPolicy({rules:[{...reviewedRow,through:[...reviewedRow.through],conditions:[...reviewedRow.conditions]},
+    {...privateRow,through:[...privateRow.through],conditions:[...privateRow.conditions]}]});
+  const row = scopedPolicy.rules.find((candidate) => candidate.id === reviewedRow.id)!;
+  const receipt = {accountId:"11",orderedRuleDigests:[desktopRuleDigest(row)]};
+  const lookedUp: string[] = [];
+  let failProvider = false;
+  registerMacosRoutes(app, {baseUrl:"https://vpn.example.com",pool,secure,loadPolicy:async()=>scopedPolicy,
+    loadReviewedDesktopSmartDnsPolicy: async id => { lookedUp.push(id); if(failProvider) throw new Error("unavailable"); return receipt; },
+  });
+  const inject = (url:string, token?:string) => app.inject({method:"GET",url,headers:token ? {authorization:`Bearer ${token}`} : {}});
+  const publication = "/api/user/client-policy?schema=2&desktopSmartDns=1&accountId=11";
+  try {
+    assert.equal((await inject(publication)).statusCode,401);
+    assert.equal((await inject(publication,"bad-token")).statusCode,401);
+    assert.equal((await inject("/api/user/client-policy?schema=2", OWN_TOKEN)).json().desktopSmartDns,undefined);
+    assert.equal((await inject("/api/user/client-policy?schema=1&desktopSmartDns=1", OWN_TOKEN)).json().desktopSmartDns,undefined);
+    assert.equal((await inject("/api/user/macos-policy?schema=2&desktopSmartDns=1", OWN_TOKEN)).json().desktopSmartDns,undefined);
+    assert.deepEqual(lookedUp,[]);
+    const owner=await inject(publication,OWN_TOKEN);
+    assert.equal(owner.statusCode,200);
+    assert.equal(owner.headers["cache-control"],"no-store");
+    assert.deepEqual(Object.keys(owner.json().desktopSmartDns).sort(),["revision","rules"]);
+    assert.deepEqual(owner.json().desktopSmartDns.rules,[{...row,conditions:["externalDns"]}]);
+    const foreign = await inject(publication,MACOS_CONFIG_TOKEN);
+    assert.equal(foreign.statusCode,200);
+    assert.equal(foreign.json().desktopSmartDns,undefined);
+    assert.deepEqual(lookedUp,["11","7"]);
+    failProvider = true;
+    const failure = await inject(publication,OWN_TOKEN);
+    assert.equal(failure.statusCode,200);
+    assert.equal(failure.json().desktopSmartDns,undefined);
+  } finally { await app.close(); }
+});
+
+test("desktop policy request is default-off on the existing server constructor", async () => {
+  const app = fastify();
+  registerMacosRoutes(app,{baseUrl:"https://vpn.example.com",pool,secure,loadPolicy:async()=>policy});
+  try {
+    const response=await app.inject({method:"GET",url:"/api/user/client-policy?schema=2&desktopSmartDns=1",
+      headers:{authorization:`Bearer ${OWN_TOKEN}`}});
+    assert.equal(response.statusCode,200);
+    assert.equal(response.json().desktopSmartDns,undefined);
+  } finally { await app.close(); }
 });

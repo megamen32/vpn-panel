@@ -4238,7 +4238,7 @@ check_cli_update() {
 write_auto_update_plist() {
   mkdir -p "$(dirname "$AUTO_UPDATE_PLIST_PATH")" "$HOME/Library/Logs"
   local tmp
-  tmp="$(mktemp)"
+  tmp="$(mktemp "$(dirname "$TRAY_PLIST_PATH")/.bez-tray.XXXXXXXX")" || return 1
   cat > "$tmp" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>$AUTO_UPDATE_LABEL</string><key>ProgramArguments</key><array><string>$CLI_PATH</string><string>auto-update</string><string>run</string></array><key>StartInterval</key><integer>900</integer><key>RunAtLoad</key><true/><key>StandardOutPath</key><string>$HOME/Library/Logs/BezVPN-auto-update.log</string><key>StandardErrorPath</key><string>$HOME/Library/Logs/BezVPN-auto-update.log</string></dict></plist>
 PLIST
@@ -4660,7 +4660,7 @@ with open(path, "w", encoding="utf-8") as stream:
 PY
   "$XRAY_BIN" run -test -config "$response" >/dev/null || die "Xray rejected the downloaded config"
   chmod 600 "$response" || return 1
-  mv "$response" "$BASE_CONFIG_PATH" || die "cannot atomically install base config"
+  setup_replace_managed "$response" "$BASE_CONFIG_PATH" || die "cannot atomically install base config"
   materialize_config "$use_custom" "$ENDPOINT_STATE" "$mode" || return 1
   save_profile_cache "$mode" || echo "bez: warning: profile cache could not be saved" >&2
 }
@@ -4690,7 +4690,7 @@ with open(target, "w", encoding="utf-8") as stream:
     stream.write("\n")
 PY
   "$XRAY_BIN" run -test -config "$response" >/dev/null || die "Xray rejected the bundled config"
-  mv "$response" "$BASE_CONFIG_PATH" || die "cannot atomically install bundled base config"
+  setup_replace_managed "$response" "$BASE_CONFIG_PATH" || die "cannot atomically install bundled base config"
   materialize_config "$use_custom" "$ENDPOINT_STATE" "$mode"
 }
 materialize_config() {
@@ -4863,7 +4863,7 @@ target_path.write_text(json.dumps(config, separators=(",", ":")) + "\n", encodin
 PY
   "$XRAY_BIN" run -test -config "$response" >/dev/null || { rm -f "$response"; die "Xray rejected custom policy"; }
   chmod 600 "$response"
-  mv "$response" "$CONFIG_PATH" || die "cannot atomically install materialized config"
+  setup_replace_managed "$response" "$CONFIG_PATH" || die "cannot atomically install materialized config"
 }
 materialize_current_config() {
   if [[ "$(state_mode)" == custom ]]; then
@@ -4980,7 +4980,7 @@ write_web_plist() {
 <key>StandardOutPath</key><string>$WEB_LOG_PATH</string><key>StandardErrorPath</key><string>$WEB_LOG_PATH</string>
 </dict></plist>
 PLIST
-  chmod 600 "$tmp" && mv "$tmp" "$WEB_PLIST_PATH"
+  chmod 600 "$tmp" && setup_replace_managed "$tmp" "$WEB_PLIST_PATH"
 }
 write_web_python_rollback_plist() {
   [[ -x "$BEZ_PYTHON" ]] || return 0
@@ -5022,7 +5022,7 @@ write_tray_app() {
   cat > "$tmp" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>$TRAY_LABEL</string><key>ProgramArguments</key><array><string>$TRAY_BIN</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>LimitLoadToSessionType</key><string>Aqua</string><key>ProcessType</key><string>Interactive</string><key>StandardOutPath</key><string>$HOME/Library/Logs/BezVPN-tray.log</string><key>StandardErrorPath</key><string>$HOME/Library/Logs/BezVPN-tray.log</string></dict></plist>
 PLIST
-  mv "$tmp" "$TRAY_PLIST_PATH"; chmod 600 "$TRAY_PLIST_PATH"
+  chmod 600 "$tmp" && setup_replace_managed "$tmp" "$TRAY_PLIST_PATH"
 }
 start_tray() {
 ${macosCanaryActivationCheck}
@@ -6267,7 +6267,7 @@ if [[ $# -eq 0 ]]; then
 fi
 # Native installed commands enter Rust before legacy setup locks.
 case "$1" in
-  setup|setup-privileges|install|web-rollback) ;;
+  setup|setup-recover|setup-privileges|install|web-rollback) ;;
   *)
     if [[ -x "$BEZ_RUST_BIN" && "${"$"}{BEZ_RUST_ADAPTER:-0}" != 1 ]]; then
       [[ -f "$APP_DIR/native-client.json" ]] || write_native_client_config || exit 1
@@ -6307,7 +6307,7 @@ os.execv("/bin/bash", ["/bin/bash", *sys.argv[2:]])
       ;;
   esac
 fi
-if [[ -x "$BEZ_RUST_BIN" && "${"$"}{BEZ_RUST_ADAPTER:-0}" != 1 && "${"$"}{1:-}" != web-rollback && "${"$"}{1:-}" != setup && "${"$"}{1:-}" != install && "${"$"}{1:-}" != setup-privileges ]]; then
+if [[ -x "$BEZ_RUST_BIN" && "${"$"}{BEZ_RUST_ADAPTER:-0}" != 1 && "${"$"}{1:-}" != web-rollback && "${"$"}{1:-}" != setup && "${"$"}{1:-}" != setup-recover && "${"$"}{1:-}" != install && "${"$"}{1:-}" != setup-privileges ]]; then
   export BEZ_CLI_VERSION="$CLI_VERSION"
   export BEZ_NATIVE_CLI="$0"
   exec "$BEZ_RUST_BIN" "$@"
@@ -6317,6 +6317,7 @@ command=help
 [[ "$command" == full ]] && command=all
 case "$command" in
   setup) setup_bez ;;
+  setup-recover) shift; setup_recover_files "$@" ;;
   version|--version) echo "$CLI_VERSION" ;;
   install) install_bez && { [[ "${"$"}{BEZ_SETUP_APPLY:-0}" == 1 ]] || activate_native_cli; } ;;
   smart|all|ru)

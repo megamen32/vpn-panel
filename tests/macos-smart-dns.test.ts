@@ -277,3 +277,14 @@ except ValueError:
     pass
 `);
 });
+
+test("DNS rollback keeps the journal until fresh preferences verify every restored preimage", async () => {
+  const { macosSmartDnsPreferences } = await import("../src/macos-smart-dns.js");
+  const restore = macosSmartDnsPreferences.slice(macosSmartDnsPreferences.indexOf("SCPreferencesCommitChanges"));
+  const reopen = restore.indexOf('SCPreferencesCreate(nil, "Bez Smart DNS rollback readback"');
+  const read = restore.indexOf("SCNetworkServiceCopy(readback");
+  const check = restore.indexOf("isEqual(to: original)");
+  const journal = restore.indexOf("if restore { try writeSnapshot() }");
+  assert.ok(reopen >= 0 && reopen < read && read < check && check < journal, restore);
+  assert.match(restore, /DNS rollback readback mismatch; saved preferences retained/);
+});
