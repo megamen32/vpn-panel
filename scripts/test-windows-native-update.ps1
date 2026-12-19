@@ -54,6 +54,8 @@ function Write-UpdatePhase([string]$Phase){
 function Invoke-Native([string]$File,[string[]]$Arguments,[int]$Seconds=45,[switch]$AllowFailure){
  $info=[Diagnostics.ProcessStartInfo]::new()
  $info.FileName=$File;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
+ # As in the packaged installer and smoke repair, let Windows PowerShell use its own module defaults.
+ if([IO.Path]::GetFileName($File) -ieq 'powershell.exe'){[void]$info.Environment.Remove('PSModulePath')}
  $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
  $info.StandardOutputEncoding=$Utf8;$info.StandardErrorEncoding=$Utf8
  foreach($argument in $Arguments){[void]$info.ArgumentList.Add($argument)}
