@@ -32,3 +32,17 @@ test("joint safe-off uses a monotonic actual fault witness and does not restart 
   assert.match(runner,/"servicesRestarted":False/);
   assert.match(runner,/"activationPermitted":False/);
 });
+
+test("guarded native integration checks actual runtime descriptor and exact ABSENCE, not a fixture route delete",()=>{
+  const shell=read("scripts/check-macos-guarded-utun-safeoff.sh");
+  const helper=read("scripts/macos-joint-expiry-scoped-root.sh");
+  const holder=read("scripts/check-macos-guarded-fd-holder.py");
+  assert.match(holder,/SCM_RIGHTS/);
+  assert.match(holder,/if_nametoindex/);
+  assert.match(holder,/sendall\(binding\)/);
+  assert.match(shell,/"guardedRouteCheckpointVerified":True/);
+  assert.match(shell,/0<fault_elapsed<=100/);
+  assert.match(shell,/"servicesRestarted":False/);
+  assert.match(helper,/verify-routes-off.*guarded-utun/);
+  assert.doesNotMatch(shell,/kickstart/);
+});

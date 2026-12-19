@@ -56,14 +56,21 @@ case "$1" in
     /usr/bin/python3 -I -c 'import plistlib,sys; plistlib.dump({"Label":sys.argv[2],"ProgramArguments":[sys.argv[1],"serve"],"Disabled":True},sys.stdout.buffer)' "$BEZ_SETUP_STAGED_CLI" "$WEB_LABEL" > "$plist"
     setup_replace_managed "$plist" "$WEB_PLIST_PATH"
     if [[ "$BEZ_JOINT_EXPIRY_FIXTURE" == 1 ]]; then
-      /usr/bin/sudo -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bez fixture-network-apply
+      if [[ "$BEZ_JOINT_GUARDED_FD" == 1 ]]; then
+        /usr/bin/python3 -I scripts/check-macos-guarded-fd-holder.py "$BEZ_SETUP_WATCHDOG_DIR" "$BEZ_JOINT_UTUN_READY" > "$BEZ_JOINT_UTUN_READY.log" 2>&1 &
+        for _try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do [[ -s "$BEZ_JOINT_UTUN_READY" ]] && break; sleep 0.5; done
+        [[ -s "$BEZ_JOINT_UTUN_READY" ]] || { cat "$BEZ_JOINT_UTUN_READY.log" >&2; exit 1; }
+        /usr/bin/sudo -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bez fixture-utun-dns-apply < "$BEZ_JOINT_UTUN_READY"
+      else
+        /usr/bin/sudo -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bez fixture-network-apply
+      fi
       /usr/bin/python3 -I -c 'import sys,time; open(sys.argv[1],"x").write(str(time.monotonic()))' "$BEZ_JOINT_EXPIRY_FAULT_CLOCK"
     fi
     kill -KILL "$PPID"
     ;;
   *) exit 2 ;;
 esac
-`.replaceAll('$BEZ_RUNTIME_LOCK_FD"', '$'+'{BEZ_RUNTIME_LOCK_FD:-}"').replaceAll('$BEZ_JOINT_EXPIRY_FIXTURE"', '$'+'{BEZ_JOINT_EXPIRY_FIXTURE:-0}"');
+`.replaceAll('$BEZ_RUNTIME_LOCK_FD"', '$'+'{BEZ_RUNTIME_LOCK_FD:-}"').replaceAll('$BEZ_JOINT_EXPIRY_FIXTURE"', '$'+'{BEZ_JOINT_EXPIRY_FIXTURE:-0}"').replaceAll('$BEZ_JOINT_GUARDED_FD"', '$'+'{BEZ_JOINT_GUARDED_FD:-0}"');
 }
 
 function main() {

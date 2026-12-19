@@ -25,6 +25,21 @@ case "$1" in
     ! /usr/bin/cmp -s "$owned/before.json" "$owned/applied.json"
     /usr/bin/grep -F '127.0.0.1' "$owned/applied.json" >/dev/null
     ;;
+  fixture-utun-dns-apply)
+    IFS= read -r -t 2 -n 16 name || [[ -n "$name" ]]
+    [[ "$name" =~ ^utun[0-9]{1,6}$ && ! -e "$support/vpn-tun.json" && ! -e "$support/smart-dns-pending.json" ]]
+    [[ -s "$support/native-xray-guarded-route-generation" ]]
+    row="$(route_row)"
+    [[ -n "$row" && "$row" != *$'\n'* && "${row##* }" == "$name" ]]
+    printf '%s\n' "$name" > "$owned/guarded-utun"
+    printf 'guarded utun\n' > "$support/vpn-tun.json"
+    "$dns" watchdog-preimage > "$owned/before.json"
+    printf 'fixture pending\n' > "$support/smart-dns-pending.json"
+    "$dns" fixture-apply
+    "$dns" watchdog-preimage > "$owned/applied.json"
+    ! /usr/bin/cmp -s "$owned/before.json" "$owned/applied.json"
+    /usr/bin/grep -F '127.0.0.1' "$owned/applied.json" >/dev/null
+    ;;
   dns-off)
     [[ -f "$support/smart-dns-pending.json" ]] || exit 0
     "$dns" fixture-restore
@@ -34,6 +49,14 @@ case "$1" in
     ;;
   vpn-off)
     [[ -f "$support/vpn-tun.json" ]] || exit 0
+    if [[ -f "$owned/guarded-utun" ]]; then
+      # Real utun lifetime is owned by the descriptor holder. Never route-delete
+      # an unknown row; query the fixed production broker for exact absence.
+      [[ -z "$(route_row)" ]]
+      "$support/runtime/bez-native-xray" verify-routes-off --owner-uid "$SUDO_UID" < "$owned/guarded-utun"
+      /bin/rm "$support/vpn-tun.json"
+      exit 0
+    fi
     row="$(route_row)"
     if [[ -n "$row" ]]; then
       [[ "$row" == "$(cat "$support/vpn-tun.json")" ]]

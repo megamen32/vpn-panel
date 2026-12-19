@@ -168,3 +168,25 @@ fn counts_only_exact_owned_prefixes_and_refuses_ambiguous_evidence() {
     assert!(absent_count(table, ["198.18.254.249/32", "198.18.254.249/32"]).is_err());
     assert!(absent_count("truncated", ["198.18.254.249/32"]).is_err());
 }
+
+#[test]
+fn off_proof_refuses_wrong_interface_and_present_route() {
+    let absent = "Destination Gateway Flags Netif\ndefault 192.0.2.1 UGScg en0\n";
+    let present = format!("{absent}198.18.254.249 127.0.0.1 UGHS lo0\n");
+    let r = absent_preimage(501, "utun4", &["198.18.254.249/32".into()]).unwrap();
+    assert!(check_owned_off_preimage(&r, 501, "utun4", absent).is_ok());
+    assert!(check_owned_off_preimage(&r, 501, "utun5", absent).is_err());
+    assert!(check_owned_off_preimage(&r, 501, "utun4", &present).is_err());
+}
+
+pub fn check_owned_off_preimage(
+    data: &str,
+    uid: u32,
+    interface: &str,
+    table: &str,
+) -> Result<(), String> {
+    if !valid_tun(interface) || data.lines().nth(2) != Some(interface) {
+        return Err("retained native route preimage belongs to a different tunnel".into());
+    }
+    check_retained_preimage(data, uid, table)
+}

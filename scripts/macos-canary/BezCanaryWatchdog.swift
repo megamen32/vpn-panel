@@ -1212,6 +1212,11 @@ func expiredSetupFileReplay(_ lease: Lease, _ directory: URL) throws -> Object? 
                 "routePreimageMatches":exactBoolean(proof["routePreimageMatches"]) == true,
                 "dnsPreimageMatches":exactBoolean(proof["dnsPreimageMatches"]) == true,
                 "activationPermitted":false]
+            if exactBoolean(proof["guardedRouteCheckpointVerified"]) == true,
+               var observed = receipt["guardedNetworkWitness"] as? Object {
+                observed["guardedRouteCheckpointVerified"] = true
+                receipt["guardedNetworkWitness"] = observed
+            }
         } catch { receipt["guardedNetworkWitness"] = ["status":"root-readback-unverified","activationPermitted":false] }
     }
     return receipt
