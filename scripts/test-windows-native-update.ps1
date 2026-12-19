@@ -37,7 +37,7 @@ $report=[ordered]@{
  schema='bez.windows.updater.acceptance.v1';sourceCommit=$ExpectedCommit
  failureStage=$null;managedJobMismatch=$null
  freshFirstHandoff=$false;freshOldSelfExit=$false;freshNextRequestVerified=$false
- freshBaselineReadiness=$null
+ freshBaselineReadiness=$null;freshBaselineInspect=$null
  baselineSourceCommit=$null;httpsAuthenticated=$false;baselineInstalled=$false
  modifiedDownloadRejected=$false;automaticUpgradePassed=$false;settingsPreserved=$false
  currentConsumersVerified=$false;interruptedJournalRecoveryPassed=$false
@@ -277,6 +277,9 @@ try{
   if($state){
    Assert-True ($state.sourceCommit -ceq $baseline.sourceCommit -and $state.clientVersion -ceq $baseline.version -and $state.runtimeEngine -ceq 'rust' -and $state.connection -ceq 'off') 'Baseline Web API served another release or enabled the connection'
    $inspection=Invoke-Native -File (Join-Path $BaselineRuntime 'bez-tray.exe') -Arguments @('--inspect') -Seconds 2 -AllowFailure
+   if($VerifyFreshFirstHandoff){
+    $report.freshBaselineInspect=Get-FreshTrayInspectOutcome $inspection.Code $inspection.Stderr
+   }
    if($inspection.Code -eq 0){$baselineTray=$inspection.Stdout|ConvertFrom-Json}
   }
   if($VerifyFreshFirstHandoff){

@@ -27,3 +27,33 @@ function Stop-FreshOwnedJobs([scriptblock]$Stop,[scriptblock]$Pause) {
   & $Pause $delays[$i]
  }
 }
+
+function Get-FreshTrayInspectOutcome([int]$ExitCode,[AllowEmptyString()][string]$Stderr) {
+ # Include only established categories and bounded observations from the
+ # native inspector. Never publish raw diagnostics or arbitrary shell text.
+ $outcome=[ordered]@{
+  kind='unclassified';registered=$null;alive=$null
+  notificationAreaPresent=$null;ageClass=$null
+ }
+ if($ExitCode -eq 0){$outcome.kind='succeeded';return $outcome}
+ if($ExitCode -eq 64){$outcome.kind='client-environment-rejected';return $outcome}
+ if([string]::IsNullOrWhiteSpace($Stderr)){$outcome.kind='no-native-diagnostic';return $outcome}
+ if($Stderr.Length -gt 1024){return $outcome}
+ $line=$Stderr.Trim()
+ if($line -cmatch '^bez-tray: native Windows tray unavailable: registered=(true|false), alive=(true|false), ageMs=([0-9]{1,20}), notificationAreaPresent=(true|false), shellOperation=[^\r\n]{1,64}$'){
+  [uint64]$age=0
+  if(-not [uint64]::TryParse($Matches[3],[ref]$age)){return $outcome}
+  $outcome.kind='native-tray-unavailable'
+  $outcome.registered=$Matches[1] -ceq 'true'
+  $outcome.alive=$Matches[2] -ceq 'true'
+  $outcome.notificationAreaPresent=$Matches[4] -ceq 'true'
+  $outcome.ageClass=if($age -gt 30000){'stale'}else{'fresh'}
+ }elseif($line -cmatch '^bez-tray: [^\r\n]+\(os error [23]\)$'){
+  $outcome.kind='receipt-missing'
+ }elseif($line -cmatch '^bez-tray: [^\r\n]+\(os error 32\)$'){
+  $outcome.kind='receipt-sharing-violation'
+ }elseif($line -cmatch '^bez-tray: (invalid tray PID|missing tray timestamp|tray receipt exceeds limit|Bez state must not be a reparse point)$'){
+  $outcome.kind='receipt-invalid'
+ }
+ return $outcome
+}

@@ -30,3 +30,16 @@ $ready=Get-FreshConsumerReadiness $true ([pscustomobject]@{renderer='rust-win32'
 $wrong=Get-FreshConsumerReadiness $true ([pscustomobject]@{renderer='fake';nativeIconRegistered=$true;apiConnected=$true})
 $missing=Get-FreshConsumerReadiness $false $null
 if($pending.ready -or -not $pending.trayRegistered -or $pending.trayApiConnected -or -not $ready.ready -or $wrong.ready -or $missing.ready){throw 'Readiness no longer distinguishes authentic complete web/tray proof'}
+
+$missing=Get-FreshTrayInspectOutcome 1 'bez-tray: The system cannot find the file specified. (os error 2)'
+$unregistered=Get-FreshTrayInspectOutcome 1 'bez-tray: native Windows tray unavailable: registered=false, alive=true, ageMs=42, notificationAreaPresent=false, shellOperation="add"'
+$stale=Get-FreshTrayInspectOutcome 1 'bez-tray: native Windows tray unavailable: registered=true, alive=true, ageMs=30001, notificationAreaPresent=true, shellOperation="modify"'
+$unknown=Get-FreshTrayInspectOutcome 7 'synthetic secret token private/local/path'
+$envBad=Get-FreshTrayInspectOutcome 64 'synthetic private URL'
+if($missing.kind -cne 'receipt-missing' -or $unregistered.kind -cne 'native-tray-unavailable' -or
+   $unregistered.registered -or -not $unregistered.alive -or $unregistered.notificationAreaPresent -or
+   $unregistered.ageClass -cne 'fresh' -or $stale.ageClass -cne 'stale' -or
+   $envBad.kind -cne 'client-environment-rejected' -or $unknown.kind -cne 'unclassified' -or
+   ($unknown|ConvertTo-Json -Compress) -match 'secret|private|path'){
+ throw 'Inspect result did not preserve the precise reason without disclosing raw context'
+}
