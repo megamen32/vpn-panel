@@ -104,7 +104,7 @@ export function windowsInstallerSource({artifact,script,core,payload,includeLice
  if(includeLicense)files.push("LICENSE.Xray.txt");
  // Mark the UTF-8 script independently of the Windows ANSI codepage.
  return "\ufeff"+[
-  "Unicode true","Name \"Bez\"","OutFile \""+nsisPath(artifact)+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
+  "Unicode true",'!include "FileFunc.nsh"',"Name \"Bez\"","OutFile \""+nsisPath(artifact)+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
   "Section","InitPluginsDir","SetOutPath \"$PLUGINSDIR\"","File /oname=setup.ps1 \""+nsisPath(script)+"\"",
   "File /oname=bez-native-install.ps1 \""+nsisPath(core)+"\"","SetOutPath \"$PLUGINSDIR\\native\"",
   ...files.map(name=>"File /oname="+name+" \""+nsisPath(path.join(payload,name))+"\""),
@@ -117,7 +117,8 @@ export function windowsInstallerSource({artifact,script,core,payload,includeLice
   "StrCpy $2 error","System::Call 'kernel32::SetEnvironmentVariableW(w \"PSModulePath\", p 0) i.r2 ?e'",
   "Pop $3","StrCmp $2 error bez_module_path_failed","IntCmp $2 0 0 bez_module_path_ready bez_module_path_ready",
   "StrCmp $3 203 bez_module_path_ready","bez_module_path_failed:","SetErrorLevel 1","Quit","bez_module_path_ready:",
-  "ExecWait '\"$0\" -NoProfile -ExecutionPolicy Bypass -STA -File \"$PLUGINSDIR\\setup.ps1\" -PayloadDir \"$PLUGINSDIR\\native\" -ActivationPath \"$EXEDIR\\activation.bezactivation\"' $1",
+  "${GetParameters} $4",'StrCpy $5 ""','StrCmp $4 "/NOOPENBROWSER" 0 +2','StrCpy $5 "-NoOpenBrowser"',
+  "ExecWait '\"$0\" -NoProfile -ExecutionPolicy Bypass -STA -File \"$PLUGINSDIR\\setup.ps1\" -PayloadDir \"$PLUGINSDIR\\native\" -ActivationPath \"$EXEDIR\\activation.bezactivation\" $5' $1",
   "SetErrorLevel $1","SectionEnd",""
  ].join("\n");
 }

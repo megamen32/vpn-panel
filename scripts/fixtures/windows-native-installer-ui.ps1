@@ -95,18 +95,17 @@ public static class BezInstallerUi {
  }
 }
 '@
-$browserNames=@('msedge.exe','chrome.exe','firefox.exe','iexplore.exe')
-$priorBrowsers=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -in $browserNames})
-if($priorBrowsers.Count){throw 'An existing browser session prevents isolated installer UI acceptance'}
 $started=[DateTime]::UtcNow
 $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
 $process=[Diagnostics.Process]::new()
 $process.StartInfo=[Diagnostics.ProcessStartInfo]::new()
 $process.StartInfo.FileName=$Installer
+# Exercise the packaged UI without requesting its optional browser launch.
+[void]$process.StartInfo.ArgumentList.Add('/NOOPENBROWSER')
 $process.StartInfo.UseShellExecute=$false
 $process.StartInfo.CreateNoWindow=$true
 $seenInstallerPids=[Collections.Generic.HashSet[int]]::new()
-$result=[ordered]@{ownedInstallerProcessesStopped=$false;activationAccepted=$false;installButtonQueued=$false;installButtonClicked=$false;handlerActivityObserved=$false;handlerReturnedToCredentials=$false;lastUiState=$null;uiTransitions=@();installerExitCode=$null;ownedBrowserProcessesStopped=$false;passed=$false}
+$result=[ordered]@{ownedInstallerProcessesStopped=$false;activationAccepted=$false;installButtonQueued=$false;installButtonClicked=$false;handlerActivityObserved=$false;handlerReturnedToCredentials=$false;lastUiState=$null;uiTransitions=@();installerExitCode=$null;passed=$false}
 $errors=[Collections.Generic.List[string]]::new()
 $windowToObserve=$null;$script:lastUiSignature=$null
 function Record-InstallerUiState($State) {
@@ -169,18 +168,6 @@ try {
   }
   $result.ownedInstallerProcessesStopped=$true
  }catch{$errors.Add('Installer cleanup: '+$_.Exception.Message)}
- try {
-  Start-Sleep -Milliseconds 750
-  $newBrowsers=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -in $browserNames -and $_.SessionId -eq $session -and $_.CreationDate.ToUniversalTime() -ge $started})
-  $roots=@($newBrowsers|Where-Object {$_.CommandLine -match 'http://127\.0\.0\.1:28110/?(?:["\s]|$)'})
-  foreach($row in $roots){
-   $browser=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
-   if($browser -and $browser.StartTime.ToUniversalTime() -ge $started){$browser.Kill($true);[void]$browser.WaitForExit(5000);$browser.Dispose()}
-  }
-  $remaining=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -in $browserNames -and $_.SessionId -eq $session -and $_.CreationDate.ToUniversalTime() -ge $started})
-  if($remaining.Count){throw 'New browser processes could not be attributed to and cleaned with the installer URL'}
-  $result.ownedBrowserProcessesStopped=$true
- }catch{$errors.Add('Browser cleanup: '+$_.Exception.Message)}
  $process.Dispose()
  $result.passed=$errors.Count -eq 0;$result.errors=$errors.ToArray()
  [IO.File]::WriteAllText($Receipt,($result|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))

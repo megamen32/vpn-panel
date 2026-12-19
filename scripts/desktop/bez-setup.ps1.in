@@ -1,4 +1,4 @@
-param([string]$ActivationPath,[string]$PayloadDir=(Join-Path $PSScriptRoot 'native'))
+param([string]$ActivationPath,[string]$PayloadDir=(Join-Path $PSScriptRoot 'native'),[switch]$NoOpenBrowser)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -148,7 +148,7 @@ $button.add_Click({
   Write-SetupProgress 'install-returned' 0 $true $true
   $script:Succeeded=$true;$script:Installing=$false;$script:Grant=$null
   $status.Text=$Ui.complete
-  Start-Process 'http://127.0.0.1:28110/'
+  if(-not $NoOpenBrowser){Start-Process 'http://127.0.0.1:28110/'}
   $form.Close()
  } catch {
   Write-SetupFailure $_ $script:NativeFailure

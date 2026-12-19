@@ -337,7 +337,7 @@ try {
   $clientsStopped=$false;$runtimeStopped=$false;$uiLaunched=$true;$desktopMayExist=$true
   [void](Invoke-Bounded -File (Join-Path $PSHOME 'pwsh.exe') -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'fixtures/windows-native-installer-ui.ps1'),'-Installer',$InstallerPath,'-Receipt',$uiReceipt,'-WindowTitle','Установка Bez','-ButtonText','Установить и подключить') -Seconds 180)
   $ui=Get-Content -LiteralPath $uiReceipt -Raw|ConvertFrom-Json
-  Assert-True ($ui.passed -and $ui.activationAccepted -and $ui.installButtonClicked -and $ui.installerExitCode -eq 0 -and $ui.ownedInstallerProcessesStopped -and $ui.ownedBrowserProcessesStopped) 'Actual installer UI acceptance did not complete'
+  Assert-True ($ui.passed -and $ui.activationAccepted -and $ui.installButtonClicked -and $ui.installerExitCode -eq 0 -and $ui.ownedInstallerProcessesStopped) 'Actual installer UI acceptance did not complete'
   $result.productionArtifactExecuted=$true;$result.activationAccepted=$true
   $installed=Get-Content -LiteralPath (Join-Path $App 'native-install.json') -Raw|ConvertFrom-Json
   Assert-True ($installed.sourceCommit -ceq $ExpectedCommit -and $installed.version -ceq $ExpectedVersion -and $installed.platform -ceq $ExpectedPlatform -and $installed.desktopStarted -and $installed.configurationDownloaded) 'Real package did not complete a fresh native desktop installation'
@@ -434,10 +434,10 @@ try {
    $uiStopped=-not $uiLaunched
    if($uiLaunched -and $uiReceipt -and (Test-Path -LiteralPath $uiReceipt)){
     $cleanup=Get-Content -LiteralPath $uiReceipt -Raw|ConvertFrom-Json
-    $uiStopped=$cleanup.ownedInstallerProcessesStopped -eq $true -and $cleanup.ownedBrowserProcessesStopped -eq $true
+    $uiStopped=$cleanup.ownedInstallerProcessesStopped -eq $true
    }
    $clientsStopped=$runtimeStopped -and $uiStopped
-   Assert-True $clientsStopped 'Installer, browser and runtime cleanup were not all independently confirmed; keep disposable runner isolated'
+   Assert-True $clientsStopped 'Installer and runtime cleanup were not independently confirmed; keep disposable runner isolated'
    $result.ownedProcessesStopped=$true
   }catch{$clientsStopped=$false;$errors.Add('Client cleanup proof: '+$_.Exception.Message)}
   try {
