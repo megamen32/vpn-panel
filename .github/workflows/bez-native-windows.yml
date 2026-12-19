@@ -252,6 +252,11 @@ jobs:
             if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
             if(-not (Select-String -LiteralPath $log -Pattern 'test result: ok\. [1-9][0-9]* passed' -Quiet)){throw "No Windows tests executed for $filter"}
           }
+      - name: Verify installer artifact hashing with no PowerShell hash cmdlet
+        run: |
+          $ps5=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps5 -NoLogo -NoProfile -File ./tests/fixtures/windows-installer-artifact-hash.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Verify native subprocess deadlines and tray recovery
         run: |
           $ErrorActionPreference='Stop'

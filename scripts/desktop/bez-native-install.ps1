@@ -44,7 +44,14 @@ function Assert-Artifact([string]$Name,$Expected) {
  $path=Join-Path $PayloadDir $Name
  $item=Assert-Regular $path
  if([long]$Expected.bytes -le 0 -or [long]$Expected.bytes -gt 268435456 -or $item.Length -ne [long]$Expected.bytes -or [string]$Expected.sha256 -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid installer artifact receipt'}
- if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$Expected.sha256){throw 'Installer artifact digest mismatch'}
+ # Stream the same SHA-256 without a dependency on Get-FileHash module discovery.
+ $stream=[IO.File]::OpenRead($path)
+ try {
+  $sha256=[Security.Cryptography.SHA256]::Create()
+  try {$actual=[BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}
+  finally {$sha256.Dispose()}
+ } finally {$stream.Dispose()}
+ if($actual -cne [string]$Expected.sha256){throw 'Installer artifact digest mismatch'}
 }
 if($ExpectedCommit -cnotmatch '^[0-9a-f]{40}$' -or $ExpectedVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $ExpectedPlatform -cnotmatch '^windows-(x64|arm64)$'){throw 'Invalid installer release identity'}
 $PayloadDir=[IO.Path]::GetFullPath($PayloadDir)
