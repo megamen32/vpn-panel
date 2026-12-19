@@ -170,7 +170,7 @@ pub fn read_manifest(directory: &Path) -> Result<Manifest, String> {
     }
     Ok(manifest)
 }
-fn file_hash(path: &Path) -> Result<(u64, String), String> {
+pub(crate) fn file_hash(path: &Path) -> Result<(u64, String), String> {
     let meta = regular(path)?;
     if meta.len() > MAX_FILE_BYTES {
         return Err("runtime artifact is too large".to_owned());

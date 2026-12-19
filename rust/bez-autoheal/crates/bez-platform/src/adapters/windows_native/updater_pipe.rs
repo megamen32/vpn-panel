@@ -33,7 +33,31 @@ unsafe extern "system" {
         default_timeout: u32,
         attributes: *mut SecurityAttributes,
     ) -> Handle;
+    fn CreateEventW(
+        attributes: *const c_void,
+        manual_reset: i32,
+        initial_state: i32,
+        name: *const u16,
+    ) -> Handle;
+    fn ConnectNamedPipe(pipe: Handle, operation: *mut Overlapped) -> i32;
+    fn CancelIoEx(handle: Handle, operation: *mut Overlapped) -> i32;
+    fn GetOverlappedResult(
+        handle: Handle,
+        operation: *mut Overlapped,
+        transferred: *mut u32,
+        wait: i32,
+    ) -> i32;
+    fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> i32;
+    fn GetProcessId(handle: Handle) -> u32;
     fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
+}
+
+#[repr(C)]
+struct Overlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: [u32; 2],
+    event: Handle,
 }
 
 fn pipe_name(transaction: &str, generation: u64, nonce: &str) -> Result<String> {
@@ -112,6 +136,149 @@ impl OwnedAckPipe {
         }
         Ok(Self(handle))
     }
+}
+
+// Consumes the single server instance. No caller receives a connected pipe
+// until the exact retained process is compared inside the live connection.
+impl OwnedAckPipe {
+    fn connect(self, timeout_ms: u32) -> Result<ConnectedAckPipe> {
+        if !(1..=5_000).contains(&timeout_ms) {
+            return Err("invalid updater acknowledgment connect deadline".into());
+        }
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(failure("create updater acknowledgment connect event"));
+        }
+        let event = OwnedHandle(event);
+        let mut operation = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: [0; 2],
+            event: event.0,
+        };
+        let pipe = self.0 .0;
+        if unsafe { ConnectNamedPipe(pipe, &mut operation) } != 0 {
+            return Ok(ConnectedAckPipe(self));
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(535) => return Ok(ConnectedAckPipe(self)), // ERROR_PIPE_CONNECTED
+            Some(997) => (),                                // ERROR_IO_PENDING
+            _ => return Err(failure("connect updater acknowledgment pipe")),
+        }
+        let waited = unsafe { super::WaitForSingleObject(event.0, timeout_ms) };
+        let mut transferred = 0;
+        if waited == 0 {
+            if unsafe { GetOverlappedResult(pipe, &mut operation, &mut transferred, 0) } != 0 {
+                return Ok(ConnectedAckPipe(self));
+            }
+            if std::io::Error::last_os_error().raw_os_error() != Some(996) {
+                return Err(failure("complete updater acknowledgment pipe connect"));
+            }
+        }
+        // Timeout or unexpected event never authorizes a peer, even if an
+        // actual connection wins the cancellation race. Microsoft requires
+        // draining the exact OVERLAPPED before dropping its event/storage.
+        // Admission is bounded; kernel cancellation cleanup can take longer.
+        unsafe {
+            CancelIoEx(pipe, &mut operation);
+            GetOverlappedResult(pipe, &mut operation, &mut transferred, 1);
+        }
+        Err("updater acknowledgment pipe did not connect by its deadline".into())
+    }
+}
+
+struct ConnectedAckPipe(OwnedAckPipe);
+
+struct PeerExpectation<'a> {
+    process: &'a super::ProcessRecord,
+    owner_sid: &'a str,
+    image_sha256: &'a str,
+}
+
+impl ConnectedAckPipe {
+    fn verify_peer(&self, retained: &OwnedHandle, expected: PeerExpectation<'_>) -> Result<()> {
+        let handle = retained.0;
+        let mut peer_pid = 0;
+        if unsafe { GetNamedPipeClientProcessId(self.0 .0 .0, &mut peer_pid) } == 0
+            || peer_pid == 0
+            || unsafe { GetProcessId(handle) } != peer_pid
+            || expected.process.pid != peer_pid
+            || unsafe { super::WaitForSingleObject(handle, 0) } != 258
+        {
+            return Err("updater acknowledgment peer is not the held candidate".into());
+        }
+        let observed = super::process_snapshot(handle, peer_pid)?;
+        if observed.created != expected.process.created
+            || !super::same_path(&observed.executable, &expected.process.executable)
+            || super::process_user_sid(handle)? != expected.owner_sid
+            || crate::runtime_update::file_hash(&observed.executable)?.1 != expected.image_sha256
+            || unsafe { super::WaitForSingleObject(handle, 0) } != 258
+        {
+            return Err(
+                "updater acknowledgment peer identity disagrees with expected release".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn runtime_update_native_owned_pipe_connect_checks_retained_identity_and_timeout() {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut random = [0; 32];
+    SystemRandom::new().fill(&mut random).unwrap();
+    let nonce = random
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let transaction = "1".repeat(32);
+    let absent = OwnedAckPipe::create(&transaction, 1, &nonce).unwrap();
+    assert!(matches!(absent.connect(5), Err(e) if e.contains("deadline")));
+    let server = OwnedAckPipe::create(&transaction, 2, &nonce).unwrap();
+    let name = pipe_name(&transaction, 2, &nonce).unwrap();
+    let _client = std::fs::OpenOptions::new().write(true).open(name).unwrap();
+    let connected = server.connect(500).unwrap();
+    let pid = std::process::id();
+    let raw = unsafe { super::OpenProcess(super::QUERY | super::SYNCHRONIZE, 0, pid) };
+    assert!(!raw.is_null());
+    let retained = OwnedHandle(raw);
+    let mut expected = super::process_snapshot(retained.0, pid).unwrap();
+    let owner = user_sid().unwrap();
+    let digest = crate::runtime_update::file_hash(&expected.executable)
+        .unwrap()
+        .1;
+    let check = |process, owner_sid, image_sha256| {
+        connected.verify_peer(
+            &retained,
+            PeerExpectation {
+                process,
+                owner_sid,
+                image_sha256,
+            },
+        )
+    };
+    assert!(check(&expected, &owner, &digest).is_ok());
+    assert!(check(&expected, "S-1-0-0", &digest).is_err());
+    let wrong = "0".repeat(64);
+    assert!(check(&expected, &owner, &wrong).is_err());
+    let incorrect = super::ProcessRecord {
+        created: expected.created + 1,
+        ..expected.clone()
+    };
+    assert!(check(&incorrect, &owner, &digest).is_err());
+    assert!(check(&incorrect, &owner, &wrong).is_err());
+    expected.pid = pid.wrapping_add(1);
+    // Construct separately to avoid extending the closure's earlier borrows.
+    assert!(connected
+        .verify_peer(
+            &retained,
+            PeerExpectation {
+                process: &expected,
+                owner_sid: &owner,
+                image_sha256: &digest,
+            }
+        )
+        .is_err());
 }
 
 #[test]

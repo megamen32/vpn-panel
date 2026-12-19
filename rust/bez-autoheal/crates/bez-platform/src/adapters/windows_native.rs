@@ -355,8 +355,11 @@ pub fn reject_reparse(path: &Path) -> Result<()> {
     Ok(())
 }
 fn user_sid() -> Result<String> {
+    process_user_sid(unsafe { GetCurrentProcess() })
+}
+fn process_user_sid(process: Handle) -> Result<String> {
     let mut token = ptr::null_mut();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), 8, &mut token) } == 0 {
+    if unsafe { OpenProcessToken(process, 8, &mut token) } == 0 {
         return Err(failure("read user token"));
     }
     let token = OwnedHandle(token);
