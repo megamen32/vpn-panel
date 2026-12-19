@@ -27,8 +27,8 @@ enum DnsError: Error, CustomStringConvertible {
     }
 }
 
-func configure(action: String, snapshot: URL, target: String?) throws {
-    guard let preferences = SCPreferencesCreate(nil, "Bez Smart DNS" as CFString, nil),
+func configure(action: String, snapshot: URL, target: String?, preferencesID: CFString? = nil) throws {
+    guard let preferences = SCPreferencesCreate(nil, "Bez Smart DNS" as CFString, preferencesID),
           SCPreferencesLock(preferences, true) else {
         throw DnsError.failed("Could not lock macOS network preferences")
     }
@@ -65,6 +65,7 @@ func configure(action: String, snapshot: URL, target: String?) throws {
     }
 
     var changes: [(SCNetworkProtocol, [String: Any])] = []
+    var restored: [String: [String: Any]] = [:]
     var found = false
     for service in services where restore || SCNetworkServiceGetEnabled(service) {
         guard let serviceID = SCNetworkServiceGetServiceID(service) as String?,
@@ -76,6 +77,7 @@ func configure(action: String, snapshot: URL, target: String?) throws {
             guard let original = saved.removeValue(forKey: serviceID), usesBez(configuration) else { continue }
             configuration[addressKey] = original[addressKey]
             configuration[portKey] = original[portKey]
+            restored[serviceID] = configuration.filter { $0.key == addressKey || $0.key == portKey }
         } else {
             guard !usesBez(configuration) else { continue }
             saved[serviceID] = configuration.filter { $0.key == addressKey || $0.key == portKey }
@@ -96,8 +98,33 @@ func configure(action: String, snapshot: URL, target: String?) throws {
             throw DnsError.failed("macOS rejected a DNS service configuration")
         }
     }
-    guard changes.isEmpty || (SCPreferencesCommitChanges(preferences) && SCPreferencesApplyChanges(preferences)) else {
-        throw DnsError.failed("Could not apply macOS DNS preferences")
+    if !changes.isEmpty {
+        guard SCPreferencesCommitChanges(preferences) else {
+            throw DnsError.failed("Could not commit macOS DNS preferences")
+        }
+        // Only the production default store may request system-wide apply.
+        if preferencesID == nil && !SCPreferencesApplyChanges(preferences) {
+            throw DnsError.failed("Could not apply macOS DNS preferences")
+        }
+    }
+    if !restored.isEmpty {
+        // A successful apply request is not proof of the committed DNS values.
+        // Reopen preferences while the writer still holds its lock; on failure
+        // leave the original journal in place so the supervisor keeps the resolver.
+        guard let readback = SCPreferencesCreate(nil, "Bez Smart DNS rollback readback" as CFString, preferencesID) else {
+            throw DnsError.failed("DNS rollback readback unavailable; saved preferences retained")
+        }
+        for (serviceID, original) in restored {
+            guard let service = SCNetworkServiceCopy(readback, serviceID as CFString),
+                  let dns = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeDNS) else {
+                throw DnsError.failed("DNS rollback service unavailable; saved preferences retained")
+            }
+            let configuration = SCNetworkProtocolGetConfiguration(dns) as? [String: Any] ?? [:]
+            let observed = configuration.filter { $0.key == addressKey || $0.key == portKey }
+            guard NSDictionary(dictionary: observed).isEqual(to: original) else {
+                throw DnsError.failed("DNS rollback readback mismatch; saved preferences retained")
+            }
+        }
     }
     if restore { try writeSnapshot() }
 }
