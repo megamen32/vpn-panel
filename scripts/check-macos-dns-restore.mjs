@@ -21,8 +21,8 @@ function main() {
   if (process.platform!=="darwin" || process.argv[2]!==arch || !["x86_64","arm64"].includes(arch)) {
     throw Error("native Intel/ARM macOS fixture required");
   }
-  if (process.env.GITHUB_ACTIONS!=="true" ||
-      process.env.GITHUB_REF!=="refs/heads/acceptance/macos-dns-restore") {
+  if (process.env.GITHUB_ACTIONS!=="true" || process.env.RUNNER_ENVIRONMENT!=="github-hosted" ||
+      !["refs/heads/acceptance/macos-dns-restore","refs/heads/acceptance/macos-owned-network-restore"].includes(process.env.GITHUB_REF)) {
     throw Error("disposable hosted DNS restore runner required");
   }
   const read=(name)=>readFileSync(new URL("../"+name,import.meta.url),"utf8");

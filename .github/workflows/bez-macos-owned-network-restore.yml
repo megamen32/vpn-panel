@@ -1,0 +1,34 @@
+name: Bez native scoped macOS network recovery
+
+on:
+  push:
+    branches: ['acceptance/macos-owned-network-restore']
+    paths:
+      - '.github/workflows/bez-macos-owned-network-restore.yml'
+      - 'scripts/check-macos-owned-route-restore.mjs'
+      - 'tests/macos-owned-route-restore.test.mjs'
+      - 'scripts/check-macos-dns-restore.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Restore protective DNS preimage in isolated preferences and actual synthetic host-route absence
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --test tests/macos-dns-restore-native.test.mjs tests/macos-owned-route-restore.test.mjs
+          node scripts/check-macos-dns-restore.mjs arm64
+          node scripts/check-macos-owned-route-restore.mjs
