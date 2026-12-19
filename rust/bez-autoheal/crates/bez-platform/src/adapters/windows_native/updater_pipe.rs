@@ -8,7 +8,9 @@ use std::{
     ptr,
 };
 
-use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle};
+#[cfg(test)]
+use std::os::windows::io::AsHandle;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 
 const PIPE_ACCESS_INBOUND: u32 = 0x0000_0001;
 const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
@@ -396,7 +398,7 @@ fn runtime_update_native_owned_pipe_connect_checks_retained_identity_and_timeout
     let absent = OwnedAckPipe::create(&transaction, 1, &nonce).unwrap();
     assert!(matches!(absent.connect(5), Err(e) if e.contains("deadline")));
     let server = OwnedAckPipe::create(&transaction, 2, &nonce).unwrap();
-    let name = pipe_name(&transaction, 2, &nonce).unwrap();
+    let name = ack_pipe_name(&transaction, 2, &nonce).unwrap();
     let _client = std::fs::OpenOptions::new().write(true).open(name).unwrap();
     let connected = server.connect(500).unwrap();
     let pid = std::process::id();
@@ -454,8 +456,8 @@ fn runtime_update_native_owned_pipe_is_exclusive_noninheritable_and_releases_nam
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     let transaction = "1".repeat(32);
-    assert!(pipe_name("different scope", 1, &nonce).is_err());
-    assert!(pipe_name(&transaction, 0, &nonce).is_err());
+    assert!(ack_pipe_name("different scope", 1, &nonce).is_err());
+    assert!(ack_pipe_name(&transaction, 0, &nonce).is_err());
     let first = OwnedAckPipe::create(&transaction, 1, &nonce).unwrap();
     let mut flags = 0;
     assert_ne!(unsafe { GetHandleInformation(first.0 .0, &mut flags) }, 0);
@@ -472,7 +474,7 @@ const CHILD_PIPE_NONCE: &str = "BEZ_TEST_UPDATER_PIPE_CHILD_NONCE";
 fn updater_owned_pipe_fixture_child() {
     use std::io::Read;
     let nonce = std::env::var(CHILD_PIPE_NONCE).unwrap();
-    let name = pipe_name(&"1".repeat(32), 3, &nonce).unwrap();
+    let name = ack_pipe_name(&"1".repeat(32), 3, &nonce).unwrap();
     let _client = std::fs::OpenOptions::new().write(true).open(name).unwrap();
     // Hold the exact client connection until the parent closes its stdin.
     assert_eq!(std::io::stdin().read(&mut [0u8; 1]).unwrap(), 0);
