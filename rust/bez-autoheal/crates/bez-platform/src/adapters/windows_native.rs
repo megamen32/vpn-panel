@@ -1391,3 +1391,6 @@ mod tests {
         assert_ne!(first, [0; 32]);
     }
 }
+
+#[cfg(test)]
+mod updater_pipe;
