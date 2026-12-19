@@ -1,4 +1,6 @@
 // Appended to the production helper only for the disposable native test.
+import Darwin
+
 func requireFixture(_ condition: Bool, _ why: String) throws {
     if !condition { throw DnsError.failed(why) }
 }
@@ -42,7 +44,9 @@ func fixture(_ directory: URL, port: Int) throws {
             let dns = try inactiveDNS(draft, serviceID)
             let owned: [String: Any] = [addressKey: ["127.0.0.1"], portKey: port, domains: ["untouched.invalid"]]
             try requireFixture(SCNetworkProtocolSetConfiguration(dns, owned as CFDictionary), "cannot seed fixture DNS")
-            try requireFixture(SCPreferencesCommitChanges(draft), "cannot commit isolated fixture preferences")
+            guard SCPreferencesCommitChanges(draft) else {
+                throw DnsError.failed("cannot commit isolated fixture preferences (SCError \(SCError()))")
+            }
         }
         try PropertyListSerialization.data(fromPropertyList: [serviceID: original], format: .binary, options: 0)
           .write(to: journal, options: .atomic)
@@ -62,7 +66,16 @@ func fixture(_ directory: URL, port: Int) throws {
 }
 guard CommandLine.arguments.count == 2 else { exit(2) }
 do {
-    try fixture(URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true), port: __BEZ_FIXTURE_DNS_PORT__)
+    let canonical = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).resolvingSymlinksInPath()
+    var directory = stat()
+    guard geteuid() == 0,
+          canonical.deletingLastPathComponent().path == "/private/tmp",
+          canonical.lastPathComponent.range(of: "^bez-dns-restore-[A-Za-z0-9]{6}$", options: .regularExpression) != nil,
+          lstat(canonical.path, &directory) == 0, directory.st_uid >= 500,
+          directory.st_mode & S_IFMT == S_IFDIR, directory.st_mode & 0o077 == 0 else {
+        throw DnsError.failed("expected an owned scratch directory on the hosted runner")
+    }
+    try fixture(canonical, port: __BEZ_FIXTURE_DNS_PORT__)
 } catch {
     FileHandle.standardError.write(Data("DNS fixture: \(error)\n".utf8))
     exit(1)

@@ -21,6 +21,10 @@ function main() {
   if (process.platform!=="darwin" || process.argv[2]!==arch || !["x86_64","arm64"].includes(arch)) {
     throw Error("native Intel/ARM macOS fixture required");
   }
+  if (process.env.GITHUB_ACTIONS!=="true" ||
+      process.env.GITHUB_REF!=="refs/heads/acceptance/macos-dns-restore") {
+    throw Error("disposable hosted DNS restore runner required");
+  }
   const read=(name)=>readFileSync(new URL("../"+name,import.meta.url),"utf8");
   function run(phase,file,args) {
     const child=spawnSync(file,args,{timeout:30_000,encoding:"utf8",maxBuffer:8192});
@@ -47,7 +51,7 @@ function main() {
       read("scripts/desktop/MacDnsRestoreFixture.swift")
     ));
     run("compile fixture","/usr/bin/xcrun",["swiftc","-target",arch+"-apple-macos12.0",swift,"-o",executable]);
-    const receipt=run("restore fixture",executable,[directory]);
+    const receipt=run("restore fixture","/usr/bin/sudo",["-n","--",executable,directory]);
     if (receipt!=="explicit-preimage:restored\nmissing-preimage:restored\n") {
       throw Error("missing preimage receipt");
     }

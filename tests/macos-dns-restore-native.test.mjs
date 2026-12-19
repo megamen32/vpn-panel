@@ -16,3 +16,13 @@ test("native fixture uses the checked-in rollback implementation and no default 
   assert.doesNotMatch(source,/CommandLine.arguments\[3\]/);
   assert.throws(()=>renderNativeRestoreFixture("","",source),/production/);
 });
+test("only the exact hosted DNS fixture may run the isolated commit with sudo",()=>{
+  const read=(name)=>readFileSync(new URL("../"+name,import.meta.url),"utf8");
+  const driver=read("scripts/check-macos-dns-restore.mjs");
+  const native=read("scripts/desktop/MacDnsRestoreFixture.swift");
+  assert.match(driver,/process\.env\.GITHUB_REF!=="refs\/heads\/acceptance\/macos-dns-restore"/);
+  assert.match(driver,/run\("restore fixture","\/usr\/bin\/sudo",\["-n","--",executable,directory\]\)/);
+  assert.match(native,/resolvingSymlinksInPath\(\)/);
+  assert.match(native,/canonical\.deletingLastPathComponent\(\)\.path == "\/private\/tmp"/);
+  assert.match(native,/SCError\(\)/);
+});
