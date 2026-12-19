@@ -5,6 +5,7 @@ import {pathToFileURL} from "node:url";
 
 const scope = "198.18.254.249"; // dedicated synthetic IPv4 benchmark address, no probe traffic
 const scopeInterface = "lo0";
+const scopeGateway = "127.0.0.1"; // explicitly requested, unlike a platform-specific -interface encoding
 
 export function exactHostRoute(table,destination) {
   const rows=table.split("\n").map(line=>line.trim().split(/\s+/))
@@ -18,7 +19,7 @@ export function exactHostRoute(table,destination) {
 export function isConfirmedAbsent(row) { return row?.state==="absent"; }
 export function mayRestoreAbsent(owned,current) {
   return owned?.state==="present" && current?.state==="present" &&
-    owned.iface===scopeInterface && /^link#\d+$/.test(owned.gateway) && /^\w*H\w*$/.test(owned.flags) &&
+    owned.iface===scopeInterface && owned.gateway===scopeGateway && owned.flags.includes("H") && owned.flags.includes("G") &&
     ["prefix","gateway","flags","iface"].every(key=>current[key]===owned[key]);
 }
 
@@ -53,7 +54,7 @@ function fixture() {
   assert.ok(isConfirmedAbsent(before),"foreign exact host route or uncertain baseline; no writes");
   let owned;
   try {
-    run("/usr/bin/sudo",["-n","/sbin/route","-n","add","-host",scope,"-interface",scopeInterface]);
+    run("/usr/bin/sudo",["-n","/sbin/route","-n","add","-host",scope,scopeGateway]);
     const current=table();
     owned=exactHostRoute(current,scope);
     assert.ok(mayRestoreAbsent(owned,owned),"exact candidate route not observed");
@@ -65,7 +66,7 @@ function fixture() {
         console.error(JSON.stringify({owned:describeRoute(owned),current:describeRoute(current)}));
         throw Error("route changed or ownership unknown: no delete");
       }
-      run("/usr/bin/sudo",["-n","/sbin/route","-n","delete","-host",scope,"-interface",scopeInterface]);
+      run("/usr/bin/sudo",["-n","/sbin/route","-n","delete","-host",scope,scopeGateway]);
     }
   }
   const restored=table();

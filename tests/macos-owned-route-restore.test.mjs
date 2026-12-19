@@ -4,13 +4,14 @@ import { exactHostRoute, mayRestoreAbsent, isConfirmedAbsent, describeRoute } fr
 
 test("exact Darwin route readback ignores covering/default entries, never duplicates or foreign replacements", () => {
   const dst="198.18.254.249", base="default 192.0.2.1 UGScg en0\n198.18/15 link#9 UC en5\n";
-  const own=dst+" link#1 UHS lo0\n";
+  const own=dst+" 127.0.0.1 UGHS lo0\n";
   const foreign=dst+" 192.0.2.2 UGHS en0\n";
   assert.equal(isConfirmedAbsent(exactHostRoute(base,dst)),true);
   assert.equal(isConfirmedAbsent(exactHostRoute(base+foreign,dst)),false);
   const post=exactHostRoute(base+own,dst);
   assert.equal(mayRestoreAbsent(post,exactHostRoute(base+own,dst)),true);
   assert.equal(mayRestoreAbsent(post,exactHostRoute(base+foreign,dst)),false);
+  assert.equal(mayRestoreAbsent(post,exactHostRoute(base+dst+" link#1 UHS lo0\n",dst)),false);
   assert.equal(mayRestoreAbsent(post,exactHostRoute(base+own+foreign,dst)),false);
   assert.equal(isConfirmedAbsent(exactHostRoute(base+own+foreign,dst)),false);
   assert.equal(isConfirmedAbsent(exactHostRoute(base+dst+" invalid\n",dst)),false);
