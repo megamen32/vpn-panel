@@ -1626,13 +1626,50 @@ mod tests {
         assert_eq!(archived_run(&archive, "run-7").unwrap(), Some(replacement));
     }
 
+    // The production writer has a two-second lock budget. Under loaded CI,
+    // a first append may legitimately time out; only that exact pre-write
+    // error is retryable for this fixture. Do not mask I/O or CAS failures.
+    fn append_for_fixture(path: &Path, entry: Value, mut on_busy: impl FnMut()) -> Result<()> {
+        const ATTEMPTS: usize = 3;
+        for attempt in 1..ATTEMPTS {
+            match append(path, entry.clone()) {
+                Err(error) if error == failure("another writer owns the history lock") => {
+                    on_busy();
+                    std::thread::sleep(Duration::from_millis(10 * attempt as u64));
+                }
+                result => return result,
+            }
+        }
+        append(path, entry)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_retry_preserves_the_timed_out_write_exactly_once() {
+        let fixture = Fixture::new();
+        let root = fixture.dir();
+        let mut held = Some(lock(&root).unwrap());
+        let entry = run(99);
+        let mut retries = 0;
+        append_for_fixture(&fixture.0, entry.clone(), || {
+            // The first attempt timed out with the original lock still held;
+            // it must not have changed the observable history.
+            assert_eq!(recent(&fixture.0).unwrap()["runs"], json!([]));
+            retries += 1;
+            drop(held.take());
+        })
+        .unwrap();
+        assert_eq!(retries, 1);
+        assert_eq!(recent(&fixture.0).unwrap()["runs"], json!([entry]));
+    }
+
     #[test]
     fn independent_writers_do_not_overwrite_each_other() {
         let fixture = Fixture::new();
         let workers = (0..12)
             .map(|id| {
                 let path = fixture.0.clone();
-                std::thread::spawn(move || append(&path, run(id)))
+                std::thread::spawn(move || append_for_fixture(&path, run(id), || {}))
             })
             .collect::<Vec<_>>();
         for worker in workers {
@@ -1646,17 +1683,10 @@ mod tests {
             .iter()
             .map(|run| run["id"].as_str().unwrap())
             .collect::<BTreeSet<_>>();
-        assert_eq!(ids.len(), 12);
-        #[cfg(unix)]
-        {
-            let root = fixture.dir();
-            let guard = lock(&root).unwrap();
-            assert!(append(&fixture.0, run(99))
-                .unwrap_err()
-                .contains("another writer"));
-            drop(guard);
-            append(&fixture.0, run(99)).unwrap();
-        }
+        let expected = (0..12)
+            .map(|id| format!("run-{id}"))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(ids, expected.iter().map(String::as_str).collect());
     }
 
     #[test]
