@@ -52,7 +52,8 @@ case "$1" in
     printf 'candidate configuration\n' > "$config"
     setup_replace_managed "$config" "$CONFIG_PATH"
     plist="$(mktemp "$launch/.owned-web.XXXXXXXX")"
-    printf '%s\n' '<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>com.bezrabotnyi.bez-web</string><key>Disabled</key><true/></dict></plist>' > "$plist"
+    # Same fixed Label and admitted serve argv as native ownership checks; never bootstrapped.
+    /usr/bin/python3 -I -c 'import plistlib,sys; plistlib.dump({"Label":sys.argv[2],"ProgramArguments":[sys.argv[1],"serve"],"Disabled":True},sys.stdout.buffer)' "$BEZ_SETUP_STAGED_CLI" "$WEB_LABEL" > "$plist"
     setup_replace_managed "$plist" "$WEB_PLIST_PATH"
     kill -KILL "$PPID"
     ;;

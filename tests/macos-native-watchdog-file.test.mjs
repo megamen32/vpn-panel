@@ -41,3 +41,15 @@ test("root inventory projects only bounded native child progress while retaining
   assert.match(swift, /"cleanupObservedUptime": Clock.now.uptime/);
   assert.match(gate, /"cleanupObservedUptime":receipt.get/);
 });
+
+test("the interrupted web postimage identifies the enrolled executable with admitted serve arguments", () => {
+  const read=(name)=>readFileSync(new URL("../"+name,import.meta.url),"utf8");
+  const shell=renderWatchdogFileCandidate(read("src/macos-packaged-setup.ts"),read("src/macos-setup-recovery.ts"));
+  const encode = shell.split("\n").find(line => line.includes("plistlib.dump"));
+  assert.ok(encode?.includes('"$BEZ_SETUP_STAGED_CLI"'), "the postimage must name the exact admitted candidate");
+  const args = encode.match(/-c '([^']+)'/)[1];
+  const check=spawnSync("python3",["-I","-c",args,"/fixture/a & b/candidate","com.bezrabotnyi.bez-web"],{encoding:"utf8"});
+  assert.equal(check.status,0,check.stderr);
+  assert.match(check.stdout, /<key>ProgramArguments<\/key>\s*<array>\s*<string>\/fixture\/a &amp; b\/candidate<\/string>\s*<string>serve<\/string>/);
+  assert.match(check.stdout, /<key>Disabled<\/key>\s*<true\/>/);
+});
