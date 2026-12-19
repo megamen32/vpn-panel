@@ -35,3 +35,14 @@ test("failed launch reports only bounded case receipts, not crash output",async(
   assert.equal(caseDiagnostics("backtrace\n"+line+"\nuntrusted fixture-case=oops\n"),line);
   assert.equal(caseDiagnostics("unexpected output"),"");
 });
+
+test("every direct-launch fixture source change selects the native workflow", async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const source=await readFile(new URL("../.github/workflows/bez-native-macos.yml",import.meta.url),"utf8");
+  const paths=source.split("    paths:\n")[1]?.split("  workflow_dispatch:")[0]??"";
+  for (const path of [
+    "scripts/check-macos-launch-requirement.mjs",
+    "scripts/desktop/MacLaunchRequirementFixture.swift",
+    "tests/macos-launch-requirement-fixture.test.mjs",
+  ]) assert.ok(paths.split("\n").includes(`      - '${path}'`),path);
+});
