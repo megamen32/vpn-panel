@@ -13,6 +13,11 @@ on:
       - 'tests/smart-dns-go-staging.test.mjs'
       - '.github/workflows/bez-native-macos.yml'
   workflow_dispatch:
+    inputs:
+      exact_target_cache:
+        description: Pilot exact-commit compiled target caching on the diagnostic ref
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,7 +28,7 @@ concurrency:
 
 jobs:
   native:
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && (github.ref != 'refs/heads/acceptance/macos-target-cache' || (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.exact_target_cache))
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -72,6 +77,32 @@ jobs:
           key: bez-macos-cargo-registry-v1-${{ matrix.arch }}-rust-1.82.0-${{ hashFiles('rust/bez-autoheal/Cargo.lock') }}
       - name: Install pinned Rust for native acceptance
         run: rustup toolchain install 1.82.0 --profile minimal
+      - name: Derive exact target cache scope
+        id: target-scope
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/macos-target-cache' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.exact_target_cache
+        working-directory: rust/bez-autoheal
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = "$BEZ_EXPECTED_ARCH"
+          test ! -e target
+          if [[ -z "${ImageVersion:-}" || -z "${ImageOS:-}" || -n "${RUSTC_WRAPPER:-}" || -n "${CARGO_TARGET_DIR:-}" ]]; then
+            echo "Exact hosted target cache identity unavailable; building cold"
+            exit 0
+          fi
+          identity="$(
+            { printf '%s\n' "$GITHUB_WORKFLOW_REF" "$ImageOS" "$ImageVersion" "$BEZ_EXPECTED_ARCH" "$GITHUB_SHA" "$CARGO_BUILD_JOBS" "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" "${CFLAGS:-}" "${CXXFLAGS:-}" "${LDFLAGS:-}" "${MACOSX_DEPLOYMENT_TARGET:-}" "${SDKROOT:-}" "${CARGO_INCREMENTAL:-}"
+              pwd -P
+              rustc +1.82.0 -vV; cargo +1.82.0 -V; sw_vers; xcodebuild -version; shasum -a 256 Cargo.lock; } |
+              shasum -a 256 | cut -d ' ' -f1
+          )"
+          printf 'key=bez-mac-target-exact-v1-%s-%s-%s\n' "$BEZ_EXPECTED_ARCH" "$GITHUB_SHA" "$identity" >> "$GITHUB_OUTPUT"
+      - name: Reuse the exact reviewed candidate target (pilot only)
+        if: steps.target-scope.outputs.key != ''
+        uses: actions/cache@v4
+        with:
+          path: rust/bez-autoheal/target
+          key: ${{ steps.target-scope.outputs.key }}
       - name: Test native desktop DNS plan
         working-directory: rust/bez-autoheal
         run: cargo +1.82.0 test --locked -p bez-agent --bin bez-native-dns desktop_dns_plan
@@ -84,3 +115,12 @@ jobs:
       - name: Test native runtime update
         working-directory: rust/bez-autoheal
         run: cargo +1.82.0 test --locked -p bez-platform --lib runtime_update
+      - name: Measure exact-source Rust target footprint
+        if: always() && steps.target-scope.outputs.key != ''
+        working-directory: rust/bez-autoheal
+        run: |
+          set -euo pipefail
+          [[ -d target ]] || exit 0
+          { printf 'Rust target disk KiB for %s (%s): ' "$GITHUB_SHA" "$BEZ_EXPECTED_ARCH"
+            du -sk target
+            rustc +1.82.0 -vV; } >> "$GITHUB_STEP_SUMMARY"
