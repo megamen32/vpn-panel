@@ -43,3 +43,16 @@ if($missing.kind -cne 'receipt-missing' -or $unregistered.kind -cne 'native-tray
    ($unknown|ConvertTo-Json -Compress) -match 'secret|private|path'){
  throw 'Inspect result did not preserve the precise reason without disclosing raw context'
 }
+
+$line=Get-FreshTrayInspectOutcome -1073741515 ('bez-tray: cannot load C:\Users\Private Name\secret.dll (os error 126)'+[Environment]::NewLine+'discarded second line')
+if($line.exitCode -ne -1073741515 -or $line.osError -ne 126 -or
+   $line.errorLine -cne 'bez-tray: cannot load [path] (os error 126)' -or
+   $line.errorLine -match 'Private|secret|discarded'){throw 'Native exit code and safe loader failure no longer survive classification'}
+$secrets=Get-FreshTrayInspectOutcome 1 'error https://user:pass@example.invalid/private; TOKEN=aa bb cc; Bearer verySecretToken; %USERPROFILE%; `$env:SECRET; "private raw text"'
+if($secrets.errorLine -match 'example.invalid|verySecretToken|USERPROFILE|SECRET|private raw text|aa bb cc'){throw 'Raw URL, token, quote or environment survived the bounded report'}
+$unix=Get-FreshTrayInspectOutcome 1 'cannot read /home/synthetic-private/fixture.json (os error 13)'
+if($unix.errorLine -ne 'cannot read [path] (os error 13)'){throw 'Absolute paths must not be reported'}
+$timeout=Get-FreshTrayInspectOutcome -ExitCode $null -Stderr '' -TimedOut
+if(-not $timeout.timedOut -or $null -ne $timeout.exitCode -or $timeout.kind -ne 'timed-out'){throw 'Timeout must remain distinct from an observed process exit'}
+$limit=Get-FreshTrayInspectOutcome 1 ('a sentence. '*100)
+if($limit.errorLine.Length -gt 220){throw 'Diagnostic exceeded its explicit bound'}

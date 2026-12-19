@@ -276,7 +276,14 @@ try{
   try{$state=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 2 -NoProxy}catch{$state=$null}
   if($state){
    Assert-True ($state.sourceCommit -ceq $baseline.sourceCommit -and $state.clientVersion -ceq $baseline.version -and $state.runtimeEngine -ceq 'rust' -and $state.connection -ceq 'off') 'Baseline Web API served another release or enabled the connection'
-   $inspection=Invoke-Native -File (Join-Path $BaselineRuntime 'bez-tray.exe') -Arguments @('--inspect') -Seconds 2 -AllowFailure
+   try {
+    $inspection=Invoke-Native -File (Join-Path $BaselineRuntime 'bez-tray.exe') -Arguments @('--inspect') -Seconds 2 -AllowFailure
+   }catch{
+    if($VerifyFreshFirstHandoff -and $_.Exception.Message -ceq 'Native updater command timed out'){
+     $report.freshBaselineInspect=Get-FreshTrayInspectOutcome -ExitCode $null -Stderr '' -TimedOut
+    }
+    throw
+   }
    if($VerifyFreshFirstHandoff){
     $report.freshBaselineInspect=Get-FreshTrayInspectOutcome $inspection.Code $inspection.Stderr
    }

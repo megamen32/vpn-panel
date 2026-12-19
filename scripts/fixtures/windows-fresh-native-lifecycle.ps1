@@ -28,14 +28,40 @@ function Stop-FreshOwnedJobs([scriptblock]$Stop,[scriptblock]$Pause) {
  }
 }
 
-function Get-FreshTrayInspectOutcome([int]$ExitCode,[AllowEmptyString()][string]$Stderr) {
+function Get-BoundedFreshTrayErrorLine([AllowEmptyString()][string]$Stderr) {
+ $line=[regex]::Match($Stderr,'[^\r\n]+').Value
+ if($line.Length -gt 4096){$line=$line.Substring(0,4096)}
+ $line=$line -replace '\x1b\[[0-?]*[ -/]*[@-~]',''
+ $line=$line -replace '[\x00-\x1f\x7f]',' '
+ $line=$line -replace '(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)[^\s;<>''"]+','[url]'
+ $line=$line -replace '(?i)(?:(?<![a-z0-9])[a-z]:[\\/]|\\\\[^\s;]+|(?<![A-Za-z0-9])/(?![ /]))[^;]*?(?=\s+\(os error [0-9]+\)|$|;)','[path]'
+ $line=$line -replace '(?i)\b(?:bearer|basic)\s+[^\s;,]+','[credential]'
+ $line=$line -creplace '\b[A-Z_][A-Z0-9_]{2,}\s*=\s*(?:"[^"]*"|''[^'']*''|[^;,\r\n]+)','[value]'
+ $line=$line -replace '(?i)\b(?:secret|token|password|passwd|authorization|credential|apikey|api_key)\b\s*(?:[:=]\s*)?[^;,\r\n]*','[redacted]'
+ $line=$line -replace '(?i)%[A-Z_][A-Z0-9_]*%|\$env:[A-Z_][A-Z0-9_]*|\$\{[A-Z_][A-Z0-9_]*\}','[environment]'
+ $line=$line -replace '"[^"]*"|''[^'']*''','[detail]'
+ $line=$line -replace '\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b','[contact]'
+ $line=$line -replace '(?i)\b(?:ghp_|github_pat_|sk-|akia|xox)[A-Za-z0-9_-]{10,}','[credential]'
+ $line=$line -replace '(?<![A-Za-z0-9])(?=[A-Za-z0-9_+=./-]{16,})(?=[A-Za-z0-9_+=./-]*[0-9])[A-Za-z0-9_+=./-]+','[value]'
+ $line=($line -replace '\s+',' ').Trim()
+ if($line.Length -gt 220){$line=$line.Substring(0,220)}
+ return $line
+}
+
+function Get-FreshTrayInspectOutcome([Nullable[int]]$ExitCode,[AllowEmptyString()][string]$Stderr,[switch]$TimedOut) {
  # Include only established categories and bounded observations from the
  # native inspector. Never publish raw diagnostics or arbitrary shell text.
  $outcome=[ordered]@{
   kind='unclassified';registered=$null;alive=$null
   notificationAreaPresent=$null;ageClass=$null
+  exitCode=$ExitCode;timedOut=[bool]$TimedOut;osError=$null;errorLine=$null
  }
+ if($TimedOut){$outcome.kind='timed-out';return $outcome}
  if($ExitCode -eq 0){$outcome.kind='succeeded';return $outcome}
+ $outcome.errorLine=Get-BoundedFreshTrayErrorLine $Stderr
+ if($outcome.errorLine -cmatch '\(os error ([0-9]{1,9})\)'){
+  $outcome.osError=[int]$Matches[1]
+ }
  if($ExitCode -eq 64){$outcome.kind='client-environment-rejected';return $outcome}
  if([string]::IsNullOrWhiteSpace($Stderr)){$outcome.kind='no-native-diagnostic';return $outcome}
  if($Stderr.Length -gt 1024){return $outcome}
