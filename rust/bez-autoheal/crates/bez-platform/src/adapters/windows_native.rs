@@ -1582,7 +1582,7 @@ pub const FRESH_UPDATER_HANDOFF_ENABLED: bool = false;
 #[cfg(feature = "fresh-updater-disposable-test")]
 pub const FRESH_UPDATER_HANDOFF_ENABLED: bool = true;
 
-fn verify_disposable_updater_root(root: &Path, runtime: &Path) -> Result<()> {
+pub fn verify_disposable_updater_root(root: &Path, runtime: &Path) -> Result<()> {
     // The test feature exists only in Windows debug builds and still cannot
     // operate on the user's actual installation or outside the hosted fixture.
     if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")

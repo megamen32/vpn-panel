@@ -321,6 +321,43 @@ pub(super) fn bootstrap(directory: &Path, start_desktop: bool) -> Result<String>
     }
     result
 }
+#[cfg(feature = "fresh-updater-disposable-test")]
+pub(super) fn disposable_interrupt_activation(directory: &Path, expected: &str) -> Result<String> {
+    let root = native_cli::state_dir()?;
+    let runtime = runtime_root()?;
+    os::verify_disposable_updater_root(&root, &runtime)?;
+    let source = directory.canonicalize()?;
+    let actor = std::env::current_exe()?.canonicalize()?;
+    let runner_temp = PathBuf::from(std::env::var_os("RUNNER_TEMP").ok_or("missing hosted runner scratch")?)
+        .canonicalize()?;
+    let bundle_parent = source.parent().ok_or("missing debug bundle scratch")?;
+    let scope = bundle_parent.file_name().and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("fresh-updater-ab-"))
+        .ok_or("unexpected debug bundle scratch")?;
+    if source.file_name().and_then(|n| n.to_str()) != Some("B")
+        || bundle_parent.parent() != Some(runner_temp.as_path())
+        || scope.len() != 32
+        || !scope.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        || runtime_update::artifact_path(&source, "bez").canonicalize()? != actor
+    {
+        return Err("interruption hook requires the exact disposable candidate executable".into());
+    }
+    let bundled = runtime_update::verify_bundle(&source)?;
+    if bundled.source_commit != env!("BEZ_SOURCE_COMMIT") || bundled.source_commit == expected {
+        return Err("interruption hook candidate/runtime identities do not differ".into());
+    }
+    // Real installer controls staging, journal publication and pointer write.
+    // The test process exits inside its acceptance callback without unwinding,
+    // leaving the genuine journal for independent runtime recovery.
+    runtime_update::install_bundle(&runtime, &source, Some(expected), |installed| {
+        if runtime_update::current_directory(&runtime)?.as_deref() != Some(installed) {
+            return Err("interruption hook did not reach the durable active pointer".into());
+        }
+        std::process::exit(47);
+    })?;
+    Err("disposable interruption did not reach the acceptance callback".into())
+}
+
 pub(super) fn watch_updates() -> Result<String> {
     if os::FRESH_UPDATER_HANDOFF_ENABLED {
         os::updater_candidate_startup_gate(&native_cli::state_dir()?, &runtime_root()?)?;

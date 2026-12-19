@@ -96,6 +96,9 @@ pub fn execute(args: &[String]) -> Result<String> {
             Ok("Bez: desktop services stopped\n".into())
         }
         #[cfg(all(windows, feature = "fresh-updater-disposable-test"))]
+        ["runtime","disposable-interrupt-activation",directory,"--expected",expected]
+            =>windows::disposable_interrupt_activation(Path::new(directory),expected),
+        #[cfg(all(windows, feature = "fresh-updater-disposable-test"))]
         ["auto-update","disposable-build-proof"]=>Ok("bez.windows.fresh-updater.debug-fixture.v1\n".into()),
         #[cfg(windows)]
         ["auto-update","watch"]=>windows::watch_updates(),

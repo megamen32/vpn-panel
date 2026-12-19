@@ -20,6 +20,11 @@ on:
       - ".github/workflows/bez-native-windows.yml"
   workflow_dispatch:
     inputs:
+      fresh_updater_interrupt_before_handoff:
+        description: 'Also interrupt the actual disposable installer before the fresh handoff'
+        required: false
+        default: false
+        type: boolean
       fresh_updater_first_handoff:
         description: 'Verify the first actual installed fresh updater handoff on the public qualification ref'
         required: false
@@ -581,6 +586,7 @@ jobs:
       BEZ_PLATFORM: ${{ matrix.platform }}
       BEZ_RUST_TARGET: ${{ matrix.target }}
       BEZ_FRESH_BASELINE_SHA: 2424a1a6ae9db9f224585d360d3518e3dc3bb0d4
+      BEZ_FRESH_INTERRUPT: ${{ inputs.fresh_updater_interrupt_before_handoff }}
       RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v4
@@ -809,9 +815,10 @@ jobs:
             }
             $new=New-VerifiedDebugBundle $candidate $env:GITHUB_SHA '0.0.2' 'B'
             if((Get-FileHash -LiteralPath (Join-Path $old 'bez.exe')).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $new 'bez.exe')).Hash){throw 'Fresh acceptance executables must differ'}
-            & ./scripts/test-windows-native-update.ps1 -PayloadDir $new -BaselineRuntime $old -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $scratch 'receipt') -VerifyFreshFirstHandoff
+            & ./scripts/test-windows-native-update.ps1 -PayloadDir $new -BaselineRuntime $old -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $scratch 'receipt') -VerifyFreshFirstHandoff -InterruptFreshBeforeHandoff:($env:BEZ_FRESH_INTERRUPT -ceq 'true')
             $proof=Get-Content -LiteralPath (Join-Path $scratch 'receipt/fresh-first-handoff-result.json') -Raw | ConvertFrom-Json
             if(-not $proof.passed -or -not $proof.freshFirstHandoff -or -not $proof.freshOldSelfExit -or -not $proof.freshNextRequestVerified -or $proof.interruptedJournalRecoveryPassed){throw 'First handoff receipt missing, invalid, or mislabeled as crash recovery'}
+            if($proof.freshInterruptedActivationRecovered -ne ($env:BEZ_FRESH_INTERRUPT -ceq 'true')){throw 'Genuine fresh interruption result is not the selected scenario'}
           } finally {
             Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
           }

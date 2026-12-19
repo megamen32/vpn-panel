@@ -4,11 +4,13 @@ param(
  [Parameter(Mandatory=$true)][string]$ExpectedCommit,
  [Parameter(Mandatory=$true)][string]$ReportDir,
  [switch]$VerifyLegacyMigrationFallback,
- [switch]$VerifyFreshFirstHandoff
+ [switch]$VerifyFreshFirstHandoff,
+ [switch]$InterruptFreshBeforeHandoff
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($VerifyFreshFirstHandoff -and $VerifyLegacyMigrationFallback){throw 'Fresh handoff and legacy fallback are separate acceptance scenarios'}
+if($InterruptFreshBeforeHandoff -and -not $VerifyFreshFirstHandoff){throw 'Actual interruption requires the disposable fresh handoff scenario'}
 if(-not $IsWindows){throw 'Native updater acceptance requires Windows'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Native updater temporary trust requires a disposable GitHub-hosted runner'}
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -39,6 +41,7 @@ $report=[ordered]@{
  freshFirstHandoff=$false;freshOldSelfExit=$false;freshNextRequestVerified=$false
  freshBaselineReadiness=$null;freshBaselineInspect=$null
  freshRoleTimeout=$null
+ freshInterruptedActivationRecovered=$false
  baselineSourceCommit=$null;httpsAuthenticated=$false;baselineInstalled=$false
  modifiedDownloadRejected=$false;automaticUpgradePassed=$false;settingsPreserved=$false
  currentConsumersVerified=$false;interruptedJournalRecoveryPassed=$false
@@ -365,6 +368,25 @@ try{
  Assert-True ((Read-Current).sourceCommit -ceq $baseline.sourceCommit) 'Rejected update changed the runtime pointer'
  Assert-True ((Settings-Hash) -ceq $preserved) 'Rejected update changed settings'
  $report.modifiedDownloadRejected=$true
+
+ if($InterruptFreshBeforeHandoff){
+  $stage='fresh-genuine-interrupted-activation'
+  $crash=Invoke-Native -File $bez -Arguments @('runtime','disposable-interrupt-activation',$PayloadDir,'--expected',$baseline.sourceCommit) -Seconds 90 -AllowFailure
+  Assert-True ($crash.Code -eq 47) 'Disposable installer did not exit at the real activating callback'
+  $journalFile=Join-Path $env:BEZ_RUNTIME_ROOT 'update-journal.json'
+  $interrupted=Get-Content -LiteralPath $journalFile -Raw|ConvertFrom-Json
+  $interruptedPointer=Get-Content -LiteralPath (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') -Raw|ConvertFrom-Json
+  Assert-True ($interrupted.phase -ceq 'activating' -and $interrupted.next -ceq $interruptedPointer.target -and $interrupted.previous -ceq $beforePointer.target -and (Read-Current).sourceCommit -ceq $ExpectedCommit) 'Real interruption did not leave the original activating journal and candidate pointer'
+  $restored=(Invoke-Native -File $bez -Arguments @('runtime','recover') -Seconds 60).Stdout|ConvertFrom-Json
+  Assert-True ($restored.recovered -eq $true -and (Read-Current).sourceCommit -ceq $baseline.sourceCommit) 'Real interruption did not restore exact A'
+  $rolledBack=Get-Content -LiteralPath $journalFile -Raw|ConvertFrom-Json
+  $second=(Invoke-Native -File $bez -Arguments @('runtime','recover') -Seconds 60).Stdout|ConvertFrom-Json
+  Assert-True ($rolledBack.phase -ceq 'rolledBack' -and $rolledBack.next -ceq $interrupted.next -and $rolledBack.previous -ceq $interrupted.previous -and $second.recovered -eq $false) 'Genuine journal rollback was not idempotent'
+  [void](Invoke-Native -File $baselineBez -Arguments @('runtime','start') -Seconds 35)
+  $preservedRole=Get-Content -LiteralPath $rolePath -Raw|ConvertFrom-Json
+  Assert-True (-not $oldWatcher.HasExited -and $preservedRole.pid -eq $oldRole.pid -and [uint64]$preservedRole.created -eq $oldBirth -and (Settings-Hash) -ceq $preserved) 'Real recovery changed the owned A watcher or settings before A-to-B handoff'
+  $report.freshInterruptedActivationRecovered=$true
+ }
 
  [IO.File]::WriteAllText($mode,'valid',$Utf8)
  $stage='automatic-upgrade'
