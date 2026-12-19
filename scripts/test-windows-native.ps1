@@ -45,6 +45,9 @@ function Invoke-Bounded(
  $start.FileName=$File
  $start.UseShellExecute=$false
  $start.CreateNoWindow=$true
+ # Match NSIS: Windows PowerShell must build its own module path rather than
+ # inheriting the PowerShell 7 runner's module directories.
+ if([IO.Path]::GetFileName($File) -ieq 'powershell.exe'){[void]$start.Environment.Remove('PSModulePath')}
  $start.RedirectStandardInput=$true
  $start.RedirectStandardOutput=$true
  $start.RedirectStandardError=$true
