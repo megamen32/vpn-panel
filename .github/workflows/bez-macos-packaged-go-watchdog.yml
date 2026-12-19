@@ -42,6 +42,7 @@ jobs:
           (cd scripts/smartdns-go && go mod download)
           npm ci
           npm run build
+          node --test tests/macos-guarded-package-render.test.mjs
           out="$RUNNER_TEMP/bez-packaged-go"
           mkdir -m 700 "$out"
           node scripts/build-desktop-installers.mjs --macos-go-dns-candidate --platform macos-arm64 --out "$out" --commit "$GITHUB_SHA" > "$out/build.json"

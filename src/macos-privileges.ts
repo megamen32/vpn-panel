@@ -146,15 +146,15 @@ check_watchdog_effect_approval() {
   routes_bytes="$(stat -f '%z' "$routes")" || return 1
   enrollment_bytes="$(stat -f '%z' "$enrollment")" || return 1
   uid_bytes="$(printf '%s' "$proxy_uid" | wc -c | tr -d ' ')" || return 1
-  [[ "$approval_bytes" == "$((227 + ${#proxy_uid}))" &&
-     "$routes_bytes" == "$((92 + ${#proxy_uid}))" &&
+  [[ "$approval_bytes" == "$((227 + uid_bytes))" &&
+     "$routes_bytes" == "$((92 + uid_bytes))" &&
      "$enrollment_bytes" == 34 ]] || return 1
   [[ "$(cat "$enrollment")" == 'bez.native-watchdog-enrollment.v1' ]] || return 1
   policy_sha="$(shasum -a 256 "$staged" | awk 'NR==1 {print $1}')" || return 1
   [[ "$policy_sha" =~ ^[a-f0-9]{64}$ ]] || return 1
   first="$(cat "$routes")" || return 1
   local scope
-  scope="${first##*:}"
+  scope="$(printf '%s\n' "$first" | awk -F: 'NR==2 {print $2}')" || return 1
   [[ "$scope" =~ ^[a-f0-9]{64}$ ]] || return 1
   cmp -s "$routes" <(printf 'bez.native-route-scope.v1\n%s:%s\n' "$proxy_uid" "$scope") &&
     cmp -s "$approval" <(printf 'bez.native-watchdog-effects.v1\n%s:%s:%s:%s\n' "$proxy_uid" "$watchdog_sha" "$policy_sha" "$scope")
