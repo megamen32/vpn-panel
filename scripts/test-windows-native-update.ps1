@@ -218,13 +218,25 @@ try{
  $origin=(Get-Content -LiteralPath $ready -Raw|ConvertFrom-Json).url
  $provision=Join-Path $scratch 'provision.json'
  Write-Json $provision @{schema='bez.native.provision.v1';baseUrl=$origin;configToken='DEMO-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL';version=$latest.version}
- $oldPayload=Join-Path $scratch 'baseline-payload'
- Copy-Item -LiteralPath $PayloadDir -Destination $oldPayload -Recurse
- foreach($name in @('bez.exe','bez-tray.exe','bez-native-xray.exe','bez-native-dns.exe','runtime-manifest.json')){
-  Copy-Item -LiteralPath (Join-Path $BaselineRuntime $name) -Destination (Join-Path $oldPayload $name) -Force
+ if($VerifyFreshFirstHandoff){
+  [void][IO.Directory]::CreateDirectory($app)
+  [void](Invoke-Native -File $baselineBez -Arguments @('runtime','bootstrap',$BaselineRuntime,'--no-desktop') -Seconds 90)
+  $local=[Uri]$origin
+  Assert-True ($local.IsLoopback -and $local.Scheme -ceq 'https') 'Fresh fixture provision must stay on local HTTPS'
+  $fixtureProvision=Get-Content -LiteralPath $provision -Raw|ConvertFrom-Json
+  Write-Json (Join-Path $app 'native-client.json') @{
+   schema='bez.native.client.v1';baseUrl=$local.GetLeftPart([UriPartial]::Authority)
+   configToken=$fixtureProvision.configToken;version=$baseline.version
+  }
+ }else{
+  $oldPayload=Join-Path $scratch 'baseline-payload'
+  Copy-Item -LiteralPath $PayloadDir -Destination $oldPayload -Recurse
+  foreach($name in @('bez.exe','bez-tray.exe','bez-native-xray.exe','bez-native-dns.exe','runtime-manifest.json')){
+   Copy-Item -LiteralPath (Join-Path $BaselineRuntime $name) -Destination (Join-Path $oldPayload $name) -Force
+  }
+  $powershell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+  [void](Invoke-Native -File $powershell -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'desktop/bez-native-install.ps1'),'-PayloadDir',$oldPayload,'-ProvisionPath',$provision,'-ExpectedCommit',$baseline.sourceCommit,'-ExpectedVersion',$baseline.version,'-ExpectedPlatform',$baseline.platform,'-AppDir',$app,'-NoDesktop','-SkipConfigurationDownload') -Seconds 90)
  }
- $powershell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
- [void](Invoke-Native -File $powershell -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'desktop/bez-native-install.ps1'),'-PayloadDir',$oldPayload,'-ProvisionPath',$provision,'-ExpectedCommit',$baseline.sourceCommit,'-ExpectedVersion',$baseline.version,'-ExpectedPlatform',$baseline.platform,'-AppDir',$app,'-NoDesktop','-SkipConfigurationDownload') -Seconds 90)
  Assert-True ((Read-Current).sourceCommit -ceq $baseline.sourceCommit) 'Baseline was not actually installed'
  $beforePointer=Get-Content -LiteralPath (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') -Raw|ConvertFrom-Json
  $settings=[ordered]@{

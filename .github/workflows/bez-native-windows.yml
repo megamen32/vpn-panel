@@ -20,6 +20,11 @@ on:
       - ".github/workflows/bez-native-windows.yml"
   workflow_dispatch:
     inputs:
+      fresh_updater_first_handoff:
+        description: 'Verify the first actual installed fresh updater handoff on the public qualification ref'
+        required: false
+        default: false
+        type: boolean
       fresh_updater_compile_only:
         description: 'Compile fresh updater code only (public acceptance/windows-fresh-updater; not release acceptance)'
         required: false
@@ -86,7 +91,7 @@ jobs:
           if(-not $proof.passed -or -not $proof.nativeWindowsPowerShell51AclChecked){throw 'Native PowerShell 5.1 isolation and ACL validation did not execute'}
           Write-Host $receipt
   native:
-    if: (github.event.repository.private == false && !inputs.shortcut_probe_only) && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-fresh-updater' && inputs.fresh_updater_compile_only && !inputs.shortcut_probe_only)
+    if: (github.event.repository.private == false && !inputs.shortcut_probe_only) && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-fresh-updater' && inputs.fresh_updater_compile_only && !inputs.shortcut_probe_only) && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-fresh-updater' && inputs.fresh_updater_first_handoff && !inputs.fresh_updater_compile_only && !inputs.shortcut_probe_only)
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -554,3 +559,84 @@ jobs:
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-platform --lib --no-run
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+
+  fresh-updater-native-first-handoff:
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-fresh-updater' && inputs.fresh_updater_first_handoff && !inputs.fresh_updater_compile_only && !inputs.shortcut_probe_only
+    name: First fresh updater handoff (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: windows-arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      BEZ_PLATFORM: ${{ matrix.platform }}
+      BEZ_RUST_TARGET: ${{ matrix.target }}
+      BEZ_FRESH_BASELINE_SHA: 2424a1a6ae9db9f224585d360d3518e3dc3bb0d4
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 2424a1a6ae9db9f224585d360d3518e3dc3bb0d4
+          path: .fresh-updater-baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build exact disposable debug runtimes and verify real role transfer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $candidate=$env:GITHUB_WORKSPACE
+          $baseline=Join-Path $candidate '.fresh-updater-baseline'
+          $scratch=Join-Path $env:RUNNER_TEMP ('fresh-updater-ab-'+[Guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($scratch)
+          function New-VerifiedDebugBundle([string]$Source,[string]$Expected,[string]$Version,[string]$Name){
+            $head=(git -C $Source rev-parse HEAD).Trim()
+            if($LASTEXITCODE -ne 0 -or $head -cne $Expected -or $Expected -cnotmatch '^[0-9a-f]{40}$'){throw 'Debug fixture source commit mismatch'}
+            $build=Join-Path $scratch ('cargo-'+$Name)
+            $out=Join-Path $scratch $Name
+            [void][IO.Directory]::CreateDirectory($out)
+            $env:BEZ_SOURCE_COMMIT=$Expected
+            $env:BEZ_RELEASE_VERSION=$Version
+            cargo build --locked --target $env:BEZ_RUST_TARGET --target-dir $build --manifest-path (Join-Path $Source 'rust/bez-autoheal/Cargo.toml') -p bez-agent --bins --features fresh-updater-disposable-test | Out-Host
+            if($LASTEXITCODE -ne 0){throw 'Disposable native debug build failed'}
+            $artifacts=[ordered]@{}
+            foreach($bin in @('bez','bez-tray','bez-native-xray','bez-native-dns')){
+              $destination=Join-Path $out ($bin+'.exe')
+              Copy-Item -LiteralPath (Join-Path $build ($env:BEZ_RUST_TARGET+'/debug/'+$bin+'.exe')) -Destination $destination
+              $artifacts[$bin]=@{sha256=(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant();bytes=(Get-Item -LiteralPath $destination).Length}
+            }
+            $manifest=@{schema='bez.runtime.v1';sourceCommit=$Expected;version=$Version;platform=$env:BEZ_PLATFORM;artifacts=$artifacts}
+            $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'runtime-manifest.json') -Encoding utf8NoBOM
+            $exe=Join-Path $out 'bez.exe'
+            $identity=(& $exe runtime identity --json | ConvertFrom-Json)
+            if($LASTEXITCODE -ne 0 -or $identity.sourceCommit -cne $Expected -or $identity.version -cne $Version -or $identity.platform -cne $env:BEZ_PLATFORM){throw 'Executable is not the exact debug runtime'}
+            & $exe runtime verify $out | Out-Host
+            if($LASTEXITCODE -ne 0){throw 'Installed-runtime artifact verification failed'}
+            return $out
+          }
+          try {
+            if($env:GITHUB_SHA -ceq $env:BEZ_FRESH_BASELINE_SHA){throw 'Fresh acceptance requires two distinct exact source commits'}
+            rustup target add $env:BEZ_RUST_TARGET
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            $old=New-VerifiedDebugBundle $baseline $env:BEZ_FRESH_BASELINE_SHA '0.0.1' 'A'
+            $new=New-VerifiedDebugBundle $candidate $env:GITHUB_SHA '0.0.2' 'B'
+            if((Get-FileHash -LiteralPath (Join-Path $old 'bez.exe')).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $new 'bez.exe')).Hash){throw 'Fresh acceptance executables must differ'}
+            & ./scripts/test-windows-native-update.ps1 -PayloadDir $new -BaselineRuntime $old -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $scratch 'receipt') -VerifyFreshFirstHandoff
+            $proof=Get-Content -LiteralPath (Join-Path $scratch 'receipt/fresh-first-handoff-result.json') -Raw | ConvertFrom-Json
+            if(-not $proof.passed -or -not $proof.freshFirstHandoff -or -not $proof.freshOldSelfExit -or -not $proof.freshNextRequestVerified -or $proof.interruptedJournalRecoveryPassed){throw 'First handoff receipt missing, invalid, or mislabeled as crash recovery'}
+          } finally {
+            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
+          }
