@@ -1,46 +1,92 @@
 import Foundation
 import LightweightCodeRequirements
+import Security
+import Darwin
+
+private struct FixtureCase {
+    let name: String
+    let binary: Int
+    let requirement: Int
+    let shouldRun: Bool
+}
+
+private func diagnostic(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
+// An independent static control catches fixtures where the claimed path or
+// CodeDirectory identity was wrong before calling Foundation. It cannot
+// establish anything about what the kernel allowed to run.
+private func diskIdentity(_ path: URL, _ hash: Data) -> String {
+    var staticCode: SecStaticCode?
+    var requirement: SecRequirement?
+    let hex = hash.map { String(format: "%02x", $0) }.joined()
+    let flags: SecCSFlags = []
+    let expression = "cdhash H\"" + hex + "\""
+    guard SecStaticCodeCreateWithPath(path as CFURL, flags, &staticCode) == errSecSuccess,
+          let staticCode,
+          SecRequirementCreateWithString(expression as CFString, flags, &requirement) == errSecSuccess,
+          let requirement else { return "unknown" }
+    switch SecStaticCodeCheckValidity(staticCode, flags, requirement) {
+    case errSecSuccess: return "match"
+    case errSecCSReqFailed: return "mismatch"
+    default: return "unknown"
+    }
+}
+
+private func launchVerdict(shouldRun: Bool, started: Bool, ran: Bool, status: Int32?, bySignal: Bool) -> String {
+    if shouldRun && started && ran && status == 0 && !bySignal { return "ran" }
+    if ran { return "unexpected-run" }
+    // A generic launch exception or an application exit alone is not denial.
+    // These fixtures only write the marker or return a normal exit, not SIGKILL.
+    if !shouldRun && started && bySignal && status == SIGKILL { return "denied" }
+    return "unknown"
+}
 
 @available(macOS 14.4, *)
 func runFixture(_ root: URL, _ hashes: [Data]) throws {
-    for (name, binary, requirement, shouldRun) in [
-        ("match-a", 0, 0, true), ("match-b", 1, 1, true),
-        ("cross-a", 0, 1, false), ("cross-b", 1, 0, false)
-    ] {
-        let marker = root.appendingPathComponent("marker-" + name)
+    let cases = [
+        FixtureCase(name: "match-a", binary: 0, requirement: 0, shouldRun: true),
+        FixtureCase(name: "match-b", binary: 1, requirement: 1, shouldRun: true),
+        FixtureCase(name: "cross-a", binary: 0, requirement: 1, shouldRun: false),
+        FixtureCase(name: "cross-b", binary: 1, requirement: 0, shouldRun: false),
+    ]
+    var accepted = true
+    for fixtureCase in cases {
+        let marker = root.appendingPathComponent("marker-" + fixtureCase.name)
+        let executable = root.appendingPathComponent(fixtureCase.binary == 0 ? "fixture-a" : "fixture-b")
+        let hash = hashes[fixtureCase.requirement]
+        let diskVerdict = diskIdentity(executable, hash)
+        diagnostic("fixture-disk=\(fixtureCase.name) verdict=\(diskVerdict)")
+        guard diskVerdict == (fixtureCase.shouldRun ? "match" : "mismatch") else {
+            accepted = false
+            continue
+        }
         let child = Process()
-        child.executableURL = root.appendingPathComponent(binary == 0 ? "fixture-a" : "fixture-b")
+        child.executableURL = executable
         child.arguments = [marker.path]
         child.environment = [:]
-        child.launchRequirement = try LaunchCodeRequirement.allOf {
-            CodeDirectoryHash(hashes[requirement])
+        child.launchRequirement = try LaunchCodeRequirement.allOf { CodeDirectoryHash(hash) }
+        guard child.launchRequirement != nil else {
+            accepted = false
+            continue
         }
         var started = false
-        var launchFailed = false
         do {
             try child.run()
             started = true
             child.waitUntilExit()
-        } catch {
-            launchFailed = true
-        }
+        } catch { }
         let ran = FileManager.default.fileExists(atPath: marker.path)
-        let status = started ? String(child.terminationStatus) : "none"
-        let reason = started ? (child.terminationReason == .exit ? "exit" : "signal") :
-            (launchFailed ? "run-error" : "not-started")
-        let diagnostic = "fixture-case=\(name) started=\(started) status=\(status) marker=\(ran) terminal=\(reason)\n"
-        FileHandle.standardError.write(Data(diagnostic.utf8))
-        if shouldRun {
-            guard started, ran, child.terminationStatus == 0 else {
-                throw NSError(domain: "BezLaunchFixture", code: 2)
-            }
-        } else {
-            guard !ran, !started || child.terminationStatus != 0 else {
-                throw NSError(domain: "BezLaunchFixture", code: 3)
-            }
-        }
-        print(name + (ran ? ":ran" : ":denied"))
+        let status = started ? child.terminationStatus : nil
+        let bySignal = started && child.terminationReason == .uncaughtSignal
+        let verdict = launchVerdict(shouldRun: fixtureCase.shouldRun, started: started, ran: ran, status: status, bySignal: bySignal)
+        let reason = started ? (bySignal ? "signal" : "exit") : "run-error"
+        diagnostic("fixture-case=\(fixtureCase.name) started=\(started) status=\(status.map { String($0) } ?? "none") marker=\(ran) terminal=\(reason) verdict=\(verdict)")
+        if verdict != (fixtureCase.shouldRun ? "ran" : "denied") { accepted = false }
+        print(fixtureCase.name + ":" + verdict)
     }
+    guard accepted else { throw NSError(domain: "BezLaunchFixture", code: 3) }
 }
 func decodeHash(_ encoded: String) throws -> Data {
     guard encoded.utf8.count == 40 else { throw NSError(domain: "BezLaunchFixtureInvalidHash", code: 4) }

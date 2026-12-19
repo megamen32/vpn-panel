@@ -46,3 +46,16 @@ test("every direct-launch fixture source change selects the native workflow", as
     "tests/macos-launch-requirement-fixture.test.mjs",
   ]) assert.ok(paths.split("\n").includes(`      - '${path}'`),path);
 });
+
+test("keeps disk identity controls separate from runtime results and rejects unknown denials",async()=>{
+  const {caseDiagnostics, parseReceipt}=await import("../scripts/check-macos-launch-requirement.mjs");
+  const disk="fixture-disk=cross-a verdict=mismatch";
+  const runtime="fixture-case=cross-a started=false status=none marker=false terminal=run-error verdict=unknown";
+  assert.equal(caseDiagnostics("backtrace\n"+disk+"\n"+runtime+"\n"),disk+"\n"+runtime);
+  assert.throws(()=>parseReceipt("match-a:ran\nmatch-b:ran\ncross-a:unknown\ncross-b:denied\n"),/unexpected/);
+  const {readFile}=await import("node:fs/promises");
+  const swift=await readFile(new URL("../scripts/desktop/MacLaunchRequirementFixture.swift",import.meta.url),"utf8");
+  assert.match(swift,/SecStaticCodeCheckValidity\(/);
+  assert.match(swift,/errSecCSReqFailed/);
+  assert.match(swift,/fixtureCase in cases/);
+});

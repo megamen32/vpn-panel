@@ -20,8 +20,9 @@ export function parseCodeDirectoryHash(output) {
 
 export function caseDiagnostics(stderr) {
   return stderr.split(/\r?\n/).filter(line=>
-    /^fixture-case=(match|cross)-[ab] started=(true|false) status=(none|-?[0-9]{1,10}) marker=(true|false) terminal=(exit|signal|run-error|not-started)$/.test(line)
-  ).slice(0,4).join("\n");
+    /^fixture-case=(match|cross)-[ab] started=(true|false) status=(none|-?[0-9]{1,10}) marker=(true|false) terminal=(exit|signal|run-error|not-started)( verdict=(ran|denied|unexpected-run|unknown))?$/.test(line) ||
+    /^fixture-disk=(match|cross)-[ab] verdict=(match|mismatch|unknown)$/.test(line)
+  ).slice(0,8).join("\n");
 }
 
 function main() {
