@@ -69,9 +69,43 @@ export async function pinnedRootArtifacts({root=sourceRoot,commit,platform,from,
  return Object.fromEntries(rootComponents.map(name=>[name,{file:path.join(path.resolve(from),artifactFilename(platform,name)),...manifest.artifacts[name]}]));
 }
 async function defaultDiff(root,from,to,paths){return (await run("git",["diff","--name-only",from,to,"--",...paths],{cwd:root})).stdout;}
+// Only this build's staging directory may be removed. On Windows closed
+// handles can still be transiently busy; Node retries boundedly for recursive
+// rm. Cleanup failure must never replace a failed verify/rename receipt.
+export async function withRuntimeStage(stage,work,{remove=rm,reportCleanupError=error=>{
+ console.error("Native runtime stage cleanup failed after the build failed: "+(error?.code||"unknown error"));
+}}={}){
+ let attemptedCleanup=false;
+ const clean=()=>{
+  attemptedCleanup=true;
+  return remove(stage,{recursive:true,force:true,maxRetries:4,retryDelay:150});
+ };
+ try{return await work(clean);}
+ catch(error){
+  if(!attemptedCleanup){
+   try{await clean();}
+   catch(cleanupError){try{reportCleanupError(cleanupError);}catch{/* preserve the primary failure */}}
+  }
+  throw error;
+ }
+}
+// Keep the exact child failure and its stderr while identifying the step.
+export async function runNativeProbe(phase, probe) {
+ try { return await probe(); }
+ catch (cause) {
+  const error=new Error("Native runtime "+phase+" failed: "+(cause?.message??String(cause)),{cause});
+  if(cause?.stderr)error.stderr=cause.stderr;
+  throw error;
+ }
+}
 export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDir,rustTarget:requestedTarget,rootFrom}){
  root=path.resolve(root);out=path.resolve(out);
- const exact=async()=>{const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();if(head!==commit||dirty)throw Error("Native release requires clean exact source commit");};
+ const exact=async()=>{
+  const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();
+  if(head!==commit)throw Error("Native release requires exact source commit: HEAD differs");
+  const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();
+  if(dirty)throw Error(`Native release requires clean source: ${JSON.stringify(dirty.split("\n").slice(0,12).map(line=>line.slice(0,250)))}`);
+ };
  await exact();
  const versionSource=await readFile(path.join(root,"src/bez-version.ts"),"utf8");
  const version=versionSource.match(/BEZ_CLIENT_VERSION\s*=\s*["']([0-9]+\.[0-9]+\.[0-9]+)["']/)?.[1];
@@ -86,8 +120,7 @@ export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDi
  await exact();
  const directory=path.join(out,platform,commit),stage=path.join(out,platform,".stage-"+commit+"-"+process.pid);
  await mkdir(stage,{recursive:true,mode:0o700});
- let published=false;
- try{
+ return withRuntimeStage(stage,async cleanStage=>{
   const artifacts={};
   for(const name of components){
    const source=pinned[name]?.file??path.join(cargoTarget,target,"release",name+(platform.startsWith("windows")?".exe":""));
@@ -102,22 +135,22 @@ export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDi
   if((process.platform==="darwin"&&platform==="macos-"+(process.arch==="arm64"?"arm64":"x64"))||
      (process.platform==="linux"&&platform==="linux-"+(process.arch==="arm64"?"arm64":"x64"))||
      (process.platform==="win32"&&platform==="windows-"+(process.arch==="arm64"?"arm64":"x64"))){
-   const identity=JSON.parse((await run(path.join(stage,artifactFilename(platform,"bez")),["runtime","identity","--json"],{timeout:10000})).stdout);
+   const identity=await runNativeProbe("identity probe",async()=>JSON.parse((await run(path.join(stage,artifactFilename(platform,"bez")),["runtime","identity","--json"],{timeout:10000})).stdout));
    if(identity.sourceCommit!==commit||identity.version!==version||identity.platform!==platform)throw Error("Compiled executable differs from native release receipt");
-   await run(path.join(stage,artifactFilename(platform,"bez")),["runtime","verify",stage],{timeout:10000});
+   await runNativeProbe("manifest verification",()=>run(path.join(stage,artifactFilename(platform,"bez")),["runtime","verify",stage],{timeout:10000}));
   }
   try{
    const existing=JSON.parse(await readFile(path.join(directory,"runtime-manifest.json"),"utf8"));
    if(JSON.stringify(existing)!==JSON.stringify(manifest))throw Error("Immutable native release already exists with different binaries");
    for(const name of components){if(await sha256(path.join(directory,artifactFilename(platform,name)))!==artifacts[name].sha256)throw Error("Existing native release was changed");}
-   await rm(stage,{recursive:true});published=true;
+   await cleanStage();
   }catch(error){
    if(error.code!=="ENOENT")throw error;
-   await rename(stage,directory);published=true;
+   await runNativeProbe("atomic publication",()=>rename(stage,directory));
   }
   await verifyRuntimeFiles(directory,{commit,platform,version});
   return {directory,...manifest};
- }finally{if(!published)await rm(stage,{recursive:true,force:true});}
+ });
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{console.log(JSON.stringify(await buildRuntime(parseArgs(process.argv.slice(2))),null,2));}
