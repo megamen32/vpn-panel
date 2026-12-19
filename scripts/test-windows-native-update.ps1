@@ -220,7 +220,6 @@ try{
  Write-Json $provision @{schema='bez.native.provision.v1';baseUrl=$origin;configToken='DEMO-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL';version=$latest.version}
  if($VerifyFreshFirstHandoff){
   [void][IO.Directory]::CreateDirectory($app)
-  [void](Invoke-Native -File $baselineBez -Arguments @('runtime','bootstrap',$BaselineRuntime,'--no-desktop') -Seconds 90)
   $local=[Uri]$origin
   Assert-True ($local.IsLoopback -and $local.Scheme -ceq 'https') 'Fresh fixture provision must stay on local HTTPS'
   $fixtureProvision=Get-Content -LiteralPath $provision -Raw|ConvertFrom-Json
@@ -228,6 +227,10 @@ try{
    schema='bez.native.client.v1';baseUrl=$local.GetLeftPart([UriPartial]::Authority)
    configToken=$fixtureProvision.configToken;version=$baseline.version
   }
+  # Core bootstrap calls client_configuration() before creating the runtime.
+  # Seed the same local-only client input as the real installer wrapper.
+  $stage='fresh-baseline-bootstrap'
+  [void](Invoke-Native -File $baselineBez -Arguments @('runtime','bootstrap',$BaselineRuntime,'--no-desktop') -Seconds 90)
  }else{
   $oldPayload=Join-Path $scratch 'baseline-payload'
   Copy-Item -LiteralPath $PayloadDir -Destination $oldPayload -Recurse
