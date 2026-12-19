@@ -1,0 +1,124 @@
+#!/bin/bash
+# Disposable GitHub-hosted macOS only. Actual launchd and clean-off proxy helper.
+set -euo pipefail
+umask 077
+[[ "$(uname -s)" == Darwin &&
+   "${GITHUB_ACTIONS:-}" == true &&
+   "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+   "${GITHUB_REF:-}" == refs/heads/acceptance/macos-watchdog-file-replay ]]
+uid="$(id -u)"; login="$(id -un)"
+[[ "$uid" -ge 500 && "$login" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && -n "$RUNNER_TEMP" ]]
+launchctl print "gui/$uid" >/dev/null
+root_helper=/Library/PrivilegedHelperTools/com.bezrabotnyi.bez
+root_support="/Library/Application Support/BezVPN"
+policy=/private/etc/sudoers.d/zz-bez-watchdog-file-fixture
+label=com.bezrabotnyi.bez-canary-watchdog
+guard="$HOME/Library/Application Support/BezCanary"
+app="$HOME/Library/Application Support/BezVPN"
+bin="$HOME/.local/bin"
+launch="$HOME/Library/LaunchAgents"
+cli="$bin/bez"; previous="$bin/fixture-previous"
+web="$launch/com.bezrabotnyi.bez-web.plist"
+for path in "$root_helper" "$root_support" "$policy" "$guard" "$app" "$cli" "$previous" "$web" "$launch/$label.plist"; do
+  [[ ! -e "$path" && ! -L "$path" ]] || { echo "unexpected existing Bez state" >&2; exit 1; }
+done
+mkdir -p "$bin" "$launch"
+mkdir "$guard" "$app"
+case_dir="$guard/native-test"; mkdir "$case_dir"
+lease="$guard/native-lease"
+installed_root=0
+cleanup() {
+  set +e
+  [[ ! -e "$launch/$label.plist" ]] || launchctl bootout "gui/$uid" "$launch/$label.plist" >/dev/null 2>&1
+  rm -f "$launch/$label.plist" "$cli" "$previous" "$web"
+  if [[ -f "$lease/setup-binding.json" && ! -L "$lease/setup-binding.json" ]]; then
+    nonce="$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("nonce",""))' "$lease/setup-binding.json")"
+    if [[ "$nonce" =~ ^[.]bez-setup[.][a-zA-Z0-9]{8}$ && -d "$bin/$nonce" && ! -L "$bin/$nonce" ]]; then
+      rm -rf "$bin/$nonce"
+    fi
+  fi
+  if [[ "$installed_root" == 1 ]]; then
+    sudo -n /bin/rm -f "$root_helper" "$policy"
+    sudo -n /bin/rm -rf "$root_support"
+  fi
+  rm -rf "$guard" "$app"
+}
+trap cleanup EXIT
+node scripts/check-macos-watchdog-file.mjs render "$case_dir"
+xcrun swiftc -O scripts/macos-canary/BezCanaryWatchdog.swift -o "$case_dir/watchdog"
+xcrun swiftc -O "$case_dir/network-control.swift" -o "$case_dir/network-control"
+cat > "$case_dir/root-helper" <<ROOT
+#!/bin/bash
+set -euo pipefail
+[[ \$# -eq 1 && "\$(id -u)" -eq 0 ]] || exit 2
+case "\$1" in
+  proxy-capabilities|proxy-off) exec "$root_support/bez-network-control" "\$1" --owner-uid "$uid" ;;
+  *) exit 2 ;;
+esac
+ROOT
+# Scope the sudo grant to exact commands. DNS/VPN stop entries are required by
+# watchdog admission but the file-only test wrapper refuses them (never used).
+printf '%s ALL=(root) NOPASSWD: %s proxy-capabilities, %s proxy-off, %s dns-off, %s vpn-off\n' \
+  "$login" "$root_helper" "$root_helper" "$root_helper" "$root_helper" > "$case_dir/sudoers"
+sudo -n /usr/sbin/visudo -c -f "$case_dir/sudoers"
+installed_root=1
+if [[ ! -d "/Library/PrivilegedHelperTools" ]]; then
+  sudo -n /usr/bin/install -d -o root -g wheel -m 755 "/Library/PrivilegedHelperTools"
+fi
+sudo -n /usr/bin/install -d -o root -g wheel -m 755 "$root_support"
+sudo -n /usr/bin/install -o root -g wheel -m 755 "$case_dir/network-control" "$root_support/bez-network-control"
+sudo -n /usr/bin/install -o root -g wheel -m 755 "$case_dir/root-helper" "$root_helper"
+sudo -n /usr/bin/install -o root -g wheel -m 440 "$case_dir/sudoers" "$policy"
+printf '#!/bin/bash\nexit 0\n' > "$previous"; chmod 700 "$previous"; ln -s ./fixture-previous "$cli"
+printf 'prior configuration\n' > "$app/config.json"
+plist="/Library/Preferences/SystemConfiguration/preferences.plist"
+printf '%s\n' "$(shasum -a 256 "$plist" | cut -d' ' -f1)" > "$case_dir/network-before"
+/sbin/route -n get default | grep -E '^[[:space:]]*(gateway|interface):' >> "$case_dir/network-before"
+"$case_dir/watchdog" arm --dir "$lease" --ttl 30 --max-seconds 35 \
+  --candidate "$case_dir/candidate" --setup-candidate "$case_dir/candidate" > "$case_dir/arm.json"
+export BEZ_SETUP_STAGED_CLI="$case_dir/candidate"
+export BEZ_SETUP_REQUIRE_WATCHDOG=1 BEZ_SETUP_WATCHDOG_DIR="$lease"
+BEZ_SETUP_WATCHDOG_SHA256="$(shasum -a 256 "$lease/watchdog" | cut -d' ' -f1)"
+export BEZ_SETUP_WATCHDOG_SHA256
+set +e
+/usr/bin/python3 -I -c '
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+os.set_inheritable(fd, True)
+os.environ["BEZ_RUNTIME_LOCK_FD"] = str(fd)
+os.execv("/bin/bash", ["/bin/bash", sys.argv[2], "setup"])
+' "$app/runtime.lock" "$case_dir/candidate"
+rc=$?
+set -e
+[[ "$rc" -eq 137 ]]
+[[ -f "$lease/setup-binding.json" && ! -L "$cli" && -f "$web" && "$(cat "$app/config.json")" == "candidate configuration" ]]
+# No heartbeat or manual expiry. Check exact watcher and file contents ourselves.
+python3 -I - "$lease" "$app" "$cli" "$web" verify-files <<'PY'
+import json, os, pathlib, subprocess, sys, time
+lease, app, cli, web = map(pathlib.Path,sys.argv[1:5])
+end=time.monotonic()+145
+while time.monotonic()<end:
+    result=subprocess.run([str(lease/"watchdog"),"status","--dir",str(lease)],capture_output=True,check=True,timeout=5)
+    status=json.loads(result.stdout)
+    receipt=status.get("receipt",{})
+    replay=receipt.get("setupFileReplay")
+    if replay:
+        assert status["phase"]=="expired" and status["watchdogAlive"] is True and status["manualStop"] is True, status
+        assert status["safeOff"] is True and receipt["forced"] is False, receipt
+        assert replay=={"status":"acknowledged-files-restored","restored":3,"alreadyBefore":2,"unacknowledged":0,"servicesRestarted":False}, replay
+        state=json.loads((lease/"state.json").read_text())
+        elapsed=time.monotonic()-state["expiredAtUptime"]
+        assert 0<elapsed<=100, elapsed
+        assert os.readlink(cli)=="./fixture-previous"
+        assert (app/"config.json").read_bytes()==b"prior configuration\n" and not os.path.lexists(web)
+        print(json.dumps({"phase":"verified-file-replay","expired":True,"watchdogWasIndependent":True,"elapsedAfterExpiry":round(elapsed,3),"restored":3,"servicesRestarted":False}))
+        break
+    time.sleep(0.5)
+else:
+    raise SystemExit("real watchdog did not return a file recovery receipt")
+PY
+printf '%s\n' "$(shasum -a 256 "$plist" | cut -d' ' -f1)" > "$case_dir/network-after"
+/sbin/route -n get default | grep -E '^[[:space:]]*(gateway|interface):' >> "$case_dir/network-after"
+cmp -s "$case_dir/network-before" "$case_dir/network-after"
+echo "default-network:unchanged"

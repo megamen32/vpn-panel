@@ -1,0 +1,32 @@
+name: Bez native macOS watchdog file replay
+on:
+  push:
+    branches: ['acceptance/macos-watchdog-file-replay']
+    paths:
+      - '.github/workflows/bez-macos-watchdog-file.yml'
+      - 'scripts/check-macos-watchdog-file.*'
+      - 'scripts/macos-canary/BezCanaryWatchdog.swift'
+      - 'src/macos-packaged-setup.ts'
+      - 'src/macos-setup-recovery.ts'
+      - 'src/macos-network-control.ts'
+      - 'tests/macos-native-watchdog-file.test.mjs'
+permissions:
+  contents: read
+jobs:
+  file-only:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify native launchd file recovery without changing runner network
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --test tests/macos-native-watchdog-file.test.mjs
+          bash scripts/check-macos-watchdog-file.sh
