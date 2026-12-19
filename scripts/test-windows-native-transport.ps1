@@ -80,8 +80,9 @@ function Invoke-NativeTransportAcceptance([string]$Bez,[string]$App,[string]$Dir
   Assert-True ($response.Stdout -ceq $proof) 'Real HTTPS CONNECT request through native Windows HTTP returned the wrong content'
   $result.httpConnectPassed=$true
   [void](Invoke-Bounded -File $Bez -Arguments @('connection','http') -Seconds 25)
-  $status=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/status' -TimeoutSec 10 -NoProxy
-  Assert-True ($status.connection -ceq 'global' -and $status.proxyManaged -eq $true) 'WinINet proxy was not owned and verified by the native Windows adapter'
+  # The legacy status projects a global connection as its transport label (http/socks).
+  $status=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 10 -NoProxy
+  Assert-True ($status.connection -ceq 'global' -and $status.proxyManaged -eq $true) ('WinINet readback expected connection=global and proxyManaged=true; connection='+$status.connection+', proxyManaged='+$status.proxyManaged)
   $journal=[IO.File]::ReadAllText((Join-Path $App 'windows-proxy.json'))|ConvertFrom-Json
   Assert-True ($journal.applied.server -ceq ('http=127.0.0.1:'+$http+';https=127.0.0.1:'+$http)) 'Windows adapter applied an unexpected system proxy'
   $result.systemProxyReadbackPassed=$true
