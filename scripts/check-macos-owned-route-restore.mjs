@@ -22,6 +22,13 @@ export function mayRestoreAbsent(owned,current) {
     ["prefix","gateway","flags","iface"].every(key=>current[key]===owned[key]);
 }
 
+export function describeRoute(row) {
+  if(row?.state!=="present") return {state:row?.state==="absent"?"absent":"unknown"};
+  const gateway=/^link#\d+$/.test(row.gateway)?"link":row.gateway==="127.0.0.1"?"loopback":"other";
+  return {state:row.state,interface:row.iface===scopeInterface?"loopback":"not-loopback",gateway,
+    flags:/^[A-Za-z0-9]{1,14}$/.test(row.flags)?row.flags:"unrecognized"};
+}
+
 function run(binary,args) {
   const r=spawnSync(binary,args,{encoding:"utf8",timeout:4000,maxBuffer:160*1024,
     env:{PATH:"/usr/bin:/bin:/usr/sbin:/sbin",LC_ALL:"C"}});
@@ -54,7 +61,10 @@ function fixture() {
   } finally {
     const current=exactHostRoute(table(),scope);
     if (!isConfirmedAbsent(current)) {
-      assert.ok(mayRestoreAbsent(owned,current),"route changed or ownership unknown: no delete");
+      if (!mayRestoreAbsent(owned,current)) {
+        console.error(JSON.stringify({owned:describeRoute(owned),current:describeRoute(current)}));
+        throw Error("route changed or ownership unknown: no delete");
+      }
       run("/usr/bin/sudo",["-n","/sbin/route","-n","delete","-host",scope,"-interface",scopeInterface]);
     }
   }
