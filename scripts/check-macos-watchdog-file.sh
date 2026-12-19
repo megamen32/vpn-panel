@@ -118,6 +118,11 @@ while time.monotonic()<end:
         break
     time.sleep(0.5)
 else:
+    print(json.dumps({"phase":status.get("phase"),"watchdogAlive":status.get("watchdogAlive"),
+        "manualStop":status.get("manualStop"),"cleanupPhase":receipt.get("cleanupPhase"),
+        "safeOff":receipt.get("safeOff"),"stablePasses":receipt.get("stablePasses"),
+        "errors":[str(error).replace(str(pathlib.Path.home()),"<home>")[:160]
+                  for error in receipt.get("errors",[])[:5]]}), file=sys.stderr)
     raise SystemExit("real watchdog did not return a file recovery receipt")
 PY
 printf '%s\n' "$(shasum -a 256 "$plist" | cut -d' ' -f1)" > "$case_dir/network-after"

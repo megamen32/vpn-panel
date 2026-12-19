@@ -25,3 +25,10 @@ test("the native guard gets the protected proxy store required by the real insta
   assert.ok(gate.includes(store), "bootstrap the real root-owned journal hierarchy");
   assert.ok(gate.indexOf(store) < gate.indexOf('"$case_dir/watchdog" arm'), "journal must be ready before arming");
 });
+
+test("a missing native recovery receipt reports the exact observed watchdog phase without raw state", () => {
+  const gate = readFileSync(new URL("../scripts/check-macos-watchdog-file.sh", import.meta.url), "utf8");
+  assert.match(gate, /"cleanupPhase":receipt.get/);
+  assert.match(gate, /"watchdogAlive":status.get/);
+  assert.doesNotMatch(gate, /print\(json.dumps\(status\)\)/);
+});
