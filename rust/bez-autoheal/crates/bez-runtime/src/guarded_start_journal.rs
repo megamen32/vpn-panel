@@ -96,6 +96,14 @@ impl TrialJournal {
     }
 }
 
+// A parallel subprocess fixture can inherit this process's open file
+// description during fork. O_CLOEXEC closes the descriptor only at exec, so
+// even after dropping our journal, its flock can briefly remain held. Keep
+// that unrelated process-launch fixture out of the journal lifecycle tests.
+#[cfg(test)]
+pub(crate) static TEST_JOURNAL_FORK_GATE: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +117,7 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn fixture(action: impl FnOnce(&Path)) {
+        let _fork_gate = TEST_JOURNAL_FORK_GATE.blocking_lock();
         let dir = std::env::temp_dir().join(format!(
             "bez-guarded-start-{}-{}",
             std::process::id(),

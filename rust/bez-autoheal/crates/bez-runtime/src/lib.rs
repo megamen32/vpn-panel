@@ -910,6 +910,9 @@ mod tests {
     #[tokio::test]
     async fn xray_adapter_commits_and_rolls_back_through_cli() {
         use std::os::unix::fs::PermissionsExt;
+        let _fork_gate = crate::guarded_start_journal::TEST_JOURNAL_FORK_GATE
+            .lock()
+            .await;
         let root = std::env::temp_dir().join(format!("bez-xray-adapter-{}", std::process::id()));
         let script = root.with_extension("sh");
         let state = root.with_extension("state");
