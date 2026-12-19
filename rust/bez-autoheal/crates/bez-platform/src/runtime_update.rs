@@ -42,6 +42,19 @@ pub struct InstallReceipt {
     pub previous_commit: Option<String>,
     pub version: String,
     pub verified_artifacts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows_transition: Option<CommittedTransition>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommittedTransition {
+    pub generation: u64,
+    pub transaction_id: String,
+    pub previous_slot: Option<PathBuf>,
+    pub previous_manifest_sha256: Option<String>,
+    pub current_slot: PathBuf,
+    pub current_manifest_sha256: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -690,8 +703,34 @@ where
             "native runtime acceptance failed and rolled back: {error}"
         ));
     }
+    // Keep the new attestation in the existing atomic receipt. Until the
+    // journal below commits, consumers refuse this pre-commit evidence.
+    let windows_transition = if manifest.platform.starts_with("windows-") {
+        use ring::rand::{SecureRandom, SystemRandom};
+        let previous_generation = read_install_receipt(root)?
+            .and_then(|receipt| receipt.windows_transition)
+            .map_or(0, |transition| transition.generation);
+        let mut transaction_id = [0; 16];
+        SystemRandom::new()
+            .fill(&mut transaction_id)
+            .map_err(|_| "runtime transition ID unavailable")?;
+        if verify_bundle(&destination)? != manifest {
+            return Err("runtime slot changed before commit proof".into());
+        }
+        Some(CommittedTransition {
+            generation: checked_transition_generation(previous_generation)?,
+            transaction_id: hex(&transaction_id),
+            previous_slot: previous_target,
+            previous_manifest_sha256: previous.as_ref().map(manifest_digest).transpose()?,
+            current_slot: next,
+            current_manifest_sha256: manifest_digest(&manifest)?,
+        })
+    } else {
+        None
+    };
     let receipt = InstallReceipt {
         schema: "bez.runtime.install.v1".to_owned(),
+        windows_transition,
         current_commit: manifest.source_commit,
         previous_commit: previous.map(|m| m.source_commit),
         version: manifest.version,
@@ -701,6 +740,224 @@ where
     journal.phase = "committed".to_owned();
     atomic_json(&journal_path, &journal)?;
     Ok(receipt)
+}
+
+fn checked_transition_generation(previous: u64) -> Result<u64, String> {
+    previous
+        .checked_add(1)
+        .ok_or_else(|| "runtime transition generation exhausted".into())
+}
+
+fn manifest_digest(manifest: &Manifest) -> Result<String, String> {
+    Ok(hash_bytes(
+        &serde_json::to_vec(manifest).map_err(|error| error.to_string())?,
+    ))
+}
+
+fn read_install_receipt(root: &Path) -> Result<Option<InstallReceipt>, String> {
+    let path = root.join("runtime-update.json");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => serde_json::from_slice(&bounded(&path, 8192)?)
+            .map(Some)
+            .map_err(|error| format!("runtime installation receipt: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn transition_matches(
+    transition: &CommittedTransition,
+    generation_floor: u64,
+    expected_transaction: Option<&str>,
+    journal: &Journal,
+    current: &Path,
+    prior_digest: Option<&str>,
+    current_digest: &str,
+) -> bool {
+    transition.generation > generation_floor
+        && is_hash(&transition.transaction_id, 32)
+        && expected_transaction.is_none_or(|id| id == transition.transaction_id)
+        && journal.phase == "committed"
+        && journal.next == current
+        && journal.next == transition.current_slot
+        && journal.previous == transition.previous_slot
+        && transition
+            .previous_slot
+            .as_ref()
+            .is_some_and(|p| valid_pointer(p) && p != current)
+        && prior_digest.is_some()
+        && transition.previous_manifest_sha256.as_deref() == prior_digest
+        && transition.current_manifest_sha256 == current_digest
+}
+
+/// This readback is only transaction evidence. It does not own, stop, or
+/// authorize a process; callers also need independently proved watcher identity.
+pub fn committed_transition(
+    root: &Path,
+    generation_floor: u64,
+    expected_transaction: Option<&str>,
+) -> Result<Option<CommittedTransition>, String> {
+    if !root.exists() {
+        return Ok(None);
+    }
+    let _lock = StoreLock::acquire(root)?;
+    let Some(transition) = read_install_receipt(root)?.and_then(|r| r.windows_transition) else {
+        return Ok(None);
+    };
+    let journal: Journal =
+        serde_json::from_slice(&bounded(&root.join("update-journal.json"), 4096)?)
+            .map_err(|error| format!("runtime update journal: {error}"))?;
+    let Some(current) = pointer(root)? else {
+        return Ok(None);
+    };
+    let Some(prior) = transition
+        .previous_slot
+        .as_ref()
+        .filter(|p| valid_pointer(p))
+    else {
+        return Ok(None);
+    };
+    let current_digest = manifest_digest(&verify_bundle(&root.join(&current))?)?;
+    let prior_digest = manifest_digest(&verify_bundle(&root.join(prior))?)?;
+    Ok(transition_matches(
+        &transition,
+        generation_floor,
+        expected_transaction,
+        &journal,
+        &current,
+        Some(&prior_digest),
+        &current_digest,
+    )
+    .then_some(transition))
+}
+
+#[cfg(test)]
+#[test]
+fn transition_generation_is_nonzero_increasing_and_cannot_wrap() {
+    assert_eq!(checked_transition_generation(0), Ok(1));
+    assert_eq!(checked_transition_generation(41), Ok(42));
+    assert!(checked_transition_generation(u64::MAX).is_err());
+}
+
+#[test]
+fn transition_proof_rejects_replay_partial_commit_and_wrong_identity() {
+    let proof = CommittedTransition {
+        generation: 4,
+        transaction_id: "a".repeat(32),
+        previous_slot: Some("releases/old".into()),
+        previous_manifest_sha256: Some("prior".into()),
+        current_slot: "releases/new".into(),
+        current_manifest_sha256: "current".into(),
+    };
+    let mut journal = Journal {
+        phase: "committed".into(),
+        next: proof.current_slot.clone(),
+        previous: proof.previous_slot.clone(),
+    };
+    let current = &proof.current_slot;
+    assert!(transition_matches(
+        &proof,
+        3,
+        Some(&proof.transaction_id),
+        &journal,
+        current,
+        Some("prior"),
+        "current"
+    ));
+    assert!(!transition_matches(
+        &proof,
+        4,
+        Some(&proof.transaction_id),
+        &journal,
+        current,
+        Some("prior"),
+        "current"
+    ));
+    assert!(!transition_matches(
+        &proof,
+        3,
+        Some("other transaction"),
+        &journal,
+        current,
+        Some("prior"),
+        "current"
+    ));
+    assert!(!transition_matches(
+        &proof,
+        3,
+        None,
+        &journal,
+        current,
+        Some("wrong prior"),
+        "current"
+    ));
+    assert!(!transition_matches(
+        &proof,
+        3,
+        None,
+        &journal,
+        current,
+        Some("prior"),
+        "wrong current"
+    ));
+    assert!(!transition_matches(
+        &proof,
+        3,
+        None,
+        &journal,
+        Path::new("releases/other"),
+        Some("prior"),
+        "current"
+    ));
+    for phase in ["activating", "rolledBack"] {
+        journal.phase = phase.into();
+        assert!(!transition_matches(
+            &proof,
+            3,
+            None,
+            &journal,
+            current,
+            Some("prior"),
+            "current"
+        ));
+    }
+}
+
+#[test]
+fn old_install_receipt_parser_reads_new_witness_and_new_parser_reads_old() {
+    // Exact previous public InstallReceipt fields and Serde attributes.
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PreviousInstallReceipt {
+        schema: String,
+        current_commit: String,
+        previous_commit: Option<String>,
+        version: String,
+        verified_artifacts: Vec<String>,
+    }
+    let old = PreviousInstallReceipt {
+        schema: "bez.runtime.install.v1".into(),
+        current_commit: "new".into(),
+        previous_commit: Some("old".into()),
+        version: "1.4.3".into(),
+        verified_artifacts: vec!["bez".into()],
+    };
+    let mut new: InstallReceipt =
+        serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(new.windows_transition.is_none());
+    new.windows_transition = Some(CommittedTransition {
+        generation: 7,
+        transaction_id: "b".repeat(32),
+        previous_slot: Some("releases/old".into()),
+        previous_manifest_sha256: Some("prior".into()),
+        current_slot: "releases/new".into(),
+        current_manifest_sha256: "current".into(),
+    });
+    let decoded: PreviousInstallReceipt =
+        serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();
+    assert_eq!(decoded.current_commit, old.current_commit);
+    assert_eq!(decoded.previous_commit, old.previous_commit);
+    assert_eq!(decoded.verified_artifacts, old.verified_artifacts);
 }
 
 #[cfg(all(test, any(unix, windows)))]

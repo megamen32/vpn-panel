@@ -21,3 +21,6 @@ pub mod windows_native;
 pub mod windows_network;
 #[cfg(windows)]
 pub mod windows_proxy;
+
+#[cfg(any(windows, test))]
+mod updater_spawn_receipt;

@@ -2,7 +2,8 @@ param(
  [Parameter(Mandatory=$true)][string]$PayloadDir,
  [Parameter(Mandatory=$true)][string]$BaselineRuntime,
  [Parameter(Mandatory=$true)][string]$ExpectedCommit,
- [Parameter(Mandatory=$true)][string]$ReportDir
+ [Parameter(Mandatory=$true)][string]$ReportDir,
+ [switch]$VerifyLegacyMigrationFallback
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -91,6 +92,67 @@ function Verify-Consumers {
   $job=Get-Content -LiteralPath (Join-Path $app ('runtime-jobs/'+$label+'.json')) -Raw|ConvertFrom-Json
   Assert-True ($job.executable -match [regex]::Escape($ExpectedCommit)) 'An owned consumer still runs the baseline'
  }
+}
+# Optional separate hosted acceptance; never changes the automatic result.
+. (Join-Path $PSScriptRoot 'fixtures/windows-native-legacy-migration.ps1')
+function Read-ExactMigrationJob([string]$Label,[string]$Target,[string]$Name) {
+ $path=Join-Path $app ('runtime-jobs/'+$Label+'.json')
+ $info=Get-Item -LiteralPath $path -ErrorAction Stop
+ Assert-True ($info.Length -le 8192 -and -not ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Unsafe migration job receipt'
+ $job=[IO.File]::ReadAllText($path)|ConvertFrom-Json
+ Assert-True ($job.schema -ceq 'bez.windows.process.v1' -and $job.pid -gt 0) 'Invalid migration job record'
+ $process=Get-Process -Id $job.pid -ErrorAction Stop
+ $expected=[IO.Path]::GetFullPath((Join-Path (Join-Path $env:BEZ_RUNTIME_ROOT $Target) $Name))
+ $recorded=[IO.Path]::GetFullPath(([string]$job.executable -replace '^\\\\\?\\',''))
+ $live=[IO.Path]::GetFullPath(([string]$process.Path -replace '^\\\\\?\\',''))
+ Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals($recorded,$expected) -and
+   [StringComparer]::OrdinalIgnoreCase.Equals($live,$expected) -and
+   [uint64]$process.StartTime.ToUniversalTime().ToFileTimeUtc() -eq [uint64]$job.created) 'Migration job identity is not exact'
+ return [pscustomobject]@{pid=$job.pid;created=[string]$job.created}
+}
+function Invoke-OwnedLegacyMigrationFallback {
+ $watcher='com.bezrabotnyi.bez-auto-update'
+ $web='com.bezrabotnyi.bez-web';$tray='com.bezrabotnyi.bez-tray'
+ Assert-True ((Read-Current).sourceCommit -ceq $ExpectedCommit) 'Fallback requires the previously recovered current pointer'
+ Assert-True (-not (Test-Path -LiteralPath (Join-Path $app 'auto-update-request'))) 'Fallback cannot interrupt a pending update'
+ $update=(Invoke-Native -File $bez -Arguments @('auto-update','status')).Stdout|ConvertFrom-Json
+ Assert-True ($update.workerPid -eq $null -and $update.autoUpdateEnabled -eq $false) 'Fallback fixture requires an idle updater'
+ $status=(Invoke-Native -File $bez -Arguments @('auto-update','migration-status')).Stdout|ConvertFrom-Json
+ $prior=Read-ExactMigrationJob $watcher $beforePointer.target 'bez.exe'
+ $priorJobs=@($prior,(Read-ExactMigrationJob $web $accepted.target 'bez.exe'),
+    (Read-ExactMigrationJob $tray $accepted.target 'bez-tray.exe'))
+ $effects=@{
+  Stop={ [void](Invoke-Native -File $bez -Arguments @('runtime','stop') -Seconds 30) }
+  VerifyStopped={
+   foreach($job in $priorJobs){
+    $live=Get-Process -Id $job.pid -ErrorAction SilentlyContinue
+    Assert-True ($null -eq $live -or [string]$live.StartTime.ToUniversalTime().ToFileTimeUtc() -cne $job.created) 'A previous owned job survived operator stop'
+   }
+  }
+  Start={ [void](Invoke-Native -File $bez -Arguments @('runtime','start') -Seconds 35); Verify-Consumers }
+  ReadFresh={
+   $current=Read-ExactMigrationJob $watcher $accepted.target 'bez.exe'
+   Assert-True ((Read-Current).sourceCommit -ceq $ExpectedCommit) 'Operator start changed current pointer'
+   return $current
+  }
+  VerifyNextRequest={
+   $oldCount=@(Get-Content -LiteralPath $audit).Count
+   [void](Invoke-Native -File $bez -Arguments @('auto-update','now'))
+   $deadline=[DateTime]::UtcNow.AddSeconds(15)
+   do{
+    $next=(Invoke-Native -File $bez -Arguments @('auto-update','status')).Stdout|ConvertFrom-Json
+    if($next.state -ceq 'checked' -and -not (Test-Path -LiteralPath (Join-Path $app 'auto-update-request'))){break}
+    if([DateTime]::UtcNow -gt $deadline){throw 'Fresh watcher did not complete its next request'}
+    Start-Sleep -Milliseconds 250
+   }while($true)
+   $requests=@(Get-Content -LiteralPath $audit | Select-Object -Skip $oldCount | ForEach-Object {$_|ConvertFrom-Json})
+   return ($requests.Count -gt 0 -and @($requests|Where-Object {-not $_.authenticated}).Count -eq 0 -and
+     $next.sourceCommit -ceq $ExpectedCommit -and $next.latestSourceCommit -ceq $ExpectedCommit -and
+     -not $next.updateAvailable -and (Read-Current).sourceCommit -ceq $ExpectedCommit -and
+     (Settings-Hash) -ceq $preserved)
+  }
+ }
+ Invoke-LegacyUpdaterConsentFixture $VerifyLegacyMigrationFallback.IsPresent $status $prior $effects
 }
 . (Join-Path $PSScriptRoot 'fixtures/windows-native-baseline-launch.ps1')
 try{
@@ -253,6 +315,14 @@ try{
   $report.managedJobMismatch=$Matches[1]
  }
  $failures.Add($_.Exception.Message)
+ if($VerifyLegacyMigrationFallback -and $report.failureStage -ceq 'restart-after-journal-recovery' -and
+    $report.managedJobMismatch -ceq 'updater'){
+  $fallback=[pscustomobject]@{schema='bez.windows.updater-fallback-acceptance.v1';passed=$false;error='legacy-fallback-not-verified'}
+  try { $fallback=Invoke-OwnedLegacyMigrationFallback }
+  catch { $failures.Add('Separate legacy migration fallback was not verified') }
+  try { Write-Json (Join-Path $ReportDir 'legacy-fallback-result.json') $fallback }
+  catch { $failures.Add('Separate legacy migration fallback receipt could not be written') }
+ }
 }finally{
  try{
   if(Test-Path -LiteralPath (Join-Path $app 'runtime')){[void](Invoke-Native -File $bez -Arguments @('runtime','stop') -Seconds 30)}

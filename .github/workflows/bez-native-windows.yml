@@ -32,6 +32,10 @@ on:
         description: Diagnose Windows COM shortcut save/load only. Never counts as release acceptance.
         type: boolean
         default: false
+      verify_legacy_migration_fallback:
+        description: Separately exercise operator-approved legacy fallback on the disposable public runner; does not satisfy automatic recovery
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -395,10 +399,12 @@ jobs:
           & ./scripts/test-windows-native.ps1 -PayloadDir $payload -InstallerPath $installer -ExpectedCommit $env:GITHUB_SHA -ExpectedVersion $manifest.version -ExpectedPlatform $env:BEZ_PLATFORM -ReportDir $report -RequireTrayRegistration:($env:REQUIRE_TRAY -eq 'true')
       - name: Verify automatic upgrade between exact source commits
         timeout-minutes: 15
+        env:
+          VERIFY_LEGACY_MIGRATION_FALLBACK: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.private == false && !inputs.shortcut_probe_only && inputs.verify_legacy_migration_fallback }}
         run: |
           $ErrorActionPreference='Stop'
           $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
-          & ./scripts/test-windows-native-update.ps1 -PayloadDir $payload -BaselineRuntime $env:BEZ_BASELINE_RUNTIME -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $env:BEZ_CI_OUT 'update')
+          & ./scripts/test-windows-native-update.ps1 -PayloadDir $payload -BaselineRuntime $env:BEZ_BASELINE_RUNTIME -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $env:BEZ_CI_OUT 'update') -VerifyLegacyMigrationFallback:($env:VERIFY_LEGACY_MIGRATION_FALLBACK -ceq 'true')
       - name: Restore owned Windows desktop fixture
         if: always()
         run: |
@@ -455,9 +461,32 @@ jobs:
             ${{ runner.temp }}/bez-native-artifacts/direct-tls/**
             ${{ runner.temp }}/bez-native-artifacts/smoke/**
             ${{ runner.temp }}/bez-native-artifacts/update/**
+            !${{ runner.temp }}/bez-native-artifacts/update/legacy-fallback-result.json
           if-no-files-found: warn
           retention-days: 7
           compression-level: 0
+
+      - name: Validate separate legacy fallback artifact
+        if: always() && github.event_name == 'workflow_dispatch' && github.event.repository.private == false && !inputs.shortcut_probe_only && inputs.verify_legacy_migration_fallback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          . ./scripts/fixtures/windows-native-legacy-migration.ps1
+          $path=Join-Path $env:BEZ_CI_OUT 'update/legacy-fallback-result.json'
+          if(Test-Path -LiteralPath $path){
+            $safe=Read-RedactedLegacyUpdaterFallbackReceipt $path
+            $dest=Join-Path $env:BEZ_CI_OUT 'legacy-fallback-validated'
+            [void][IO.Directory]::CreateDirectory($dest)
+            $safe|ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $dest 'legacy-fallback-result.json')
+          }
+      - name: Preserve separate legacy fallback evidence
+        if: always() && github.event_name == 'workflow_dispatch' && github.event.repository.private == false && !inputs.shortcut_probe_only && inputs.verify_legacy_migration_fallback
+        uses: actions/upload-artifact@v4
+        with:
+          name: bez-legacy-fallback-${{ matrix.platform }}-${{ github.sha }}
+          path: ${{ runner.temp }}/bez-native-artifacts/legacy-fallback-validated/legacy-fallback-result.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Preserve native ARM readiness evidence separately
         if: always() && matrix.platform == 'windows-arm64'

@@ -596,6 +596,30 @@ fn lock_job(path: &Path) -> Result<File> {
         .open(lock)
         .map_err(|e| format!("managed job is busy: {e}"))
 }
+/// Read-only snapshot for an operator-facing recommendation, never termination authority.
+pub enum UpdaterJobReadback {
+    Absent,
+    Current,
+    DifferentOwned,
+    Unverified,
+}
+
+pub fn inspect_installed_updater(root: &Path, current: &Path) -> Result<UpdaterJobReadback> {
+    let path = job_path(root, "com.bezrabotnyi.bez-auto-update")?;
+    let Some(record) = record(&path)? else {
+        return Ok(UpdaterJobReadback::Absent);
+    };
+    if process(&record, false)?.is_none() {
+        return Ok(UpdaterJobReadback::Unverified);
+    }
+    let expected = current.canonicalize().map_err(|error| error.to_string())?;
+    if same_path(&record.executable, &expected) {
+        Ok(UpdaterJobReadback::Current)
+    } else {
+        Ok(UpdaterJobReadback::DifferentOwned)
+    }
+}
+
 pub fn job_running(root: &Path, label: &str) -> Result<Option<u32>> {
     let Some(record) = record(&job_path(root, label)?)? else {
         return Ok(None);
@@ -900,6 +924,55 @@ pub fn start_job(
     args: &[String],
     environment: &[(String, String)],
 ) -> Result<u32> {
+    start_job_inner(root, label, executable, args, environment, None)
+}
+
+/// Start the fixed updater role from the fully verified installed slot.
+/// Existing managed processes are never assigned a retrospective receipt.
+pub fn start_installed_updater(
+    root: &Path,
+    runtime_root: &Path,
+    environment: &[(String, String)],
+) -> Result<u32> {
+    use crate::runtime_update::{artifact_path, current_directory, hash_bytes, verify_bundle};
+
+    let slot = current_directory(runtime_root)?.ok_or("no installed updater runtime")?;
+    let manifest = verify_bundle(&slot)?;
+    let image = manifest
+        .artifacts
+        .get("bez")
+        .ok_or("installed updater artifact missing")?;
+    let manifest_sha256 = hash_bytes(&serde_json::to_vec(&manifest).map_err(|e| e.to_string())?);
+    let executable = artifact_path(&slot, "bez");
+    let proof = serde_json::json!({
+        "schema": "bez.windows.updater-launch.v1",
+        "role": "updater-watcher",
+        "ownerSid": user_sid()?,
+        "appRoot": root.canonicalize().map_err(|e| e.to_string())?,
+        "runtimeRoot": runtime_root.canonicalize().map_err(|e| e.to_string())?,
+        "slot": slot.canonicalize().map_err(|e| e.to_string())?,
+        "sourceCommit": manifest.source_commit,
+        "manifestSha256": manifest_sha256,
+        "imageSha256": image.sha256,
+    });
+    start_job_inner(
+        root,
+        "com.bezrabotnyi.bez-auto-update",
+        &executable,
+        &["auto-update".into(), "watch".into()],
+        environment,
+        Some(proof),
+    )
+}
+
+fn start_job_inner(
+    root: &Path,
+    label: &str,
+    executable: &Path,
+    args: &[String],
+    environment: &[(String, String)],
+    updater_proof: Option<serde_json::Value>,
+) -> Result<u32> {
     let path = job_path(root, label)?;
     secure_directory(root)?;
     secure_directory(path.parent().ok_or("job directory missing")?)?;
@@ -939,10 +1012,54 @@ pub fn start_job(
         spawn_managed_process(&executable, args, root, environment, &stdout, &stderr)?;
     let result = (|| {
         let record = process_snapshot(child.0, pid)?;
-        atomic_write(
-            &path,
-            &serde_json::to_vec(&record).map_err(|e| e.to_string())?,
-        )?;
+        let job_bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+        if let Some(mut proof) = updater_proof {
+            // Validate the newly observed image before creating evidence.
+            if !same_path(&record.executable, &executable) {
+                return Err("new managed updater image did not match".into());
+            }
+            let runtime = Path::new(
+                proof["runtimeRoot"]
+                    .as_str()
+                    .ok_or("missing updater runtime identity")?,
+            );
+            let slot = crate::runtime_update::current_directory(runtime)?
+                .ok_or("installed updater slot disappeared")?;
+            if !same_path(
+                &slot.canonicalize().map_err(|e| e.to_string())?,
+                Path::new(
+                    proof["slot"]
+                        .as_str()
+                        .ok_or("missing verified updater slot")?,
+                ),
+            ) {
+                return Err("installed updater slot changed during launch".into());
+            }
+            let verified = crate::runtime_update::verify_bundle(&slot)?;
+            let digest = crate::runtime_update::hash_bytes(
+                &serde_json::to_vec(&verified).map_err(|e| e.to_string())?,
+            );
+            if proof["manifestSha256"].as_str() != Some(digest.as_str()) {
+                return Err("installed updater manifest changed during launch".into());
+            }
+            proof["process"] = serde_json::to_value(&record).map_err(|e| e.to_string())?;
+            let receipt = path.with_extension(format!("{}.updater-launch.json", record.created));
+            match fs::symlink_metadata(&receipt) {
+                Ok(_) => return Err("managed updater launch receipt already exists".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            let bytes = serde_json::to_vec(&proof).map_err(|e| e.to_string())?;
+            super::updater_spawn_receipt::publish_new(
+                || atomic_write(&path, &job_bytes),
+                || atomic_write(&receipt, &bytes),
+                || {
+                    let _ = fs::remove_file(&path);
+                },
+            )?;
+        } else {
+            atomic_write(&path, &job_bytes)?;
+        }
         Ok(record.pid)
     })();
     if result.is_err() {
