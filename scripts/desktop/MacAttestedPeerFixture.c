@@ -1,6 +1,9 @@
 /* Disposable acceptance fixture. Authenticates the connecting peer, not
  * pre-exec denial, and not the sender of arbitrary bytes on a shared FD. */
+#include <CoreFoundation/CoreFoundation.h>
 #include <Security/SecCode.h>
+#include <Security/SecBase.h>
+#include <Security/CSCommon.h>
 #include <Security/SecRequirement.h>
 #include <mach/message.h>
 #include <sys/socket.h>

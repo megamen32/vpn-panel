@@ -27,3 +27,13 @@ test("attested peer CI has a dedicated public-only matrix without replacing pre-
   assert.match(yaml,/node scripts\/check-macos-attested-peer\.mjs/);
   assert.doesNotMatch(yaml,/continue-on-error|launch_requirement_fixture|publish|upload-release/);
 });
+test("reports the exact failed tool phase and bounded stderr",async()=>{
+  const {nativeToolFailure}=await import("../scripts/check-macos-attested-peer.mjs");
+  const err=nativeToolFailure("compile","/usr/bin/xcrun",{
+    status:1,stderr:"/tmp/bez-peer-ABC/fixture.c:42: error: compile failed\n"+ "x".repeat(9000)
+  },"/tmp/bez-peer-ABC");
+  assert.match(err.message,/compile \(\/usr\/bin\/xcrun\).*exit=1/);
+  assert.match(err.message,/<fixture>\/fixture.c:42: error: compile failed/);
+  assert.ok(err.message.length<2300);
+  assert.match(nativeToolFailure("sign","/usr/bin/codesign",{error:new Error("timed out")}).message,/sign.*timed out/);
+});
