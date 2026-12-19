@@ -148,14 +148,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(target_os = "macos")]
                 {
                     if port != web::DEFAULT_WEB_PORT { return Err("passive recovery requires the fixed desktop port".into()); }
-                    let witness=native_cli::authorize_passive_expiry(&lease,&stop_sha)?;
+                    let witness=native_cli::authorize_passive_expiry(&lease,&stop_sha).map_err(|error| -> Box<dyn std::error::Error> { error })?;
                     web::passive_expiry::serve(port, || witness.still_matches()).await?;
                 }
                 #[cfg(not(target_os = "macos"))]
                 { let _=(lease,stop_sha); return Err("passive recovery requires macOS".into()); }
             } else {
                 #[cfg(target_os = "macos")]
-                native_cli::require_desktop_start_without_stop()?;
+                native_cli::require_desktop_start_without_stop().map_err(|error| -> Box<dyn std::error::Error> { error })?;
                 serve_desktop(port).await?;
             }
         },
