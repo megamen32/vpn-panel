@@ -594,8 +594,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Identify the exact trusted fresh baseline cache
+        id: fresh-cache-key
+        if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          . ./scripts/fixtures/windows-fresh-baseline-cache.ps1
+          $identity=Get-HostedFreshBaselineCacheIdentity
+          $directory=Join-Path $env:RUNNER_TEMP ("bez-fresh-A-cache-"+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
+          "key=$($identity.Key)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "directory=$directory" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Restore only the exact disposable baseline cache
+        id: restore-fresh-a
+        if: steps.fresh-cache-key.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.fresh-cache-key.outputs.directory }}
+          key: ${{ steps.fresh-cache-key.outputs.key }}
       - name: Build exact disposable debug runtimes and verify real role transfer
         shell: pwsh
+        id: fresh-pair
+        env:
+          BEZ_FRESH_CACHE_KEY: ${{ steps.fresh-cache-key.outputs.key }}
+          BEZ_FRESH_CACHE_DIR: ${{ steps.fresh-cache-key.outputs.directory }}
+          BEZ_FRESH_CACHE_HIT: ${{ steps.restore-fresh-a.outputs.cache-hit }}
         run: |
           $ErrorActionPreference='Stop'
           $candidate=$env:GITHUB_WORKSPACE
@@ -631,7 +654,39 @@ jobs:
             if($env:GITHUB_SHA -ceq $env:BEZ_FRESH_BASELINE_SHA){throw 'Fresh acceptance requires two distinct exact source commits'}
             rustup target add $env:BEZ_RUST_TARGET
             if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
-            $old=New-VerifiedDebugBundle $baseline $env:BEZ_FRESH_BASELINE_SHA '0.0.1' 'A'
+            $old=$null
+            $cacheIdentity=$null
+            if($env:BEZ_FRESH_CACHE_KEY){
+              . ./scripts/fixtures/windows-fresh-baseline-cache.ps1
+              $cacheIdentity=Get-HostedFreshBaselineCacheIdentity
+              if($cacheIdentity.Key -cne $env:BEZ_FRESH_CACHE_KEY){throw 'Fresh cache key changed between build steps'}
+              if($env:BEZ_FRESH_CACHE_HIT -ceq 'true'){
+                if(Test-FreshBaselineCache $env:BEZ_FRESH_CACHE_DIR $cacheIdentity){
+                  $cached=Join-Path $env:BEZ_FRESH_CACHE_DIR 'bez.exe'
+                  $identity=(& $cached runtime identity --json | ConvertFrom-Json)
+                  if($LASTEXITCODE -eq 0 -and $identity.sourceCommit -ceq $env:BEZ_FRESH_BASELINE_SHA -and
+                     $identity.version -ceq '0.0.1' -and $identity.platform -ceq $env:BEZ_PLATFORM){
+                    & $cached runtime verify $env:BEZ_FRESH_CACHE_DIR | Out-Host
+                    if($LASTEXITCODE -eq 0){$old=$env:BEZ_FRESH_CACHE_DIR}
+                  }
+                }
+                if(-not $old){Write-Warning 'Exact fresh baseline cache rejected; rebuilding from pinned source'}
+              }
+            }
+            if(-not $old){
+              $old=New-VerifiedDebugBundle $baseline $env:BEZ_FRESH_BASELINE_SHA '0.0.1' 'A'
+              # No publish from an invalid exact hit or a prefix extraction.
+              # Both are ignored and the test proceeds with the cold binary.
+              if($cacheIdentity -and $env:BEZ_FRESH_CACHE_HIT -cne 'true' -and -not (Test-Path -LiteralPath $env:BEZ_FRESH_CACHE_DIR)){
+                [void][IO.Directory]::CreateDirectory($env:BEZ_FRESH_CACHE_DIR)
+                foreach($name in @('bez.exe','bez-tray.exe','bez-native-xray.exe','bez-native-dns.exe','runtime-manifest.json')){
+                  Copy-Item -LiteralPath (Join-Path $old $name) -Destination (Join-Path $env:BEZ_FRESH_CACHE_DIR $name)
+                }
+                Write-FreshBaselineProvenance $env:BEZ_FRESH_CACHE_DIR $cacheIdentity
+                if(-not (Test-FreshBaselineCache $env:BEZ_FRESH_CACHE_DIR $cacheIdentity)){throw 'Cold baseline cache copy failed verification'}
+                'baseline-cache-publish=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+              }
+            }
             $new=New-VerifiedDebugBundle $candidate $env:GITHUB_SHA '0.0.2' 'B'
             if((Get-FileHash -LiteralPath (Join-Path $old 'bez.exe')).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $new 'bez.exe')).Hash){throw 'Fresh acceptance executables must differ'}
             & ./scripts/test-windows-native-update.ps1 -PayloadDir $new -BaselineRuntime $old -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $scratch 'receipt') -VerifyFreshFirstHandoff
@@ -640,3 +695,9 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
           }
+      - name: Save immutable verified fresh baseline
+        if: always() && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && steps.fresh-pair.outputs.baseline-cache-publish == 'true' && steps.restore-fresh-a.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.fresh-cache-key.outputs.directory }}
+          key: ${{ steps.fresh-cache-key.outputs.key }}
