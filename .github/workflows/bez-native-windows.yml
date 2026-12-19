@@ -20,6 +20,11 @@ on:
       - ".github/workflows/bez-native-windows.yml"
   workflow_dispatch:
     inputs:
+      fresh_updater_compile_only:
+        description: 'Compile fresh updater code only (public acceptance/windows-fresh-updater; not release acceptance)'
+        required: false
+        default: false
+        type: boolean
       require_tray_registration:
         description: Fail when the Windows session cannot demonstrate native tray registration
         type: boolean
@@ -81,7 +86,7 @@ jobs:
           if(-not $proof.passed -or -not $proof.nativeWindowsPowerShell51AclChecked){throw 'Native PowerShell 5.1 isolation and ACL validation did not execute'}
           Write-Host $receipt
   native:
-    if: github.event.repository.private == false && !inputs.shortcut_probe_only
+    if: (github.event.repository.private == false && !inputs.shortcut_probe_only) && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-fresh-updater' && inputs.fresh_updater_compile_only && !inputs.shortcut_probe_only)
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -508,3 +513,44 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           compression-level: 0
+
+  fresh-updater-native-compile:
+    # This never marks full native/release acceptance as passed. Opt-in only
+    # on the named public qualification branch, not ordinary pushes.
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-fresh-updater' && inputs.fresh_updater_compile_only && !inputs.shortcut_probe_only
+    name: Fresh updater compile only (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: windows-arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      BEZ_RUST_TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build native Bez updater without enabling handoff
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $boundary='rust/bez-autoheal/crates/bez-platform/src/adapters/windows_native.rs'
+          if(-not (Select-String -LiteralPath $boundary -SimpleMatch 'pub const FRESH_UPDATER_HANDOFF_ENABLED: bool = false;' -Quiet)) {
+            throw 'The product handoff must be off for this compile-only job'
+          }
+          rustup target add $env:BEZ_RUST_TARGET
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          cargo build --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bez
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-platform --lib --no-run
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
