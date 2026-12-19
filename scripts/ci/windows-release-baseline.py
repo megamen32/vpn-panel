@@ -31,7 +31,7 @@ def exact_sha(value):
 def attestation_args(archive, publisher):
     pin = exact_sha(publisher)
     return ["attestation", "verify", str(archive.resolve()), "--hostname", "github.com",
-            "--repo", REPO, "--signer-repo", REPO, "--signer-workflow", SIGNER,
+            "--repo", REPO, "--signer-workflow", SIGNER,
             "--signer-digest", pin, "--source-digest", pin, "--source-ref", SOURCE_REF,
             "--predicate-type", "https://slsa.dev/provenance/v1", "--deny-self-hosted-runners"]
 

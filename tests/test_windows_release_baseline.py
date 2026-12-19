@@ -23,6 +23,9 @@ class BaselineTest(unittest.TestCase):
             "--repo": "megamen32/vpn-panel",
         }.items():
             self.assertEqual(args[args.index(flag)+1], expected)
+        cert_identity_flags = {"--cert-identity", "--cert-identity-regex",
+                               "--signer-repo", "--signer-workflow"}
+        self.assertEqual(cert_identity_flags.intersection(args), {"--signer-workflow"})
         self.assertIn("--deny-self-hosted-runners", args)
         with self.assertRaises(ValueError):
             baseline.attestation_args(Path("candidate.zip"), "")
