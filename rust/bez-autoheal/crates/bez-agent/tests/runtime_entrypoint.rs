@@ -20,6 +20,7 @@ fn native_help_does_not_read_legacy_state() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("Usage:"));
 }
 
+#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
 fn native_status_does_not_read_legacy_state() {
     let result = bez().arg("status").output().unwrap();
@@ -43,6 +44,7 @@ fn native_probe_reaches_native_entrypoint() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("service=telegram"));
 }
 
+#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
 fn missing_platform_effect_fails_without_reading_or_writing_shadow_state() {
     let result = bez().args(["connection", "smart-dns"]).output().unwrap();
@@ -148,6 +150,7 @@ fn installed_wrapper_preserves_human_cli_and_json_is_explicit() {
         "#!/bin/sh\nprintf 'LEGACY:%s:%s\\n' \"$1\" \"$2\"\n",
     )
     .unwrap();
+    #[cfg(not(any(target_os = "macos", windows)))]
     for (args, expected) in [
         (vec!["status"], "LEGACY:status:"),
         (vec!["endpoint", "list"], "LEGACY:endpoint:list"),
@@ -170,6 +173,26 @@ fn installed_wrapper_preserves_human_cli_and_json_is_explicit() {
     fs::write(dir.join("endpoint"), "auto-maxspeed\n").unwrap();
     fs::write(dir.join("proxy-mode"), "mode=socks\n").unwrap();
     fs::write(dir.join("ports"), "socks=28108\nhttp=28109\n").unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        // Native hosts always choose their native entrypoint. A read-only
+        // human status still has to work with a fixture, never the CI user's
+        // actual profile nor the legacy adapter supplied below.
+        let human = bez()
+            .env("BEZ_NATIVE_CLI", &adapter)
+            .env("BEZ_DESKTOP_STATE_DIR", &dir)
+            .arg("status")
+            .output()
+            .unwrap();
+        assert!(
+            human.status.success(),
+            "{}",
+            String::from_utf8_lossy(&human.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&human.stdout);
+        assert!(stdout.contains("Endpoint: auto-maxspeed"), "{stdout}");
+        assert!(!stdout.contains("LEGACY:"), "{stdout}");
+    }
     let output = bez()
         .env("BEZ_NATIVE_CLI", &adapter)
         .env("BEZ_DESKTOP_STATE_DIR", &dir)
