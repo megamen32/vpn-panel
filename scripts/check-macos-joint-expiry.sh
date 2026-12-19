@@ -99,6 +99,7 @@ printf '%s\n' "$(shasum -a 256 "$plist" | cut -d' ' -f1)" > "$case_dir/network-b
 export BEZ_SETUP_STAGED_CLI="$case_dir/candidate"
 export BEZ_SETUP_REQUIRE_WATCHDOG=1 BEZ_SETUP_WATCHDOG_DIR="$lease"
 export BEZ_SETUP_REQUIRE_NETWORK_WITNESS=1 BEZ_JOINT_EXPIRY_FIXTURE=1
+export BEZ_JOINT_EXPIRY_FAULT_CLOCK="$case_dir/fault-uptime"
 BEZ_SETUP_WATCHDOG_SHA256="$(shasum -a 256 "$lease/watchdog" | cut -d' ' -f1)"
 export BEZ_SETUP_WATCHDOG_SHA256
 set +e
@@ -115,10 +116,11 @@ set -e
 [[ "$rc" -eq 137 ]]
 [[ -f "$lease/setup-binding.json" && ! -L "$cli" && -f "$web" && "$(cat "$app/config.json")" == "candidate configuration" ]]
 # No heartbeat or manual expiry. Check exact watcher and file contents ourselves.
-python3 -I - "$lease" "$app" "$cli" "$web" verify-files <<'PY'
+python3 -I - "$lease" "$app" "$cli" "$web" "$BEZ_JOINT_EXPIRY_FAULT_CLOCK" <<'PY'
 import json, os, pathlib, subprocess, sys, time
 lease, app, cli, web = map(pathlib.Path,sys.argv[1:5])
-end=time.monotonic()+145
+fault=float(pathlib.Path(sys.argv[5]).read_text())
+end=fault+100
 while time.monotonic()<end:
     result=subprocess.run([str(lease/"watchdog"),"status","--dir",str(lease)],capture_output=True,check=True,timeout=5)
     status=json.loads(result.stdout)
@@ -131,11 +133,13 @@ while time.monotonic()<end:
         assert proof=={"status":"root-readback-observed","routePreimageMatches":True,"dnsPreimageMatches":True,"activationPermitted":False}, replay
         assert replay=={"status":"acknowledged-files-restored","restored":3,"alreadyBefore":2,"unacknowledged":0,"servicesRestarted":False}, replay
         state=json.loads((lease/"state.json").read_text())
-        elapsed=time.monotonic()-state["expiredAtUptime"]
-        assert 0<elapsed<=100, elapsed
+        observed=time.monotonic()
+        elapsed=observed-state["expiredAtUptime"]
+        fault_elapsed=observed-fault
+        assert 0<elapsed<=fault_elapsed and 0<fault_elapsed<=100, (elapsed,fault_elapsed)
         assert os.readlink(cli)=="./fixture-previous"
         assert (app/"config.json").read_bytes()==b"prior configuration\n" and not os.path.lexists(web)
-        print(json.dumps({"phase":"verified-actual-joint-expiry","expired":True,"watchdogWasIndependent":True,"elapsedAfterExpiry":round(elapsed,3),"restored":3,"servicesRestarted":False,"actualOwnedRoute":True,"actualIsolatedDNS":True}))
+        print(json.dumps({"phase":"verified-actual-joint-expiry","expired":True,"watchdogWasIndependent":True,"elapsedAfterExpiry":round(elapsed,3),"elapsedAfterFault":round(fault_elapsed,3),"restored":3,"servicesRestarted":False,"actualOwnedRoute":True,"actualIsolatedDNS":True}))
         break
     time.sleep(0.5)
 else:

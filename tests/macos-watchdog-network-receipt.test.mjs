@@ -20,3 +20,15 @@ test("guarded setup enrolls root before its first managed write; exact expiry co
   assert.match(swift,/fixedNetworkWitness\("native-watchdog-readback", bindingSHA: digest\(record\)/);
   assert.match(swift,/guardedNetworkWitness/);
 });
+
+test("joint safe-off uses a monotonic actual fault witness and does not restart services",()=>{
+  const candidate=read("scripts/check-macos-watchdog-file.mjs");
+  const runner=read("scripts/check-macos-joint-expiry.sh");
+  const mutation=candidate.indexOf('fixture-network-apply');
+  const clock=candidate.indexOf('time.monotonic()');
+  const kill=candidate.indexOf('kill -KILL "$PPID"');
+  assert.ok(mutation>=0 && mutation<clock && clock<kill);
+  assert.match(runner,/0<fault_elapsed<=100/);
+  assert.match(runner,/"servicesRestarted":False/);
+  assert.match(runner,/"activationPermitted":False/);
+});

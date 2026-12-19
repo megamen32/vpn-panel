@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/bez-macos-expiry-joint-network.yml'
       - 'scripts/check-macos-joint-expiry.sh'
+      - 'scripts/check-macos-watchdog-file.mjs'
+      - 'tests/macos-watchdog-network-receipt.test.mjs'
       - 'scripts/macos-joint-expiry-scoped-root.sh'
       - 'scripts/render-macos-joint-expiry-fixture.mjs'
       - 'scripts/desktop/MacJointExpiryDnsFixture.swift'

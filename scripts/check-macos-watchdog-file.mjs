@@ -57,6 +57,7 @@ case "$1" in
     setup_replace_managed "$plist" "$WEB_PLIST_PATH"
     if [[ "$BEZ_JOINT_EXPIRY_FIXTURE" == 1 ]]; then
       /usr/bin/sudo -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bez fixture-network-apply
+      /usr/bin/python3 -I -c 'import sys,time; open(sys.argv[1],"x").write(str(time.monotonic()))' "$BEZ_JOINT_EXPIRY_FAULT_CLOCK"
     fi
     kill -KILL "$PPID"
     ;;
