@@ -961,7 +961,9 @@ func setupPreimageCandidate(_ bytes: Data, uid: UInt32) throws -> String {
 }
 
 func fixedNetworkWitness(_ action: String, bindingSHA: String, timeout: Double) throws -> CommandResult {
-    guard ["native-watchdog-enroll", "native-watchdog-readback"].contains(action),
+    guard ["native-watchdog-enroll", "native-watchdog-readback",
+           "native-watchdog-resolver-admission", "native-watchdog-resolver-apply",
+           "native-watchdog-resolver-undo", "native-watchdog-resolver-undo-receipt"].contains(action),
           bindingSHA.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
           timeout > 0 else { throw Failure("Invalid guarded network witness request") }
     try requireProxyControlTrust()
@@ -1345,6 +1347,116 @@ func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], c
     try? fm.removeItem(at: guardPlist)
     throw Failure("Watchdog startup was not verified; client unchanged")
 }
+// No packaged default installs this root-owned per-lease lab request or
+// grants its sudo commands. The root witness is the only activation authority.
+let guardedLabResolverRequest = "/Library/Application Support/BezVPN/native-watchdog-lab-resolver-request"
+let guardedLabResolverBinary = "/Library/Application Support/BezVPN/runtime/bez-smart-dns-go"
+let guardedLabResolverConfig = "/Library/Application Support/BezVPN/native-watchdog-lab-resolver.json"
+
+func guardedLabResolverRequested(_ lease: Lease) -> Bool {
+    guard let metadata = try? fileInfo(guardedLabResolverRequest), metadata.st_uid == 0,
+          metadata.st_mode & S_IFMT == S_IFREG, metadata.st_mode & 0o777 == 0o644,
+          metadata.st_nlink == 1, metadata.st_size > 0, metadata.st_size <= 128,
+          let data = try? Data(contentsOf: URL(fileURLWithPath: guardedLabResolverRequest)) else { return false }
+    return data == Data("bez.native-watchdog-lab-resolver-request.v1\n\(lease.uid)\n\(lease.leaseId)\n".utf8)
+}
+
+final class GuardedLabResolver {
+    private let child: Process
+    private let bindingSHA: String
+    private let admission: Object
+    private var applyRequested = false
+    private var complete = false
+
+    static func start(_ lease: Lease, _ directory: URL) throws -> GuardedLabResolver? {
+        guard guardedLabResolverRequested(lease), !pathEntryExists(stopURL.path),
+              remaining(lease, Clock.now) >= 12 else { return nil }
+        let setup = directory.appendingPathComponent("setup-binding.json")
+        guard pathEntryExists(setup.path) else { return nil }
+        let setupBytes = try setupEnrollmentBytes(setup, max: 65536, privateRequired: true)
+        guard let setupProof = try JSONSerialization.jsonObject(with: setupBytes) as? Object,
+              setupProof["leaseId"] as? String == lease.leaseId,
+              setupProof["networkWitnessRequested"] as? Bool == true
+        else { throw Failure("No exact guarded lab setup binding") }
+        let bindingPA = digest(setupBytes)
+        let result = try fixedNetworkWitness("native-watchdog-resolver-admission", bindingSHA: bindingPA, timeout: 7)
+        guard inventoryOutputValid(result), let bytes = result.output.data(using: .utf8),
+              let receipt = try JSONSerialization.jsonObject(with: bytes) as? Object,
+              receipt["schema"] as? String == "bez.native-watchdog-lab-resolver-admission.v1",
+              receipt["ownerUid"] as? UInt32 == lease.uid, receipt["port"] as? Int == 28153,
+              exactBoolean(receipt["labExecutionPermitted"]) == true,
+              exactBoolean(receipt["activationPermitted"]) == false,
+              let binarySHA = receipt["resolverSha256"] as? String,
+              let configSHA = receipt["configSha256"] as? String else {
+            throw Failure("No root-verified isolated resolver admission")
+        }
+        try protectedFile(guardedLabResolverBinary, owner: 0, executable: true)
+        try protectedFile(guardedLabResolverConfig, owner: 0)
+        let binary = try fileInfo(guardedLabResolverBinary), config = try fileInfo(guardedLabResolverConfig)
+        guard binary.st_size > 0, binary.st_size <= 64 * 1024 * 1024, binary.st_nlink == 1,
+              config.st_size > 0, config.st_size <= 4096, config.st_nlink == 1,
+              digest(try Data(contentsOf: URL(fileURLWithPath: guardedLabResolverBinary))) == binarySHA,
+              digest(try Data(contentsOf: URL(fileURLWithPath: guardedLabResolverConfig))) == configSHA,
+              !pathEntryExists(stopURL.path) else { throw Failure("Guarded resolver artifacts changed") }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: guardedLabResolverBinary)
+        process.environment = ["SMART_DNS_CONFIG":guardedLabResolverConfig,
+            "SMARTDNS_STATE_DIR":directory.appendingPathComponent("guarded-resolver-state").path,
+            "SMARTDNS_CACHE_FILE":directory.appendingPathComponent("guarded-resolver-cache").path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        return GuardedLabResolver(process, binding: bindingPA, admission: receipt)
+    }
+
+    private init(_ process: Process, binding: String, admission: Object) {
+        child = process
+        bindingSHA = binding
+        self.admission = admission
+    }
+
+    func applyOnce() throws {
+        guard !applyRequested, child.isRunning, !pathEntryExists(stopURL.path) else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        while ProcessInfo.processInfo.systemUptime < deadline, child.isRunning, !pathEntryExists(stopURL.path) {
+            let probe = execute("/usr/bin/dig", ["@127.0.0.1", "-p", "28153", "+short", "+time=1",
+                "+tries=1", "bez-smart-dns.invalid", "A"], timeout: 1.5)
+            if inventoryOutputValid(probe), probe.output == "127.0.0.1\n" {
+                applyRequested = true // a timeout does not prove that root did not write
+                let result = try fixedNetworkWitness("native-watchdog-resolver-apply", bindingSHA: bindingSHA, timeout: 12)
+                guard inventoryOutputValid(result) else { throw Failure("Scoped root DNS apply not verified") }
+                return
+            }
+        }
+        throw Failure("Owned lab resolver readiness unavailable")
+    }
+
+    func restoreAndStop() throws {
+        if complete { return }
+        if applyRequested {
+            let undone = try fixedNetworkWitness("native-watchdog-resolver-undo", bindingSHA: bindingSHA, timeout: 12)
+            guard inventoryOutputValid(undone) else { throw Failure("Scoped root DNS undo not verified") }
+            let proof = try fixedNetworkWitness("native-watchdog-resolver-undo-receipt", bindingSHA: bindingSHA, timeout: 9)
+            guard inventoryOutputValid(proof), let bytes = proof.output.data(using: .utf8),
+                  let receipt = try JSONSerialization.jsonObject(with: bytes) as? Object,
+                  receipt["schema"] as? String == "bez.native-watchdog-lab-resolver-undo.v1",
+                  exactBoolean(receipt["restored"]) == true,
+                  exactBoolean(receipt["activationPermitted"]) == false,
+                  (["generation","dnsPreimageSha256","resolverSha256","configSha256"].allSatisfy {
+                      receipt[$0] as? String == admission[$0] as? String && receipt[$0] != nil
+                  }),
+                  receipt["ownerUid"] as? UInt32 == admission["ownerUid"] as? UInt32
+            else { throw Failure("Exact guarded resolver undo receipt was not proven") }
+        }
+        // Only this original live handle can be stopped; no PID is read from disk.
+        if child.isRunning { child.terminate() }
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        while child.isRunning && ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        guard !child.isRunning else { throw Failure("Owned resolver did not exit after scoped undo") }
+        complete = true
+    }
+}
+
 func watch(_ directory: URL) throws {
     let descriptor = open(directory.appendingPathComponent("watch.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
     guard descriptor >= 0 else { throw Failure("Cannot create watchdog singleton lock") }
@@ -1353,6 +1465,8 @@ func watch(_ directory: URL) throws {
     // Enrollment is written once before launchd. A restart cannot renew its budget.
     var lease = try enrollment(directory)
     var stability = OffStability(), settled = false
+    var guardedResolver: GuardedLabResolver? = nil
+    var guardedLabAttempted = false
     let quietSeconds = nativeQuietSeconds(lease.candidates, home: userHome.path)
     var allDisabled = Set(((try? object(directory.appendingPathComponent("receipt.json")))?["stoppedLabels"] as? [String]) ?? [])
     while true {
@@ -1384,6 +1498,18 @@ func watch(_ directory: URL) throws {
                 // Recovery/disarm and expired cleanup share the same lock.
                 lease = try state(directory)
                 guard lease.phase == "expired" else { return }
+                if guardedResolver == nil && guardedLabResolverRequested(lease) &&
+                    pathEntryExists("/Library/Application Support/BezVPN/native-watchdog-lab-resolver-owner") {
+                    try cleanupProgress(lease, directory, phase: "scoped-resolver-owner-lost",
+                                        errors: ["Original guarded resolver handle no longer available"], stoppedLabels: [])
+                    return
+                }
+                do { try guardedResolver?.restoreAndStop() }
+                catch {
+                    try cleanupProgress(lease, directory, phase: "scoped-resolver-undo",
+                                        errors: ["Owned resolver retained: scoped DNS undo not verified"], stoppedLabels: [])
+                    return
+                }
                 var receipt: Object
                 if stability.passes > 0 {
                     let observed = readOnlyOffState(lease, directory)
@@ -1413,7 +1539,22 @@ func watch(_ directory: URL) throws {
                 if settled { waitTime = 3 }
             }
             Thread.sleep(forTimeInterval: waitTime)
-        } else { Thread.sleep(forTimeInterval: 0.5) }
+        } else {
+            if !guardedLabAttempted && guardedLabResolverRequested(lease) {
+                do {
+                    guardedResolver = try GuardedLabResolver.start(lease, directory)
+                    if let resolver = guardedResolver {
+                        guardedLabAttempted = true
+                        try resolver.applyOnce()
+                    }
+                } catch {
+                    guardedLabAttempted = true
+                    // No retry or restart. The exact live child, if created, is
+                    // kept until expiry can independently prove scoped undo.
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
     }
 }
 func recover(_ directory: URL, token: String?, acknowledge: Bool) throws -> Object {

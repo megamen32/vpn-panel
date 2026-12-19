@@ -204,7 +204,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     let Some(_lock) = acquire_lock(action == "health")? else {
         return Ok(0);
     };
-    let guarded = if action == "guarded-on" {
+    if action == "guarded-on" {
         let map = input
             .as_object()
             .filter(|map| map.len() == 2)
@@ -213,8 +213,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             .get("binding")
             .and_then(Value::as_str)
             .ok_or("missing guarded DNS binding")?;
-        let config = map
-            .get("config")
+        map.get("config")
             .ok_or("missing guarded DNS configuration")?;
         // Never recover stale foreign state as part of admitting this generation.
         for name in [
@@ -230,10 +229,8 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             }
         }
         context.authorize_guarded_dns(binding)?;
-        Some((binding, config))
-    } else {
-        None
-    };
+        return Err("guarded DNS service-bound write is not wired to exact recovery".into());
+    }
     let recovery = context
         .recover_fallback()
         .and_then(|_| context.recover_hosts())
@@ -260,10 +257,6 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     }
     let result = match action.as_str() {
         "on" | "service-on" => context.enable(&input, selected.as_deref(), None),
-        "guarded-on" => {
-            let (binding, config) = guarded.ok_or("missing exact guarded DNS admission")?;
-            context.enable(config, None, Some(binding))
-        }
         "off" | "service-off" => context
             .disable(selected.as_deref())
             .and_then(|_| context.stop_idle_watch()),

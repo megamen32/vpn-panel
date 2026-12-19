@@ -1,0 +1,51 @@
+name: Bez native installed Go watchdog safe-off
+on:
+  push:
+    branches: ['acceptance/macos-packaged-go-watchdog']
+    paths:
+      - '.github/workflows/bez-macos-packaged-go-watchdog.yml'
+      - 'scripts/check-macos-packaged-go-watchdog.sh'
+      - 'scripts/check-macos-packaged-go-fault.py'
+      - 'scripts/render-macos-packaged-go-lab.mjs'
+      - 'scripts/desktop/MacPackagedGoLabService.swift'
+      - 'scripts/macos-canary/BezCanaryWatchdog.swift'
+
+permissions:
+  contents: read
+
+jobs:
+  installed:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: "2"
+      RUSTUP_TOOLCHAIN: "1.82.0"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache: false
+      - name: Build exact package with real Go, native helpers and watchdog
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install 1.82.0 --profile minimal
+          (cd scripts/smartdns-go && go mod download)
+          npm ci
+          npm run build
+          out="$RUNNER_TEMP/bez-packaged-go"
+          mkdir -m 700 "$out"
+          node scripts/build-desktop-installers.mjs --macos-go-dns-candidate --platform macos-arm64 --out "$out" --commit "$GITHUB_SHA" > "$out/build.json"
+      - name: Actual package, owned Go/utun/DNS, natural expiry and exact safe-off
+        run: |
+          set -euo pipefail
+          /bin/bash scripts/check-macos-packaged-go-watchdog.sh run "$RUNNER_TEMP/bez-packaged-go"
