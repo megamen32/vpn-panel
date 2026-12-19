@@ -150,7 +150,8 @@ struct CommandResult {
     var processAlive: Bool = false
     var json: Object { ["code": Int(code), "timedOut": timedOut, "truncated": truncated, "pid": Int(processID), "stillRunning": processAlive] }
 }
-func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, maximumOutput: Int = 32768) -> CommandResult {
+func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, maximumOutput: Int = 32768,
+             trace: (String) -> Void = { _ in }) -> CommandResult {
     return autoreleasepool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
@@ -161,7 +162,11 @@ func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, m
         // Close both ends even when Process.run throws, or a child times out.
         defer { try? writer.close(); try? reader.close() }
         process.standardOutput = pipe; process.standardError = pipe; process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { return CommandResult(code: 127, output: error.localizedDescription) }
+        trace("spawn-attempt")
+        do { try process.run() } catch {
+            trace("spawn-failed"); return CommandResult(code: 127, output: error.localizedDescription)
+        }
+        trace("spawned")
         try? writer.close() // The spawned child owns its duplicated output descriptor.
         let descriptor = reader.fileDescriptor
         _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
@@ -188,7 +193,10 @@ func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, m
             while process.isRunning && ProcessInfo.processInfo.systemUptime < killed { drain(); Thread.sleep(forTimeInterval: 0.02) }
         }
         drain()
-        if !process.isRunning { process.waitUntilExit() }
+        if !process.isRunning {
+            trace("join-start"); process.waitUntilExit(); trace("join-complete")
+        }
+        trace("result")
         return CommandResult(code: timedOut ? 124 : process.terminationStatus, output: String(decoding: output, as: UTF8.self), timedOut: timedOut, truncated: truncated, processID: process.processIdentifier, processAlive: process.isRunning)
     }
 }
@@ -542,9 +550,9 @@ func userJobOwnershipErrors(_ candidates: [String], ownedLabels: [String]) -> [S
 func serviceAbsent(_ result: CommandResult) -> Bool {
     !result.timedOut && !result.truncated && !result.processAlive && result.code != 0 && (result.output.contains("Could not find service") || result.output.contains("Could not find specified service") || result.output.contains("No such process"))
 }
-func loadedRootJobs() -> [String] {
-    rootLabels.compactMap { label in
-        let result = execute("/bin/launchctl", ["print", "system/" + label])
+func loadedRootJobs(trace: (Int, String) -> Void = { _, _ in }) -> [String] {
+    rootLabels.enumerated().compactMap { index, label in
+        let result = execute("/bin/launchctl", ["print", "system/" + label], trace: { trace(index, $0) })
         if result.code == 0 { return label }
         return serviceAbsent(result) ? nil : label + " (status unknown)"
     }
@@ -849,7 +857,7 @@ func cleanupProgress(_ lease: Lease, _ directory: URL, phase: String, errors: [S
     var receipt = (try? object(directory.appendingPathComponent("receipt.json"))) ?? [:]
     let previousLabels = receipt["stoppedLabels"] as? [String] ?? []
     receipt.merge(["expiredAt": lease.expiredAt ?? Clock.now.epoch, "forced": lease.forced,
-                   "cleanupPhase": phase, "observedAt": Clock.now.epoch, "safeOff": false,
+                   "cleanupPhase": phase, "observedAt": Clock.now.epoch, "cleanupObservedUptime": Clock.now.uptime, "safeOff": false,
                    "stoppedLabels": Array(Set(previousLabels + stoppedLabels)).sorted(), "errors": errors],
                   uniquingKeysWith: { _, next in next })
     try writeObject(receipt, directory.appendingPathComponent("receipt.json"))
@@ -867,7 +875,10 @@ func offPass(_ lease: Lease, _ directory: URL) -> Object {
     do { try writeData(Data("enabled=0\n".utf8), appRoot.appendingPathComponent("auto-update")) }
     catch { errors.append("auto-update latch: " + error.localizedDescription) }
     progress("root-service-inventory")
-    let rootsBefore = loadedRootJobs()
+    let rootsBefore = loadedRootJobs(trace: { index, stage in
+        progress("root-service-inventory.child-\(index).\(stage)")
+    })
+    progress("root-service-inventory.classify")
     let dnsOwned = rootsBefore.contains("com.bezrabotnyi.bez-smart-dns") || pathEntryExists("/Library/Application Support/BezVPN/smart-dns-network.plist")
     let requests = rootCleanupRequests(rootsBefore)
     let dnsRequested = requests.dns, vpnRequested = requests.vpn

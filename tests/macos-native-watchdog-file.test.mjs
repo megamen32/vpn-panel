@@ -32,3 +32,12 @@ test("a missing native recovery receipt reports the exact observed watchdog phas
   assert.match(gate, /"watchdogAlive":status.get/);
   assert.doesNotMatch(gate, /print\(json.dumps\(status\)\)/);
 });
+
+test("root inventory projects only bounded native child progress while retaining existing result checks", () => {
+  const swift = readFileSync(new URL("../scripts/macos-canary/BezCanaryWatchdog.swift", import.meta.url), "utf8");
+  const gate = readFileSync(new URL("../scripts/check-macos-watchdog-file.sh", import.meta.url), "utf8");
+  for (const stage of ["spawn-attempt", "spawned", "join-start", "join-complete", "result"]) assert.ok(swift.includes('trace("' + stage + '")'), stage);
+  assert.match(swift, /loadedRootJobs\(trace: \{ index, stage in/);
+  assert.match(swift, /"cleanupObservedUptime": Clock.now.uptime/);
+  assert.match(gate, /"cleanupObservedUptime":receipt.get/);
+});
