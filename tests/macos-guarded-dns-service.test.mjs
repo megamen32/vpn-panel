@@ -79,3 +79,15 @@ test("the existing watchdog orders scoped undo and exact child shutdown before g
   assert.match(watch,/guardedLabResolverRequested/);
   assert.doesNotMatch(watch.slice(watch.indexOf("class GuardedLabResolver"), watch.indexOf("func watch(_ directory")),/kill\(child\.processIdentifier/);
 });
+
+test("the packaged watchdog arm admits only exact root package bytes, preserving user-owned arm", () => {
+  const watch=read("scripts/macos-canary/BezCanaryWatchdog.swift");
+  assert.match(watch,/func installedWatchdogDigest\(/);
+  assert.match(watch,/let installedWatchdogPath = "\/Library\/Application Support\/BezVPN\/runtime\/bez-canary-watchdog"/);
+  assert.match(watch,/original\.path == installedWatchdogPath/);
+  assert.match(watch,/invokedURL\.path == installedWatchdogPath/);
+  assert.match(watch,/baseline\["packagedWatchdogSHA256"\] = packagedDigest/);
+  assert.match(watch,/try protectedFile\(original\.path, executable: true\)/);
+  assert.match(watch,/actual == expected/);
+  assert.match(watch,/try installedWatchdogDigest\(\) == digestFromArm/);
+});

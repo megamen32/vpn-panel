@@ -45,6 +45,7 @@ struct Lease: Codable {
     var expiredAt: Double? = nil
     var expiredAtUptime: Double? = nil
     var durableProxyRequired: Bool? = nil
+    var packagedWatchdogSHA256: String? = nil
 }
 struct Clock {
     var epoch: Double
@@ -124,6 +125,7 @@ func state(_ directory: URL) throws -> Lease {
           value.absoluteDeadlineEpoch == origin.absoluteDeadlineEpoch, value.absoluteDeadlineUptime == origin.absoluteDeadlineUptime,
           value.candidates == origin.candidates, value.tokenDigest == origin.tokenDigest,
           value.durableProxyRequired == origin.durableProxyRequired,
+          value.packagedWatchdogSHA256 == origin.packagedWatchdogSHA256,
           value.deadlineEpoch <= origin.absoluteDeadlineEpoch, value.deadlineUptime <= origin.absoluteDeadlineUptime,
           ["armed", "expired", "disarmed", "recovered", "arm-failed"].contains(value.phase) else {
         throw Failure("Mutable lease does not match immutable enrollment")
@@ -1246,6 +1248,34 @@ func requireDurableProxyRestore(probe: () throws -> DurableProxyProof = { try pr
     }
     return proof
 }
+let installedWatchdogPath = "/Library/Application Support/BezVPN/runtime/bez-canary-watchdog"
+
+func installedWatchdogDigest() throws -> String {
+    for directory in ["/Library", "/Library/Application Support", "/Library/Application Support/BezVPN",
+                      "/Library/Application Support/BezVPN/runtime"] {
+        let metadata = try fileInfo(directory)
+        guard metadata.st_uid == 0, metadata.st_mode & S_IFMT == S_IFDIR, metadata.st_mode & 0o022 == 0
+        else { throw Failure("Installed watchdog has an untrusted ancestor") }
+    }
+    func bytes(_ path: String, mode: mode_t, length: Int) throws -> Data {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure("Installed watchdog artifact unavailable") }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var metadata = stat()
+        guard fstat(fd, &metadata) == 0, metadata.st_uid == 0, metadata.st_gid == 0,
+              metadata.st_mode & S_IFMT == S_IFREG, metadata.st_mode & 0o777 == mode,
+              metadata.st_nlink == 1, metadata.st_size > 0, metadata.st_size <= off_t(length),
+              let data = try file.read(upToCount: length + 1), off_t(data.count) == metadata.st_size
+        else { throw Failure("Installed watchdog artifact identity is untrusted") }
+        return data
+    }
+    let marker = try bytes(installedWatchdogPath + ".sha256", mode: 0o644, length: 65)
+    let actual = digest(try bytes(installedWatchdogPath, mode: 0o755, length: 8 * 1024 * 1024))
+    guard marker.count == 65, let expected = String(data: marker.dropLast(), encoding: .utf8),
+          marker.last == 10, actual == expected
+    else { throw Failure("Installed watchdog differs from package receipt") }
+    return actual
+}
 func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], clearStop: Bool, setupCandidate: String? = nil,
          proxyProbe: () throws -> DurableProxyProof = { try proxyProof("proxy-capabilities") }) throws -> Object {
     guard userID >= 500, (5...180).contains(ttl), maximum >= ttl, maximum <= 3600, !candidates.isEmpty else { throw Failure("Invalid canary lease parameters") }
@@ -1296,17 +1326,32 @@ func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], c
             baseline["setupCandidatePath"] = setupCandidate
             baseline["setupCandidateSHA256"] = digest(try setupEnrollmentBytes(URL(fileURLWithPath: setupCandidate), max: 16 * 1024 * 1024))
         }
-        try writeObject(baseline, directory.appendingPathComponent("baseline.json"))
         let binary = directory.appendingPathComponent("watchdog")
-        let original = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-        try protectedFile(original.path, executable: true)
+        let invokedURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        let original = invokedURL.resolvingSymlinksInPath()
+        var packagedDigest: String?
+        if original.path == installedWatchdogPath {
+            guard CommandLine.arguments[0] == installedWatchdogPath, invokedURL.path == installedWatchdogPath
+            else { throw Failure("Installed watchdog must be invoked by its canonical package path") }
+            packagedDigest = try installedWatchdogDigest()
+        } else {
+            try protectedFile(original.path, executable: true)
+        }
         try fm.copyItem(at: original, to: binary); try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        if let packagedDigest = packagedDigest {
+            guard try installedWatchdogDigest() == packagedDigest,
+                  digest(try setupEnrollmentBytes(binary, max: 8 * 1024 * 1024, privateRequired: true)) == packagedDigest
+            else { throw Failure("Installed watchdog changed while enrolling lease") }
+            baseline["packagedWatchdogSHA256"] = packagedDigest
+        }
+        try writeObject(baseline, directory.appendingPathComponent("baseline.json"))
         let now = Clock.now
         var lease = Lease(leaseId: UUID().uuidString, uid: userID, ttl: ttl, createdEpoch: now.epoch, createdUptime: now.uptime,
                           deadlineEpoch: now.epoch + ttl, deadlineUptime: now.uptime + ttl,
                           absoluteDeadlineEpoch: now.epoch + maximum, absoluteDeadlineUptime: now.uptime + maximum,
                           lastEpoch: now.epoch, candidates: candidates)
         lease.durableProxyRequired = true
+        lease.packagedWatchdogSHA256 = packagedDigest
         let enrollmentInventory = processInventory(lease)
         guard enrollmentInventory.errors.isEmpty else { throw Failure("Process inventory is not complete") }
         guard enrollmentInventory.processes.allSatisfy({ !$0.kind.hasPrefix("native-vpn") }) else { throw Failure("Canary enrollment requires native VPN off") }
@@ -1464,6 +1509,17 @@ func watch(_ directory: URL) throws {
     guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return }
     // Enrollment is written once before launchd. A restart cannot renew its budget.
     var lease = try enrollment(directory)
+    if let digestFromArm = lease.packagedWatchdogSHA256 {
+        let baselineURL = directory.appendingPathComponent("baseline.json")
+        let baselineBytes = try setupEnrollmentBytes(baselineURL, max: 65536, privateRequired: true)
+        let fixed = directory.appendingPathComponent("watchdog")
+        guard let baseline = try JSONSerialization.jsonObject(with: baselineBytes) as? Object,
+              baseline["packagedWatchdogSHA256"] as? String == digestFromArm,
+              CommandLine.arguments[0] == fixed.path,
+              try installedWatchdogDigest() == digestFromArm,
+              digest(try setupEnrollmentBytes(fixed, max: 8 * 1024 * 1024, privateRequired: true)) == digestFromArm
+        else { throw Failure("Packaged watchdog lease executable identity changed") }
+    }
     var stability = OffStability(), settled = false
     var guardedResolver: GuardedLabResolver? = nil
     var guardedLabAttempted = false
