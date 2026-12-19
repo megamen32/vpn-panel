@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+fresh-updater-disposable-test = []
+
 [dependencies]
 libc = "0.2"
 serde.workspace = true

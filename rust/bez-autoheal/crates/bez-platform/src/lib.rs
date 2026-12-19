@@ -1,3 +1,9 @@
+#[cfg(all(
+    feature = "fresh-updater-disposable-test",
+    any(not(windows), not(debug_assertions))
+))]
+compile_error!("fresh updater acceptance builds are Windows debug fixtures only");
+
 pub mod adapters;
 pub mod diagnostics;
 pub mod line_state;

@@ -1577,12 +1577,44 @@ mod updater_role_admission;
 
 // Leave disabled until the native fresh-release recovery suite witnesses the
 // complete two-process ownership transfer. No environment toggle can enable it.
+#[cfg(not(feature = "fresh-updater-disposable-test"))]
 pub const FRESH_UPDATER_HANDOFF_ENABLED: bool = false;
+#[cfg(feature = "fresh-updater-disposable-test")]
+pub const FRESH_UPDATER_HANDOFF_ENABLED: bool = true;
+
+fn verify_disposable_updater_root(root: &Path, runtime: &Path) -> Result<()> {
+    // The test feature exists only in Windows debug builds and still cannot
+    // operate on the user's actual installation or outside the hosted fixture.
+    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        || std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+    {
+        return Err("fresh updater acceptance requires a hosted fixture".into());
+    }
+    reject_reparse(root)?;
+    reject_reparse(runtime)?;
+    let temp = std::env::temp_dir().canonicalize().map_err(|e| e.to_string())?;
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let runtime = runtime.canonicalize().map_err(|e| e.to_string())?;
+    let scratch = root.parent().ok_or("missing fresh updater scratch root")?;
+    let scope = scratch.file_name().and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("bez-native-update-"))
+        .ok_or("invalid fresh updater scratch scope")?;
+    if scratch.parent().is_none_or(|parent| !same_path(parent, &temp))
+        || root.file_name().and_then(|n| n.to_str()) != Some("installed Тест client")
+        || !same_path(&runtime, &root.join("runtime"))
+        || scope.len() != 32
+        || !scope.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    {
+        return Err("fresh updater acceptance root is not the disposable installation".into());
+    }
+    Ok(())
+}
 
 pub fn updater_candidate_startup_gate(root: &Path, runtime: &Path) -> Result<()> {
     if !FRESH_UPDATER_HANDOFF_ENABLED {
         return Ok(());
     }
+    verify_disposable_updater_root(root, runtime)?;
     updater_role_admission::candidate_startup_from_environment(root, runtime)
 }
 
@@ -1590,5 +1622,6 @@ pub fn try_updater_successor_handoff(root: &Path, runtime: &Path, generation: u6
     if !FRESH_UPDATER_HANDOFF_ENABLED {
         return Ok(false);
     }
+    verify_disposable_updater_root(root, runtime)?;
     updater_role_admission::start_and_admit_successor(root, runtime, generation)
 }

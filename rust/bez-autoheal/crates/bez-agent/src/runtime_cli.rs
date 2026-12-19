@@ -95,6 +95,8 @@ pub fn execute(args: &[String]) -> Result<String> {
             platform_required()?;for label in [UPDATE_LABEL,TRAY_LABEL,WEB_LABEL]{stop_service(label)?;}
             Ok("Bez: desktop services stopped\n".into())
         }
+        #[cfg(all(windows, feature = "fresh-updater-disposable-test"))]
+        ["auto-update","disposable-build-proof"]=>Ok("bez.windows.fresh-updater.debug-fixture.v1\n".into()),
         #[cfg(windows)]
         ["auto-update","watch"]=>windows::watch_updates(),
         #[cfg(windows)]
