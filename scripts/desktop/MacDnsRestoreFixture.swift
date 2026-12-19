@@ -64,16 +64,31 @@ func fixture(_ directory: URL, port: Int) throws {
         print(index == 0 ? "explicit-preimage:restored" : "missing-preimage:restored")
     }
 }
+func physicalPath(_ path: String) throws -> String {
+    guard let resolved = realpath(path, nil) else {
+        throw DnsError.failed("fixture scratch path cannot be resolved")
+    }
+    defer { free(resolved) }
+    return String(cString: resolved)
+}
+
 guard CommandLine.arguments.count == 2 else { exit(2) }
 do {
-    let canonical = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).resolvingSymlinksInPath()
+    let path = try physicalPath(CommandLine.arguments[1])
+    let scratchRoot = try physicalPath("/tmp")
+    let name = String(path.split(separator: "/").last ?? "")
+    guard geteuid() == 0 else { throw DnsError.failed("fixture must have sudo on its hosted runner") }
+    guard name.range(of: "^bez-dns-restore-[A-Za-z0-9]{6}$", options: .regularExpression) != nil,
+          path == scratchRoot + "/" + name else {
+        throw DnsError.failed("fixture scratch path must be a uniquely named direct child of the system temp root")
+    }
+    let canonical = URL(fileURLWithPath: path, isDirectory: true)
     var directory = stat()
-    guard geteuid() == 0,
-          canonical.deletingLastPathComponent().path == "/private/tmp",
-          canonical.lastPathComponent.range(of: "^bez-dns-restore-[A-Za-z0-9]{6}$", options: .regularExpression) != nil,
-          lstat(canonical.path, &directory) == 0, directory.st_uid >= 500,
-          directory.st_mode & S_IFMT == S_IFDIR, directory.st_mode & 0o077 == 0 else {
-        throw DnsError.failed("expected an owned scratch directory on the hosted runner")
+    guard lstat(canonical.path, &directory) == 0, directory.st_mode & S_IFMT == S_IFDIR else {
+        throw DnsError.failed("fixture scratch path is not a directory")
+    }
+    guard directory.st_uid >= 500, directory.st_mode & 0o077 == 0 else {
+        throw DnsError.failed("fixture scratch must be non-root-owned and private")
     }
     try fixture(canonical, port: __BEZ_FIXTURE_DNS_PORT__)
 } catch {

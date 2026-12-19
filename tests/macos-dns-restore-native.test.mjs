@@ -22,7 +22,8 @@ test("only the exact hosted DNS fixture may run the isolated commit with sudo",(
   const native=read("scripts/desktop/MacDnsRestoreFixture.swift");
   assert.match(driver,/process\.env\.GITHUB_REF!=="refs\/heads\/acceptance\/macos-dns-restore"/);
   assert.match(driver,/run\("restore fixture","\/usr\/bin\/sudo",\["-n","--",executable,directory\]\)/);
-  assert.match(native,/resolvingSymlinksInPath\(\)/);
-  assert.match(native,/canonical\.deletingLastPathComponent\(\)\.path == "\/private\/tmp"/);
+  assert.match(native,/realpath\(path, nil\)/);
+  assert.match(native,/physicalPath\("\/tmp"\)/);
+  assert.match(native,/lstat\(canonical\.path, &directory\)/);
   assert.match(native,/SCError\(\)/);
 });
