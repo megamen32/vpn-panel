@@ -19,3 +19,19 @@ test("direct-launch fixture only runs on explicit dispatch or the exact dedicate
   assert.match(source,/if: github\.event\.repository\.private == false/);
   assert.match(source,/launch_requirement_fixture:\n\s+description: Run disposable launch-constraint API fixture\n\s+type: boolean\n\s+default: false/);
 });
+
+test("uses exactly one codesign CDHash field, not a candidate or ambiguous digest", async()=>{
+  const {parseCodeDirectoryHash}=await import("../scripts/check-macos-launch-requirement.mjs");
+  const good="ab".repeat(20);
+  assert.equal(parseCodeDirectoryHash("Identifier=fixture\nCDHash="+good+"\n"),good);
+  for (const bad of ["", "CandidateCDHash="+good, "CDHash=abc", "CDHash="+good+"\nCDHash="+good]) {
+    assert.throws(()=>parseCodeDirectoryHash(bad),/exact CDHash/);
+  }
+});
+
+test("failed launch reports only bounded case receipts, not crash output",async()=>{
+  const {caseDiagnostics}=await import("../scripts/check-macos-launch-requirement.mjs");
+  const line="fixture-case=cross-a started=true status=0 marker=true terminal=exit";
+  assert.equal(caseDiagnostics("backtrace\n"+line+"\nuntrusted fixture-case=oops\n"),line);
+  assert.equal(caseDiagnostics("unexpected output"),"");
+});
