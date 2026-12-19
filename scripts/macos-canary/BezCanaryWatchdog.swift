@@ -150,8 +150,7 @@ struct CommandResult {
     var processAlive: Bool = false
     var json: Object { ["code": Int(code), "timedOut": timedOut, "truncated": truncated, "pid": Int(processID), "stillRunning": processAlive] }
 }
-func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, maximumOutput: Int = 32768,
-             trace: (String) -> Void = { _ in }) -> CommandResult {
+func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, maximumOutput: Int = 32768, input: Data? = nil, trace: (String) -> Void = { _ in }) -> CommandResult {
     return autoreleasepool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
@@ -161,7 +160,16 @@ func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, m
         // FileHandle/Pipe autoreleases otherwise accumulate in the long watch loop.
         // Close both ends even when Process.run throws, or a child times out.
         defer { try? writer.close(); try? reader.close() }
-        process.standardOutput = pipe; process.standardError = pipe; process.standardInput = FileHandle.nullDevice
+        process.standardOutput = pipe; process.standardError = pipe
+        if let input {
+            guard input.count <= 256 else { return CommandResult(code: 126, output: "input too large") }
+            let request = Pipe()
+            do {
+                try request.fileHandleForWriting.write(contentsOf: input)
+                try request.fileHandleForWriting.close()
+            } catch { return CommandResult(code: 126, output: "could not prepare bounded input") }
+            process.standardInput = request
+        } else { process.standardInput = FileHandle.nullDevice }
         trace("spawn-attempt")
         do { try process.run() } catch {
             trace("spawn-failed"); return CommandResult(code: 127, output: error.localizedDescription)
@@ -513,6 +521,80 @@ func userJobArgumentsOwned(_ label: String, _ arguments: [String], candidates: [
         return Array(arguments.dropFirst(index + 1)) == ["auto-update", "run"]
     default: return false
     }
+}
+// These are identity observations only. They are included in the already
+// digest-bound setup baseline; no consumer is ever launched by enrollment.
+func priorPassiveNativeArgv(_ label: String, _ arguments: [String], runtimeName: String?) -> Bool {
+    guard !arguments.isEmpty else { return false }
+    switch label {
+    case "com.bezrabotnyi.bez-web":
+        return runtimeName == "bez" && Array(arguments.dropFirst()) == ["serve", "--port", "28110"]
+    case "com.bezrabotnyi.bez-tray":
+        return runtimeName == "bez-tray" && arguments.count == 1
+    default: return false
+    }
+}
+func canonicalPriorPassivePlist(_ plist: Object, label: String, home: String) -> Bool {
+    let web = label == "com.bezrabotnyi.bez-web"
+    guard web || label == "com.bezrabotnyi.bez-tray" else { return false }
+    let app = home + "/Library/Application Support/BezVPN"
+    let current = home + "/.local/lib/bez-rust/current/"
+    let expectedArgv = web ? [current + "bez", "serve", "--port", "28110"] : [current + "bez-tray"]
+    let log = home + "/Library/Logs/" + (web ? "BezVPN-web.log" : "BezVPN-tray.log")
+    var keys: Set<String> = ["Label", "ProgramArguments", "RunAtLoad", "KeepAlive", "ProcessType", "ThrottleInterval",
+                             "EnvironmentVariables", "StandardOutPath", "StandardErrorPath"]
+    if !web { keys.insert("LimitLoadToSessionType") }
+    guard Set(plist.keys) == keys, plist["Label"] as? String == label,
+          plist["ProgramArguments"] as? [String] == expectedArgv,
+          exactBoolean(plist["RunAtLoad"]) == true, nonnegativeInteger(plist["ThrottleInterval"]) == 10,
+          plist["ProcessType"] as? String == "Interactive", plist["StandardOutPath"] as? String == log,
+          plist["StandardErrorPath"] as? String == log,
+          plist["EnvironmentVariables"] as? [String:String] == ["BEZ_DESKTOP_STATE_DIR":app, "BEZ_XRAY_CONFIG":app + "/config.json"]
+    else { return false }
+    if web { return exactBoolean(plist["KeepAlive"]) == true }
+    guard let keep = plist["KeepAlive"] as? Object, Set(keep.keys) == ["SuccessfulExit"],
+          exactBoolean(keep["SuccessfulExit"]) == false else { return false }
+    return plist["LimitLoadToSessionType"] as? String == "Aqua"
+}
+func priorRuntimeManifestEvidence(_ binary: URL, binaryHash: String, binaryBytes: Int) throws -> String? {
+    let path = binary.deletingLastPathComponent().appendingPathComponent("runtime-manifest.json")
+    guard pathEntryExists(path.path) else { return nil }
+    let bytes = try setupEnrollmentBytes(path, max: 16384)
+    guard let value = try JSONSerialization.jsonObject(with: bytes) as? Object,
+          value["schema"] as? String == "bez.runtime.v1",
+          let artifacts = value["artifacts"] as? [String:Object],
+          Set(artifacts.keys) == ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"],
+          let row = artifacts[binary.lastPathComponent], Set(row.keys) == ["sha256", "bytes"],
+          row["sha256"] as? String == binaryHash, nonnegativeInteger(row["bytes"]) == binaryBytes else { return nil }
+    return digest(bytes)
+}
+func capturePriorPassiveServices(_ candidates: [String], disabled: [String]) throws -> [Object] {
+    var result: [Object] = []
+    for label in ["com.bezrabotnyi.bez-web", "com.bezrabotnyi.bez-tray"] where !disabled.contains(label) {
+        let path = userHome.appendingPathComponent("Library/LaunchAgents/" + label + ".plist")
+        if !pathEntryExists(path.path) { continue }
+        let bytes = try setupEnrollmentBytes(path, max: 65536)
+        guard let plist = try PropertyListSerialization.propertyList(from: bytes, format: nil) as? Object,
+              canonicalPriorPassivePlist(plist, label: label, home: userHome.path),
+              let argv = plist["ProgramArguments"] as? [String],
+              let executable = argv.first,
+              priorPassiveNativeArgv(label, argv, runtimeName: nativeRuntimeName(executable, candidates: candidates, home: userHome.path))
+        else { continue }
+        let loaded = execute("/bin/launchctl", ["print", domain + "/" + label])
+        guard loadedJobMatches(loaded, arguments: argv) else { continue }
+        let canonical = URL(fileURLWithPath: executable).resolvingSymlinksInPath()
+        guard trustedNativeExecutable(canonical.path, userID, userHome.path) else { continue }
+        let binary = try setupEnrollmentBytes(canonical, max: 128 * 1024 * 1024)
+        guard URL(fileURLWithPath: executable).resolvingSymlinksInPath() == canonical,
+              try setupEnrollmentBytes(path, max: 65536) == bytes else {
+            throw Failure("Passive prior service changed during enrollment")
+        }
+        let binaryHash = digest(binary)
+        guard let manifest = try priorRuntimeManifestEvidence(canonical, binaryHash: binaryHash, binaryBytes: binary.count) else { continue }
+        result.append(["label":label, "plistSHA256":digest(bytes), "binarySHA256":binaryHash,
+                       "priorRuntimeManifestSHA256":manifest, "binaryPath":canonical.path, "argv":argv])
+    }
+    return result
 }
 func loadedJobMatches(_ result: CommandResult, arguments: [String]) -> Bool {
     guard inventoryOutputValid(result), let executable = arguments.first else { return false }
@@ -958,7 +1040,16 @@ func setupPreimageCandidate(_ bytes: Data, uid: UInt32) throws -> String {
     return fields[2]
 }
 
-func bindSetup(_ directory: URL, token: String?, nonce: String?, preimageSHA: String?, candidatePath: String?) throws -> String {
+func fixedNetworkWitness(_ action: String, bindingSHA: String, timeout: Double) throws -> CommandResult {
+    guard ["native-watchdog-enroll", "native-watchdog-readback"].contains(action),
+          bindingSHA.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+          timeout > 0 else { throw Failure("Invalid guarded network witness request") }
+    try requireProxyControlTrust()
+    return execute("/usr/bin/sudo", ["-k", "-n", rootHelper, action], timeout: timeout,
+                   maximumOutput: 4096, input: Data((bindingSHA + "\n").utf8))
+}
+func bindSetup(_ directory: URL, token: String?, nonce: String?, preimageSHA: String?, candidatePath: String?,
+               networkWitness: Bool = false) throws -> String {
     try authenticate(directory, token)
     return try withControlLock {
         let lease = try state(directory)
@@ -998,9 +1089,49 @@ func bindSetup(_ directory: URL, token: String?, nonce: String?, preimageSHA: St
         try writeObject(["schema":"bez.canary.setup-binding.v1", "leaseId":lease.leaseId,
                          "nonce":nonce, "preimageSHA256":preimageSHA, "candidatePath":candidatePath,
                          "candidateSHA256":expectedCandidate, "baselineSHA256":digest(baselineData),
-                         "networkBeforeSHA256":digest(network), "proxyBeforeSHA256":digest(proxies)], binding)
+                         "networkBeforeSHA256":digest(network), "proxyBeforeSHA256":digest(proxies),
+                         "networkWitnessRequested":networkWitness], binding)
+        if networkWitness {
+            let bindingSHA = digest(try setupEnrollmentBytes(binding, max: 65536, privateRequired: true))
+            let result = try fixedNetworkWitness("native-watchdog-enroll", bindingSHA: bindingSHA, timeout: 12)
+            guard inventoryOutputValid(result), result.output == "native-watchdog-enrollment-bound\n",
+                  !pathEntryExists(stopURL.path), remaining(try state(directory), Clock.now) >= 10 else {
+                throw Failure("Guarded root network witness did not acknowledge setup")
+            }
+        }
         return "setup-bound:" + nonce + ":" + preimageSHA
     }
+}
+
+// Read the actual restored plist and current native pointer after replay,
+/// not the backup alone. Identity evidence can never authorize launch on its own.
+func verifiedPriorPassiveAfterReplay(_ baseline: URL, baselineSHA: String, stopSHA: String, lease: Lease) throws -> Object? {
+    let bytes = try setupEnrollmentBytes(baseline, max: 65536, privateRequired: true)
+    guard digest(bytes) == baselineSHA, let record = try JSONSerialization.jsonObject(with: bytes) as? Object,
+          let rows = record["priorPassiveServices"] as? [Object], !rows.isEmpty else { return nil }
+    guard rows.count <= 2 else { throw Failure("Invalid prior passive service count") }
+    var seen = Set<String>()
+    for row in rows {
+        guard let label = row["label"] as? String, ["com.bezrabotnyi.bez-web", "com.bezrabotnyi.bez-tray"].contains(label),
+              seen.insert(label).inserted, let argv = row["argv"] as? [String], let executable = argv.first,
+              priorPassiveNativeArgv(label, argv, runtimeName: nativeRuntimeName(executable, candidates: lease.candidates, home: userHome.path))
+        else { return ["status":"prior-service-identity-unverified"] }
+        let path = userHome.appendingPathComponent("Library/LaunchAgents/" + label + ".plist")
+        let current = try setupEnrollmentBytes(path, max: 65536)
+        let canonical = URL(fileURLWithPath: executable).resolvingSymlinksInPath()
+        guard digest(current) == row["plistSHA256"] as? String,
+              let plist = try PropertyListSerialization.propertyList(from: current, format: nil) as? Object,
+              canonicalPriorPassivePlist(plist, label: label, home: userHome.path),
+              canonical.path == row["binaryPath"] as? String else { return ["status":"prior-service-identity-unverified"] }
+        let binary = try setupEnrollmentBytes(canonical, max: 128 * 1024 * 1024)
+        let hash = digest(binary)
+        guard hash == row["binarySHA256"] as? String,
+              let manifest = try priorRuntimeManifestEvidence(canonical, binaryHash: hash, binaryBytes: binary.count),
+              manifest == row["priorRuntimeManifestSHA256"] as? String else { return ["status":"prior-runtime-identity-unverified"] }
+    }
+    guard digest(try setupEnrollmentBytes(stopURL, max: 4096, privateRequired: true)) == stopSHA
+    else { return ["status":"external-stop-preserved"] }
+    return ["status":"owned-network-readback-required", "identitiesVerified":seen.count, "servicesRestarted":false]
 }
 
 // Only file replay is attempted. This phase never runs the candidate installer,
@@ -1058,8 +1189,32 @@ func expiredSetupFileReplay(_ lease: Lease, _ directory: URL) throws -> Object? 
           restored + before + pending == 5 else {
         return ["status":"file-replay-not-verified","worker":result.json]
     }
-    return ["status":pending == 0 ? "acknowledged-files-restored" : "partial-file-replay",
-            "restored":restored, "alreadyBefore":before, "unacknowledged":pending, "servicesRestarted":false]
+    var receipt: Object = ["status":pending == 0 ? "acknowledged-files-restored" : "partial-file-replay",
+                           "restored":restored, "alreadyBefore":before, "unacknowledged":pending, "servicesRestarted":false]
+    // Preserve the actual file result if optional identity readback fails.
+    if pending == 0, let passive = try? verifiedPriorPassiveAfterReplay(directory.appendingPathComponent("baseline.json"),
+        baselineSHA: binding["baselineSHA256"] as? String ?? "", stopSHA: digest(stop), lease: lease) {
+        receipt["priorPassiveServices"] = passive
+    }
+    if pending == 0, exactBoolean(binding["networkWitnessRequested"]) == true {
+        do {
+            let remainingBudget = min(12, expiredAtUptime + 100 - Clock.now.uptime - 1)
+            guard digest(try setupEnrollmentBytes(stopURL, max: 4096, privateRequired: true)) == digest(stop)
+            else { throw Failure("STOP changed before guarded root readback") }
+            let result = try fixedNetworkWitness("native-watchdog-readback", bindingSHA: digest(record), timeout: remainingBudget)
+            guard inventoryOutputValid(result),
+                  let proof = try JSONSerialization.jsonObject(with: Data(result.output.utf8)) as? Object,
+                  proof["schema"] as? String == "bez.native-watchdog-network-readback.v1",
+                  exactBoolean(proof["activationPermitted"]) == false,
+                  digest(try setupEnrollmentBytes(stopURL, max: 4096, privateRequired: true)) == digest(stop)
+            else { throw Failure("Guarded root readback was not verified") }
+            receipt["guardedNetworkWitness"] = ["status":"root-readback-observed",
+                "routePreimageMatches":exactBoolean(proof["routePreimageMatches"]) == true,
+                "dnsPreimageMatches":exactBoolean(proof["dnsPreimageMatches"]) == true,
+                "activationPermitted":false]
+        } catch { receipt["guardedNetworkWitness"] = ["status":"root-readback-unverified","activationPermitted":false] }
+    }
+    return receipt
 }
 
 func projectedProxyControl(_ receipt: Object, baseline: Object, now: Double) -> Object {
@@ -1252,6 +1407,7 @@ func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], c
                               "proxyControlObservedAt": recoveryObservedAt]
         if let setupCandidate {
             guard candidates.contains(setupCandidate) else { throw Failure("Guarded setup candidate must be an exact lease candidate") }
+            baseline["priorPassiveServices"] = try capturePriorPassiveServices(candidates, disabled: previouslyDisabled)
             baseline["setupCandidatePath"] = setupCandidate
             baseline["setupCandidateSHA256"] = digest(try setupEnrollmentBytes(URL(fileURLWithPath: setupCandidate), max: 16 * 1024 * 1024))
         }
@@ -1432,7 +1588,8 @@ func main() throws {
     case "network-check": try emit(networkWorker(directory, restore: false, dnsOwned: arguments.contains("--dns-owned")))
     case "network-restore": try emit(networkWorker(directory, restore: true, dnsOwned: arguments.contains("--dns-owned")))
     case "bind-setup": print(try bindSetup(directory, token: option("--token-file"), nonce: option("--nonce"),
-                                            preimageSHA: option("--preimage-sha"), candidatePath: option("--candidate")))
+                                            preimageSHA: option("--preimage-sha"), candidatePath: option("--candidate"),
+                                            networkWitness: option("--network-witness") == "1"))
     case "watch": try watch(directory)
     case "status": try emit(status(directory))
     case "heartbeat":
@@ -1893,6 +2050,13 @@ func nativeRuntimeFixtures(_ directory: URL) throws -> Int {
 }
 
 func selfTest() throws {
+    let passiveWeb = ["com.bezrabotnyi.bez-web", "bez", "serve", "--port", "28110"]
+    assert(priorPassiveNativeArgv(passiveWeb[0], Array(passiveWeb.dropFirst()), runtimeName: "bez"))
+    assert(priorPassiveNativeArgv("com.bezrabotnyi.bez-tray", ["bez-tray"], runtimeName: "bez-tray"))
+    assert(!priorPassiveNativeArgv(passiveWeb[0], ["bez", "auto-update", "run"], runtimeName: "bez"))
+    assert(!priorPassiveNativeArgv(passiveWeb[0], Array(passiveWeb.dropFirst()), runtimeName: nil))
+    assert(!priorPassiveNativeArgv("com.bezrabotnyi.bez-auto-update", ["bez-tray"], runtimeName: "bez-tray"))
+
     let original = Lease(leaseId: "fixture", uid: userID, ttl: 90, createdEpoch: 1000, createdUptime: 500,
                          deadlineEpoch: 1090, deadlineUptime: 590, absoluteDeadlineEpoch: 1900, absoluteDeadlineUptime: 1400,
                          lastEpoch: 1000, candidates: ["/private/candidate"])

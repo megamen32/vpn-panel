@@ -168,7 +168,8 @@ setup_bez() (
     (umask 077; printf '%s' '${macosSetupRecoveryPython}' > "$stage/setup-replay.py") ||
       { echo "bez: could not retain the reviewed setup recovery entrypoint" >&2; return 1; }
     bound="$("$supervisor" bind-setup --dir "$lease_dir" --token-file "$lease_dir/lease.key" \
-      --nonce "$BEZ_SETUP_RECOVERY_NONCE" --preimage-sha "$BEZ_SETUP_PREIMAGE_SHA" --candidate "$source")" ||
+      --nonce "$BEZ_SETUP_RECOVERY_NONCE" --preimage-sha "$BEZ_SETUP_PREIMAGE_SHA" --candidate "$source" \
+      --network-witness "${"$"}{BEZ_SETUP_REQUIRE_NETWORK_WITNESS:-0}")" ||
       { echo "bez: watchdog refused the setup preimage; client unchanged" >&2; return 1; }
     [[ "$bound" == "setup-bound:$BEZ_SETUP_RECOVERY_NONCE:$BEZ_SETUP_PREIMAGE_SHA" ]] ||
       { echo "bez: watchdog did not acknowledge the exact setup preimage; client unchanged" >&2; return 1; }

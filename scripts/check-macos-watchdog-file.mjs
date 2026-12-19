@@ -55,11 +55,14 @@ case "$1" in
     # Same fixed Label and admitted serve argv as native ownership checks; never bootstrapped.
     /usr/bin/python3 -I -c 'import plistlib,sys; plistlib.dump({"Label":sys.argv[2],"ProgramArguments":[sys.argv[1],"serve"],"Disabled":True},sys.stdout.buffer)' "$BEZ_SETUP_STAGED_CLI" "$WEB_LABEL" > "$plist"
     setup_replace_managed "$plist" "$WEB_PLIST_PATH"
+    if [[ "$BEZ_JOINT_EXPIRY_FIXTURE" == 1 ]]; then
+      /usr/bin/sudo -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bez fixture-network-apply
+    fi
     kill -KILL "$PPID"
     ;;
   *) exit 2 ;;
 esac
-`.replaceAll('$BEZ_RUNTIME_LOCK_FD"', '$'+'{BEZ_RUNTIME_LOCK_FD:-}"');
+`.replaceAll('$BEZ_RUNTIME_LOCK_FD"', '$'+'{BEZ_RUNTIME_LOCK_FD:-}"').replaceAll('$BEZ_JOINT_EXPIRY_FIXTURE"', '$'+'{BEZ_JOINT_EXPIRY_FIXTURE:-0}"');
 }
 
 function main() {

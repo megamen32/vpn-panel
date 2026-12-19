@@ -11,3 +11,12 @@ test("guarded receipt records the fixed installed DNS preimage before effects an
   assert.match(adapter,/"activationPermitted":false/);
   assert.doesNotMatch(swift.slice(swift.indexOf("func watchdogDnsPreimage"),swift.indexOf("func configure")),/SCPreferencesApplyChanges|SCPreferencesCommitChanges/);
 });
+
+test("guarded setup enrolls root before its first managed write; exact expiry consumes the same bound bytes",()=>{
+  const shell=read("src/macos-packaged-setup.ts");
+  const swift=read("scripts/macos-canary/BezCanaryWatchdog.swift");
+  assert.match(shell,/--network-witness.*BEZ_SETUP_REQUIRE_NETWORK_WITNESS/);
+  assert.match(swift,/fixedNetworkWitness\("native-watchdog-enroll", bindingSHA:/);
+  assert.match(swift,/fixedNetworkWitness\("native-watchdog-readback", bindingSHA: digest\(record\)/);
+  assert.match(swift,/guardedNetworkWitness/);
+});
