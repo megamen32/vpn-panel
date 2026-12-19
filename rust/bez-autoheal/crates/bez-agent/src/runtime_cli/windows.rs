@@ -8,6 +8,15 @@ pub(super) fn service_loaded(label: &str) -> Result<bool> {
 pub(super) fn stop_service(label: &str) -> Result<()> {
     Ok(os::stop_job(&native_cli::state_dir()?, label)?)
 }
+fn managed_job_mismatch_label(label: &str) -> &'static str {
+    match label {
+        WEB_LABEL => "web",
+        TRAY_LABEL => "tray",
+        UPDATE_LABEL => "updater",
+        _ => "unknown",
+    }
+}
+
 pub(super) fn ensure_service(label: &str, _enable: bool) -> Result<()> {
     stop_latch()?;
     let (binary, args): (&str, &[&str]) = match label {
@@ -38,7 +47,17 @@ pub(super) fn ensure_service(label: &str, _enable: bool) -> Result<()> {
         &stable_binary(binary)?,
         &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         &environment,
-    )?;
+    )
+    .map_err(|error| {
+        if error == "managed job still runs another release" {
+            format!(
+                "managed-job release mismatch: {}",
+                managed_job_mismatch_label(label)
+            )
+        } else {
+            error
+        }
+    })?;
     Ok(())
 }
 pub(super) fn capture_services() -> Result<Vec<ServiceBackup>> {

@@ -31,13 +31,14 @@ $script:Command=0
 $failures=[Collections.Generic.List[string]]::new()
 $report=[ordered]@{
  schema='bez.windows.updater.acceptance.v1';sourceCommit=$ExpectedCommit
+ failureStage=$null;managedJobMismatch=$null
  baselineSourceCommit=$null;httpsAuthenticated=$false;baselineInstalled=$false
  modifiedDownloadRejected=$false;automaticUpgradePassed=$false;settingsPreserved=$false
  currentConsumersVerified=$false;interruptedJournalRecoveryPassed=$false
  temporaryTrustStore='LocalMachine\Root';temporaryTrustThumbprint=$null;temporaryTrustVerified=$false
  temporaryTrustRemoved=$false;ownedProcessesStopped=$false;passed=$false
 }
-$fixture=$null;$fixtureOut=$null;$fixtureError=$null;$certificate=$null;$key=$null;$store=$null;$trustAddAttempted=$false
+$stage='prepare';$fixture=$null;$fixtureOut=$null;$fixtureError=$null;$certificate=$null;$key=$null;$store=$null;$trustAddAttempted=$false
 $bez=Join-Path $PayloadDir 'bez.exe'
 function Assert-True([bool]$Value,[string]$Message){if(-not $Value){throw $Message}}
 function Write-Json([string]$File,$Value){[IO.File]::WriteAllText($File,($Value|ConvertTo-Json -Depth 30),$Utf8)}
@@ -171,6 +172,7 @@ try{
  $preserved=Settings-Hash
  # The authentic old binary predates the pipe fix. Its normal desktop start
  # uses disk standard handles; all candidate capture/installer gates stay strict.
+ $stage='baseline-start'
  $baselineLaunch=Start-OldBaselineDesktop -Executable $baselineBez -Manifest (Join-Path $BaselineRuntime 'runtime-manifest.json') -App $app -Directory $ReportDir
  $report.baselineExecutableSha256=$baselineLaunch.executableSha256
  $report.baselineManifestSha256=$baselineLaunch.manifestSha256
@@ -208,6 +210,7 @@ try{
  $report.modifiedDownloadRejected=$true
 
  [IO.File]::WriteAllText($mode,'valid',$Utf8)
+ $stage='automatic-upgrade'
  [void](Invoke-Native -File $baselineBez -Arguments @('auto-update','now'))
  $until=[DateTime]::UtcNow.AddSeconds(120)
  do{
@@ -235,13 +238,22 @@ try{
  $accepted=Get-Content -LiteralPath (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') -Raw|ConvertFrom-Json
  Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'update-journal.json') @{phase='activating';next=$beforePointer.target;previous=$accepted.target}
  Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') $beforePointer
+ $stage='recover-journal'
  $recovery=(Invoke-Native -File $bez -Arguments @('runtime','recover') -Seconds 60).Stdout|ConvertFrom-Json
  Assert-True ($recovery.recovered -eq $true -and (Read-Current).sourceCommit -ceq $ExpectedCommit) 'Interrupted activation recovery did not restore the accepted pointer'
+ $stage='restart-after-journal-recovery'
  [void](Invoke-Native -File $bez -Arguments @('runtime','start'))
+ $stage='verify-recovery'
  Verify-Consumers
  Assert-True ((Settings-Hash) -ceq $preserved) 'Journal recovery changed settings'
  $report.interruptedJournalRecoveryPassed=$true
-}catch{$failures.Add($_.Exception.Message)}finally{
+}catch{
+ $report.failureStage=$stage
+ if($_.Exception.Message -cmatch 'managed-job release mismatch: (web|tray|updater)(?="|\s|$)'){
+  $report.managedJobMismatch=$Matches[1]
+ }
+ $failures.Add($_.Exception.Message)
+}finally{
  try{
   if(Test-Path -LiteralPath (Join-Path $app 'runtime')){[void](Invoke-Native -File $bez -Arguments @('runtime','stop') -Seconds 30)}
   $live=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($app,[StringComparison]::OrdinalIgnoreCase)})
