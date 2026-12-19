@@ -14,6 +14,7 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Native updater temporary trust requires the hosted runner administrator context'}
 . (Join-Path $PSScriptRoot 'fixtures/windows-powershell51-environment.ps1')
+. (Join-Path $PSScriptRoot 'fixtures/windows-fresh-native-lifecycle.ps1')
 $Utf8=[Text.UTF8Encoding]::new($false)
 $PayloadDir=[IO.Path]::GetFullPath($PayloadDir)
 $BaselineRuntime=[IO.Path]::GetFullPath($BaselineRuntime)
@@ -36,6 +37,7 @@ $report=[ordered]@{
  schema='bez.windows.updater.acceptance.v1';sourceCommit=$ExpectedCommit
  failureStage=$null;managedJobMismatch=$null
  freshFirstHandoff=$false;freshOldSelfExit=$false;freshNextRequestVerified=$false
+ freshBaselineReadiness=$null
  baselineSourceCommit=$null;httpsAuthenticated=$false;baselineInstalled=$false
  modifiedDownloadRejected=$false;automaticUpgradePassed=$false;settingsPreserved=$false
  currentConsumersVerified=$false;interruptedJournalRecoveryPassed=$false
@@ -264,16 +266,26 @@ try{
  $report.baselineExecutableSha256=$baselineLaunch.executableSha256
  $report.baselineManifestSha256=$baselineLaunch.manifestSha256
  Assert-True ((Read-Current).sourceCommit -ceq $baseline.sourceCommit) 'Baseline start changed the authentic installed runtime'
- $state=$null;$baselineTray=$null;$baselineReadyUntil=[DateTime]::UtcNow.AddSeconds(5)
+ $state=$null;$baselineTray=$null
+ # Disposable debug A is not the optimized legacy release; give it the
+ # normal native first-start web budget, without dropping any identity or
+ # real tray readiness requirement.
+ $baselineBudgetSeconds=if($VerifyFreshFirstHandoff){15}else{5}
+ $baselineTimer=[Diagnostics.Stopwatch]::StartNew()
  do{
   try{$state=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 2 -NoProxy}catch{$state=$null}
   if($state){
    Assert-True ($state.sourceCommit -ceq $baseline.sourceCommit -and $state.clientVersion -ceq $baseline.version -and $state.runtimeEngine -ceq 'rust' -and $state.connection -ceq 'off') 'Baseline Web API served another release or enabled the connection'
    $inspection=Invoke-Native -File (Join-Path $BaselineRuntime 'bez-tray.exe') -Arguments @('--inspect') -Seconds 2 -AllowFailure
    if($inspection.Code -eq 0){$baselineTray=$inspection.Stdout|ConvertFrom-Json}
-   if($baselineTray -and $baselineTray.nativeIconRegistered -eq $true -and $baselineTray.apiConnected -eq $true){break}
   }
-  if([DateTime]::UtcNow -gt $baselineReadyUntil){throw 'Authentic baseline consumers did not become ready'}
+  if($VerifyFreshFirstHandoff){
+   $report.freshBaselineReadiness=Get-FreshConsumerReadiness ($null -ne $state) $baselineTray
+   if($report.freshBaselineReadiness.ready -and $baselineTimer.Elapsed.TotalSeconds -le $baselineBudgetSeconds){break}
+  }elseif($state -and $baselineTray -and $baselineTray.nativeIconRegistered -eq $true -and $baselineTray.apiConnected -eq $true){
+   break
+  }
+  if($baselineTimer.Elapsed.TotalSeconds -gt $baselineBudgetSeconds){throw 'Authentic baseline consumers did not become ready'}
   Start-Sleep -Milliseconds 100
  }while($true)
  Assert-True ($baselineTray.renderer -ceq 'rust-win32' -and $baselineTray.nativeIconRegistered -eq $true -and $baselineTray.apiConnected -eq $true) 'Baseline native tray was not registered and consuming its API'
@@ -401,7 +413,14 @@ try{
  if($oldWatcher){$oldWatcher.Dispose()}
  if($nextWatcher){$nextWatcher.Dispose()}
  try{
-  if(Test-Path -LiteralPath (Join-Path $app 'runtime')){[void](Invoke-Native -File $bez -Arguments @('runtime','stop') -Seconds 30)}
+  if(Test-Path -LiteralPath (Join-Path $app 'runtime')){
+   if($VerifyFreshFirstHandoff){
+    Stop-FreshOwnedJobs {
+     param([int]$seconds)
+     Invoke-Native -File $bez -Arguments @('runtime','stop') -Seconds $seconds -AllowFailure
+    } {param([int]$ms) Start-Sleep -Milliseconds $ms}
+   }else{[void](Invoke-Native -File $bez -Arguments @('runtime','stop') -Seconds 30)}
+  }
   $live=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($app,[StringComparison]::OrdinalIgnoreCase)})
   Assert-True ($live.Count -eq 0) 'Owned update-test processes survived cleanup'
   $report.ownedProcessesStopped=$true
