@@ -1,0 +1,44 @@
+name: Bez macOS attested peer compatibility
+
+on:
+  push:
+    branches: ['acceptance/macos-attested-peer']
+    paths:
+      - '.github/workflows/bez-macos-attested-peer.yml'
+      - 'scripts/check-macos-attested-peer.mjs'
+      - 'scripts/check-macos-launch-requirement.mjs'
+      - 'scripts/desktop/MacAttestedPeerFixture.c'
+      - 'tests/macos-attested-peer.test.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.event.repository.private == false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    env:
+      BEZ_EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify native peer attestation separately from pre-exec acceptance
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$BEZ_EXPECTED_ARCH"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --test tests/macos-attested-peer.test.mjs
+          node scripts/check-macos-attested-peer.mjs "$BEZ_EXPECTED_ARCH"
