@@ -684,6 +684,51 @@ fn request_id() -> Result<String> {
         &s[20..32]
     ))
 }
+#[cfg(target_os = "macos")]
+pub(crate) fn require_desktop_start_without_stop() -> Result<()> { check_stop() }
+
+#[cfg(target_os = "macos")]
+pub(crate) struct PassiveExpiryWitness {
+    stop: PathBuf,
+    hash: String,
+}
+#[cfg(target_os = "macos")]
+impl PassiveExpiryWitness {
+    pub(crate) fn still_matches(&self)->bool {
+        read_file(&self.stop,4096,true).is_ok_and(|bytes| bez_platform::runtime_update::hash_bytes(&bytes)==self.hash)
+    }
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn authorize_passive_expiry(lease:&str,stop_sha:&str) -> Result<PassiveExpiryWitness> {
+    let guard=home()?.join("Library/Application Support/BezCanary");
+    let stop=guard.join("STOP.json");
+    let bytes=read_file(&stop,4096,true)?;
+    let hash=bez_platform::runtime_update::hash_bytes(&bytes);
+    if hash!=stop_sha { return Err("passive startup STOP identity mismatch".into()); }
+    let value:Value=serde_json::from_slice(&bytes)?;
+    if value["schema"]!="bez.canary.stop.v1" || value["leaseId"].as_str()!=Some(lease) || value["reason"]!="control-contact-lost" {
+        return Err("passive startup requires that exact natural-expiry STOP".into());
+    }
+    let directory=PathBuf::from(value["directory"].as_str().ok_or("missing expiry lease directory")?);
+    if directory==guard || !directory.starts_with(&guard) || directory.canonicalize()?!=directory {
+        return Err("invalid protected expiry directory".into());
+    }
+    let binding=read_file(&directory.join("setup-binding.json"),65536,true)?;
+    let record:Value=serde_json::from_slice(&binding)?;
+    if record["schema"]!="bez.canary.setup-binding.v1" || record["leaseId"].as_str()!=Some(lease)
+        || record["networkWitnessRequested"]!=true {
+        return Err("passive startup requires an exact guarded network witness".into());
+    }
+    let response=privileged("native-watchdog-readback",Some(format!("{}\n",bez_platform::runtime_update::hash_bytes(&binding)).as_bytes()),12)?;
+    let proof:Value=serde_json::from_str(&response.stdout)?;
+    let witness=PassiveExpiryWitness{stop,hash};
+    if proof["schema"]!="bez.native-watchdog-network-readback.v1" || proof["activationPermitted"]!=false ||
+       proof["routePreimageMatches"]!=true || proof["dnsPreimageMatches"]!=true || !witness.still_matches() {
+        return Err("passive startup requires both independently verified preimages".into());
+    }
+    Ok(witness)
+}
+
 fn check_stop() -> Result<()> {
     #[cfg(windows)]
     {

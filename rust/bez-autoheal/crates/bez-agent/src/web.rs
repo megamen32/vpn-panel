@@ -3,6 +3,8 @@
 //! Typed actions run through the native platform boundary. The HTTP owner keeps
 //! session protection, readback, consent and bounded background work independent
 //! of whether the Xray engine is currently running.
+#[cfg(any(test,target_os = "macos"))]
+pub(crate) mod passive_expiry;
 
 mod details;
 mod legacy;

@@ -58,11 +58,14 @@ case "$1" in
     if [[ "$BEZ_JOINT_EXPIRY_FIXTURE" == 1 ]]; then
       /usr/bin/sudo -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bez fixture-network-apply
     fi
+    if [[ -n "$BEZ_PASSIVE_FAULT_WITNESS" ]]; then
+      /usr/bin/python3 -I -c 'import sys,time; open(sys.argv[1],"x").write(str(time.monotonic()))' "$BEZ_PASSIVE_FAULT_WITNESS"
+    fi
     kill -KILL "$PPID"
     ;;
   *) exit 2 ;;
 esac
-`.replaceAll('$BEZ_RUNTIME_LOCK_FD"', '$'+'{BEZ_RUNTIME_LOCK_FD:-}"').replaceAll('$BEZ_JOINT_EXPIRY_FIXTURE"', '$'+'{BEZ_JOINT_EXPIRY_FIXTURE:-0}"');
+`.replaceAll('$BEZ_RUNTIME_LOCK_FD"', '$'+'{BEZ_RUNTIME_LOCK_FD:-}"').replaceAll('$BEZ_JOINT_EXPIRY_FIXTURE"', '$'+'{BEZ_JOINT_EXPIRY_FIXTURE:-0}"').replaceAll('$BEZ_PASSIVE_FAULT_WITNESS"', '$'+'{BEZ_PASSIVE_FAULT_WITNESS:-}"');
 }
 
 function main() {

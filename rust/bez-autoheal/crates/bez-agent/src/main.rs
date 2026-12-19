@@ -50,6 +50,10 @@ enum Command {
     Serve {
         #[arg(long, default_value_t = web::DEFAULT_WEB_PORT)]
         port: u16,
+        #[arg(long, hide = true, requires = "passive_stop_sha")]
+        passive_lease: Option<String>,
+        #[arg(long, hide = true, requires = "passive_lease")]
+        passive_stop_sha: Option<String>,
     },
     /// Print the current bootstrap state and invariants.
     Status,
@@ -139,7 +143,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             observe_only,
             web_port,
         } => run_agent(observe_only, web_port).await?,
-        Command::Serve { port } => serve_desktop(port).await?,
+        Command::Serve { port, passive_lease, passive_stop_sha } => {
+            if let (Some(lease), Some(stop_sha)) = (passive_lease, passive_stop_sha) {
+                #[cfg(target_os = "macos")]
+                {
+                    if port != web::DEFAULT_WEB_PORT { return Err("passive recovery requires the fixed desktop port".into()); }
+                    let witness=native_cli::authorize_passive_expiry(&lease,&stop_sha)?;
+                    web::passive_expiry::serve(port, || witness.still_matches()).await?;
+                }
+                #[cfg(not(target_os = "macos"))]
+                { let _=(lease,stop_sha); return Err("passive recovery requires macOS".into()); }
+            } else {
+                #[cfg(target_os = "macos")]
+                native_cli::require_desktop_start_without_stop()?;
+                serve_desktop(port).await?;
+            }
+        },
         Command::Status => print_status()?,
         Command::Probe { service } => print_probe(&service),
         Command::Doctor => print_doctor(),

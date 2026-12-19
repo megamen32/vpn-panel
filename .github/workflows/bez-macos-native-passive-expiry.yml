@@ -1,0 +1,36 @@
+name: Bez native same-expiry compatible passive client
+
+on:
+  push:
+    branches: ['acceptance/macos-native-passive-expiry']
+    paths:
+      - '.github/workflows/bez-macos-native-passive-expiry.yml'
+      - 'scripts/check-macos-native-passive-expiry.sh'
+      - 'scripts/macos-joint-expiry-scoped-root.sh'
+      - 'scripts/check-macos-passive-daemon-fixture.py'
+      - 'rust/bez-autoheal/crates/bez-agent/src/web/passive_expiry.rs'
+      - 'scripts/desktop/MacJointExpiryDnsFixture.swift'
+      - 'scripts/macos-canary/BezCanaryWatchdog.swift'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify actual qualified passive processes under the exact natural STOP after joint recovery
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install 1.82.0 --profile minimal
+          node --test tests/macos-watchdog-network-receipt.test.mjs tests/macos-native-watchdog-file.test.mjs tests/macos-owned-route-restore.test.mjs tests/macos-passive-daemon-contract.test.mjs
+          bash scripts/check-macos-native-passive-expiry.sh
