@@ -601,8 +601,12 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           . ./scripts/fixtures/windows-fresh-baseline-cache.ps1
-          $identity=Get-HostedFreshBaselineCacheIdentity
-          $directory=Join-Path $env:RUNNER_TEMP ("bez-fresh-A-cache-"+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
+          try { $identity=Get-HostedFreshBaselineCacheIdentity }
+          catch { Write-Warning 'Exact hosted cache identity unavailable; building baseline cold'; return }
+          # Hosted VMs are disposable. The path must be constant across runs:
+          # Actions cache versioning includes the restore path itself.
+          $directory=Join-Path $env:RUNNER_TEMP 'bez-fresh-A-cache-v1'
+          if(Test-Path -LiteralPath $directory){Write-Warning 'Fresh cache path is not clean; building baseline cold';return}
           "key=$($identity.Key)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "directory=$directory" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Restore only the exact disposable baseline cache
@@ -658,19 +662,24 @@ jobs:
             $cacheIdentity=$null
             if($env:BEZ_FRESH_CACHE_KEY){
               . ./scripts/fixtures/windows-fresh-baseline-cache.ps1
-              $cacheIdentity=Get-HostedFreshBaselineCacheIdentity
-              if($cacheIdentity.Key -cne $env:BEZ_FRESH_CACHE_KEY){throw 'Fresh cache key changed between build steps'}
-              if($env:BEZ_FRESH_CACHE_HIT -ceq 'true'){
-                if(Test-FreshBaselineCache $env:BEZ_FRESH_CACHE_DIR $cacheIdentity){
-                  $cached=Join-Path $env:BEZ_FRESH_CACHE_DIR 'bez.exe'
-                  $identity=(& $cached runtime identity --json | ConvertFrom-Json)
-                  if($LASTEXITCODE -eq 0 -and $identity.sourceCommit -ceq $env:BEZ_FRESH_BASELINE_SHA -and
-                     $identity.version -ceq '0.0.1' -and $identity.platform -ceq $env:BEZ_PLATFORM){
-                    & $cached runtime verify $env:BEZ_FRESH_CACHE_DIR | Out-Host
-                    if($LASTEXITCODE -eq 0){$old=$env:BEZ_FRESH_CACHE_DIR}
+              try {
+                $cacheIdentity=Get-HostedFreshBaselineCacheIdentity
+                if($cacheIdentity.Key -cne $env:BEZ_FRESH_CACHE_KEY){$cacheIdentity=$null; throw 'Fresh cache key changed between build steps'}
+                if($env:BEZ_FRESH_CACHE_HIT -ceq 'true'){
+                  if(Test-FreshBaselineCache $env:BEZ_FRESH_CACHE_DIR $cacheIdentity){
+                    $cached=Join-Path $env:BEZ_FRESH_CACHE_DIR 'bez.exe'
+                    $identity=(& $cached runtime identity --json | ConvertFrom-Json)
+                    if($LASTEXITCODE -eq 0 -and $identity.sourceCommit -ceq $env:BEZ_FRESH_BASELINE_SHA -and
+                       $identity.version -ceq '0.0.1' -and $identity.platform -ceq $env:BEZ_PLATFORM){
+                      & $cached runtime verify $env:BEZ_FRESH_CACHE_DIR | Out-Host
+                      if($LASTEXITCODE -eq 0){$old=$env:BEZ_FRESH_CACHE_DIR}
+                    }
                   }
+                  if(-not $old){Write-Warning 'Exact fresh baseline cache rejected; rebuilding from pinned source'}
                 }
-                if(-not $old){Write-Warning 'Exact fresh baseline cache rejected; rebuilding from pinned source'}
+              }catch{
+                $old=$null; $cacheIdentity=$null
+                Write-Warning 'Exact fresh baseline cache could not be verified; rebuilding from pinned source'
               }
             }
             if(-not $old){
