@@ -20,6 +20,16 @@ on:
       - ".github/workflows/bez-native-windows.yml"
   workflow_dispatch:
     inputs:
+      release_baseline_run:
+        description: Independently reviewed public baseline producer run ID (qualification only)
+        type: string
+        required: false
+        default: ''
+      release_baseline_publisher:
+        description: Independently reviewed exact producer commit SHA (qualification only)
+        type: string
+        required: false
+        default: ''
       fresh_updater_first_handoff:
         description: 'Verify the first actual installed fresh updater handoff on the public qualification ref'
         required: false
@@ -346,16 +356,16 @@ jobs:
       - name: Attempt independently attested release baseline (prototype)
         id: attested-baseline
         continue-on-error: true
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'megamen32/vpn-panel' && github.event.repository.private == false && github.actor == 'megamen32' && github.ref == 'refs/heads/acceptance/windows-release-baseline'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'megamen32/vpn-panel' && github.event.repository.private == false && github.actor == 'megamen32' && github.triggering_actor == 'megamen32' && github.ref == 'refs/heads/acceptance/windows-release-baseline'
         env:
           GH_TOKEN: ${{ github.token }}
-          BEZ_TRUSTED_RELEASE_BASELINE_RUN: ${{ vars.BEZ_TRUSTED_RELEASE_BASELINE_RUN }}
-          BEZ_TRUSTED_RELEASE_BASELINE_PUBLISHER: ${{ vars.BEZ_TRUSTED_RELEASE_BASELINE_PUBLISHER }}
+          BEZ_TRUSTED_RELEASE_BASELINE_RUN: ${{ inputs.release_baseline_run }}
+          BEZ_TRUSTED_RELEASE_BASELINE_PUBLISHER: ${{ inputs.release_baseline_publisher }}
         timeout-minutes: 2
         run: |
           $ErrorActionPreference='Stop'
-          # Pins come from owner-enrolled repository settings, never workflow
-          # inputs, remote metadata, restored archive contents or branch heads.
+          # Only the owner may supply independently reviewed pins for this
+          # dispatch; never derive trust from artifacts, metadata or branch heads.
           if($env:BEZ_TRUSTED_RELEASE_BASELINE_RUN -cnotmatch '^[1-9][0-9]{0,18}$' -or
              $env:BEZ_TRUSTED_RELEASE_BASELINE_PUBLISHER -cnotmatch '^[a-f0-9]{40}$'){
             Write-Host 'Attested baseline is not enrolled; use a cold release build.'

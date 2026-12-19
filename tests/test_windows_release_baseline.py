@@ -60,3 +60,24 @@ class BaselineTest(unittest.TestCase):
                 self.assertFalse(dest.exists())
                 baseline.restore(archive,dest,"1"*40,receipt)
                 self.assertEqual((dest/baseline.EXECUTABLES[0]).read_bytes(),baseline.EXECUTABLES[0].encode())
+
+class DispatchEnrollmentTests(unittest.TestCase):
+    def test_owner_dispatch_supplies_ephemeral_pins_only_on_qualification_ref(self):
+        workflow = (Path(__file__).resolve().parents[1]
+                    / ".github/workflows/bez-native-windows.yml").read_text()
+        header = workflow.split("\npermissions:", 1)[0]
+        self.assertIn("release_baseline_run:", header)
+        self.assertIn("release_baseline_publisher:", header)
+        self.assertEqual(header.count("default: ''"), 2)
+        step = workflow.split("id: attested-baseline", 1)[1].split(
+            "- name: Build genuine upgrade baseline", 1)[0]
+        for condition in ("github.event_name == 'workflow_dispatch'",
+                          "github.actor == 'megamen32'",
+                          "github.triggering_actor == 'megamen32'",
+                          "github.event.repository.private == false",
+                          "github.ref == 'refs/heads/acceptance/windows-release-baseline'"):
+            self.assertIn(condition, step)
+        self.assertIn("${{ inputs.release_baseline_run }}", step)
+        self.assertIn("${{ inputs.release_baseline_publisher }}", step)
+        self.assertNotIn("vars.", step)
+        self.assertNotIn("github.sha", step)
