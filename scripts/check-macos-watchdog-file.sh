@@ -66,6 +66,8 @@ if [[ ! -d "/Library/PrivilegedHelperTools" ]]; then
   sudo -n /usr/bin/install -d -o root -g wheel -m 755 "/Library/PrivilegedHelperTools"
 fi
 sudo -n /usr/bin/install -d -o root -g wheel -m 755 "$root_support"
+# Same empty protected journal hierarchy as the packaged root component.
+sudo -n /usr/bin/install -d -o root -g wheel -m 700 "$root_support/proxy-state" "$root_support/proxy-state/$uid"
 sudo -n /usr/bin/install -o root -g wheel -m 755 "$case_dir/network-control" "$root_support/bez-network-control"
 sudo -n /usr/bin/install -o root -g wheel -m 755 "$case_dir/root-helper" "$root_helper"
 sudo -n /usr/bin/install -o root -g wheel -m 440 "$case_dir/sudoers" "$policy"

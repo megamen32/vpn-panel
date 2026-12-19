@@ -18,3 +18,10 @@ test("the native expiry job uses the generated installer and real launchd, not a
   assert.match(gate,/verify-files/);
   assert.doesNotMatch(gate,/watchdog" expire|launchctl.*kickstart/);
 });
+
+test("the native guard gets the protected proxy store required by the real installed component", () => {
+  const gate = readFileSync(new URL("../scripts/check-macos-watchdog-file.sh", import.meta.url), "utf8");
+  const store = 'sudo -n /usr/bin/install -d -o root -g wheel -m 700 "$root_support/proxy-state" "$root_support/proxy-state/$uid"';
+  assert.ok(gate.includes(store), "bootstrap the real root-owned journal hierarchy");
+  assert.ok(gate.indexOf(store) < gate.indexOf('"$case_dir/watchdog" arm'), "journal must be ready before arming");
+});
