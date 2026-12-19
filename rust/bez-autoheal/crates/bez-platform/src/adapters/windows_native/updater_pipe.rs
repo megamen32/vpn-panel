@@ -7,6 +7,8 @@ use std::{
     ptr,
 };
 
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle};
+
 const PIPE_ACCESS_INBOUND: u32 = 0x0000_0001;
 const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
 const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
@@ -196,8 +198,12 @@ struct PeerExpectation<'a> {
 }
 
 impl ConnectedAckPipe {
-    fn verify_peer(&self, retained: &OwnedHandle, expected: PeerExpectation<'_>) -> Result<()> {
-        let handle = retained.0;
+    fn verify_peer(
+        &self,
+        retained: BorrowedHandle<'_>,
+        expected: PeerExpectation<'_>,
+    ) -> Result<()> {
+        let handle = retained.as_raw_handle();
         let mut peer_pid = 0;
         if unsafe { GetNamedPipeClientProcessId(self.0 .0 .0, &mut peer_pid) } == 0
             || peer_pid == 0
@@ -241,15 +247,17 @@ fn runtime_update_native_owned_pipe_connect_checks_retained_identity_and_timeout
     let pid = std::process::id();
     let raw = unsafe { super::OpenProcess(super::QUERY | super::SYNCHRONIZE, 0, pid) };
     assert!(!raw.is_null());
-    let retained = OwnedHandle(raw);
-    let mut expected = super::process_snapshot(retained.0, pid).unwrap();
+    let owned = OwnedHandle(raw);
+    // SAFETY: this test owns a real OpenProcess handle for the entire borrow.
+    let retained = unsafe { BorrowedHandle::borrow_raw(owned.0) };
+    let mut expected = super::process_snapshot(retained.as_raw_handle(), pid).unwrap();
     let owner = user_sid().unwrap();
     let digest = crate::runtime_update::file_hash(&expected.executable)
         .unwrap()
         .1;
     let check = |process, owner_sid, image_sha256| {
         connected.verify_peer(
-            &retained,
+            retained,
             PeerExpectation {
                 process,
                 owner_sid,
@@ -271,7 +279,7 @@ fn runtime_update_native_owned_pipe_connect_checks_retained_identity_and_timeout
     // Construct separately to avoid extending the closure's earlier borrows.
     assert!(connected
         .verify_peer(
-            &retained,
+            retained,
             PeerExpectation {
                 process: &expected,
                 owner_sid: &owner,
@@ -300,4 +308,105 @@ fn runtime_update_native_owned_pipe_is_exclusive_noninheritable_and_releases_nam
     assert!(OwnedAckPipe::create(&transaction, 1, &nonce).is_err());
     drop(first);
     assert!(OwnedAckPipe::create(&transaction, 1, &nonce).is_ok());
+}
+
+const CHILD_PIPE_NONCE: &str = "BEZ_TEST_UPDATER_PIPE_CHILD_NONCE";
+
+#[test]
+#[ignore = "dedicated disposable subprocess, invoked by the parent test"]
+fn updater_owned_pipe_fixture_child() {
+    use std::io::Read;
+    let nonce = std::env::var(CHILD_PIPE_NONCE).unwrap();
+    let name = pipe_name(&"1".repeat(32), 3, &nonce).unwrap();
+    let _client = std::fs::OpenOptions::new().write(true).open(name).unwrap();
+    // Hold the exact client connection until the parent closes its stdin.
+    assert_eq!(std::io::stdin().read(&mut [0u8; 1]).unwrap(), 0);
+}
+
+#[test]
+fn runtime_update_native_owned_pipe_checks_actual_child_handle() {
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::{
+        process::{Child, Command, Stdio},
+        time::{Duration, Instant},
+    };
+    struct DisposeChild(Child);
+    impl Drop for DisposeChild {
+        fn drop(&mut self) {
+            drop(self.0.stdin.take());
+            if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    let mut random = [0; 32];
+    SystemRandom::new().fill(&mut random).unwrap();
+    let nonce = random
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let pipe = OwnedAckPipe::create(&"1".repeat(32), 3, &nonce).unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let expected_hash = crate::runtime_update::file_hash(&executable).unwrap().1;
+    let expected_sid = user_sid().unwrap();
+    let mut child = DisposeChild(
+        Command::new(&executable)
+            .args([
+                "--exact",
+                "adapters::windows_native::updater_pipe::updater_owned_pipe_fixture_child",
+                "--ignored",
+            ])
+            .env(CHILD_PIPE_NONCE, &nonce)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let connected = pipe.connect(5_000).unwrap();
+    let retained = child.0.as_handle();
+    let expected = super::process_snapshot(retained.as_raw_handle(), child.0.id()).unwrap();
+    assert!(super::same_path(&expected.executable, &executable));
+    assert_ne!(expected.pid, std::process::id());
+    assert!(connected
+        .verify_peer(
+            retained,
+            PeerExpectation {
+                process: &expected,
+                owner_sid: &expected_sid,
+                image_sha256: &expected_hash,
+            }
+        )
+        .is_ok());
+
+    // The parent runs the exact same image under the same SID, but is not
+    // the kernel-observed peer and may not satisfy any part of the transfer.
+    let wrong =
+        unsafe { super::OpenProcess(super::QUERY | super::SYNCHRONIZE, 0, std::process::id()) };
+    assert!(!wrong.is_null());
+    let wrong = OwnedHandle(wrong);
+    assert!(connected
+        .verify_peer(
+            unsafe { BorrowedHandle::borrow_raw(wrong.0) },
+            PeerExpectation {
+                process: &expected,
+                owner_sid: &expected_sid,
+                image_sha256: &expected_hash
+            },
+        )
+        .is_err());
+
+    drop(child.0.stdin.take());
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(result) = child.0.try_wait().unwrap() {
+            assert!(result.success());
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "disposable updater pipe child did not exit"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
