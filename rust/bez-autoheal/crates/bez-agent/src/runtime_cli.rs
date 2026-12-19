@@ -103,6 +103,8 @@ pub fn execute(args: &[String]) -> Result<String> {
         }
         #[cfg(windows)]
         ["auto-update","watch"]=>windows::watch_updates(),
+        #[cfg(windows)]
+        ["auto-update","migration-status"]=>windows::updater_migration_status(),
         ["setup-privileges"]=>authorize_components(),
         ["web"]=>{
             platform_required()?;ensure_service(WEB_LABEL,true)?;
@@ -2094,3 +2096,6 @@ mod tests {
         assert_eq!(utc_timestamp(1796819814), "2026-12-09T12:36:54Z");
     }
 }
+
+#[cfg(any(windows, test))]
+mod legacy_updater;

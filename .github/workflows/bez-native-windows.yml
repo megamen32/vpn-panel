@@ -31,6 +31,10 @@ on:
         description: Exact earlier public source commit for the real native updater transition
         type: string
         required: true
+      verify_legacy_migration_fallback:
+        description: Explicitly exercise operator migration on the final acceptance ref
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -347,10 +351,12 @@ jobs:
           & ./scripts/test-windows-native.ps1 -PayloadDir $payload -InstallerPath $installer -ExpectedCommit $env:GITHUB_SHA -ExpectedVersion $manifest.version -ExpectedPlatform $env:BEZ_PLATFORM -ReportDir $report -RequireTrayRegistration:($env:REQUIRE_TRAY -eq 'true')
       - name: Verify automatic upgrade between exact source commits
         timeout-minutes: 15
+        env:
+          VERIFY_LEGACY_MIGRATION_FALLBACK: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-final-migration' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.verify_legacy_migration_fallback }}
         run: |
           $ErrorActionPreference='Stop'
           $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
-          & ./scripts/test-windows-native-update.ps1 -PayloadDir $payload -BaselineRuntime $env:BEZ_BASELINE_RUNTIME -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $env:BEZ_CI_OUT 'update')
+          & ./scripts/test-windows-native-update.ps1 -PayloadDir $payload -BaselineRuntime $env:BEZ_BASELINE_RUNTIME -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $env:BEZ_CI_OUT 'update') -VerifyLegacyMigrationFallback:($env:VERIFY_LEGACY_MIGRATION_FALLBACK -ceq 'true')
       - name: Restore owned Windows desktop fixture
         if: always()
         run: |

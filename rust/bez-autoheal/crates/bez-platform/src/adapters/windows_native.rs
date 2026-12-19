@@ -596,6 +596,30 @@ fn lock_job(path: &Path) -> Result<File> {
         .open(lock)
         .map_err(|e| format!("managed job is busy: {e}"))
 }
+/// Read-only snapshot for an operator-facing recommendation, never termination authority.
+pub enum UpdaterJobReadback {
+    Absent,
+    Current,
+    DifferentOwned,
+    Unverified,
+}
+
+pub fn inspect_installed_updater(root: &Path, current: &Path) -> Result<UpdaterJobReadback> {
+    let path = job_path(root, "com.bezrabotnyi.bez-auto-update")?;
+    let Some(record) = record(&path)? else {
+        return Ok(UpdaterJobReadback::Absent);
+    };
+    if process(&record, false)?.is_none() {
+        return Ok(UpdaterJobReadback::Unverified);
+    }
+    let expected = current.canonicalize().map_err(|error| error.to_string())?;
+    if same_path(&record.executable, &expected) {
+        Ok(UpdaterJobReadback::Current)
+    } else {
+        Ok(UpdaterJobReadback::DifferentOwned)
+    }
+}
+
 pub fn job_running(root: &Path, label: &str) -> Result<Option<u32>> {
     let Some(record) = record(&job_path(root, label)?)? else {
         return Ok(None);

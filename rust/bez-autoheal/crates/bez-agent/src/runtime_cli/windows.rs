@@ -2,6 +2,38 @@
 use super::*;
 use bez_platform::adapters::windows_native as os;
 
+pub(super) fn updater_migration_status() -> Result<String> {
+    use super::legacy_updater::{migration, Evidence};
+    use os::UpdaterJobReadback;
+    let root = native_cli::state_dir()?;
+    let observation = match runtime_update::current_directory(&runtime_root()?) {
+        Ok(Some(slot)) if runtime_update::verify_bundle(&slot).is_ok() => {
+            match os::inspect_installed_updater(&root, &runtime_update::artifact_path(&slot, "bez"))
+            {
+                Ok(UpdaterJobReadback::Absent) => Evidence::NoOwnedProcess,
+                Ok(UpdaterJobReadback::Current) => Evidence::CurrentOwnedProcess,
+                Ok(UpdaterJobReadback::DifferentOwned) => Evidence::DifferentOwnedProcess,
+                Ok(UpdaterJobReadback::Unverified) | Err(_) => Evidence::Unverified,
+            }
+        }
+        _ => Evidence::Unverified,
+    };
+    let outcome = migration(observation);
+    Ok(format!(
+        "{}\n",
+        json!({
+            "schema": "bez.windows.updater-migration.v1",
+            "state": outcome.state,
+            "requiresOperatorConsent": outcome.requires_consent,
+            "requiresUpdaterIdle": outcome.requires_consent,
+            "operatorCommands": outcome.operator_commands,
+            "notice": outcome.requires_consent.then_some(
+                "Wait for any active update to finish. With operator approval only, stop the owned desktop services and start again from the installed launcher."
+            ),
+        })
+    ))
+}
+
 pub(super) fn service_loaded(label: &str) -> Result<bool> {
     Ok(os::job_running(&native_cli::state_dir()?, label)?.is_some())
 }
