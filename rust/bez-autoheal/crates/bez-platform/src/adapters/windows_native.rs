@@ -917,6 +917,22 @@ fn spawn_managed_process(
     Ok((OwnedHandle(information.process), information.pid))
 }
 
+fn secure_updater_launch_directory(root: &Path) -> Result<PathBuf> {
+    let directory = super::updater_spawn_receipt::launch_directory(root);
+    match fs::create_dir(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let metadata = fs::symlink_metadata(&directory).map_err(|error| error.to_string())?;
+    super::updater_spawn_receipt::validate_launch_directory(
+        metadata.is_dir(),
+        metadata.file_attributes() & REPARSE != 0,
+    )?;
+    secure_path(&directory, true)?;
+    Ok(directory)
+}
+
 pub fn start_job(
     root: &Path,
     label: &str,
@@ -1043,7 +1059,8 @@ fn start_job_inner(
                 return Err("installed updater manifest changed during launch".into());
             }
             proof["process"] = serde_json::to_value(&record).map_err(|e| e.to_string())?;
-            let receipt = path.with_extension(format!("{}.updater-launch.json", record.created));
+            let receipt = secure_updater_launch_directory(root)?
+                .join(format!("{}.updater-launch.json", record.created));
             match fs::symlink_metadata(&receipt) {
                 Ok(_) => return Err("managed updater launch receipt already exists".into()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
