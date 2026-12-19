@@ -1,0 +1,79 @@
+name: Attested Windows release baseline (prototype)
+on:
+  push:
+    branches: [acceptance/windows-release-baseline]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.event.repository.private == false && github.repository == 'megamen32/vpn-panel' && github.actor == 'megamen32'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-latest, platform: windows-x64, arch: x64, target: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, platform: windows-arm64, arch: arm64, target: aarch64-pc-windows-msvc}
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      BEZ_BASELINE_COMMIT: d74a3987e2e0d44197fed8625b80b34a182be273
+      BEZ_PLATFORM: ${{ matrix.platform }}
+      BEZ_RUST_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "22"
+          architecture: ${{ matrix.arch }}
+      - name: Build exact earlier public source in release profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git merge-base --is-ancestor $env:BEZ_BASELINE_COMMIT $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0 -or $env:BEZ_BASELINE_COMMIT -eq $env:GITHUB_SHA) { throw 'Baseline must be an earlier public ancestor' }
+          $source = Join-Path $env:RUNNER_TEMP baseline-source
+          $out = Join-Path $env:RUNNER_TEMP baseline-output
+          $cargo = Join-Path $env:RUNNER_TEMP baseline-cargo
+          $builder = Join-Path $env:GITHUB_WORKSPACE scripts/build-native-runtime.mjs
+          git worktree add --detach $source $env:BEZ_BASELINE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline checkout failed' }
+          Push-Location (Join-Path $source rust/bez-autoheal)
+          try {
+            rustup target add $env:BEZ_RUST_TARGET
+            if ($LASTEXITCODE -ne 0) { throw 'Could not provision exact Rust target' }
+            cargo fetch --locked --target $env:BEZ_RUST_TARGET
+            if ($LASTEXITCODE -ne 0) { throw 'Locked baseline dependencies missing' }
+          } finally {
+            Pop-Location
+          }
+          node $builder --root $source --out $out --commit $env:BEZ_BASELINE_COMMIT --platform $env:BEZ_PLATFORM --cargo-target-dir $cargo
+          if ($LASTEXITCODE -ne 0) { throw 'Genuine release build failed' }
+          $runtime = Join-Path $out "$env:BEZ_PLATFORM/$env:BEZ_BASELINE_COMMIT"
+          $archive = Join-Path $env:RUNNER_TEMP baseline.zip
+          python scripts/ci/windows-release-baseline.py pack --root $source --builder $builder --commit $env:BEZ_BASELINE_COMMIT --platform $env:BEZ_PLATFORM --archive $archive --runtime $runtime
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline receipt/archive rejected' }
+
+      - name: Generate signed build provenance for the exact archive
+        uses: actions/attest-build-provenance@8beda2b7ed98355c0e97c0a63bec38ae472e66c4
+        with:
+          subject-path: ${{ runner.temp }}/baseline.zip
+
+      - name: Retain the attested archive (not a release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-baseline-${{ matrix.platform }}-${{ env.BEZ_BASELINE_COMMIT }}
+          path: ${{ runner.temp }}/baseline.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

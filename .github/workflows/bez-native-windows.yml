@@ -91,6 +91,10 @@ jobs:
           if(-not $proof.passed -or -not $proof.nativeWindowsPowerShell51AclChecked){throw 'Native PowerShell 5.1 isolation and ACL validation did not execute'}
           Write-Host $receipt
   native:
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
     if: (github.event.repository.private == false && !inputs.shortcut_probe_only) && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-fresh-updater' && inputs.fresh_updater_compile_only && !inputs.shortcut_probe_only) && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-fresh-updater' && inputs.fresh_updater_first_handoff && !inputs.fresh_updater_compile_only && !inputs.shortcut_probe_only)
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
@@ -339,7 +343,51 @@ jobs:
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-platform --lib windows_nrpt_real_apply_readback_and_restore -- --ignored --nocapture 2>&1 | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'nrpt-acceptance.log')
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           if(-not (Select-String -LiteralPath (Join-Path $env:BEZ_CI_OUT 'nrpt-acceptance.log') -Pattern 'test result: ok\. 1 passed' -Quiet)){throw 'Windows NRPT acceptance did not execute'}
+      - name: Attempt independently attested release baseline (prototype)
+        id: attested-baseline
+        continue-on-error: true
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'megamen32/vpn-panel' && github.event.repository.private == false && github.actor == 'megamen32' && github.ref == 'refs/heads/acceptance/windows-release-baseline'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEZ_TRUSTED_RELEASE_BASELINE_RUN: ${{ vars.BEZ_TRUSTED_RELEASE_BASELINE_RUN }}
+          BEZ_TRUSTED_RELEASE_BASELINE_PUBLISHER: ${{ vars.BEZ_TRUSTED_RELEASE_BASELINE_PUBLISHER }}
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference='Stop'
+          # Pins come from owner-enrolled repository settings, never workflow
+          # inputs, remote metadata, restored archive contents or branch heads.
+          if($env:BEZ_TRUSTED_RELEASE_BASELINE_RUN -cnotmatch '^[1-9][0-9]{0,18}$' -or
+             $env:BEZ_TRUSTED_RELEASE_BASELINE_PUBLISHER -cnotmatch '^[a-f0-9]{40}$'){
+            Write-Host 'Attested baseline is not enrolled; use a cold release build.'
+            return
+          }
+          $scratch = Join-Path $env:RUNNER_TEMP 'attested-baseline-scratch'
+          $source = Join-Path $scratch 'source'
+          try {
+            if($env:BEZ_BASELINE_COMMIT -cnotmatch '^[a-f0-9]{40}$' -or $env:BEZ_BASELINE_COMMIT -eq $env:GITHUB_SHA){throw 'Invalid baseline identity'}
+            git merge-base --is-ancestor $env:BEZ_BASELINE_COMMIT $env:GITHUB_SHA
+            if($LASTEXITCODE -ne 0){throw 'Invalid baseline ancestry'}
+            [void][IO.Directory]::CreateDirectory($scratch)
+            git worktree add --detach $source $env:BEZ_BASELINE_COMMIT
+            if($LASTEXITCODE -ne 0){throw 'Cannot materialize exact baseline source'}
+            $archive = Join-Path $scratch 'baseline.zip'
+            python -c "import subprocess,sys; subprocess.run(sys.argv[1:],check=True,timeout=25)" gh run download $env:BEZ_TRUSTED_RELEASE_BASELINE_RUN --repo megamen32/vpn-panel --name "release-baseline-$env:BEZ_PLATFORM-$env:BEZ_BASELINE_COMMIT" --dir $scratch
+            if($LASTEXITCODE -ne 0){throw 'Attested baseline not found'}
+            $runtime = Join-Path $env:BEZ_CI_OUT ("baseline-runtime/"+$env:BEZ_PLATFORM+"/"+$env:BEZ_BASELINE_COMMIT)
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $runtime))
+            $builder = Join-Path $env:GITHUB_WORKSPACE scripts/build-native-runtime.mjs
+            python scripts/ci/windows-release-baseline.py restore --root $source --builder $builder --commit $env:BEZ_BASELINE_COMMIT --platform $env:BEZ_PLATFORM --archive $archive --runtime $runtime --publisher $env:BEZ_TRUSTED_RELEASE_BASELINE_PUBLISHER
+            if($LASTEXITCODE -ne 0){throw 'Verified release baseline unavailable'}
+            "BEZ_BASELINE_RUNTIME=$runtime" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            'hit=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host 'Using attested release baseline for the same full native assertions.'
+          } catch {
+            Write-Host 'Attested release baseline unavailable; use a cold release build.'
+          } finally {
+            if(Test-Path -LiteralPath $source){git worktree remove $source; $global:LASTEXITCODE=0}
+          }
       - name: Build genuine upgrade baseline
+        if: steps.attested-baseline.outputs.hit != 'true'
         run: |
           $ErrorActionPreference='Stop'
           if($env:BEZ_BASELINE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:BEZ_BASELINE_COMMIT -ceq $env:GITHUB_SHA){throw 'Upgrade baseline must be a different exact source commit'}
