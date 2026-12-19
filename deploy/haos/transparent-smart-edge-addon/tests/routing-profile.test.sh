@@ -6,6 +6,16 @@ repo="$(cd "$root/../../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# Supervisor must offer only modes that this packaged adapter can start.
+# Keep the keys in the schema so stored unsupported values aren't dropped.
+schema="$(sed -n '/^schema:$/,$p' "$root/config.yaml")"
+for allowed in 'routing_profile: "list(gateway)"' 'routing_policy: "list(smart)"' 'dns_integration: "list(dns_only)"'; do
+    if ! grep -Fxq "  $allowed" <<<"$schema"; then
+        printf 'unsupported mode advertised by Supervisor schema (expected %s)\n' "$allowed" >&2
+        exit 1
+    fi
+done
+
 # Stage the actual image entrypoint with only the installed library paths mapped.
 sed -e "s|source /usr/lib/transparent-smart-edge-options.sh|source \"$root/rootfs/usr/lib/transparent-smart-edge-options.sh\"|" \
     -e "s|source /usr/lib/bez/plan-adapter.sh|source \"$repo/deploy/shared/bez-plan-adapter.sh\"|" \
@@ -57,6 +67,15 @@ for invalid in \
     printf '%s\n' "$invalid" >"$OPTIONS_PATH"
     reject
 done
+
+# A previously saved selection is rejected without editing the saved options.
+# An operator can explicitly reset just the incompatible policy to recover.
+printf '{"routing_policy":"full","dns_port":2053}' >"$OPTIONS_PATH"
+cp "$OPTIONS_PATH" "$work/saved"
+reject
+cmp "$work/saved" "$OPTIONS_PATH"
+jq '.routing_policy = "smart"' "$work/saved" >"$OPTIONS_PATH"
+accept
 
 printf '{}' >"$OPTIONS_PATH"
 if [[ -z "${BEZ_TEST_REAL_PLAN:-}" ]]; then

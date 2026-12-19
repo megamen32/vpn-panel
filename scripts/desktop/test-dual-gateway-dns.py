@@ -48,7 +48,7 @@ def stop(process):
         process.wait(3)
 
 
-def run(directory, smartdns, dnsmasq, omit_second=False):
+def run(directory, smartdns, dnsmasq, omit_second=False, smartedge=None):
     transaction = itertools.count(1000)
     ports = set()
 
@@ -77,7 +77,7 @@ def run(directory, smartdns, dnsmasq, omit_second=False):
                 continue
             if reply != want:
                 raise RuntimeError(f"{name}: answered {reply!r}; expected {want!r}")
-            return
+            return reply
         raise RuntimeError(f"{name}: no valid response from port {target}: {last!r}")
 
     with ExitStack() as cleanup:
@@ -113,7 +113,36 @@ def run(directory, smartdns, dnsmasq, omit_second=False):
             inquire(listen, f"startup{i}.{SELECTED}", SYNTHETIC, child)
             return child
 
+        edges = []
+        if smartedge is not None:
+            tls = runpy.run_path(str(Path(__file__).with_name("gateway-tls-fixture.py")))
+            origin_port, trust = tls["origin"](directory, cleanup)
+            for i in range(2):
+                edge_port = port()
+                proxy = tls["proxy"](origin_port, cleanup)
+                edges.append((edge_port, proxy))
+
+        def edge(i):
+            if not edges:
+                return None
+            edge_port, proxy = edges[i]
+            child = start([smartedge], directory / f"edge{i}.log", os.environ | {
+                "LISTEN_HOST": IP, "LISTEN_PORT": str(edge_port), "PROXY_HOST": IP,
+                "PROXY_PORT": str(proxy.server_address[1]), "PROXY_UPSTREAMS": "",
+                "CONNECT_PORT": "443", "UPSTREAM_LIVENESS_ENABLED": "false",
+            })
+            probe = f"edge-ready{i}.{SELECTED}"
+            deadline = time.monotonic() + 4
+            while child.poll() is None and time.monotonic() < deadline:
+                try:
+                    tls["assert_https"](edge_port, probe, trust)
+                    return child
+                except ConnectionRefusedError:
+                    time.sleep(0.05)
+            raise RuntimeError(f"real Smart Edge {i} did not start")
+
         children = [gateway(i) for i in range(2)]
+        edge_children = [edge(i) for i in range(2)]
         relay_port = port()
         servers = gateways[:1] if omit_second else gateways
         relay = start([
@@ -136,12 +165,29 @@ def run(directory, smartdns, dnsmasq, omit_second=False):
                         raise RuntimeError(f"surviving gateway {survivor} did not query its own fixture upstream")
             print(f"{phase}: selected and direct DNS OK (UDP and TCP)", flush=True)
 
+            if edges:
+                # Model NAT with a loopback port map only. DNS, SNI extraction,
+                # CONNECT, certificate verification and HTTPS use real processes.
+                lane = 0 if survivor is None else survivor
+                name = f"{phase}-https.{SELECTED}"
+                result = inquire(relay_port, name, SYNTHETIC, relay)
+                edge_port, fixture_proxy = edges[lane]
+                mapped_port = {SYNTHETIC: edge_port}[result]
+                tls["assert_https"](mapped_port, name, trust)
+                if name not in fixture_proxy.requests:
+                    raise RuntimeError(f"{name}: surviving edge did not forward original TLS SNI")
+                print(f"{phase}: fresh certificate-verified HTTPS via Smart Edge {lane}", flush=True)
+
         try:
             verify("both-up")
             stop(children[0])
+            if edge_children[0] is not None:
+                stop(edge_children[0])
             verify("first-down", survivor=1)
-            children[0] = gateway(0)
+            children[0], edge_children[0] = gateway(0), edge(0)
             stop(children[1])
+            if edge_children[1] is not None:
+                stop(edge_children[1])
             verify("second-down", survivor=0)
         except BaseException:
             for log in sorted(directory.rglob("*.log")):
@@ -153,6 +199,8 @@ if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--smartdns", type=Path, required=True)
     args.add_argument("--dnsmasq", type=Path, required=True)
+    args.add_argument("--smartedge", type=Path, help="optionally include a real Go Smart Edge TLS process per resolver")
     cli = args.parse_args()
     with tempfile.TemporaryDirectory(prefix="bez-gateway-dns-") as temp:
-        run(Path(temp), cli.smartdns.resolve(strict=True), cli.dnsmasq.resolve(strict=True))
+        run(Path(temp), cli.smartdns.resolve(strict=True), cli.dnsmasq.resolve(strict=True),
+            smartedge=cli.smartedge.resolve(strict=True) if cli.smartedge else None)

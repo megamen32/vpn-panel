@@ -161,3 +161,115 @@ mod tests {
         .is_ok());
     }
 }
+
+#[cfg(test)]
+#[test]
+fn preparation_preserves_existing_rollback_and_rejects_stale_binding() {
+    let identity = PreparedIdentity {
+        commit: "a".repeat(40),
+        manifest: "b".repeat(64),
+        profile: "c".repeat(64),
+    };
+    let binding = Binding {
+        commit: identity.commit.clone(),
+        manifest: identity.manifest.clone(),
+        profile: identity.profile.clone(),
+        generation: [7; 32],
+    };
+    let record = Record {
+        schema: 1,
+        owner: [7; 32],
+        phase: Phase::Restoring,
+    };
+    let old = encode(&binding, record).unwrap();
+    assert_eq!(
+        inspect(&identity, None, None).unwrap(),
+        JournalStatus::Clear
+    );
+    assert_eq!(
+        inspect(&identity, None, Some(&old)).unwrap(),
+        JournalStatus::OwnershipUnknown
+    );
+    assert_eq!(
+        inspect(&identity, Some([8; 32]), Some(&old)).unwrap(),
+        JournalStatus::Conflict
+    );
+    assert_eq!(
+        inspect(&identity, Some([7; 32]), Some(&old)).unwrap(),
+        JournalStatus::RecoveryRequired
+    );
+    let stale = PreparedIdentity {
+        commit: "d".repeat(40),
+        ..identity
+    };
+    assert_eq!(
+        inspect(&stale, Some([7; 32]), Some(&old)).unwrap(),
+        JournalStatus::Conflict
+    );
+}
+
+pub(in crate::macos) struct PreparedIdentity {
+    pub(in crate::macos) commit: String,
+    pub(in crate::macos) manifest: String,
+    pub(in crate::macos) profile: String,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum JournalStatus {
+    Clear,
+    Conflict,
+    OwnershipUnknown,
+    RecoveryRequired,
+}
+
+fn inspect(
+    identity: &PreparedIdentity,
+    observed_owner: Option<[u8; 32]>,
+    bytes: Option<&[u8]>,
+) -> Result<JournalStatus, String> {
+    let Some(bytes) = bytes else {
+        return Ok(JournalStatus::Clear);
+    };
+    if bytes.len() > LIMIT {
+        return Err("Go journal exceeds read bound".into());
+    }
+    let old: Journal = serde_json::from_slice(bytes).map_err(|_| "invalid Go journal format")?;
+    validate(&old.binding, old.record)?;
+    if old.binding.commit != identity.commit
+        || old.binding.manifest != identity.manifest
+        || old.binding.profile != identity.profile
+    {
+        return Ok(JournalStatus::Conflict);
+    }
+    Ok(match observed_owner {
+        None => JournalStatus::OwnershipUnknown,
+        Some(owner) if owner != old.binding.generation => JournalStatus::Conflict,
+        Some(_) => JournalStatus::RecoveryRequired,
+    })
+}
+
+pub(in crate::macos) fn require_clear_locked(
+    _lock: &std::fs::File,
+    identity: &PreparedIdentity,
+) -> Result<(), String> {
+    use super::super::{read_bounded, support, trusted};
+    let path = support("smart-dns-go-transaction.json");
+    trusted(path.parent().ok_or("invalid Go journal path")?, true)?;
+    let bytes = match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            trusted(&path, false)?;
+            Some(read_bounded(&path, LIMIT)?)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    // Preparation cannot witness a running generation. Never infer ownership
+    // from the record that is being checked or replace a pending rollback.
+    match inspect(identity, None, bytes.as_deref())? {
+        JournalStatus::Clear => Ok(()),
+        JournalStatus::Conflict => {
+            Err("Go journal belongs to another release/profile; no effects applied".into())
+        }
+        _ => Err("Go journal requires independently verified recovery; no effects applied".into()),
+    }
+}

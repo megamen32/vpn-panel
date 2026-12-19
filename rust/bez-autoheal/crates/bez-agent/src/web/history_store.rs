@@ -1626,67 +1626,112 @@ mod tests {
         assert_eq!(archived_run(&archive, "run-7").unwrap(), Some(replacement));
     }
 
-    // The production writer has a two-second lock budget. Under loaded CI,
-    // a first append may legitimately time out; only that exact pre-write
-    // error is retryable for this fixture. Do not mask I/O or CAS failures.
-    fn append_for_fixture(path: &Path, entry: Value, mut on_busy: impl FnMut()) -> Result<()> {
-        const ATTEMPTS: usize = 3;
-        for attempt in 1..ATTEMPTS {
-            match append(path, entry.clone()) {
-                Err(error) if error == failure("another writer owns the history lock") => {
-                    on_busy();
-                    std::thread::sleep(Duration::from_millis(10 * attempt as u64));
-                }
-                result => return result,
-            }
-        }
-        append(path, entry)
-    }
-
     #[cfg(unix)]
     #[test]
     fn bounded_retry_preserves_the_timed_out_write_exactly_once() {
         let fixture = Fixture::new();
         let root = fixture.dir();
-        let mut held = Some(lock(&root).unwrap());
+        let held = lock(&root).unwrap();
         let entry = run(99);
-        let mut retries = 0;
-        append_for_fixture(&fixture.0, entry.clone(), || {
-            // The first attempt timed out with the original lock still held;
-            // it must not have changed the observable history.
-            assert_eq!(recent(&fixture.0).unwrap()["runs"], json!([]));
-            retries += 1;
-            drop(held.take());
-        })
-        .unwrap();
-        assert_eq!(retries, 1);
+        assert_eq!(
+            append(&fixture.0, entry.clone()),
+            Err(failure("another writer owns the history lock")),
+        );
+        assert_eq!(recent(&fixture.0).unwrap()["runs"], json!([]));
+        drop(held);
+        append(&fixture.0, entry.clone()).unwrap();
         assert_eq!(recent(&fixture.0).unwrap()["runs"], json!([entry]));
+    }
+
+    fn settle_concurrent_writes(
+        completed: impl IntoIterator<Item = (Value, Result<()>)>,
+        mut replay: impl FnMut(Value) -> Result<()>,
+    ) -> Result<()> {
+        // Only the exact lock conflict is known to have occurred before any
+        // write. Record those inputs, but let any other error abort before
+        // serial replay is allowed to change the fixture.
+        let mut unwritten = Vec::new();
+        for (entry, result) in completed {
+            match result {
+                Err(error) if error == failure("another writer owns the history lock") => {
+                    unwritten.push(entry);
+                }
+                other => other?,
+            }
+        }
+        unwritten.into_iter().try_for_each(&mut replay)
+    }
+
+    #[test]
+    fn only_known_prewrite_conflicts_are_replayed_after_a_round() {
+        let busy = || failure("another writer owns the history lock");
+        let mut replayed = Vec::new();
+        settle_concurrent_writes(
+            [
+                (run(1), Ok(())),
+                (run(2), Err(busy())),
+                (run(3), Err(busy())),
+            ],
+            |entry| {
+                replayed.push(entry);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(replayed, [run(2), run(3)]);
+        let unrelated = failure("history changed while preparing the transaction; retry");
+        assert_eq!(
+            settle_concurrent_writes(
+                [(run(4), Err(busy())), (run(5), Err(unrelated.clone()))],
+                |_| panic!("unexpected error is not contention and must abort the round"),
+            ),
+            Err(unrelated),
+        );
     }
 
     #[test]
     fn independent_writers_do_not_overwrite_each_other() {
+        use std::sync::{Arc, Barrier};
         let fixture = Fixture::new();
-        let workers = (0..12)
-            .map(|id| {
+        let expected = (0..12).map(run).collect::<Vec<_>>();
+        let gate = Arc::new(Barrier::new(expected.len()));
+        let workers = expected
+            .iter()
+            .cloned()
+            .map(|entry| {
                 let path = fixture.0.clone();
-                std::thread::spawn(move || append_for_fixture(&path, run(id), || {}))
+                let gate = Arc::clone(&gate);
+                std::thread::spawn(move || {
+                    gate.wait();
+                    let outcome = append(&path, entry.clone());
+                    (entry, outcome)
+                })
             })
             .collect::<Vec<_>>();
-        for worker in workers {
-            worker.join().unwrap().unwrap();
-        }
-        let state = recent(&fixture.0).unwrap();
-        assert_eq!(state["runs"].as_array().unwrap().len(), 12);
-        let ids = state["runs"]
-            .as_array()
-            .unwrap()
+        let completed = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>();
+        let successes = completed
             .iter()
-            .map(|run| run["id"].as_str().unwrap())
-            .collect::<BTreeSet<_>>();
-        let expected = (0..12)
-            .map(|id| format!("run-{id}"))
-            .collect::<BTreeSet<_>>();
-        assert_eq!(ids, expected.iter().map(String::as_str).collect());
+            .filter(|(_, result)| result.is_ok())
+            .map(|(entry, _)| entry.clone())
+            .collect::<Vec<_>>();
+        assert!(!successes.is_empty());
+
+        let assert_entries = |mut expected: Vec<Value>| {
+            let state = recent(&fixture.0).unwrap();
+            let mut observed = state["runs"].as_array().unwrap().clone();
+            let compare = |a: &Value, b: &Value| a["id"].as_str().cmp(&b["id"].as_str());
+            observed.sort_by(compare);
+            expected.sort_by(compare);
+            assert_eq!(observed, expected);
+        };
+        // Prove pre-write conflicts did not partially commit, and finish them
+        // once, only after all contenders have released their OS locks.
+        assert_entries(successes);
+        settle_concurrent_writes(completed, |entry| append(&fixture.0, entry)).unwrap();
+        assert_entries(expected);
     }
 
     #[test]

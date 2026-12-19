@@ -6,6 +6,9 @@ mod fallback;
 #[path = "go_prepare.rs"]
 mod go_prepare;
 #[cfg(test)]
+#[path = "go_readiness.rs"]
+mod go_readiness;
+#[cfg_attr(not(test), allow(dead_code))]
 #[path = "go_transaction.rs"]
 mod go_transaction;
 #[path = "hosts.rs"]
@@ -210,7 +213,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
         return Ok(0);
     };
     if action == "prepare-go" {
-        go_prepare::prepare(&context)?;
+        go_prepare::prepare(&context, &_lock)?;
         return Ok(0);
     }
     let recovery = context
@@ -1096,7 +1099,16 @@ impl Context {
         }
     }
     fn dig(&self, name: &str, tcp: bool, deadline: Option<Instant>) -> Result<Vec<String>> {
-        let port = DNS_PORT.to_string();
+        self.dig_at(DNS_PORT, name, tcp, deadline)
+    }
+    fn dig_at(
+        &self,
+        port: u16,
+        name: &str,
+        tcp: bool,
+        deadline: Option<Instant>,
+    ) -> Result<Vec<String>> {
+        let port = port.to_string();
         let mut args = vec![
             "@127.0.0.1",
             "-p",

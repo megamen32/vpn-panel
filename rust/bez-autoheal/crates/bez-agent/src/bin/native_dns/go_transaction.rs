@@ -3,7 +3,7 @@
 //! immutable release/profile identity and use the existing protected lock.
 use super::PendingActivation;
 #[path = "go_journal.rs"]
-mod go_journal;
+pub(super) mod go_journal;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

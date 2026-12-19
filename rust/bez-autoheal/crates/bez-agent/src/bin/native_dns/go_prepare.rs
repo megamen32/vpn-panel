@@ -27,7 +27,7 @@ fn preflight(
     unchanged()
 }
 
-pub(super) fn prepare(context: &Context) -> Result<()> {
+pub(super) fn prepare(context: &Context, lock: &File) -> Result<()> {
     context.cancellation()?;
     let pin = pinned_release_key().ok_or("macOS Go DNS release signer is not pinned")?;
     if exists(&support("smart-dns-pending.json"))
@@ -121,7 +121,14 @@ pub(super) fn prepare(context: &Context) -> Result<()> {
         {
             return Err("candidate or exact reviewed profile changed during preflight".into());
         }
-        Ok(())
+        go_transaction::go_journal::require_clear_locked(
+            lock,
+            &go_transaction::go_journal::PreparedIdentity {
+                commit: after.manifest().source_commit.clone(),
+                manifest: after.manifest_sha256().into(),
+                profile: hash_bytes(&config),
+            },
+        )
     })
 }
 

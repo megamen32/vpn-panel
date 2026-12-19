@@ -62,9 +62,9 @@ options:
   public_tls_cert_file: ""
   public_tls_key_file: ""
 schema:
-  routing_profile: "list(gateway|standalone)"
-  routing_policy: "list(smart|full)"
-  dns_integration: "list(dns_only|dns_tun)"
+  routing_profile: "list(gateway)"
+  routing_policy: "list(smart)"
+  dns_integration: "list(dns_only)"
   dns_listen_host: "str"
   dns_port: "int(1,65535)"
   doh_port: "int(1,65535)"
