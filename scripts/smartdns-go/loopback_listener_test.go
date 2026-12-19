@@ -63,6 +63,15 @@ func TestLoopbackDNSMainChild(t *testing.T) {
 }
 
 func TestConfiguredLoopbackDNSBindsUDPAndTCP(t *testing.T) {
+	testLoopbackDNS(t, false)
+}
+
+func TestStandaloneResolverBindsUDPAndTCP(t *testing.T) {
+	testLoopbackDNS(t, true)
+}
+
+func testLoopbackDNS(t *testing.T, standalone bool) {
+	t.Helper()
 	directory := t.TempDir()
 	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -89,6 +98,12 @@ func TestConfiguredLoopbackDNSBindsUDPAndTCP(t *testing.T) {
 		"directDns":         upstreamCfg{Host: "127.0.0.1", Port: 1, TimeoutMS: 100},
 		"staticA":           map[string][]string{"fixture.example": {"192.0.2.41"}},
 		"edgeAuth":          map[string]any{"token": "fixture-only"},
+	}
+	queryName, wantIP := "fixture.example", "192.0.2.41"
+	if standalone {
+		delete(value, "staticA")
+		value["standaloneDns"] = map[string]any{"dnsPort": port, "answerMode": "local_tun"}
+		queryName, wantIP = "bez-smart-dns.invalid", "127.0.0.1"
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -148,7 +163,7 @@ func TestConfiguredLoopbackDNSBindsUDPAndTCP(t *testing.T) {
 			}
 			defer connection.Close()
 			_ = connection.SetDeadline(time.Now().Add(2 * time.Second))
-			query := dnsAQuery("fixture.example", 0x4abc)
+			query := dnsAQuery(queryName, 0x4abc)
 			var answer []byte
 			if network == "tcp4" {
 				framed := append([]byte{byte(len(query) >> 8), byte(len(query))}, query...)
@@ -177,8 +192,8 @@ func TestConfiguredLoopbackDNSBindsUDPAndTCP(t *testing.T) {
 			if len(answer) < 12 || binary.BigEndian.Uint16(answer[:2]) != 0x4abc || answer[3]&0x0f != 0 {
 				t.Fatal(fmt.Sprintf("invalid loopback DNS response: %x", answer))
 			}
-			if got := firstA(t, answer); got != "192.0.2.41" {
-				t.Fatalf("loopback fixture answer = %s", got)
+			if got := firstA(t, answer); got != wantIP {
+				t.Fatalf("loopback fixture answer = %s, want %s", got, wantIP)
 			}
 		})
 	}

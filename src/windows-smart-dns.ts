@@ -615,16 +615,54 @@ payload=json.loads(raw)
 print(json.dumps({"rules":bez_smart_dns_rules(payload["base"],payload.get("runtime"),payload.get("seedDomains",[]))}))
 `;
 
+const sha256 = (contents: string): string => createHash("sha256").update(contents).digest("hex");
+
+function windowsSmartDnsAssets() {
+  const assets = {
+    "worker.ps1": windowsSmartDnsWorkerPowerShell,
+    "compiler.py": bezSmartDnsCompilerPython,
+    "policy.py": policyPython,
+  } as const;
+  const digests = {
+    "worker.ps1": sha256(assets["worker.ps1"]),
+    "compiler.py": sha256(assets["compiler.py"]),
+    "policy.py": sha256(assets["policy.py"]),
+  } as const;
+  const runtimeId = sha256(
+    digests["worker.ps1"] + digests["compiler.py"] + assets["policy.py"] + JSON.stringify(WINDOWS_SMART_DNS_RUNTIME),
+  ).slice(0, 24);
+  return {assets, digests, runtimeId};
+}
+
+// Build-only data. Consumers must authenticate the containing release before
+// trusting this manifest; hashes here are compatibility/integrity metadata.
+export function windowsSmartDnsPackage(arch: string) {
+  if (arch !== "amd64" && arch !== "arm64") throw new Error("unsupported Smart DNS package architecture");
+  const {assets, digests, runtimeId} = windowsSmartDnsAssets();
+  return {
+    assets,
+    manifest: {
+      schema: "bez.smartdns.package.v1",
+      arch,
+      runtimeId,
+      assets: digests,
+      dependencies: WINDOWS_SMART_DNS_RUNTIME[arch],
+      versions: {
+        singBox: WINDOWS_SMART_DNS_RUNTIME.singBoxVersion,
+        python: WINDOWS_SMART_DNS_RUNTIME.pythonVersion,
+      },
+    },
+  };
+}
+
 export function windowsSmartDnsPowerShell(): string {
-  const workerHash=createHash("sha256").update(windowsSmartDnsWorkerPowerShell).digest("hex");
-  const compilerHash=createHash("sha256").update(bezSmartDnsCompilerPython).digest("hex");
-  const runtimeId=createHash("sha256").update(workerHash+compilerHash+policyPython+JSON.stringify(WINDOWS_SMART_DNS_RUNTIME)).digest("hex").slice(0,24);
+  const {assets, digests, runtimeId} = windowsSmartDnsAssets();
   return WINDOWS_SMART_DNS_CLIENT
     .replaceAll("__RUNTIME_ID__",runtimeId)
-    .replaceAll("__WORKER_SHA__",workerHash)
-    .replaceAll("__COMPILER_SHA__",compilerHash)
+    .replaceAll("__WORKER_SHA__",digests["worker.ps1"])
+    .replaceAll("__COMPILER_SHA__",digests["compiler.py"])
     .replaceAll("__RUNTIME_PINS__",Buffer.from(JSON.stringify(WINDOWS_SMART_DNS_RUNTIME)).toString("base64"))
-    .replaceAll("__WORKER_B64__",Buffer.from(windowsSmartDnsWorkerPowerShell).toString("base64"))
-    .replaceAll("__COMPILER_B64__",Buffer.from(bezSmartDnsCompilerPython).toString("base64"))
-    .replaceAll("__POLICY_B64__",Buffer.from(policyPython).toString("base64"));
+    .replaceAll("__WORKER_B64__",Buffer.from(assets["worker.ps1"]).toString("base64"))
+    .replaceAll("__COMPILER_B64__",Buffer.from(assets["compiler.py"]).toString("base64"))
+    .replaceAll("__POLICY_B64__",Buffer.from(assets["policy.py"]).toString("base64"));
 }

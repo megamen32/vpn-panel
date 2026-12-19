@@ -138,6 +138,11 @@ func (rt *runtime) initializePolicyState(path string, raw []byte, cfg *config) e
 	rt.appliedPolicyRevision = policy.Revision
 	rt.appliedAt = time.Now().UTC()
 	rt.policyContentHash = contentHash(policy)
+	// Reviewed desktop rows come only from the supervisor's startup document.
+	// Never restore a cached gateway sync payload (including its client list).
+	if cfg.DesktopDNSRules {
+		return nil
+	}
 	data, err := os.ReadFile(rt.policyPath)
 	if os.IsNotExist(err) {
 		return nil

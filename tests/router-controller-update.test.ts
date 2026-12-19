@@ -182,10 +182,43 @@ test("Telegram controller-only update admits real source and preserves HAOS rout
   assert.ok(!(await f.calls()).some(call => call[0] === 'rc.common' && ['stop','restart','reload'].includes(call.at(-1)!)));
 });
 
+type ControllerResult = {
+  status: number | null;
+  signal: string | null;
+  error?: NodeJS.ErrnoException;
+  stdout: string | null;
+  stderr: string | null;
+};
+
+function controllerFailure(result: ControllerResult, calls: readonly string[][]): string {
+  const commands = calls.slice(-16).map(call => (call[0] ?? "?").slice(0, 40)).join(", ");
+  return [
+    `status=${result.status} signal=${result.signal ?? "none"} error=${result.error?.code ?? "none"}`,
+    `recent commands: ${commands || "none recorded"}`,
+    `stdout tail: ${(result.stdout ?? "").slice(-1800)}`,
+    `stderr tail: ${(result.stderr ?? "").slice(-1800)}`,
+  ].join("\n");
+}
+
+test("controller fixture diagnostics report transport failure and bounded command trace", () => {
+  const err = Object.assign(new Error("spawnSync bash ETIMEDOUT"), { code: "ETIMEDOUT" });
+  const result = { status: null, signal: "SIGTERM", error: err, stdout: "x".repeat(8192) + "last-out", stderr: "Terminated" };
+  const report = controllerFailure(result, [["ssh", "test-private-argument"], ["flock"]]);
+  assert.match(report, /status=null signal=SIGTERM error=ETIMEDOUT/);
+  assert.match(report, /last-out/);
+  assert.match(report, /Terminated/);
+  assert.match(report, /recent commands: ssh, flock/);
+  assert.ok(!report.includes("test-private-argument"));
+  assert.ok(report.length < 5000);
+});
+
 test("SmartEdge controller-only update preserves dual DNS, current TLS and public ingress while checking both policy consumers", async t => {
   const f = await fixture(t); const result = f.run("smart-edge");
   if (!f.tagged) { assert.notEqual(result.status, 0); return; }
-  assert.equal(result.status, 0, result.stdout + result.stderr);
+  if (result.status !== 0) {
+    const trace = await f.calls().catch(() => []);
+    assert.fail(controllerFailure(result, trace));
+  }
   assert.deepEqual(await readFile(path.join(f.dir, "usr/sbin/smart-edge-failover")), await readFile(path.join(root, "deploy/router/transparent-smart-edge/failover.sh")));
   await preserved(f.dir);
   const calls = await f.calls();

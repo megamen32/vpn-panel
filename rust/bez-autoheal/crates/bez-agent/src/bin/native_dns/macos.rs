@@ -1,5 +1,13 @@
+#[cfg(test)]
+#[path = "desktop_dns_plan.rs"]
+mod desktop_dns_plan;
 #[path = "fallback.rs"]
 mod fallback;
+#[path = "go_prepare.rs"]
+mod go_prepare;
+#[cfg(test)]
+#[path = "go_transaction.rs"]
+mod go_transaction;
 #[path = "hosts.rs"]
 mod hosts;
 #[path = "tailscale.rs"]
@@ -111,6 +119,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             "check"
                 | "on"
                 | "off"
+                | "prepare-go"
                 | "service-on"
                 | "service-off"
                 | "sync-hosts"
@@ -200,6 +209,10 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     let Some(_lock) = acquire_lock(action == "health")? else {
         return Ok(0);
     };
+    if action == "prepare-go" {
+        go_prepare::prepare(&context)?;
+        return Ok(0);
+    }
     let recovery = context
         .recover_fallback()
         .and_then(|_| context.recover_hosts())
@@ -708,6 +721,14 @@ impl Context {
         } else {
             // Recover an interrupted hosts suspension even when no DNS apply completed.
             self.resume_hosts()?;
+        }
+        // A Go generation is armed only by an authenticated activation. The
+        // fixed marker is durable across guardian retries and is not supplied
+        // by the activation caller.
+        if exists(&support("smart-dns-go-owned")) {
+            trusted(&support("smart-dns-go-owned"), false)?;
+            let effective = run("/usr/sbin/scutil", &["--dns"], None, Duration::from_secs(3))?;
+            go_prepare::detached_dns(&effective)?;
         }
         if loaded(LABEL)? {
             run(

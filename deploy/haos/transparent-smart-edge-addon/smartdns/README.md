@@ -84,6 +84,66 @@ tokens, sync URLs and rule contents. A rollout must compare the expected
 revision and actual upstreams, then run fresh end-to-end DNS/HTTPS canaries.
 Listener health alone does not prove DNS correctness.
 
+## Opt-in desktop standalone listener
+
+The desktop supervisor can start the same Go resolver with, for example:
+
+```json
+{"standaloneDns":{"dnsPort":21553,"answerMode":"local_tun"}}
+```
+
+This overlays listeners and the destination of selected answers. It does not
+grant clients new permissions or replace the resolver's rule interpreter. It is
+not a complete resolver configuration by itself.
+
+By default, or with `"ruleScope":"local"`, the standalone listener uses
+`internalDns` rules as before. A desktop supervisor with an already reviewed,
+client-scoped policy can explicitly set `"ruleScope":"desktop"` to match
+`externalDns` rows as received, without rewriting their conditions. This does
+not enable any public listener, public edge selection, or public authorization.
+Only matching reviewed rows select the standalone edge; unmatched names use
+direct DNS rather than inheriting LAN routing fallback. Desktop scope accepts
+only the supervisor's startup policy: gateway sync, durable sync restore and
+policy-only reload into/out of that scope are disabled. Restart with the next
+approved snapshot. The scope selector is not proof of policy authorization.
+
+- `dnsPort` binds both UDP and TCP on `127.0.0.1` (or explicitly `"host":"::1"`).
+  An optional separate `dohPort` is plaintext on the same loopback address for
+  an owned local transport, not public/browser DoH. The public listeners, DoT
+  and edge administration endpoints stay off in this preset.
+- `upstream_only` returns the chosen upstream DNS answer without synthesis.
+  It does not force any application's connection through a VPN.
+- `reachable_edge` takes an explicit `edgeIPv4` and answers selected names with
+  that SNI edge address. The caller must prove TCP/443 reachability from the
+  actual client. Fake-IP/documentation addresses are rejected in this mode.
+- `local_tun` answers selected names with `203.0.113.1` only. The caller must
+  verify the owned TUN route and selected HTTPS path **before** pointing system
+  DNS at the local transport. It is not a wildcard fake-IP allocator.
+- `bez-smart-dns.invalid` returns `127.0.0.1` (TTL 0) in this preset only. It
+  checks DNS liveness, not selected HTTPS, DoH interception, or rollback.
+
+Existing static A overrides are rejected for standalone startup so an
+inherited LAN-only address does not silently bypass the selected answer mode.
+Restart the process to change listening or answer projection; the existing
+policy-only reload still does not grant transport authority. Omit
+`standaloneDns` to preserve the existing gateway and public resolver behavior.
+
+An installer can check the same startup parser offline before selecting a
+standalone candidate:
+
+```bash
+SMART_DNS_CONFIG=/path/to/candidate.json smartdns --check-config
+```
+
+This explicitly requires a standalone document and an enabled client for
+loopback DNS. It reads only the named regular configuration file (up to 4 MiB),
+then returns a single JSON record with schema version 1, the effective listen
+address and ports, answer mode, rule scope, and fixed readiness name/address.
+There is no socket binding, upstream query, state restore or cache write. Input
+paths, rules and client identifiers are not emitted. Compare the returned
+fields to the expected bundle; success does not prove that ports are free or
+that real DNS, TUN forwarding, or rollback work.
+
 ## Synthetic address scope
 
 Synthetic A answers select the TLS edge's TCP/443 path using visible SNI.

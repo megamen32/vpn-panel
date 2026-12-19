@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 mod autoheal;
 mod browser;
 mod configuration;
+mod configured;
+mod desktop_policy_provision;
 mod egress;
 mod healing;
 #[cfg(not(windows))]
@@ -34,6 +36,8 @@ mod tailscale;
 mod traffic;
 #[cfg(windows)]
 mod windows;
+mod windows_dispatch;
+pub(crate) use windows_dispatch::smart_dns_unavailable;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 const HELPER: &str = "/Library/PrivilegedHelperTools/com.bezrabotnyi.bez";
@@ -309,11 +313,36 @@ pub fn execute(args: &[String]) -> Result<String> {
     execute_guarded(args, || true)
 }
 pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<String> {
+    if let Some(message) = smart_dns_unavailable(cfg!(windows), args) {
+        return Err(message.into());
+    }
     if !supports(args) {
         return Err("native command is unavailable".into());
     }
     let root = state_dir()?;
     let parts: Vec<&str> = args.iter().map(String::as_str).collect();
+    let configured_activation = matches!(
+        parts.as_slice(),
+        ["connection" | "tray-connection", "configured"]
+    );
+    let parts = match parts.as_slice() {
+        ["connection", "configured", "--plan"] => {
+            if !guard() {
+                return Err("support_consent_expired".into());
+            }
+            return Ok(format!(
+                "{}\n",
+                serde_json::to_string(&configured::load(&root)?)?
+            ));
+        }
+        [command @ ("connection" | "tray-connection"), "configured"] => {
+            vec![
+                *command,
+                configured::activation_mode(&configured::load(&root)?)?,
+            ]
+        }
+        _ => parts,
+    };
     let mutating = !matches!(
         parts.as_slice(),
         ["help" | "--help" | "-h"]
@@ -370,12 +399,18 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
     if !guard() {
         return Err("support_consent_expired".into());
     }
+    if configured_activation {
+        configured::verify_installed_policy(&root)?;
+    }
     if mutating {
         if cleanup {
             let _ = configuration::recover_heal_transaction(&root, false);
         } else {
             configuration::recover_heal_transaction(&root, true)?;
         }
+    }
+    if configured_activation {
+        configured::verify_installed_policy(&root)?;
     }
     progress::tracked(&root, &parts, || dispatch(&root, &parts))
 }
@@ -581,6 +616,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             &DesktopSnapshot::read(&root)?.profile,
             root.join("bundle-offline").exists(),
         ),
+        ["policy-sync", "--desktop-smart-dns"] => desktop_policy_provision::check(&root),
         ["policy-sync"] => configuration::policy_sync(&root),
         ["exit-country", profile, country, ai] => set_country(&root, profile, country, ai),
         ["site-policy", value] => {
