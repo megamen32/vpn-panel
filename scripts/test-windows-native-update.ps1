@@ -267,10 +267,10 @@ try{
  $report.baselineManifestSha256=$baselineLaunch.manifestSha256
  Assert-True ((Read-Current).sourceCommit -ceq $baseline.sourceCommit) 'Baseline start changed the authentic installed runtime'
  $state=$null;$baselineTray=$null
- # Disposable debug A is not the optimized legacy release; give it the
+ # Disposable ARM64 debug A is not the optimized legacy release; give it the
  # normal native first-start web budget, without dropping any identity or
  # real tray readiness requirement.
- $baselineBudgetSeconds=if($VerifyFreshFirstHandoff){15}else{5}
+ $baselineBudgetSeconds=if($VerifyFreshFirstHandoff -and $latest.platform -ceq 'windows-arm64'){15}else{5}
  $baselineTimer=[Diagnostics.Stopwatch]::StartNew()
  do{
   try{$state=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 2 -NoProxy}catch{$state=$null}
