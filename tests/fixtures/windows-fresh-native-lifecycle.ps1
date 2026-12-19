@@ -56,3 +56,23 @@ $timeout=Get-FreshTrayInspectOutcome -ExitCode $null -Stderr '' -TimedOut
 if(-not $timeout.timedOut -or $null -ne $timeout.exitCode -or $timeout.kind -ne 'timed-out'){throw 'Timeout must remain distinct from an observed process exit'}
 $limit=Get-FreshTrayInspectOutcome 1 ('a sentence. '*100)
 if($limit.errorLine.Length -gt 220){throw 'Diagnostic exceeded its explicit bound'}
+
+$old=[pscustomobject]@{pid=7;created=42}
+$journal=[pscustomobject]@{phase='committed';next='synthetic/candidate'}
+$pointer=[pscustomobject]@{target='synthetic/candidate'}
+$ack=[pscustomobject]@{candidatePid=8;candidateCreated=43}
+$pending=[pscustomobject]@{
+ schema='bez.windows.updater-handoff.v1';claim=[pscustomobject]@{oldPid=7;oldCreated=42;generation=1}
+ acknowledgment=$ack
+}
+$unchanged=Get-FreshRoleTimeoutPhase $journal $pointer $pending $old $old
+if($unchanged.transactionPhase -cne 'committed' -or -not $unchanged.journalMatchesCurrent -or
+   $unchanged.canonicalOwner -cne 'prior' -or -not $unchanged.claimMatchesPrior -or
+   -not $unchanged.acknowledgmentObserved -or $unchanged.acknowledgmentMatchesRole){
+ throw 'Timeout proof cannot distinguish claim/ack from durable role publication'
+}
+$new=[pscustomobject]@{pid=8;created=43}
+$transition=Get-FreshRoleTimeoutPhase $journal $pointer $pending $old $new
+if($transition.canonicalOwner -cne 'changed' -or -not $transition.acknowledgmentMatchesRole){throw 'New canonical role receipt was not distinguished'}
+$unknown=Get-FreshRoleTimeoutPhase ([pscustomobject]@{phase='secret';next='private'}) $pointer $null $old $null
+if($unknown.transactionPhase -cne 'unrecognized' -or ($unknown|ConvertTo-Json -Compress) -match 'private|secret'){throw 'Untrusted diagnostic fields were exposed'}

@@ -38,6 +38,7 @@ $report=[ordered]@{
  failureStage=$null;managedJobMismatch=$null
  freshFirstHandoff=$false;freshOldSelfExit=$false;freshNextRequestVerified=$false
  freshBaselineReadiness=$null;freshBaselineInspect=$null
+ freshRoleTimeout=$null
  baselineSourceCommit=$null;httpsAuthenticated=$false;baselineInstalled=$false
  modifiedDownloadRejected=$false;automaticUpgradePassed=$false;settingsPreserved=$false
  currentConsumersVerified=$false;interruptedJournalRecoveryPassed=$false
@@ -89,6 +90,42 @@ function Settings-Hash {
 function Read-Current {
  return ((Invoke-Native -File $bez -Arguments @('runtime','verify')).Stdout|ConvertFrom-Json)
 }
+function Read-FreshRoleTimeoutEvidence($Prior,$PriorWatcher,[string]$RolePath,[string]$CandidateSha) {
+ $runtime=$env:BEZ_RUNTIME_ROOT
+ $pointer=Read-FreshRoleWitness (Join-Path $runtime 'current.json')
+ $journal=Read-FreshRoleWitness (Join-Path $runtime 'update-journal.json')
+ $pending=Read-FreshRoleWitness (Join-Path $app 'runtime-updater-handoff/pending.json')
+ $role=Read-FreshRoleWitness $RolePath
+ $witness=Get-FreshRoleTimeoutPhase $journal $pointer $pending $Prior $role
+ $witness.priorWatcherAlive=-not $PriorWatcher.HasExited
+ $witness.updateRequestPending=Test-Path -LiteralPath (Join-Path $app 'auto-update-request')
+ $witness.candidateLaunchProofObserved=$false
+ $witness.liveCandidateWithLaunchProofObserved=$false
+ $directory=Join-Path $app 'runtime-updater-launches'
+ $info=Get-Item -LiteralPath $directory -ErrorAction SilentlyContinue
+ if($null -ne $info -and $info.PSIsContainer -and -not ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+  foreach($path in @([IO.Directory]::EnumerateFiles($directory,'*.updater-launch.json')|Select-Object -First 16)){
+   $proof=Read-FreshRoleWitness $path
+   if($null -eq $proof -or $proof.schema -cne 'bez.windows.updater-launch.v1' -or
+      $proof.role -cne 'updater-watcher' -or $proof.sourceCommit -cne $ExpectedCommit -or
+      $proof.imageSha256 -cne $CandidateSha -or $proof.process.pid -eq $Prior.pid){continue}
+   $witness.candidateLaunchProofObserved=$true
+   $process=Get-Process -Id $proof.process.pid -ErrorAction SilentlyContinue
+   if($null -ne $process){
+    try{
+     $actual=[string]$process.Path
+     $recorded=([string]$proof.process.executable -replace '^\\\\\?\\','')
+     if($actual -and $recorded -and [StringComparer]::OrdinalIgnoreCase.Equals($actual,$recorded) -and
+        [uint64]$process.StartTime.ToUniversalTime().ToFileTimeUtc() -eq [uint64]$proof.process.created){
+      $witness.liveCandidateWithLaunchProofObserved=$true
+     }
+    }finally{$process.Dispose()}
+   }
+  }
+ }
+ return $witness
+}
+
 function Verify-Consumers {
  $state=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 10 -NoProxy
  Assert-True ($state.sourceCommit -ceq $ExpectedCommit -and $state.runtimeEngine -ceq 'rust' -and $state.connection -ceq 'off') 'Upgraded Web API did not consume the actual candidate'
@@ -359,7 +396,11 @@ try{
   do{
    $role=Get-Content -LiteralPath $rolePath -Raw|ConvertFrom-Json
    if($role.pid -ne $oldRole.pid){break}
-   if([DateTime]::UtcNow -gt $until){throw 'Fresh updater did not durably replace the old watcher role'}
+   if([DateTime]::UtcNow -gt $until){
+    try{$report.freshRoleTimeout=Read-FreshRoleTimeoutEvidence $oldRole $oldWatcher $rolePath $latest.artifacts.bez.sha256}
+    catch{$report.freshRoleTimeout=[ordered]@{available=$false}}
+    throw 'Fresh updater did not durably replace the old watcher role'
+   }
    Start-Sleep -Milliseconds 100
   }while($true)
   $nextWatcher=Get-Process -Id $role.pid -ErrorAction Stop

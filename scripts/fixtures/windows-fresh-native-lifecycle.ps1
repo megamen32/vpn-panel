@@ -83,3 +83,28 @@ function Get-FreshTrayInspectOutcome([Nullable[int]]$ExitCode,[AllowEmptyString(
  }
  return $outcome
 }
+
+function Get-FreshRoleTimeoutPhase($Journal,$Pointer,$Pending,$Prior,$Role) {
+ $phase=if($null -eq $Journal){'missing'}elseif($Journal.phase -cin @('activating','committed','rolledBack')){$Journal.phase}else{'unrecognized'}
+ $samePrior=$null -ne $Role -and $Role.pid -eq $Prior.pid -and [uint64]$Role.created -eq [uint64]$Prior.created
+ $observedClaim=$null -ne $Pending -and $Pending.schema -ceq 'bez.windows.updater-handoff.v1' -and $null -ne $Pending.claim
+ $ack=$null
+ if($observedClaim){$ack=$Pending.acknowledgment}
+ [ordered]@{
+  transactionPhase=$phase
+  journalMatchesCurrent=$null -ne $Journal -and $null -ne $Pointer -and $Journal.next -ceq $Pointer.target
+  canonicalOwner=$(if($null -eq $Role){'missing'}elseif($samePrior){'prior'}else{'changed'})
+  claimObserved=$observedClaim
+  claimMatchesPrior=$observedClaim -and $Pending.claim.oldPid -eq $Prior.pid -and [uint64]$Pending.claim.oldCreated -eq [uint64]$Prior.created
+  acknowledgmentObserved=$null -ne $ack
+  acknowledgmentMatchesRole=$null -ne $ack -and $null -ne $Role -and $ack.candidatePid -eq $Role.pid -and [uint64]$ack.candidateCreated -eq [uint64]$Role.created
+ }
+}
+
+function Read-FreshRoleWitness([string]$Path) {
+ try{
+  $item=Get-Item -LiteralPath $Path -ErrorAction Stop
+  if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 8192){return $null}
+  [IO.File]::ReadAllText($item.FullName)|ConvertFrom-Json
+ }catch{return $null}
+}
