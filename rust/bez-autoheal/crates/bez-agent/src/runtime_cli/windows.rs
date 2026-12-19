@@ -322,8 +322,12 @@ pub(super) fn bootstrap(directory: &Path, start_desktop: bool) -> Result<String>
     result
 }
 pub(super) fn watch_updates() -> Result<String> {
+    if os::FRESH_UPDATER_HANDOFF_ENABLED {
+        os::updater_candidate_startup_gate(&native_cli::state_dir()?, &runtime_root()?)?;
+    }
     let mut next = Instant::now();
     let mut last_request = None;
+    let mut successor_floor = 0;
     loop {
         let request = fs::metadata(native_cli::state_dir()?.join("auto-update-request"))
             .ok()
@@ -334,14 +338,36 @@ pub(super) fn watch_updates() -> Result<String> {
             // Resolve again after every activation; an old watcher never pins the
             // next update to its own executable. The child owns the store lock.
             if requested || update_enabled()? {
+                let worker = stable_binary("bez")?;
                 let result = checked(
-                    &stable_binary("bez")?.to_string_lossy(),
+                    &worker.to_string_lossy(),
                     &["auto-update", "run"],
                     None,
                     600,
                 );
                 if let Err(error) = result {
                     let _ = save_update("error", None, Some(error.to_string()));
+                } else if let Ok(Some(generation)) = os::claim_installed_updater_successor(
+                    &native_cli::state_dir()?,
+                    &runtime_root()?,
+                    &worker,
+                    successor_floor,
+                ) {
+                    successor_floor = generation;
+                    if os::FRESH_UPDATER_HANDOFF_ENABLED {
+                        match os::try_updater_successor_handoff(
+                            &native_cli::state_dir()?, &runtime_root()?, generation,
+                        ) {
+                            // This watcher retires itself, not another process,
+                            // and only after exact v1 ownership was committed.
+                            Ok(true) => return Ok(String::new()),
+                            Ok(false) | Err(_) => {
+                                eprintln!("Updater ownership transfer not admitted");
+                            }
+                        }
+                    } else {
+                        eprintln!("Recorded verified pending updater handoff (no process change)");
+                    }
                 }
             }
             next = Instant::now() + Duration::from_secs(900);

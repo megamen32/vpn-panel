@@ -107,3 +107,63 @@ fn launch_receipts_cannot_pollute_strict_v1_job_inventory() {
         std::panic::resume_unwind(panic);
     }
 }
+
+pub(crate) struct SuccessorEvidence {
+    pub actor_matches: bool,
+    pub receipt_scope_matches: bool,
+    pub transaction_prior_matches: bool,
+    pub launched_worker_matches_prior: bool,
+    pub current_verified: bool,
+    pub generation: u64,
+}
+
+pub(crate) fn successor_generation(floor: u64, evidence: SuccessorEvidence) -> Option<u64> {
+    (evidence.actor_matches
+        && evidence.receipt_scope_matches
+        && evidence.transaction_prior_matches
+        && evidence.launched_worker_matches_prior
+        && evidence.current_verified
+        && evidence.generation > floor)
+        .then_some(evidence.generation)
+}
+
+#[test]
+fn successor_proof_never_advances_on_bad_owner_scope_transaction_or_replay() {
+    fn valid() -> SuccessorEvidence {
+        SuccessorEvidence {
+            actor_matches: true,
+            receipt_scope_matches: true,
+            transaction_prior_matches: true,
+            launched_worker_matches_prior: true,
+            current_verified: true,
+            generation: 3,
+        }
+    }
+    assert_eq!(successor_generation(2, valid()), Some(3));
+    assert_eq!(successor_generation(3, valid()), None);
+    assert_eq!(successor_generation(4, valid()), None);
+    for invalid in [
+        SuccessorEvidence {
+            actor_matches: false,
+            ..valid()
+        },
+        SuccessorEvidence {
+            receipt_scope_matches: false,
+            ..valid()
+        },
+        SuccessorEvidence {
+            transaction_prior_matches: false,
+            ..valid()
+        },
+        SuccessorEvidence {
+            launched_worker_matches_prior: false,
+            ..valid()
+        },
+        SuccessorEvidence {
+            current_verified: false,
+            ..valid()
+        },
+    ] {
+        assert_eq!(successor_generation(2, invalid), None);
+    }
+}

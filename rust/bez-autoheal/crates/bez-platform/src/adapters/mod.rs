@@ -24,3 +24,6 @@ pub mod windows_proxy;
 
 #[cfg(any(windows, test))]
 mod updater_spawn_receipt;
+
+#[cfg(windows)]
+mod updater_handoff_receipt;

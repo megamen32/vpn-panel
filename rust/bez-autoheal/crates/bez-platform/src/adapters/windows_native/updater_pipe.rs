@@ -1,4 +1,5 @@
-//! Windows-only test build. No updater, command, or production caller uses this.
+//! Local candidate readiness transport; no standalone command opens this pipe.
+#![allow(dead_code)]
 use super::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use super::{failure, user_sid, wide, Handle, LocalFree, OwnedHandle, Result};
 use std::{
@@ -49,6 +50,20 @@ unsafe extern "system" {
         transferred: *mut u32,
         wait: i32,
     ) -> i32;
+    fn ReadFile(
+        handle: Handle,
+        buffer: *mut c_void,
+        len: u32,
+        transferred: *mut u32,
+        operation: *mut Overlapped,
+    ) -> i32;
+    fn WriteFile(
+        handle: Handle,
+        buffer: *const c_void,
+        len: u32,
+        transferred: *mut u32,
+        operation: *mut Overlapped,
+    ) -> i32;
     fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> i32;
     fn GetProcessId(handle: Handle) -> u32;
     fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
@@ -62,7 +77,9 @@ struct Overlapped {
     event: Handle,
 }
 
-fn pipe_name(transaction: &str, generation: u64, nonce: &str) -> Result<String> {
+const FRAME_LIMIT: usize = 512;
+
+fn ack_pipe_name(transaction: &str, generation: u64, nonce: &str) -> Result<String> {
     let lower_hex = |value: &str, len: usize| {
         value.len() == len
             && value
@@ -85,11 +102,15 @@ impl Drop for LocalDescriptor {
 }
 
 // One fresh instance owned by this scope. The raw handle has no public escape.
-struct OwnedAckPipe(OwnedHandle);
+pub(super) struct OwnedAckPipe(OwnedHandle, String);
 
 impl OwnedAckPipe {
-    fn create(transaction: &str, generation: u64, nonce: &str) -> Result<Self> {
-        let local = pipe_name(transaction, generation, nonce)?;
+    pub(super) fn matches_attempt(&self, transaction: &str, generation: u64, nonce: &str) -> bool {
+        ack_pipe_name(transaction, generation, nonce).is_ok_and(|name| name == self.1)
+    }
+
+    pub(super) fn create(transaction: &str, generation: u64, nonce: &str) -> Result<Self> {
+        let local = ack_pipe_name(transaction, generation, nonce)?;
         let name = wide(OsStr::new(&local))?;
         let sid = user_sid()?;
         // Closed DACL at creation, not a later path ACL mutation. Even same-SID
@@ -121,7 +142,7 @@ impl OwnedAckPipe {
                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 0,
-                512,
+                FRAME_LIMIT as u32,
                 0,
                 &mut attributes,
             )
@@ -136,14 +157,14 @@ impl OwnedAckPipe {
         if unsafe { GetHandleInformation(handle.0, &mut flags) } == 0 || flags & 1 != 0 {
             return Err("updater acknowledgment pipe inheritance could not be excluded".into());
         }
-        Ok(Self(handle))
+        Ok(Self(handle, local))
     }
 }
 
 // Consumes the single server instance. No caller receives a connected pipe
 // until the exact retained process is compared inside the live connection.
 impl OwnedAckPipe {
-    fn connect(self, timeout_ms: u32) -> Result<ConnectedAckPipe> {
+    pub(super) fn connect(self, timeout_ms: u32) -> Result<ConnectedAckPipe> {
         if !(1..=5_000).contains(&timeout_ms) {
             return Err("invalid updater acknowledgment connect deadline".into());
         }
@@ -189,16 +210,16 @@ impl OwnedAckPipe {
     }
 }
 
-struct ConnectedAckPipe(OwnedAckPipe);
+pub(super) struct ConnectedAckPipe(OwnedAckPipe);
 
-struct PeerExpectation<'a> {
-    process: &'a super::ProcessRecord,
-    owner_sid: &'a str,
-    image_sha256: &'a str,
+pub(super) struct PeerExpectation<'a> {
+    pub(super) process: &'a super::ProcessRecord,
+    pub(super) owner_sid: &'a str,
+    pub(super) image_sha256: &'a str,
 }
 
 impl ConnectedAckPipe {
-    fn verify_peer(
+    pub(super) fn verify_peer(
         &self,
         retained: BorrowedHandle<'_>,
         expected: PeerExpectation<'_>,
@@ -226,6 +247,140 @@ impl ConnectedAckPipe {
         }
         Ok(())
     }
+}
+
+impl ConnectedAckPipe {
+    /// Read exactly one bounded pipe message. On timeout, cancel and confirm
+    /// terminal completion before releasing the Windows event, overlapped
+    /// state or buffer. Kernel teardown may outlast the admission deadline.
+    pub(super) fn read_frame(&self, deadline: std::time::Instant) -> Result<Vec<u8>> {
+        use std::{io::Error, time::Instant};
+
+        let remaining = |until: Instant| -> Option<u32> {
+            let time = until.checked_duration_since(Instant::now())?;
+            (!time.is_zero()).then(|| time.as_millis().clamp(1, 5_000) as u32)
+        };
+        if remaining(deadline).is_none() {
+            return Err("updater readiness deadline expired before reading".into());
+        }
+        let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(failure("create updater readiness read event"));
+        }
+        let event = OwnedHandle(event);
+        let mut operation = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: [0; 2],
+            event: event.0,
+        };
+        // One sentinel byte makes even an exactly 513-byte message invalid.
+        let mut bytes = [0u8; FRAME_LIMIT + 1];
+        let mut transferred = 0;
+        let pipe = self.0 .0 .0;
+        let immediate = unsafe {
+            ReadFile(
+                pipe,
+                bytes.as_mut_ptr().cast(),
+                bytes.len() as u32,
+                &mut transferred,
+                &mut operation,
+            )
+        };
+        if immediate == 0 {
+            if Error::last_os_error().raw_os_error() != Some(997) {
+                return Err("updater readiness read did not return a complete message".into());
+            }
+            let waited =
+                remaining(deadline).map(|ms| unsafe { super::WaitForSingleObject(event.0, ms) });
+            let complete = waited == Some(0)
+                && unsafe { GetOverlappedResult(pipe, &mut operation, &mut transferred, 0) } != 0;
+            if !complete {
+                // A failed completed read (e.g. ERROR_MORE_DATA or broken
+                // pipe) is rejected as well. Cancellation of an already
+                // completed operation is harmless; a pending one is drained.
+                unsafe {
+                    CancelIoEx(pipe, &mut operation);
+                    GetOverlappedResult(pipe, &mut operation, &mut transferred, 1);
+                }
+                return Err("updater readiness message failed or missed its deadline".into());
+            }
+        }
+        if Instant::now() >= deadline || !(1..=FRAME_LIMIT as u32).contains(&transferred) {
+            return Err("invalid or late updater readiness frame".into());
+        }
+        Ok(bytes[..transferred as usize].to_vec())
+    }
+}
+
+/// Candidate sends exactly one JSON message, without performing any update work.
+pub(super) fn write_readiness(
+    transaction: &str,
+    generation: u64,
+    nonce: &str,
+    bytes: &[u8],
+    deadline: std::time::Instant,
+) -> Result<std::fs::File> {
+    use std::{
+        io::Error,
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+        time::Instant,
+    };
+
+    if bytes.is_empty() || bytes.len() > FRAME_LIMIT || Instant::now() >= deadline {
+        return Err("invalid or late outgoing updater readiness".into());
+    }
+    let name = ack_pipe_name(transaction, generation, nonce)?;
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_OVERLAPPED)
+        .open(name)
+        .map_err(|e| e.to_string())?;
+    let handle = writer.as_raw_handle();
+    let raw = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+    if raw.is_null() {
+        return Err(failure("create updater readiness write event"));
+    }
+    let event = OwnedHandle(raw);
+    let mut operation = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: [0; 2],
+        event: event.0,
+    };
+    let mut transferred = 0;
+    let immediate = unsafe {
+        WriteFile(
+            handle,
+            bytes.as_ptr().cast(),
+            bytes.len() as u32,
+            &mut transferred,
+            &mut operation,
+        )
+    };
+    if immediate == 0 {
+        if Error::last_os_error().raw_os_error() != Some(997) {
+            return Err(failure("send updater readiness"));
+        }
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|t| !t.is_zero())
+            .map(|t| t.as_millis().clamp(1, 5_000) as u32);
+        let done = remaining.map(|ms| unsafe { super::WaitForSingleObject(event.0, ms) })
+            == Some(0)
+            && unsafe { GetOverlappedResult(handle, &mut operation, &mut transferred, 0) } != 0;
+        if !done {
+            unsafe {
+                CancelIoEx(handle, &mut operation);
+                GetOverlappedResult(handle, &mut operation, &mut transferred, 1);
+            }
+            return Err("updater readiness write failed or missed its deadline".into());
+        }
+    }
+    if transferred as usize != bytes.len() || Instant::now() >= deadline {
+        return Err("incomplete or late updater readiness write".into());
+    }
+    Ok(writer)
 }
 
 #[test]

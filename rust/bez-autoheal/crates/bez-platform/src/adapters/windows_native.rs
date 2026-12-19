@@ -921,7 +921,10 @@ fn spawn_managed_process(
 }
 
 fn secure_updater_launch_directory(root: &Path) -> Result<PathBuf> {
-    let directory = super::updater_spawn_receipt::launch_directory(root);
+    secure_updater_proof_directory(super::updater_spawn_receipt::launch_directory(root))
+}
+
+fn secure_updater_proof_directory(directory: PathBuf) -> Result<PathBuf> {
     match fs::create_dir(&directory) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -944,6 +947,179 @@ pub fn start_job(
     environment: &[(String, String)],
 ) -> Result<u32> {
     start_job_inner(root, label, executable, args, environment, None)
+}
+
+/// Record a pending claim only after this watcher's verified child success.
+/// The result grants no authority to stop or start anything.
+pub fn claim_installed_updater_successor(
+    root: &Path,
+    runtime_root: &Path,
+    launched_worker: &Path,
+    floor: u64,
+) -> Result<Option<u64>> {
+    use super::updater_handoff_receipt::{plan_claim, Claim, Pending};
+    use super::updater_spawn_receipt::{
+        launch_directory, successor_generation, validate_launch_directory, SuccessorEvidence,
+    };
+    use crate::runtime_update::{
+        artifact_path, hash_bytes, verify_bundle, with_committed_transition,
+    };
+
+    let job = job_path(root, "com.bezrabotnyi.bez-auto-update")?;
+    let _job_lock = lock_job(&job)?;
+    let Some(registered) = record(&job)? else {
+        return Ok(None);
+    };
+    let actor = process_snapshot(unsafe { GetCurrentProcess() }, std::process::id())?;
+    let matches_actor = |receipt: &ProcessRecord| {
+        receipt.schema == actor.schema
+            && receipt.pid == actor.pid
+            && receipt.created == actor.created
+            && same_path(&receipt.executable, &actor.executable)
+    };
+    if !matches_actor(&registered) || !same_path(launched_worker, &actor.executable) {
+        return Ok(None);
+    }
+    let directory = launch_directory(root);
+    let metadata = match fs::symlink_metadata(&directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    validate_launch_directory(metadata.is_dir(), metadata.file_attributes() & REPARSE != 0)?;
+    let path = directory.join(format!("{}.updater-launch.json", actor.created));
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !metadata.is_file() || metadata.file_attributes() & REPARSE != 0 || metadata.len() > 8192 {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|error| error.to_string())?
+        .take(8193)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > 8192 {
+        return Ok(None);
+    }
+    let Ok(receipt) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(None);
+    };
+    let Ok(launch_actor) = serde_json::from_value::<ProcessRecord>(receipt["process"].clone())
+    else {
+        return Ok(None);
+    };
+    let matches_path = |key: &str, path: &Path| {
+        receipt[key]
+            .as_str()
+            .is_some_and(|value| same_path(Path::new(value), path))
+    };
+    let app = root.canonicalize().map_err(|error| error.to_string())?;
+    let runtime = runtime_root
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let sid = user_sid()?;
+    let scope_matches = receipt["schema"] == "bez.windows.updater-launch.v1"
+        && receipt["role"] == "updater-watcher"
+        && receipt["ownerSid"] == sid
+        && matches_path("appRoot", &app)
+        && matches_path("runtimeRoot", &runtime);
+    if !scope_matches || !matches_actor(&launch_actor) {
+        return Ok(None);
+    }
+    Ok(
+        with_committed_transition(&runtime, floor, None, |transition| {
+            let Some(prior) = transition.previous_slot.as_ref() else {
+                return Ok(None);
+            };
+            let prior = runtime
+                .join(prior)
+                .canonicalize()
+                .map_err(|error| error.to_string())?;
+            let manifest = verify_bundle(&prior)?;
+            let manifest_sha256 =
+                hash_bytes(&serde_json::to_vec(&manifest).map_err(|error| error.to_string())?);
+            let prior_matches = matches_path("slot", &prior)
+                && receipt["sourceCommit"] == manifest.source_commit
+                && receipt["manifestSha256"] == manifest_sha256
+                && manifest
+                    .artifacts
+                    .get("bez")
+                    .is_some_and(|image| receipt["imageSha256"] == image.sha256)
+                && transition.previous_manifest_sha256.as_deref() == Some(manifest_sha256.as_str());
+            let latest_actor_matches = record(&job)?.as_ref().is_some_and(matches_actor);
+            let Some(generation) = successor_generation(
+                floor,
+                SuccessorEvidence {
+                    actor_matches: latest_actor_matches,
+                    receipt_scope_matches: scope_matches,
+                    transaction_prior_matches: prior_matches,
+                    launched_worker_matches_prior: same_path(
+                        launched_worker,
+                        &artifact_path(&prior, "bez"),
+                    ),
+                    current_verified: true,
+                    generation: transition.generation,
+                },
+            ) else {
+                return Ok(None);
+            };
+            let claim = Claim {
+                role: "updater-watcher".into(),
+                owner_sid: sid,
+                app_root: app,
+                runtime_root: runtime.clone(),
+                generation,
+                transaction_id: transition.transaction_id,
+                prior_slot: prior,
+                prior_manifest_sha256: manifest_sha256,
+                candidate_slot: runtime.join(transition.current_slot),
+                candidate_manifest_sha256: transition.current_manifest_sha256,
+                old_pid: actor.pid,
+                old_created: actor.created,
+            };
+            let path = secure_updater_proof_directory(app_handoff_path(root))?.join("pending.json");
+            let existing: Option<Pending> = match fs::symlink_metadata(&path) {
+                Ok(info) => {
+                    if !info.is_file() || info.len() > 8192 || info.file_attributes() & REPARSE != 0
+                    {
+                        return Err("unsafe updater handoff checkpoint".into());
+                    }
+                    let mut raw = Vec::new();
+                    File::open(&path)
+                        .map_err(|error| error.to_string())?
+                        .take(8193)
+                        .read_to_end(&mut raw)
+                        .map_err(|error| error.to_string())?;
+                    if raw.len() > 8192 {
+                        return Err("oversized updater handoff checkpoint".into());
+                    }
+                    Some(
+                        serde_json::from_slice(&raw)
+                            .map_err(|_| "invalid updater handoff checkpoint")?,
+                    )
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.to_string()),
+            };
+            if let Some(pending) = plan_claim(existing.as_ref(), claim)? {
+                let bytes = serde_json::to_vec(&pending).map_err(|error| error.to_string())?;
+                if bytes.len() > 8192 {
+                    return Err("oversized pending updater handoff".into());
+                }
+                atomic_write(&path, &bytes)?;
+            }
+            Ok(Some(generation))
+        })?
+        .flatten(),
+    )
+}
+
+fn app_handoff_path(root: &Path) -> PathBuf {
+    root.join("runtime-updater-handoff")
 }
 
 /// Start the fixed updater role from the fully verified installed slot.
@@ -1395,5 +1571,24 @@ mod tests {
     }
 }
 
-#[cfg(test)]
 mod updater_pipe;
+
+mod updater_role_admission;
+
+// Leave disabled until the native fresh-release recovery suite witnesses the
+// complete two-process ownership transfer. No environment toggle can enable it.
+pub const FRESH_UPDATER_HANDOFF_ENABLED: bool = false;
+
+pub fn updater_candidate_startup_gate(root: &Path, runtime: &Path) -> Result<()> {
+    if !FRESH_UPDATER_HANDOFF_ENABLED {
+        return Ok(());
+    }
+    updater_role_admission::candidate_startup_from_environment(root, runtime)
+}
+
+pub fn try_updater_successor_handoff(root: &Path, runtime: &Path, generation: u64) -> Result<bool> {
+    if !FRESH_UPDATER_HANDOFF_ENABLED {
+        return Ok(false);
+    }
+    updater_role_admission::start_and_admit_successor(root, runtime, generation)
+}

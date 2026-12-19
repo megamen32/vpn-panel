@@ -797,6 +797,16 @@ pub fn committed_transition(
     generation_floor: u64,
     expected_transaction: Option<&str>,
 ) -> Result<Option<CommittedTransition>, String> {
+    with_committed_transition(root, generation_floor, expected_transaction, Ok)
+}
+
+/// Run evidence publication under the same store lock as exact-current readback.
+pub fn with_committed_transition<T>(
+    root: &Path,
+    generation_floor: u64,
+    expected_transaction: Option<&str>,
+    checked: impl FnOnce(CommittedTransition) -> Result<T, String>,
+) -> Result<Option<T>, String> {
     if !root.exists() {
         return Ok(None);
     }
@@ -819,7 +829,7 @@ pub fn committed_transition(
     };
     let current_digest = manifest_digest(&verify_bundle(&root.join(&current))?)?;
     let prior_digest = manifest_digest(&verify_bundle(&root.join(prior))?)?;
-    Ok(transition_matches(
+    transition_matches(
         &transition,
         generation_floor,
         expected_transaction,
@@ -828,7 +838,8 @@ pub fn committed_transition(
         Some(&prior_digest),
         &current_digest,
     )
-    .then_some(transition))
+    .then(|| checked(transition))
+    .transpose()
 }
 
 #[cfg(test)]
