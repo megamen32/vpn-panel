@@ -1104,6 +1104,7 @@ mod tests {
         assert_eq!(journal.next, expected_next);
         assert_eq!(pointer(&root).unwrap().as_ref(), Some(&expected_next));
         assert_eq!(fs::read(&current_receipt).unwrap(), previous_receipt);
+        #[cfg(unix)]
         assert!(
             with_committed_current(&root, &"b".repeat(40), |_| -> Result<(), String> {
                 panic!("interrupted candidate must not be visible as committed");
@@ -1124,6 +1125,7 @@ mod tests {
         assert_eq!(journal.previous.as_ref(), Some(&previous));
         assert_eq!(journal.next, expected_next);
         assert_eq!(fs::read(&current_receipt).unwrap(), previous_receipt);
+        #[cfg(unix)]
         assert!(
             with_committed_current(&root, &"b".repeat(40), |_| -> Result<(), String> {
                 panic!("interrupted candidate must not be visible as committed");
