@@ -27,6 +27,43 @@ enum DnsError: Error, CustomStringConvertible {
     }
 }
 
+// The guarded root broker calls only this argument-free readback. The scope
+// follows the same enabled services and DNS properties as the actual writer.
+func watchdogDnsPreimage() throws -> Data {
+    guard let prefs = SCPreferencesCreate(nil, "Bez guarded DNS readback" as CFString, nil),
+          let location = SCNetworkSetCopyCurrent(prefs),
+          let locationID = SCNetworkSetGetSetID(location) as String?,
+          let services = SCNetworkSetCopyServices(location) as? [SCNetworkService], services.count <= 256
+    else { throw DnsError.failed("DNS readback scope unavailable") }
+    var rows: [String:[String:Any]] = [:]
+    for service in services where SCNetworkServiceGetEnabled(service) {
+        guard let dns = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeDNS) else { continue }
+        guard let id = SCNetworkServiceGetServiceID(service) as String?, rows[id] == nil
+        else { throw DnsError.failed("DNS readback service identity ambiguous") }
+        let configuration = SCNetworkProtocolGetConfiguration(dns) as? [String:Any] ?? [:]
+        let addressKey = kSCPropNetDNSServerAddresses as String, portKey = kSCPropNetDNSServerPort as String
+        var row: [String:Any] = [:]
+        if let values = configuration[addressKey] {
+            guard let addresses = values as? [String], addresses.count <= 32,
+                  addresses.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) else {
+                throw DnsError.failed("DNS address readback is not canonical")
+            }
+            row["addresses"] = addresses
+        }
+        if let value = configuration[portKey] {
+            guard let port = value as? NSNumber, CFGetTypeID(port) != CFBooleanGetTypeID(),
+                  port.intValue > 0, port.intValue <= 65535, port.doubleValue == Double(port.intValue) else {
+                throw DnsError.failed("DNS port readback is not canonical")
+            }
+            row["port"] = port.intValue
+        }
+        rows[id] = row
+    }
+    guard !rows.isEmpty else { throw DnsError.failed("No verifiable DNS services") }
+    return try JSONSerialization.data(withJSONObject:["schema":"bez.native-watchdog-dns-preimage.v1",
+        "location":locationID, "services":rows], options:[.sortedKeys])
+}
+
 func configure(action: String, snapshot: URL, target: String?, preferencesID: CFString? = nil) throws {
     guard let preferences = SCPreferencesCreate(nil, "Bez Smart DNS" as CFString, preferencesID),
           SCPreferencesLock(preferences, true) else {
@@ -129,6 +166,10 @@ func configure(action: String, snapshot: URL, target: String?, preferencesID: CF
     if restore { try writeSnapshot() }
 }
 
+if CommandLine.arguments.dropFirst() == ["watchdog-preimage"] {
+    do { FileHandle.standardOutput.write(try watchdogDnsPreimage()); exit(0) }
+    catch { FileHandle.standardError.write(Data("DNS preimage readback failed\n".utf8)); exit(1) }
+}
 guard (3...4).contains(CommandLine.arguments.count), ["apply", "restore"].contains(CommandLine.arguments[1]) else { exit(2) }
 do {
     try configure(action: CommandLine.arguments[1], snapshot: URL(fileURLWithPath: CommandLine.arguments[2]), target: CommandLine.arguments.count == 4 ? CommandLine.arguments[3] : nil)

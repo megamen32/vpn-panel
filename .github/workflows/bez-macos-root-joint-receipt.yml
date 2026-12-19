@@ -1,0 +1,34 @@
+name: Bez native protected joint route and DNS receipt
+
+on:
+  push:
+    branches: ['acceptance/macos-root-joint-receipt']
+    paths:
+      - '.github/workflows/bez-macos-root-joint-receipt.yml'
+      - 'scripts/check-macos-root-joint-receipt.sh'
+      - 'src/macos-smart-dns.ts'
+      - 'src/macos-native-xray.ts'
+      - 'rust/bez-autoheal/crates/bez-agent/src/bin/native_xray/**'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify the exact fixed root broker and joint expiry receipt without network writes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install 1.82.0 --profile minimal
+          node --test tests/macos-watchdog-network-receipt.test.mjs
+          bash scripts/check-macos-root-joint-receipt.sh

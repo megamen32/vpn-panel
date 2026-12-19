@@ -8,6 +8,12 @@ mod macos;
 mod policy;
 #[path = "native_xray/proxy.rs"]
 mod proxy;
+#[cfg(any(test, target_os = "macos"))]
+#[path = "native_xray/route_preimage.rs"]
+mod route_preimage;
+#[cfg(any(test, target_os = "macos"))]
+#[path = "native_xray/watchdog_enrollment.rs"]
+mod watchdog_enrollment;
 
 fn main() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
