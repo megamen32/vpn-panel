@@ -213,16 +213,11 @@ $Bin='{}'
 $Programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
 $Directory=Join-Path $Programs 'Bez'
 [void][IO.Directory]::CreateDirectory($Directory)
-$Shell=New-Object -ComObject WScript.Shell
-$Shortcut=$Shell.CreateShortcut((Join-Path $Directory 'Bez.lnk'))
-# WScript.Shell receives absolute normalized Win32 paths, not mixed
-# separators or a command-line string as a shortcut target.
-$Shortcut.TargetPath=[IO.Path]::GetFullPath('{}')
+Initialize-BezShellLink
+$Target=[IO.Path]::GetFullPath('{}')
 $Launcher=[IO.Path]::GetFullPath('{}')
-$Shortcut.Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{{0}}" web' -f $Launcher
-$Shortcut.WorkingDirectory=[IO.Path]::GetFullPath('{}')
-$Shortcut.WindowStyle=7
-$Shortcut.Save()
+$Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{{0}}" web' -f $Launcher
+[BezShellLink]::Save((Join-Path $Directory 'Bez.lnk'),$Target,$Arguments,[IO.Path]::GetFullPath('{}'))
 $Existing=[Environment]::GetEnvironmentVariable('Path','User')
 $Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.TrimEnd('\')}})
 [Environment]::SetEnvironmentVariable('Path',(@($Bin)+$Rest -join ';'),'User')
@@ -236,6 +231,8 @@ $Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.Tr
     // legacy console input codepage. No credential is embedded in this helper.
     let registration = root.join(".desktop-registration.ps1");
     let mut bytes = vec![0xef, 0xbb, 0xbf];
+    bytes.extend_from_slice(include_bytes!("windows-shortcut.ps1"));
+    bytes.push(b'\n');
     bytes.extend_from_slice(script.as_bytes());
     write_private(&registration, &bytes)?;
     let registered = checked(
