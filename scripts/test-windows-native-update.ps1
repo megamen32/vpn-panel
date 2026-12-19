@@ -3,10 +3,12 @@ param(
  [Parameter(Mandatory=$true)][string]$BaselineRuntime,
  [Parameter(Mandatory=$true)][string]$ExpectedCommit,
  [Parameter(Mandatory=$true)][string]$ReportDir,
- [switch]$VerifyLegacyMigrationFallback
+ [switch]$VerifyLegacyMigrationFallback,
+ [switch]$VerifyFreshFirstHandoff
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if($VerifyFreshFirstHandoff -and $VerifyLegacyMigrationFallback){throw 'Fresh handoff and legacy fallback are separate acceptance scenarios'}
 if(-not $IsWindows){throw 'Native updater acceptance requires Windows'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Native updater temporary trust requires a disposable GitHub-hosted runner'}
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -33,12 +35,14 @@ $failures=[Collections.Generic.List[string]]::new()
 $report=[ordered]@{
  schema='bez.windows.updater.acceptance.v1';sourceCommit=$ExpectedCommit
  failureStage=$null;managedJobMismatch=$null
+ freshFirstHandoff=$false;freshOldSelfExit=$false;freshNextRequestVerified=$false
  baselineSourceCommit=$null;httpsAuthenticated=$false;baselineInstalled=$false
  modifiedDownloadRejected=$false;automaticUpgradePassed=$false;settingsPreserved=$false
  currentConsumersVerified=$false;interruptedJournalRecoveryPassed=$false
  temporaryTrustStore='LocalMachine\Root';temporaryTrustThumbprint=$null;temporaryTrustVerified=$false
  temporaryTrustRemoved=$false;ownedProcessesStopped=$false;passed=$false
 }
+$oldWatcher=$null;$nextWatcher=$null;
 $stage='prepare';$fixture=$null;$fixtureOut=$null;$fixtureError=$null;$certificate=$null;$key=$null;$store=$null;$trustAddAttempted=$false
 $bez=Join-Path $PayloadDir 'bez.exe'
 function Assert-True([bool]$Value,[string]$Message){if(-not $Value){throw $Message}}
@@ -234,6 +238,12 @@ try{
  $preserved=Settings-Hash
  # The authentic old binary predates the pipe fix. Its normal desktop start
  # uses disk standard handles; all candidate capture/installer gates stay strict.
+ if($VerifyFreshFirstHandoff){
+  foreach($exe in @($baselineBez,$bez)){
+   $proof=Invoke-Native -File $exe -Arguments @('auto-update','disposable-build-proof') -Seconds 10
+   Assert-True ($proof.Stdout.Trim() -ceq 'bez.windows.fresh-updater.debug-fixture.v1') 'Both exact updater runtimes must be disposable Windows debug protocol builds'
+  }
+ }
  $stage='baseline-start'
  $baselineLaunch=Start-OldBaselineDesktop -Executable $baselineBez -Manifest (Join-Path $BaselineRuntime 'runtime-manifest.json') -App $app -Directory $ReportDir
  $report.baselineExecutableSha256=$baselineLaunch.executableSha256
@@ -262,6 +272,17 @@ try{
   Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals($actualPath,$expectedPath) -and [StringComparer]::OrdinalIgnoreCase.Equals($livePath,$expectedPath)) 'Baseline consumer is not the exact installed executable'
  }
  $report.baselineInstalled=$true
+ if($VerifyFreshFirstHandoff){
+  $rolePath=Join-Path $app 'runtime-jobs/com.bezrabotnyi.bez-auto-update.json'
+  $oldRole=Get-Content -LiteralPath $rolePath -Raw|ConvertFrom-Json
+  $oldWatcher=Get-Process -Id $oldRole.pid -ErrorAction Stop
+  [void]$oldWatcher.Handle
+  $oldBirth=[uint64]$oldWatcher.StartTime.ToUniversalTime().ToFileTimeUtc()
+  Assert-True ($oldBirth -eq [uint64]$oldRole.created) 'Exact baseline watcher is no longer the registered process'
+  $oldReceipt=Join-Path $app ('runtime-updater-launches/'+$oldRole.created+'.updater-launch.json')
+  $oldProof=Get-Content -LiteralPath $oldReceipt -Raw|ConvertFrom-Json
+  Assert-True ($oldProof.role -ceq 'updater-watcher' -and $oldProof.sourceCommit -ceq $baseline.sourceCommit -and $oldProof.process.pid -eq $oldRole.pid -and [uint64]$oldProof.process.created -eq $oldBirth) 'Baseline lacks an exact live role-bound launch receipt'
+ }
  [void](Invoke-Native -File $baselineBez -Arguments @('auto-update','check'))
  $available=(Invoke-Native -File $baselineBez -Arguments @('auto-update','status')).Stdout|ConvertFrom-Json
  Assert-True ($available.updateAvailable -eq $true -and $available.latestSourceCommit -ceq $ExpectedCommit) 'Updater did not discover the authentic newer source'
@@ -295,20 +316,58 @@ try{
  }
  $report.httpsAuthenticated=$true
 
- # Simulate a crash after a real candidate pointer switch, then exercise the
- # normal recovery command. Both release identities and executables are genuine.
- $accepted=Get-Content -LiteralPath (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') -Raw|ConvertFrom-Json
- Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'update-journal.json') @{phase='activating';next=$beforePointer.target;previous=$accepted.target}
- Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') $beforePointer
- $stage='recover-journal'
- $recovery=(Invoke-Native -File $bez -Arguments @('runtime','recover') -Seconds 60).Stdout|ConvertFrom-Json
- Assert-True ($recovery.recovered -eq $true -and (Read-Current).sourceCommit -ceq $ExpectedCommit) 'Interrupted activation recovery did not restore the accepted pointer'
- $stage='restart-after-journal-recovery'
- [void](Invoke-Native -File $bez -Arguments @('runtime','start'))
- $stage='verify-recovery'
- Verify-Consumers
- Assert-True ((Settings-Hash) -ceq $preserved) 'Journal recovery changed settings'
- $report.interruptedJournalRecoveryPassed=$true
+ if($VerifyFreshFirstHandoff){
+  $stage='fresh-first-handoff'
+  $until=[DateTime]::UtcNow.AddSeconds(25)
+  do{
+   $role=Get-Content -LiteralPath $rolePath -Raw|ConvertFrom-Json
+   if($role.pid -ne $oldRole.pid){break}
+   if([DateTime]::UtcNow -gt $until){throw 'Fresh updater did not durably replace the old watcher role'}
+   Start-Sleep -Milliseconds 100
+  }while($true)
+  $nextWatcher=Get-Process -Id $role.pid -ErrorAction Stop
+  [void]$nextWatcher.Handle
+  $nextBirth=[uint64]$nextWatcher.StartTime.ToUniversalTime().ToFileTimeUtc()
+  $proof=Get-Content -LiteralPath (Join-Path $app ('runtime-updater-launches/'+$role.created+'.updater-launch.json')) -Raw|ConvertFrom-Json
+  $pointer=Get-Content -LiteralPath (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') -Raw|ConvertFrom-Json
+  $expectedExe=Join-Path (Join-Path $env:BEZ_RUNTIME_ROOT $pointer.target) 'bez.exe'
+  $livePath=[IO.Path]::GetFullPath($nextWatcher.Path)
+  Assert-True ((Read-Current).sourceCommit -ceq $ExpectedCommit -and $nextBirth -eq [uint64]$role.created -and [StringComparer]::OrdinalIgnoreCase.Equals($livePath,[IO.Path]::GetFullPath($expectedExe))) 'New watcher is not the exact live verified release'
+  Assert-True ($proof.role -ceq 'updater-watcher' -and $proof.sourceCommit -ceq $ExpectedCommit -and $proof.process.pid -eq $role.pid -and [uint64]$proof.process.created -eq $nextBirth) 'New watcher lacks the exact committed role launch receipt'
+  $journal=Get-Content -LiteralPath (Join-Path $env:BEZ_RUNTIME_ROOT 'update-journal.json') -Raw|ConvertFrom-Json
+  $claim=(Get-Content -LiteralPath (Join-Path $app 'runtime-updater-handoff/pending.json') -Raw|ConvertFrom-Json).claim
+  Assert-True ($journal.phase -ceq 'committed' -and $journal.next -ceq $pointer.target -and $claim.oldPid -eq $oldRole.pid -and [uint64]$claim.oldCreated -eq $oldBirth -and [string]$claim.transactionId -cmatch '^[0-9a-f]{32}$') 'Fresh role was not transferred under the authentic committed journal'
+  $report.freshFirstHandoff=$true
+  Assert-True ($oldWatcher.WaitForExit(5000) -and $oldWatcher.ExitCode -eq 0) 'Prior owned watcher did not exit its own loop cleanly'
+  $report.freshOldSelfExit=$true
+  $authenticatedBefore=@(Get-Content -LiteralPath $audit|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.authenticated}).Count
+  [void](Invoke-Native -File $bez -Arguments @('auto-update','now'))
+  $until=[DateTime]::UtcNow.AddSeconds(25)
+  do{
+   Start-Sleep -Milliseconds 100
+   $authenticatedAfter=@(Get-Content -LiteralPath $audit|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.authenticated}).Count
+   if($authenticatedAfter -gt $authenticatedBefore -and -not (Test-Path -LiteralPath (Join-Path $app 'auto-update-request'))){break}
+   if([DateTime]::UtcNow -gt $until){throw 'Fresh watcher did not process the next authenticated request'}
+  }while($true)
+  $liveRole=Get-Content -LiteralPath $rolePath -Raw|ConvertFrom-Json
+  Assert-True (-not $nextWatcher.HasExited -and $liveRole.pid -eq $role.pid -and [uint64]$liveRole.created -eq $nextBirth -and (Settings-Hash) -ceq $preserved) 'Fresh watcher ownership or settings changed during the next request'
+  $report.freshNextRequestVerified=$true
+ }else{
+  # Simulate a crash after a real candidate pointer switch, then exercise the
+  # normal recovery command. Both release identities and executables are genuine.
+  $accepted=Get-Content -LiteralPath (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') -Raw|ConvertFrom-Json
+  Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'update-journal.json') @{phase='activating';next=$beforePointer.target;previous=$accepted.target}
+  Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') $beforePointer
+  $stage='recover-journal'
+  $recovery=(Invoke-Native -File $bez -Arguments @('runtime','recover') -Seconds 60).Stdout|ConvertFrom-Json
+  Assert-True ($recovery.recovered -eq $true -and (Read-Current).sourceCommit -ceq $ExpectedCommit) 'Interrupted activation recovery did not restore the accepted pointer'
+  $stage='restart-after-journal-recovery'
+  [void](Invoke-Native -File $bez -Arguments @('runtime','start'))
+  $stage='verify-recovery'
+  Verify-Consumers
+  Assert-True ((Settings-Hash) -ceq $preserved) 'Journal recovery changed settings'
+  $report.interruptedJournalRecoveryPassed=$true
+ }
 }catch{
  $report.failureStage=$stage
  if($_.Exception.Message -cmatch 'managed-job release mismatch: (web|tray|updater)(?="|\s|$)'){
@@ -324,6 +383,8 @@ try{
   catch { $failures.Add('Separate legacy migration fallback receipt could not be written') }
  }
 }finally{
+ if($oldWatcher){$oldWatcher.Dispose()}
+ if($nextWatcher){$nextWatcher.Dispose()}
  try{
   if(Test-Path -LiteralPath (Join-Path $app 'runtime')){[void](Invoke-Native -File $bez -Arguments @('runtime','stop') -Seconds 30)}
   $live=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($app,[StringComparison]::OrdinalIgnoreCase)})
@@ -355,7 +416,8 @@ try{
  foreach($name in $names){[Environment]::SetEnvironmentVariable($name,$prior[$name],'Process')}
  try{Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop}catch{$failures.Add('Temporary fixture cleanup: '+$_.Exception.Message)}
  $report.errors=$failures.ToArray();$report.passed=$failures.Count -eq 0
- Write-Json (Join-Path $ReportDir 'update-result.json') $report
+ $resultName=if($VerifyFreshFirstHandoff){'fresh-first-handoff-result.json'}else{'update-result.json'}
+ Write-Json (Join-Path $ReportDir $resultName) $report
 }
 $report|ConvertTo-Json -Depth 10
 if($failures.Count){throw ($failures -join '; ')}
