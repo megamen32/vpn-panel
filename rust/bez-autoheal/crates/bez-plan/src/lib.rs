@@ -91,6 +91,15 @@ pub fn execute(arguments: &[String], reader: impl Read) -> Result<Option<String>
         durable::sync_path(std::path::Path::new(&arguments[2]))?;
         return Ok(Some("bez.durable-path-sync.v1\n".to_owned()));
     }
+    if command == "geo-catalog-project" {
+        if arguments.len() != 2 || arguments[1] != "--json" {
+            return Err(invalid("expected geo-catalog-project --json"));
+        }
+        let input = read_input(reader, MAX_GEO_INPUT_BYTES)?;
+        let facts = serde_json::from_slice(&input)?;
+        let catalog = bez_domain::geo_catalog::project(facts);
+        return Ok(Some(format!("{}\n", serde_json::to_string(&catalog)?)));
+    }
     if command == "desktop-dns-policy-check" {
         if arguments.len() != 2 || arguments[1] != "--json" {
             return Err(invalid("expected desktop-dns-policy-check --json"));

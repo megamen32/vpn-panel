@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 pub mod codex;
 pub mod geo;
+pub mod geo_catalog;
 pub mod guarded_start;
 pub mod infrastructure;
 pub mod macos_reducer;
