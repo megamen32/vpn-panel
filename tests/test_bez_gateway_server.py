@@ -15,6 +15,7 @@ mod=importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(mod)
 
 def config():
+    # Globally classified literals only for rendering; these tests never dial them.
     return {
       "log":{"loglevel":"warning"},
       "inbounds":[
@@ -23,8 +24,8 @@ def config():
         {"tag":"http-in","port":10809,"listen":"127.0.0.1",
          "protocol":"http"}],
       "outbounds":[
-        {"tag":"de-httpupgrade","protocol":"vless","settings":{"vnext":[{"address":"192.0.2.15","port":443}]}},
-        {"tag":"us-reality","protocol":"vless","settings":{"vnext":[{"address":"192.0.2.10","port":443}]}},
+        {"tag":"de-httpupgrade","protocol":"vless","settings":{"vnext":[{"address":"1.1.1.1","port":443}]}},
+        {"tag":"us-reality","protocol":"vless","settings":{"vnext":[{"address":"8.8.8.8","port":443}]}},
         {"tag":"direct","protocol":"freedom"},
         {"tag":"block","protocol":"blackhole"}],
       "routing":{
@@ -61,8 +62,8 @@ class GatewayTests(unittest.TestCase):
     self.assertTrue(tun["inbounds"][0]["auto_route"])
     self.assertEqual(tun["route"]["rules"][1]["process_name"],["xray"])
     cidrs=tun["route"]["rules"][2]["ip_cidr"]
-    self.assertIn("192.0.2.15/32",cidrs)
-    self.assertIn("192.0.2.10/32",cidrs)
+    self.assertIn("1.1.1.1/32",cidrs)
+    self.assertIn("8.8.8.8/32",cidrs)
     self.assertEqual(tun["route"]["final"],"bez-xray")
  def test_public_direct_ip_rejected(self):
     bad=config()
@@ -173,6 +174,14 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(len(restarts),1)
         self.assertIn(mod.LABEL_XRAY,restarts[0][-1])
         self.assertEqual(json.loads(state.read_text())["failures"],0)
+ def test_endpoint_rejects_non_global_literals(self):
+    for address in ("192.0.2.15", "127.0.0.1", "10.0.0.1", "2606:4700:4700::1111"):
+        with self.subTest(address=address):
+            changed=config()
+            changed["outbounds"][0]["settings"]["vnext"][0]["address"]=address
+            with self.assertRaisesRegex(ValueError, "^ENDPOINT_IP_INVALID$"):
+                mod.endpoint_ipv4(changed)
+
  def test_plan_handles_fixture_without_identity_or_token(self):
     c=config()
     with tempfile.TemporaryDirectory() as tmp:
