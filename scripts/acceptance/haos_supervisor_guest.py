@@ -14,7 +14,9 @@ import time
 import pexpect
 import yaml
 
-from haos_supervisor_contract import LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, store_config
+from haos_supervisor_contract import (
+    LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, store_config, supervisor_current,
+)
 
 SLUG = "bezrabotnyi_transparent_smart_edge"
 PREFIX = LAB_IMAGE.split("/")[0]
@@ -105,8 +107,23 @@ def main():
             vm.expect(r"(?:^|[\r\n])[^\r\n]*#[ ]*$", timeout=90)
         command(vm, "stty -echo", pre_auth_debug=True)
         print("HAOS guest shell ready", flush=True)
-        wait_ready(lambda: cli_json(vm, "supervisor info").get("healthy") is True, 900, "healthy Supervisor")
-        print("Supervisor healthy", flush=True)
+        def read_healthy_supervisor():
+            info = cli_json(vm, "supervisor info")
+            return info if info.get("healthy") is True else None
+
+        starting = wait_ready(read_healthy_supervisor, 900, "healthy Supervisor")
+        if starting.get("update_available") is True:
+            print(f"Updating the disposable Supervisor {starting.get('version')} -> {starting.get('version_latest')}", flush=True)
+            try:
+                command(vm, "ha supervisor update", timeout=300)
+            except RuntimeError as error:
+                # The CLI can lose its connection when Supervisor replaces itself.
+                # Never repeat the write; verify current state below.
+                print(f"Supervisor update command did not return success: {error}", flush=True)
+        current = wait_ready(lambda: supervisor_current(cli_json(vm, "supervisor info")), 480,
+                             "current, healthy Supervisor after native update")
+        assert current is True
+        print("Supervisor healthy and current", flush=True)
 
         cert = base64.b64encode((RUN / "tls" / "ca.crt").read_bytes()).decode()
         # HAOS ships a read-only root. Overlay this existing directory inside the

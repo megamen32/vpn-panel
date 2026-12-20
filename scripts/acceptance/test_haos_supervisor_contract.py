@@ -1,6 +1,6 @@
 import unittest
 
-from haos_supervisor_contract import check_transition, serial_result_pattern, store_config
+from haos_supervisor_contract import check_transition, serial_result_pattern, store_config, supervisor_current
 
 REV = "27c1b65ad9913f61c9dda0e969c65293387a5880"
 REGISTRY = "10.0.2.2:18443/vpn-panel-haos-smart-edge"
@@ -36,3 +36,10 @@ class Contract(unittest.TestCase):
         self.assertRegex("\r\n__HAOS_123abc_0\r\r\n", pattern)
         self.assertRegex("\n__HAOS_123abc_1\n", pattern)
         self.assertNotRegex("printf '\\n__HAOS_123abc_%s\\n'", pattern)
+
+    def test_store_waits_for_current_healthy_supervisor_with_known_versions(self):
+        ready = {"healthy": True, "update_available": False, "version": "2026.12.1", "version_latest": "2026.12.1"}
+        self.assertTrue(supervisor_current(ready))
+        for proposed in [{**ready, "update_available": True}, {**ready, "healthy": False},
+                         {**ready, "version": "2026.6.1"}, {**ready, "version_latest": None}, {}]:
+            self.assertFalse(supervisor_current(proposed))

@@ -26,6 +26,12 @@ def serial_result_pattern(key):
     return rf"(?:^|[\r\n])__HAOS_{re.escape(key)}_(\d+)[\r\n]"
 
 
+def supervisor_current(info):
+    version = info.get("version")
+    return (info.get("healthy") is True and info.get("update_available") is False
+            and isinstance(version, str) and bool(version) and version == info.get("version_latest"))
+
+
 def check_transition(before, after, expected_revision, observed_revision, before_dns, after_dns):
     checks = [
         (before.get("version") == "0.1.40", "no exact baseline"),
