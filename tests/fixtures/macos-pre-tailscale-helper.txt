@@ -1,0 +1,100 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 077
+support="/Library/Application Support/BezVPN"
+[[ $# -eq 1 && "$(id -u)" -eq 0 ]] || exit 2
+bez_privileged_component_trusted() (
+  local component="$1" path metadata uid mode
+  [[ "$component" == "/Library/Application Support/BezVPN/bez-network-control" ]] || return 1
+  for path in /Library "/Library/Application Support" "/Library/Application Support/BezVPN"; do
+    [[ -d "$path" && ! -L "$path" ]] || return 1
+    metadata="$(stat -f '%u:%Lp' "$path")" || return 1
+    IFS=: read -r uid mode <<< "$metadata"
+    [[ "$uid" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    (( (8#$mode & 0022) == 0 )) || return 1
+  done
+  [[ -f "$component" && ! -L "$component" && -x "$component" ]] || return 1
+  metadata="$(stat -f '%u:%Lp' "$component")" || return 1
+  IFS=: read -r uid mode <<< "$metadata"
+  [[ "$uid" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+  (( (8#$mode & 0022) == 0 ))
+)
+
+case "$1" in
+  proxy-capabilities|proxy-on|proxy-off)
+    bez_privileged_component_trusted "$support/bez-network-control" ||
+      { echo "bez: untrusted privileged proxy component" >&2; exit 1; }
+    exec "$support/bez-network-control" "$1" --owner-uid __BEZ_PROXY_UID__
+    ;;
+esac
+bez_native_xray_trusted() (
+  local path metadata uid mode
+  for path in /Library "/Library/Application Support" "$support" "$support/runtime"; do
+    [[ -d "$path" && ! -L "$path" ]] || return 1
+    metadata="$(stat -f '%u:%Lp' "$path")" || return 1
+    IFS=: read -r uid mode <<< "$metadata"
+    [[ "$uid" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    (( (8#$mode & 0022) == 0 )) || return 1
+  done
+  for path in "$support/runtime/bez-native-xray" "$support/native-xray-policy.json"; do
+    [[ -f "$path" && ! -L "$path" ]] || return 1
+    metadata="$(stat -f '%u:%Lp' "$path")" || return 1
+    IFS=: read -r uid mode <<< "$metadata"
+    [[ "$uid" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    (( (8#$mode & 0022) == 0 )) || return 1
+  done
+  [[ -x "$support/runtime/bez-native-xray" ]]
+)
+case "$1" in
+  native-check|native-fd)
+    bez_native_xray_trusted || { echo "bez: untrusted native Xray broker" >&2; exit 1; }
+    if [[ "$1" == native-check ]]; then
+      exec "$support/runtime/bez-native-xray" check --owner-uid __BEZ_PROXY_UID__
+    fi
+    exec "$support/runtime/bez-native-xray" lend --owner-uid __BEZ_PROXY_UID__
+    ;;
+esac
+bez_native_dns_trusted() (
+  local path metadata uid mode
+  for path in /Library "/Library/Application Support" "$support" "$support/runtime"; do
+    [[ -d "$path" && ! -L "$path" ]] || return 1
+    metadata="$(stat -f '%u:%Lp' "$path")" || return 1
+    IFS=: read -r uid mode <<< "$metadata"
+    [[ "$uid" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    (( (8#$mode & 0022) == 0 )) || return 1
+  done
+  path="$support/runtime/bez-native-dns"
+  [[ -f "$path" && ! -L "$path" && -x "$path" ]] || return 1
+  metadata="$(stat -f '%u:%Lp' "$path")" || return 1
+  IFS=: read -r uid mode <<< "$metadata"
+  [[ "$uid" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+  (( (8#$mode & 0022) == 0 ))
+)
+case "$1" in
+  vpn-on|vpn-off)
+    bez_native_dns_trusted || { echo "bez: untrusted native VPN controller" >&2; exit 1; }
+    exec "$support/runtime/bez-native-dns" "$1" --owner-uid __BEZ_PROXY_UID__
+    ;;
+  hosts-vpn2|hosts-vusa|hosts-fin|hosts-off|hosts-confirm-vpn2|hosts-confirm-vusa|hosts-confirm-fin)
+    bez_native_dns_trusted || { echo "bez: untrusted native hosts controller" >&2; exit 1; }
+    exec "$support/runtime/bez-native-dns" "$1" --owner-uid __BEZ_PROXY_UID__
+    ;;
+  dns-port-check|dns-guard-check)
+    bez_native_dns_trusted || { echo "bez: untrusted native DNS controller" >&2; exit 1; }
+    exec "$support/runtime/bez-native-dns" check --owner-uid __BEZ_PROXY_UID__
+    ;;
+  dns-on|dns-off|dns-service-on|dns-service-off|dns-sync-hosts|dns-health-config)
+    bez_native_dns_trusted || { echo "bez: untrusted native DNS controller" >&2; exit 1; }
+    exec "$support/runtime/bez-native-dns" "${1#dns-}" --owner-uid __BEZ_PROXY_UID__
+    ;;
+esac
+case "$1" in
+  check)
+    bez_native_xray_trusted && bez_native_dns_trusted &&
+      bez_privileged_component_trusted "$support/bez-network-control" ||
+      { echo "bez: native privileged components are unavailable" >&2; exit 1; }
+    exec "$support/runtime/bez-native-dns" check --owner-uid __BEZ_PROXY_UID__
+    ;;
+esac
+exit 2
