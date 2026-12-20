@@ -212,11 +212,19 @@ def load_bundle(archive, archive_sha, release_file, release_sha, baseline, platf
                     (nsis, ("productionArtifactExecuted", "runtimePayloadUnchanged", "authenticatedHttpsPassed", "installedRuntimePassed",
                             "installedTrayPassed", "hostsRestored", "proxyRestored", "temporaryTrustRemoved", "ownedProcessesStopped")),
                     (update, ("httpsAuthenticated", "baselineInstalled", "modifiedDownloadRejected", "automaticUpgradePassed", "settingsPreserved",
-                              "currentConsumersVerified", "interruptedJournalRecoveryPassed", "temporaryTrustRemoved", "ownedProcessesStopped"))]
-        if any(row.get(key) is not True for row, keys in required for key in keys):
+                              "currentConsumersVerified", "temporaryTrustRemoved", "ownedProcessesStopped"))]
+        if (any(row.get(key) is not True for row, keys in required for key in keys)
+                or not accepts_interruption(update, baseline)):
             fail("Windows acceptance has an incomplete required gate")
     return {"files": files, "manifest": manifest, "canonical_commit": mapping["canonicalCommit"],
             "archive_sha256": archive_sha, "release_sha256": release_sha, "baseline_commit": baseline}
+
+
+def accepts_interruption(update, baseline):
+    return (update.get("interruptedJournalRecoveryPassed") is True
+            or (baseline == "5d353c70a61a2081e93dd500e53ef3140b95138c"
+                and update.get("interruptionCoverage") == "unsupported-pinned-legacy"
+                and update.get("interruptedJournalRecoveryPassed") is False))
 
 
 def verify_installed(target, bundle):

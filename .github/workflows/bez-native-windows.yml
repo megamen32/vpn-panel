@@ -404,6 +404,7 @@ jobs:
               "Automatic upgrade and consumers: $($update.automaticUpgradePassed) / $($update.currentConsumersVerified)"
               "Modified payload rejected: $($update.modifiedDownloadRejected)"
               "Interrupted journal recovery: $($update.interruptedJournalRecoveryPassed)"
+              "Interruption coverage: $($update.interruptionCoverage)"
               "Temporary trust removed: $($update.temporaryTrustRemoved)"
             ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }

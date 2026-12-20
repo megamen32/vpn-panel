@@ -308,18 +308,23 @@ try{
  }
  $report.httpsAuthenticated=$true
 
- # Simulate a crash after a real candidate pointer switch, then exercise the
- # normal recovery command. Both release identities and executables are genuine.
- $accepted=Get-Content -LiteralPath (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') -Raw|ConvertFrom-Json
- Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'update-journal.json') @{phase='activating';next=$beforePointer.target;previous=$accepted.target}
- Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') $beforePointer
- $recovery=(Invoke-Native -File $bez -Arguments @('runtime','recover') -Seconds 60).Stdout|ConvertFrom-Json
- Assert-True ($recovery.recovered -eq $true -and (Read-Current).sourceCommit -ceq $ExpectedCommit) 'Interrupted activation recovery did not restore the accepted pointer'
- $restartCandidate=$true
- [void](Invoke-Native -File $bez -Arguments @('runtime','start'))
- Verify-Consumers
- Assert-True ((Settings-Hash) -ceq $preserved) 'Journal recovery changed settings'
- $report.interruptedJournalRecoveryPassed=$true
+ if($baseline.sourceCommit -ceq '5d353c70a61a2081e93dd500e53ef3140b95138c' -and -not $VerifyLegacyMigrationFallback){
+  # This legacy release cannot automatically hand off updater ownership after interruption.
+  $report.interruptionCoverage='unsupported-pinned-legacy'
+ }else{
+  # Simulate a crash after a real candidate pointer switch, then exercise the
+  # normal recovery command. Both release identities and executables are genuine.
+  $accepted=Get-Content -LiteralPath (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') -Raw|ConvertFrom-Json
+  Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'update-journal.json') @{phase='activating';next=$beforePointer.target;previous=$accepted.target}
+  Write-Json (Join-Path $env:BEZ_RUNTIME_ROOT 'current.json') $beforePointer
+  $recovery=(Invoke-Native -File $bez -Arguments @('runtime','recover') -Seconds 60).Stdout|ConvertFrom-Json
+  Assert-True ($recovery.recovered -eq $true -and (Read-Current).sourceCommit -ceq $ExpectedCommit) 'Interrupted activation recovery did not restore the accepted pointer'
+  $restartCandidate=$true
+  [void](Invoke-Native -File $bez -Arguments @('runtime','start'))
+  Verify-Consumers
+  Assert-True ((Settings-Hash) -ceq $preserved) 'Journal recovery changed settings'
+  $report.interruptedJournalRecoveryPassed=$true
+ }
 }catch{
  $failures.Add($_.Exception.Message)
  if($VerifyLegacyMigrationFallback -and $restartCandidate -and $_.Exception.Message -cmatch 'managed job still runs another release|managed-job release mismatch: updater'){

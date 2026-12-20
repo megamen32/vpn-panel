@@ -183,6 +183,28 @@ class PublicationTests(unittest.TestCase):
             publication.atomic(self.current(), b"attempted update", expected=publication.proof.sha(old))
         self.assertEqual(self.current().read_bytes(), b"later owner during pointer fsync")
 
+    def test_only_exact_legacy_baseline_can_explicitly_skip_interruption(self):
+        pinned = "5d353c70a61a2081e93dd500e53ef3140b95138c"
+        approved = {"interruptedJournalRecoveryPassed": False,
+                    "interruptionCoverage": "unsupported-pinned-legacy"}
+        self.assertTrue(publication.accepts_interruption(approved, pinned))
+        self.assertFalse(publication.accepts_interruption(approved, BASELINE))
+        self.assertFalse(publication.accepts_interruption({"interruptedJournalRecoveryPassed": False}, pinned))
+        self.assertFalse(publication.accepts_interruption({"interruptionCoverage": "unsupported-pinned-legacy"}, pinned))
+        self.assertTrue(publication.accepts_interruption({"interruptedJournalRecoveryPassed": True}, BASELINE))
+        self.update.update(approved, baselineSourceCommit=pinned)
+        self.save()
+        with patch.dict(globals(), BASELINE=pinned):
+            self.assertEqual(self.load()["baseline_commit"], pinned)
+            self.update["automaticUpgradePassed"] = False
+            self.save()
+            with self.assertRaisesRegex(ValueError, "incomplete required gate"):
+                self.load()
+            self.update.update(automaticUpgradePassed=True, passed=False)
+            self.save()
+            with self.assertRaisesRegex(ValueError, "genuine upgrade acceptance"):
+                self.load()
+
     def test_updater_platform_and_version_must_match_and_be_present(self):
         for key, wrong in (("platform", "windows-arm64"), ("version", "9.9.9")):
             original = self.update[key]
