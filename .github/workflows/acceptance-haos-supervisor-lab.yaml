@@ -1,0 +1,55 @@
+name: HAOS real Supervisor update (disposable)
+on:
+  push:
+    branches: [acceptance/haos-supervisor-lab-20261220]
+permissions:
+  contents: read
+concurrency:
+  group: haos-supervisor-lab-20261220
+  cancel-in-progress: true
+env:
+  CANDIDATE_SHA: "27c1b65ad9913f61c9dda0e969c65293387a5880"
+  APP_PATH: deploy/haos/transparent-smart-edge-addon
+jobs:
+  supervisor:
+    if: ${{ github.repository == 'megamen32/vpn-panel' && github.event.repository.private == false }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s scripts/acceptance -p test_haos_supervisor_contract.py
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify and stage exact released source
+        working-directory: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(sed -n 's/^version: *"\([^"]*\)".*/\1/p' "$APP_PATH/config.yaml")" = 0.1.41
+          python3 scripts/render-telegram-lan-policy.py --check
+          python3 scripts/stage-infrastructure-planner.py --revision "$CANDIDATE_SHA" --output "$APP_PATH/shared-autoheal"
+      - name: Build exact candidate and load into this runner only
+        uses: home-assistant/builder/actions/build-image@4de35182ce1e329181bffcbcc84d33db5e2c7e10
+        with:
+          arch: aarch64
+          version: "0.1.41"
+          container-registry-password: ""
+          context: ./candidate/${{ env.APP_PATH }}
+          image: ghcr.io/megamen32/aarch64-vpn-panel-haos-smart-edge
+          image-tags: lab
+          labels: |
+            io.hass.type=app
+            io.hass.name=VPN Panel Smart Edge
+            org.opencontainers.image.source=https://github.com/megamen32/vpn-panel
+            org.opencontainers.image.revision=${{ env.CANDIDATE_SHA }}
+          cache-image-tag: public-ci
+          cache-gha-scope: smart-edge-public
+          cosign: "false"
+          load: "true"
+          push: "false"
+      - name: Upgrade through the real Supervisor using the isolated Store
+        run: bash scripts/acceptance/run-haos-supervisor-lab.sh "candidate/$APP_PATH/config.yaml"

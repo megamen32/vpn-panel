@@ -1,0 +1,32 @@
+import unittest
+
+from haos_supervisor_contract import check_transition, store_config
+
+REV = "27c1b65ad9913f61c9dda0e969c65293387a5880"
+REGISTRY = "10.0.2.2:18443/vpn-panel-haos-smart-edge"
+SOURCE = 'name: Lab\nversion: "0.1.41"\nimage: "ghcr.io/megamen32/vpn-panel-haos-smart-edge"\n'
+
+
+class Contract(unittest.TestCase):
+    def test_change_only_image_for_lab(self):
+        self.assertEqual(store_config(SOURCE, "0.1.41"), SOURCE.replace("ghcr.io/megamen32/vpn-panel-haos-smart-edge", REGISTRY))
+
+    def test_add_image_when_context_has_no_image(self):
+        self.assertIn(f'image: "{REGISTRY}"', store_config(SOURCE.split("image:")[0], "0.1.41"))
+
+    def test_wrong_version_or_unexpected_image_fail_closed(self):
+        for source in [SOURCE.replace("0.1.41", "0.1.40"), SOURCE.replace("ghcr.io", "other.invalid"),
+                       SOURCE + 'image: "other.invalid/image"\n']:
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                store_config(source, "0.1.41")
+
+    def test_transition_requires_running_baseline_and_candidate(self):
+        before = {"version": "0.1.40", "state": "started", "options": {"dns_port": 1053}}
+        after = {"version": "0.1.41", "state": "started", "options": {"dns_port": 1053}}
+        check_transition(before, after, REV, REV, True, True)
+        for args in [(after, after, REV, REV, True, True), (before, after, REV, "0" * 40, True, True),
+                     (before, after, REV, REV, True, False), (before, after, REV, REV, False, True),
+                     (before, {**after, "state": "stopped"}, REV, REV, True, True),
+                     (before, {**after, "options": {"dns_port": 53}}, REV, REV, True, True)]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                check_transition(*args)

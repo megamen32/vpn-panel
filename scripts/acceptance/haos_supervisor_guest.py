@@ -1,0 +1,154 @@
+"""Exercise the real Home Assistant Supervisor app upgrade inside QEMU."""
+
+import base64
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import time
+
+import pexpect
+import yaml
+
+from haos_supervisor_contract import LAB_IMAGE, check_transition, sandbox_options, store_config
+
+SLUG = "bezrabotnyi_transparent_smart_edge"
+PREFIX = LAB_IMAGE.split("/")[0]
+RUN = Path(os.environ["RUNNER_TEMP"]) / "haos-lab"
+
+
+def exec_host(*argv, **kw):
+    return subprocess.run(argv, check=True, text=True, **kw).stdout
+
+
+def publish_store(source, version):
+    config = sandbox_options(yaml.safe_load(store_config(source.read_text(), version)))
+    repo = RUN / "http" / "store"
+    app = repo / SLUG
+    app.mkdir(parents=True, exist_ok=True)
+    (app / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+    if not (repo / ".git").exists():
+        exec_host("git", "init", "--initial-branch=main", str(repo), stdout=subprocess.DEVNULL)
+        (repo / "repository.yaml").write_text('name: "BezVPN disposable fixture"\nmaintainer: "BezVPN CI"\nurl: "http://10.0.2.2:18080/store/.git"\n')
+    exec_host("git", "-C", str(repo), "add", ".", stdout=subprocess.DEVNULL)
+    exec_host("git", "-C", str(repo), "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+              "commit", "-m", version, stdout=subprocess.DEVNULL)
+    exec_host("git", "-C", str(repo), "update-server-info")
+
+
+def command(vm, text, timeout=100, private=False):
+    key = hashlib.sha256(text.encode()).hexdigest()[:14]
+    vm.sendline(f"{text}; printf '\\n__HAOS_{key}_%s\\n' \"$?\"")
+    try:
+        vm.expect(rf"__HAOS_{key}_(\d+)\r?\n", timeout=timeout)
+    except (pexpect.TIMEOUT, pexpect.EOF):
+        raise RuntimeError("guest command did not complete" if private else f"guest command timed out: {text}") from None
+    status = int(vm.match.group(1))
+    output = vm.before.strip()
+    if status:
+        raise RuntimeError("guest authentication command failed" if private else f"guest command failed ({status}): {text}\n{output}")
+    return output
+
+
+def cli_json(vm, command_text):
+    raw = command(vm, f"ha --raw-json {command_text}")
+    payload = json.loads(raw[raw.index("{"):])
+    if payload.get("result") != "ok":
+        raise RuntimeError(f"Supervisor rejected {command_text}: {payload.get('message')}")
+    return payload["data"]
+
+
+def wait_ready(check, seconds, description):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            value = check()
+            if value:
+                return value
+        except (ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+            pass
+        time.sleep(8)
+    raise RuntimeError(f"timed out waiting for {description}")
+
+
+def dns():
+    ans = exec_host("dig", "+short", "+time=4", "+tries=1", "-p", "21053", "@127.0.0.1", "example.com", "A", capture_output=True)
+    return any(isinstance(ipaddress.ip_address(row), ipaddress.IPv4Address) for row in ans.splitlines())
+
+
+def main():
+    revision = os.environ["CANDIDATE_SHA"]
+    candidate = RUN / "candidate-config.yaml"
+    publish_store(RUN / "baseline-config.yaml", "0.1.40")
+    server = subprocess.Popen(["python3", "-m", "http.server", "18080", "--bind", "127.0.0.1",
+                               "--directory", str(RUN / "http")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    vm = None
+    try:
+        vm = pexpect.spawn("qemu-system-aarch64", [
+            "-machine", "virt", "-accel", "tcg,thread=multi", "-cpu", "cortex-a72", "-smp", "2", "-m", "4096",
+            "-bios", "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "-nographic", "-no-reboot",
+            "-drive", f"if=virtio,format=qcow2,file={RUN / 'haos.qcow2'}",
+            "-netdev", "user,id=n,hostfwd=udp:127.0.0.1:21053-:1053",
+            "-device", "virtio-net-pci,netdev=n",
+        ], encoding="utf-8", codec_errors="replace")
+        vm.expect("homeassistant login:", timeout=600)
+        vm.sendline("root")
+        selection = vm.expect([r"ha\s*>", r"#[ ]"], timeout=180)
+        if selection == 0:
+            vm.sendline("login")
+            vm.expect(r"#[ ]", timeout=90)
+        command(vm, "stty -echo")
+        print("HAOS guest shell ready", flush=True)
+        wait_ready(lambda: cli_json(vm, "supervisor info").get("healthy") is True, 900, "healthy Supervisor")
+        print("Supervisor healthy", flush=True)
+
+        cert = base64.b64encode((RUN / "tls" / "ca.crt").read_bytes()).decode()
+        # Docker's native per-registry CA directory; scoped solely to the fixture endpoint.
+        command(vm, f"mkdir -p /etc/docker/certs.d/{PREFIX} && "
+                f"printf %s {shlex.quote(cert)} | base64 -d > /etc/docker/certs.d/{PREFIX}/ca.crt")
+        password = (RUN / "registry-password").read_text().strip()
+        command(vm, f"ha docker registries add {PREFIX} --username bezvpn-fixture "
+                    f"--password {shlex.quote(password)}", private=True)
+
+        command(vm, "ha store add http://10.0.2.2:18080/store/.git", timeout=200)
+        catalog = cli_json(vm, "store apps")
+        slugs = [app["slug"] for app in catalog["addons"] if app["slug"].endswith("_" + SLUG)]
+        if len(slugs) != 1 or not re.fullmatch(r"[a-z0-9_]+", slugs[0]):
+            raise RuntimeError("expected exactly one fixture store app")
+        slug = slugs[0]
+        command(vm, f"ha apps install {slug}", timeout=420)
+        if cli_json(vm, f"apps info {slug}").get("state") != "started":
+            command(vm, f"ha apps start {slug}", timeout=180)
+        before_dns = wait_ready(dns, 180, "baseline DNS query")
+        before = cli_json(vm, f"apps info {slug}")
+        print(f"Supervisor baseline {before.get('version')} is answering DNS", flush=True)
+        baseline_image = command(vm, f"docker inspect -f '{{{{.Image}}}}' addon_{slug}")
+        if baseline_image != (RUN / "baseline-image-id").read_text().strip():
+            raise RuntimeError("running baseline image ID differs from pinned registry baseline")
+
+        publish_store(candidate, "0.1.41")
+        command(vm, "ha store reload", timeout=200)
+        wait_ready(lambda: cli_json(vm, f"apps info {slug}").get("version_latest") == "0.1.41",
+                   180, "0.1.41 visible in the Supervisor Store")
+        command(vm, f"ha apps update {slug}", timeout=420)
+        after_dns = wait_ready(dns, 180, "candidate DNS query")
+        after = cli_json(vm, f"apps info {slug}")
+        installed_image = command(vm, f"docker inspect -f '{{{{.Image}}}}' addon_{slug}")
+        if installed_image != (RUN / "candidate-image-id").read_text().strip():
+            raise RuntimeError("installed image ID differs from the exact candidate build")
+        observed = command(vm, f"docker exec addon_{slug} cat /usr/share/bez/source-revision")
+        check_transition(before, after, revision, observed, before_dns, after_dns)
+        print(f"HAOS Supervisor 0.1.40 -> 0.1.41; aarch64; DNS before/after; revision {observed}; image {installed_image}")
+    finally:
+        if vm is not None:
+            vm.close(force=True)
+        server.terminate()
+        server.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    main()
