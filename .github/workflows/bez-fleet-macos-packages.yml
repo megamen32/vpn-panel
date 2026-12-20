@@ -53,7 +53,10 @@ jobs:
       - name: Actual package, owned Go/utun/DNS, natural expiry and exact safe-off
         run: |
           set -euo pipefail
-          /bin/bash scripts/check-macos-packaged-go-watchdog.sh run "$RUNNER_TEMP/bez-packaged-go"
+          payload_sha="$(git rev-parse HEAD)"
+          test "$payload_sha" = "$BEZ_PACKAGED_SOURCE"
+          # The harness uses this variable for the package receipt, not the workflow revision.
+          GITHUB_SHA="$payload_sha" /bin/bash scripts/check-macos-packaged-go-watchdog.sh run "$RUNNER_TEMP/bez-packaged-go"
       - name: Save tested unsigned package and source receipt
         uses: actions/upload-artifact@v4
         with:
