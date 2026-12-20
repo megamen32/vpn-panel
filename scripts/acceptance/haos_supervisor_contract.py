@@ -22,6 +22,10 @@ def sandbox_options(config):
     return {**config, "options": {**active, **{k: v for k, v in overrides.items() if k in active}}}
 
 
+def serial_result_pattern(key):
+    return rf"(?:^|[\r\n])__HAOS_{re.escape(key)}_(\d+)[\r\n]"
+
+
 def check_transition(before, after, expected_revision, observed_revision, before_dns, after_dns):
     checks = [
         (before.get("version") == "0.1.40", "no exact baseline"),

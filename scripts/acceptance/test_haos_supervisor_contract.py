@@ -1,6 +1,6 @@
 import unittest
 
-from haos_supervisor_contract import check_transition, store_config
+from haos_supervisor_contract import check_transition, serial_result_pattern, store_config
 
 REV = "27c1b65ad9913f61c9dda0e969c65293387a5880"
 REGISTRY = "10.0.2.2:18443/vpn-panel-haos-smart-edge"
@@ -30,3 +30,9 @@ class Contract(unittest.TestCase):
                      (before, {**after, "options": {"dns_port": 53}}, REV, REV, True, True)]:
             with self.subTest(args=args), self.assertRaises(ValueError):
                 check_transition(*args)
+
+    def test_guest_serial_accepts_qemu_cr_cr_lf_and_rejects_an_echo(self):
+        pattern = serial_result_pattern("123abc")
+        self.assertRegex("\r\n__HAOS_123abc_0\r\r\n", pattern)
+        self.assertRegex("\n__HAOS_123abc_1\n", pattern)
+        self.assertNotRegex("printf '\\n__HAOS_123abc_%s\\n'", pattern)

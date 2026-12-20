@@ -14,7 +14,7 @@ import time
 import pexpect
 import yaml
 
-from haos_supervisor_contract import LAB_IMAGE, check_transition, sandbox_options, store_config
+from haos_supervisor_contract import LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, store_config
 
 SLUG = "bezrabotnyi_transparent_smart_edge"
 PREFIX = LAB_IMAGE.split("/")[0]
@@ -40,12 +40,14 @@ def publish_store(source, version):
     exec_host("git", "-C", str(repo), "update-server-info")
 
 
-def command(vm, text, timeout=100, private=False):
+def command(vm, text, timeout=100, private=False, pre_auth_debug=False):
     key = hashlib.sha256(text.encode()).hexdigest()[:14]
     vm.sendline(f"{text}; printf '\\n__HAOS_{key}_%s\\n' \"$?\"")
     try:
-        vm.expect(rf"__HAOS_{key}_(\d+)\r?\n", timeout=timeout)
+        vm.expect(serial_result_pattern(key), timeout=timeout)
     except (pexpect.TIMEOUT, pexpect.EOF):
+        if pre_auth_debug:
+            print("Guest console framing before authentication:", repr(vm.before[-1800:]), flush=True)
         raise RuntimeError("guest command did not complete" if private else f"guest command timed out: {text}") from None
     status = int(vm.match.group(1))
     output = vm.before.strip()
@@ -97,11 +99,11 @@ def main():
         ], encoding="utf-8", codec_errors="replace")
         vm.expect("homeassistant login:", timeout=600)
         vm.sendline("root")
-        selection = vm.expect([r"ha\s*>", r"#[ ]"], timeout=180)
+        selection = vm.expect([r"(?:^|[\r\n])ha[ ]*>[ ]*", r"(?:^|[\r\n])[^\r\n]*#[ ]*$"], timeout=180)
         if selection == 0:
             vm.sendline("login")
-            vm.expect(r"#[ ]", timeout=90)
-        command(vm, "stty -echo")
+            vm.expect(r"(?:^|[\r\n])[^\r\n]*#[ ]*$", timeout=90)
+        command(vm, "stty -echo", pre_auth_debug=True)
         print("HAOS guest shell ready", flush=True)
         wait_ready(lambda: cli_json(vm, "supervisor info").get("healthy") is True, 900, "healthy Supervisor")
         print("Supervisor healthy", flush=True)
