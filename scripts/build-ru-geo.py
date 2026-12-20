@@ -220,24 +220,29 @@ def singbox_ip_cidrs(geoip: bytes, code: str) -> list[str]:
 
 
 def download(urls: list[str], target: str, proxy: str | None) -> None:
-    for url in urls:
-        request = urllib.request.Request(url, headers={"User-Agent": "vpn-panel-ru-geo/1.0"})
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": proxy, "https": proxy}) if proxy else urllib.request.ProxyHandler({})
-        )
-        try:
-            with opener.open(request, timeout=120) as response:
-                body = response.read()
-        except (urllib.error.URLError, OSError) as error:
-            print(f"download failed for {url}: {error}", file=sys.stderr)
-            continue
-        if len(body) < 1000:
-            print(f"downloaded file from {url} is too small: {len(body)}", file=sys.stderr)
-            continue
-        with open(target, "wb") as handle:
-            handle.write(body)
-        print(f"downloaded {len(body)} bytes from {url}")
-        return
+    # The configured proxy is preferred, but a broken proxy must not stop the
+    # daily build while the sources are reachable directly (Dec 2026 outage).
+    routes = [proxy, None] if proxy else [None]
+    for route in routes:
+        label = "via proxy" if route else "direct"
+        for url in urls:
+            request = urllib.request.Request(url, headers={"User-Agent": "vpn-panel-ru-geo/1.0"})
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": route, "https": route}) if route else urllib.request.ProxyHandler({})
+            )
+            try:
+                with opener.open(request, timeout=120) as response:
+                    body = response.read()
+            except (urllib.error.URLError, OSError) as error:
+                print(f"download failed {label} for {url}: {error}", file=sys.stderr)
+                continue
+            if len(body) < 1000:
+                print(f"downloaded file {label} from {url} is too small: {len(body)}", file=sys.stderr)
+                continue
+            with open(target, "wb") as handle:
+                handle.write(body)
+            print(f"downloaded {len(body)} bytes {label} from {url}")
+            return
     raise SystemExit("no usable source for the geo databases")
 
 
