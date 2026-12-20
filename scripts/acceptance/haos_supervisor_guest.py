@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -12,18 +11,30 @@ import subprocess
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from socketserver import BaseRequestHandler, UDPServer
 
 import pexpect
 import yaml
 
 from haos_supervisor_contract import (
-    LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, smart_git_route, store_config, supervisor_current,
+    LAB_IMAGE, check_transition, fixture_dns_answer, sandbox_options, serial_result_pattern, smart_git_route,
+    store_config, supervisor_current,
 )
 
 SLUG = "bezrabotnyi_transparent_smart_edge"
 PREFIX = LAB_IMAGE.split("/")[0]
 RUN = Path(os.environ["RUNNER_TEMP"]) / "haos-lab"
 STORE_PATH = "/store/.git"
+FIXTURE_ANSWER = "198.51.100.27"
+
+
+class FixtureUpstream(BaseRequestHandler):
+    def handle(self):
+        request, socket = self.request
+        answer = fixture_dns_answer(request)
+        if answer:
+            self.server.answers += 1
+            socket.sendto(answer, self.client_address)
 
 
 class PrivateGitStore(BaseHTTPRequestHandler):
@@ -126,9 +137,28 @@ def wait_ready(check, seconds, description):
     raise RuntimeError(f"timed out waiting for {description}")
 
 
-def dns():
-    ans = exec_host("dig", "+short", "+time=4", "+tries=1", "-p", "21053", "@127.0.0.1", "example.com", "A", capture_output=True)
-    return any(isinstance(ipaddress.ip_address(row), ipaddress.IPv4Address) for row in ans.splitlines())
+def dns(port):
+    ans = exec_host("dig", "+short", "+time=4", "+tries=1", "-p", str(port),
+                    "@127.0.0.1", "example.com", "A", capture_output=True)
+    return FIXTURE_ANSWER in ans.splitlines()
+
+
+def app_dns(vm, slug, phase, upstream):
+    initial = upstream.answers
+    try:
+        return wait_ready(lambda: dns(21053) and upstream.answers > initial, 150,
+                          f"{phase} Smart DNS answer from the disposable upstream")
+    except RuntimeError:
+        print(f"{phase} fixture upstream answers during probe: {upstream.answers - initial}", flush=True)
+        for label, probe in [
+            ("owned container", f"docker inspect -f '{{{{.State.Status}}}} {{{{if .State.Health}}}}{{{{.State.Health.Status}}}}{{{{end}}}}' addon_{slug}"),
+            ("DNS listener", "ss -lun | grep -F ':1053 '"),
+        ]:
+            try:
+                print(f"{label}: {command(vm, probe)}", flush=True)
+            except RuntimeError as error:
+                print(f"{label} not available: {error}", flush=True)
+        raise
 
 
 def main():
@@ -138,8 +168,14 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 18080), PrivateGitStore)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    upstream = UDPServer(("127.0.0.1", 15353), FixtureUpstream)
+    upstream.answers = 0
+    dns_thread = Thread(target=upstream.serve_forever, daemon=True)
+    dns_thread.start()
     vm = None
     try:
+        if not dns(15353):
+            raise RuntimeError("local DNS upstream preflight failed")
         clone = RUN / "shallow-store-preflight"
         # Same Git service, path, port and flags Supervisor uses. The guest
         # reaches this loopback service through the QEMU host alias 10.0.2.2.
@@ -211,24 +247,26 @@ def main():
         command(vm, f"ha apps install {slug}", timeout=420)
         if cli_json(vm, f"apps info {slug}").get("state") != "started":
             command(vm, f"ha apps start {slug}", timeout=180)
-        before_dns = wait_ready(dns, 180, "baseline DNS query")
         before = cli_json(vm, f"apps info {slug}")
-        print(f"Supervisor baseline {before.get('version')} is answering DNS", flush=True)
         baseline_image = command(vm, f"docker inspect -f '{{{{.Image}}}}' addon_{slug}")
         if baseline_image != (RUN / "baseline-image-id").read_text().strip():
             raise RuntimeError("running baseline image ID differs from pinned registry baseline")
+        print(f"Supervisor baseline {before.get('version')} state {before.get('state')} matches pinned image {baseline_image}", flush=True)
+        before_dns = app_dns(vm, slug, "baseline", upstream)
+        print("Supervisor baseline is answering the fixture DNS query", flush=True)
 
         publish_store(candidate, "0.1.41")
         command(vm, "ha store reload", timeout=200)
         wait_ready(lambda: cli_json(vm, f"apps info {slug}").get("version_latest") == "0.1.41",
                    180, "0.1.41 visible in the Supervisor Store")
         command(vm, f"ha apps update {slug}", timeout=420)
-        after_dns = wait_ready(dns, 180, "candidate DNS query")
         after = cli_json(vm, f"apps info {slug}")
         installed_image = command(vm, f"docker inspect -f '{{{{.Image}}}}' addon_{slug}")
         if installed_image != (RUN / "candidate-image-id").read_text().strip():
             raise RuntimeError("installed image ID differs from the exact candidate build")
         observed = command(vm, f"docker exec addon_{slug} cat /usr/share/bez/source-revision")
+        print(f"Supervisor candidate {after.get('version')} state {after.get('state')} matches pinned image {installed_image}", flush=True)
+        after_dns = app_dns(vm, slug, "candidate", upstream)
         check_transition(before, after, revision, observed, before_dns, after_dns)
         print(f"HAOS Supervisor 0.1.40 -> 0.1.41; aarch64; DNS before/after; revision {observed}; image {installed_image}")
     finally:
@@ -237,6 +275,9 @@ def main():
         server.shutdown()
         server.server_close()
         thread.join(timeout=10)
+        upstream.shutdown()
+        upstream.server_close()
+        dns_thread.join(timeout=10)
 
 
 if __name__ == "__main__":

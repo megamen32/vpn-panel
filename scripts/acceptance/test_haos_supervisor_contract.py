@@ -1,7 +1,9 @@
+import struct
 import unittest
 
 from haos_supervisor_contract import (
-    LAB_IMAGE, check_transition, serial_result_pattern, smart_git_route, store_config, supervisor_current,
+    LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, smart_git_route, store_config,
+    supervisor_current, fixture_dns_answer,
 )
 
 REV = "27c1b65ad9913f61c9dda0e969c65293387a5880"
@@ -66,3 +68,21 @@ class Contract(unittest.TestCase):
             ("POST", "/store/.git/git-upload-pack?mock=true"),
         ]:
             self.assertIsNone(smart_git_route(method, url))
+
+    def test_synthetic_upstream_returns_one_transaction_scoped_documentation_address(self):
+        question = bytes.fromhex("076578616d706c6503636f6d0000010001")
+        query = bytes.fromhex("123401000001000000000000") + question
+        response = fixture_dns_answer(query)
+        self.assertEqual(struct.unpack_from("!6H", response), (0x1234, 0x8180, 1, 1, 0, 0))
+        self.assertEqual(response[12:12 + len(question)], question)
+        self.assertEqual(response[-4:], bytes([198, 51, 100, 27]))
+        self.assertIsNone(fixture_dns_answer(query[:12]))
+        self.assertIsNone(fixture_dns_answer(query[:-4] + bytes.fromhex("001c0001")))
+
+    def test_fixture_has_no_dependency_on_external_dns_upstream(self):
+        options = {"direct_dns_host": "9.9.9.11", "direct_dns_port": 53, "fallback_dns_enabled": True}
+        result = sandbox_options({"options": options})
+        self.assertEqual(result["options"], {
+            "direct_dns_host": "10.0.2.2", "direct_dns_port": 15353, "fallback_dns_enabled": False,
+        })
+        self.assertEqual(options["direct_dns_host"], "9.9.9.11")

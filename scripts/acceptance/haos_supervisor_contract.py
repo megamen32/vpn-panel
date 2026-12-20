@@ -1,6 +1,7 @@
 """Pure store-manifest and receipt contract for the disposable HAOS guest."""
 
 import re
+import struct
 from urllib.parse import urlsplit
 
 PUBLIC_IMAGE = "ghcr.io/megamen32/vpn-panel-haos-smart-edge"
@@ -19,8 +20,22 @@ def store_config(source, version):
 def sandbox_options(config):
     active = config["options"]
     overrides = {"edge_ipv4": "10.0.2.15", "smartdns_sync_url": "http://127.0.0.1:1/lab-only",
-                 "ai_route_enabled": False, "telegram_tproxy_enabled": False}
+                 "ai_route_enabled": False, "telegram_tproxy_enabled": False,
+                 "direct_dns_host": "10.0.2.2", "direct_dns_port": 15353, "fallback_dns_enabled": False}
     return {**config, "options": {**active, **{k: v for k, v in overrides.items() if k in active}}}
+
+
+def fixture_dns_answer(query):
+    """Respond only to example.com's A question with a TEST-NET-2 address."""
+    question = bytes.fromhex("076578616d706c6503636f6d0000010001")
+    if len(query) < 12 + len(question):
+        return None
+    txn, flags, questions, _, _, _ = struct.unpack_from("!6H", query)
+    carried = query[12:12 + len(question)]
+    if flags & 0xF800 or questions != 1 or carried.lower() != question:
+        return None
+    header = struct.pack("!6H", txn, 0x8080 | (flags & 0x0100), 1, 1, 0, 0)
+    return header + carried + bytes.fromhex("c00c00010001000000140004c633641b")
 
 
 def smart_git_route(method, target):
