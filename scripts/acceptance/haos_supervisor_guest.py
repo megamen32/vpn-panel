@@ -93,7 +93,7 @@ def main():
             "-bios", "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "-nographic", "-no-reboot",
             "-drive", f"if=virtio,format=qcow2,file={RUN / 'haos.qcow2'}",
             "-netdev", "user,id=n,hostfwd=udp:127.0.0.1:21053-:1053",
-            "-device", "virtio-net-pci,netdev=n",
+            "-device", "virtio-net-pci,netdev=n,romfile=",  # Disk boot; no optional PXE ROM.
         ], encoding="utf-8", codec_errors="replace")
         vm.expect("homeassistant login:", timeout=600)
         vm.sendline("root")
@@ -107,9 +107,15 @@ def main():
         print("Supervisor healthy", flush=True)
 
         cert = base64.b64encode((RUN / "tls" / "ca.crt").read_bytes()).decode()
-        # Docker's native per-registry CA directory; scoped solely to the fixture endpoint.
-        command(vm, f"mkdir -p /etc/docker/certs.d/{PREFIX} && "
-                f"printf %s {shlex.quote(cert)} | base64 -d > /etc/docker/certs.d/{PREFIX}/ca.crt")
+        # HAOS ships a read-only root. Overlay this existing directory inside the
+        # disposable guest only, preserving its defaults and using Docker's
+        # normal, restricted per-registry CA trust path.
+        fixture_docker = "/run/bezvpn-ci-docker"
+        command(vm, f"mkdir -p {fixture_docker} && cp -a /etc/docker/. {fixture_docker}/ && "
+                f"mkdir -p {fixture_docker}/certs.d/{PREFIX} && "
+                f"printf %s {shlex.quote(cert)} | base64 -d > {fixture_docker}/certs.d/{PREFIX}/ca.crt && "
+                f"mount --bind {fixture_docker} /etc/docker && "
+                f"test -r /proc/$(pidof dockerd)/root/etc/docker/certs.d/{PREFIX}/ca.crt")
         password = (RUN / "registry-password").read_text().strip()
         command(vm, f"ha docker registries add {PREFIX} --username bezvpn-fixture "
                     f"--password {shlex.quote(password)}", private=True)
