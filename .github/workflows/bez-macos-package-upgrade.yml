@@ -1,0 +1,75 @@
+name: Bez native approved macOS package upgrade
+on:
+  push:
+    branches: ['acceptance/fleet-macos-package-upgrade']
+    paths:
+      - '.github/workflows/bez-macos-package-upgrade.yml'
+      - 'scripts/check-macos-package-upgrade.sh'
+      - 'scripts/check-macos-package-evidence.mjs'
+      - 'tests/macos-package-upgrade-evidence.test.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  package-upgrade:
+    if: github.repository == 'megamen32/vpn-panel' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15-intel, arch: x86_64, platform: macos-x64}
+          - {runner: macos-15, arch: arm64, platform: macos-arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+      BASELINE: 6156dad221da231a4ad258945789c6c4da139c5c
+      CANDIDATE: 27c1b65ad9913f61c9dda0e969c65293387a5880
+      CARGO_BUILD_JOBS: "2"
+      RUSTUP_TOOLCHAIN: "1.82.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASELINE }}
+          path: macos-upgrade-a
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: macos-upgrade-b
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify native runner and package-evidence tests
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$ARCH"
+          node --test tests/macos-package-upgrade-evidence.test.mjs
+          rustup toolchain install 1.82.0 --profile minimal
+      - name: Build exact public 1.4.2 baseline and 1.4.3 candidate packages
+        run: |
+          set -euo pipefail
+          build_pkg() (
+            cd "$1"
+            test "$(git rev-parse HEAD)" = "$2"
+            npm ci
+            npm run build
+            node scripts/build-desktop-installers.mjs --platform "$PLATFORM" --out "$3" --commit "$2"
+          )
+          build_pkg macos-upgrade-a "$BASELINE" "$RUNNER_TEMP/bez-upgrade-a"
+          build_pkg macos-upgrade-b "$CANDIDATE" "$RUNNER_TEMP/bez-upgrade-b"
+      - name: Approve native package upgrade and compare runtime, preferences, and network
+        run: |
+          /bin/bash scripts/check-macos-package-upgrade.sh "$RUNNER_TEMP/bez-upgrade-a" "$BASELINE" "$RUNNER_TEMP/bez-upgrade-b" "$CANDIDATE" "$PLATFORM"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-package-upgrade-${{ matrix.platform }}
+          path: ${{ runner.temp }}/bez-upgrade-receipts/
+          if-no-files-found: ignore
