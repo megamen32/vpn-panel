@@ -220,3 +220,28 @@ and staged identities, takes the desktop lock without waiting, and budgets
 at most ten seconds within the 100-second window measured from observed
 lease expiry. Its receipt is separate from network and service status.
 It does not restart the previous services, assign routes, or clear STOP.
+
+### Explicit native package approval
+
+The package does not enable guarded networking, arm launchd or start a
+service. The root installer only adds the fixed guarded FD and DNS
+commands when these pre-existing root-owned, singly linked, mode-0600
+records agree with each other and the exact installation:
+
+- Package approval pins the installing UID and the hash of the packaged
+  watchdog. That hash is also verified against the package sidecar.
+- The native enrollment record enables root receipt enrollment, not an
+  activation by itself.
+- The native approved route record pins that UID and the fingerprint of
+  the normalized owned routes; the root broker verifies it again against
+  the observed live generation before any guarded DNS apply.
+- The effects record binds the same UID and watchdog hash to the SHA-256
+  of the exact newly staged root native-Xray policy and approved normalized
+  route fingerprint. It cannot be reused after a policy or watchdog change.
+
+Without the effects record no additional permission is granted; an invalid
+record rejects installation before changing the fixed helper or sudo policy.
+Approval does not grant arbitrary commands, change STOP, restore previously
+running services, or make the ordinary desktop UI opt in automatically.
+The current guarded DNS action is global and not yet suitable for proving
+isolated DNS mutation with an otherwise untouched runner network.

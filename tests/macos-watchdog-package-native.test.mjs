@@ -12,6 +12,8 @@ test("full package install is restricted to the exact disposable hosted lane", (
   const check = read("scripts/check-macos-watchdog-package.sh");
   assert.match(check, /RUNNER_ENVIRONMENT.*github-hosted/);
   assert.match(check, /\/usr\/sbin\/installer -pkg "\$pkg" -target \/(\n|$)/);
-  assert.match(check, /native-watchdog-enroll.*no.*provisioned|"native watchdog enrollment is not provisioned"/);
+  assert.match(check, /sudo -n "\$helper" native-watchdog-enroll/);
+  assert.match(check, /missing trusted component: \$support\/native-watchdog-enrollment\.enabled/);
+  assert.match(check, /package acceptance failed: %s/);
   assert.doesNotMatch(check, /route (add|delete)|networksetup -set|launchctl bootstrap/);
 });

@@ -115,6 +115,9 @@ impl Enrollment {
     pub fn exact_dns_scope(&self, hash: &str, count: usize) -> bool {
         self.dns_scope == hash && self.dns_count == count
     }
+    pub fn expected_dns_digest(&self) -> &str {
+        &self.dns_scope
+    }
     pub fn expected_dns_count(&self) -> usize {
         self.dns_count
     }

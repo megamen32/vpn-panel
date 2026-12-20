@@ -4,6 +4,7 @@ import {createHash} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {buildRuntime,verifyRuntimeFiles,artifactFilename,components} from "./build-native-runtime.mjs";
+import {stageMacosGoDnsPackageCandidate} from "./desktop/macos-go-dns-package.mjs";
 import {verifyRelease} from "./bez-release-lib.mjs";
 import path from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
@@ -14,13 +15,18 @@ process.env.COPYFILE_DISABLE="1";
 const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const ui={title:"Установка Bez",heading:"Bez для вашего компьютера",login:"Логин",password:"Пароль",status:"Статус установки",install:"Установить и подключить",hint:"Войдите в свой аккаунт VPN Panel. Телеметрия и удалённая поддержка включаются отдельно в настройках.",activationReady:"Персональная активация загружена. Можно установить Bez без ввода пароля.",invalidActivation:"Файл активации не подходит. Войдите по логину и паролю.",progress:"Устанавливаем Bez. Это может занять несколько минут.",complete:"Bez установлен. Открываем приложение.",failed:"Установка не завершилась. Проверьте логин, доступ к панели и повторите попытку. Диагностика доступна в Bez."};
 export function parseArgs(args){
- const out={root:sourceRoot,baseUrl:"https://vpn.example.com"};
+ const out={root:sourceRoot,baseUrl:"https://vpn.example.com",macosGoDnsCandidate:false};
  for(let i=0;i<args.length;i++){
+  if(args[i]==="--macos-go-dns-candidate"){
+   if(out.macosGoDnsCandidate)throw Error("Duplicate macOS Go DNS candidate option");
+   out.macosGoDnsCandidate=true;continue;
+  }
   const key=({"--root":"root","--out":"out","--platform":"platform","--base-url":"baseUrl","--commit":"commit","--makensis":"makensis","--native-runtime-dir":"nativeRuntimeDir","--cargo-target-dir":"targetDir"})[args[i]];
-  if(!key||!args[i+1])throw Error("Usage: build-desktop-installers.mjs --platform macos-arm64|macos-x64|windows-x64|windows-arm64 --out DIR --commit SHA [--root DIR] [--makensis PATH]");
+  if(!key||!args[i+1])throw Error("Usage: build-desktop-installers.mjs --platform macos-arm64|macos-x64|windows-x64|windows-arm64 --out DIR --commit SHA [--root DIR] [--makensis PATH] [--macos-go-dns-candidate]");
   out[key]=args[++i];
  }
  if(!/^(macos|windows)-(arm64|x64)$/.test(out.platform||"")||!/^[0-9a-f]{40}$/.test(out.commit||"")||!out.out)throw Error("Platform, source commit and output directory are required");
+ if(out.macosGoDnsCandidate&&!out.platform.startsWith("macos-"))throw Error("Go DNS candidate packaging is macOS only");
  const base=new URL(out.baseUrl);
  if(base.protocol!=="https:"||base.username||base.password||base.search||base.hash||base.pathname!=="/")throw Error("HTTPS origin required");
  out.baseUrl=base.origin;
@@ -136,7 +142,7 @@ export async function buildInstaller(options){
  const {BEZ_CLIENT_VERSION:version}=await import(pathToFileURL(path.join(root,"dist/bez-version.js")).href);
  await mkdir(work,{recursive:true});await mkdir(path.join(out,version),{recursive:true});
  const values={BASE_URL:baseUrl,VERSION:version,PLATFORM:platform,COMMIT:commit,UI_B64:Buffer.from(JSON.stringify(ui)).toString("base64")};
- let artifact,signing="unsigned";
+ let artifact,goDnsCandidate,signing="unsigned";
  if(platform.startsWith("windows")){
   const template=await readFile(path.join(root,"scripts/desktop/bez-setup.ps1.in"),"utf8");
   const script=path.join(work,"setup.ps1");
@@ -199,6 +205,9 @@ export async function buildInstaller(options){
   const watchdogBytes=await readFile(watchdog);
   if(!watchdogBytes.length||watchdogBytes.length>8*1024*1024)throw Error("Invalid macOS watchdog payload size");
   await writeFile(path.join(runtime,"bez-canary-watchdog.sha256"),createHash("sha256").update(watchdogBytes).digest("hex")+"\n",{mode:0o644});
+  if(options.macosGoDnsCandidate===true){
+   goDnsCandidate=await stageMacosGoDnsPackageCandidate({root,work,runtime,commit,platform});
+  }
   const app=path.join(payload,"Applications/Bez.app/Contents");
   await mkdir(path.join(app,"MacOS"),{recursive:true});
   const setup=renderTemplate(await readFile(path.join(root,"scripts/desktop/BezSetup.swift.in"),"utf8"),values);
@@ -220,10 +229,10 @@ export async function buildInstaller(options){
   // payload with files the runtime never needs. com.apple.provenance is
   // protected, so pkgbuild still stores it as an AppleDouble file on macOS 26.
   await run("/usr/bin/xattr",["-cr",payload],{timeout:120000,maxBuffer:1024*1024});
-  artifact=path.join(out,version,"Bez-"+version+"-"+platform+".pkg");
+  artifact=path.join(out,version,"Bez-"+version+"-"+platform+(goDnsCandidate?"-go-dns-candidate":"")+".pkg");
   await run("pkgbuild",["--root",payload,"--scripts",scripts,"--identifier","com.bezrabotnyi.bez","--version",version,"--install-location","/","--ownership","recommended",artifact],{timeout:180000,maxBuffer:1024*1024});
  }
- const bytes=await readFile(artifact),receipt={schema:"bez.desktop.installer.v1",sourceCommit:commit,version,platform,file:path.basename(artifact),size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),signing};
+ const bytes=await readFile(artifact),receipt={schema:"bez.desktop.installer.v1",sourceCommit:commit,version,platform,file:path.basename(artifact),size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),signing,...(goDnsCandidate?{goDnsCandidate}:{})};
  await writeFile(artifact+".json",JSON.stringify(receipt,null,2)+"\n");
  return receipt;
 }

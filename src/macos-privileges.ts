@@ -130,6 +130,43 @@ if [[ -e "$watchdog_approval" || -L "$watchdog_approval" ]]; then
     { echo "bez: watchdog package approval does not match installed owner and artifact" >&2; exit 1; }
   watchdog_approved=1
 fi
+# Network-effect grants require separate root approval of the staged policy,
+# package bytes and normalized route scope for the exact installing UID.
+# This never creates, rewrites, or infers any evidence or enablement record.
+check_watchdog_effect_approval() {
+  local approval="$1" routes="$2" enrollment="$3" staged="$4"
+  local proxy_uid="$5" watchdog_sha="$6" package_approved="$7"
+  local file policy_sha first approval_bytes routes_bytes enrollment_bytes uid_bytes
+  [[ "$package_approved" == 1 && "$proxy_uid" =~ ^[0-9]{1,10}$ &&
+     "$watchdog_sha" =~ ^[a-f0-9]{64}$ ]] || return 1
+  for file in "$approval" "$routes" "$enrollment" "$staged"; do
+    [[ -f "$file" && ! -L "$file" && "$(stat -f '%u:%Lp:%l' "$file")" == 0:600:1 ]] || return 1
+  done
+  approval_bytes="$(stat -f '%z' "$approval")" || return 1
+  routes_bytes="$(stat -f '%z' "$routes")" || return 1
+  enrollment_bytes="$(stat -f '%z' "$enrollment")" || return 1
+  uid_bytes="$(printf '%s' "$proxy_uid" | wc -c | tr -d ' ')" || return 1
+  [[ "$approval_bytes" == "$((227 + uid_bytes))" &&
+     "$routes_bytes" == "$((92 + uid_bytes))" &&
+     "$enrollment_bytes" == 34 ]] || return 1
+  [[ "$(cat "$enrollment")" == 'bez.native-watchdog-enrollment.v1' ]] || return 1
+  policy_sha="$(shasum -a 256 "$staged" | awk 'NR==1 {print $1}')" || return 1
+  [[ "$policy_sha" =~ ^[a-f0-9]{64}$ ]] || return 1
+  first="$(cat "$routes")" || return 1
+  local scope
+  scope="$(printf '%s\n' "$first" | awk -F: 'NR==2 {print $2}')" || return 1
+  [[ "$scope" =~ ^[a-f0-9]{64}$ ]] || return 1
+  cmp -s "$routes" <(printf 'bez.native-route-scope.v1\n%s:%s\n' "$proxy_uid" "$scope") &&
+    cmp -s "$approval" <(printf 'bez.native-watchdog-effects.v1\n%s:%s:%s:%s\n' "$proxy_uid" "$watchdog_sha" "$policy_sha" "$scope")
+}
+watchdog_effects="$support/native-watchdog-effects.approved"
+watchdog_effects_approved=0
+if [[ -e "$watchdog_effects" || -L "$watchdog_effects" ]]; then
+  check_watchdog_effect_approval "$watchdog_effects" "$support/native-watchdog-product-routes.approved" \
+    "$support/native-watchdog-enrollment.enabled" "$stage/native-xray-policy.json" "$proxy_uid" "$watchdog_sha" "$watchdog_approved" ||
+    { echo "bez: exact watchdog network-effect approval does not match" >&2; exit 1; }
+  watchdog_effects_approved=1
+fi
 if [[ -e "$support/runtime" || -L "$support/runtime" ]]; then
   bez_package_runtime_trusted "$support/runtime" || { bez_package_runtime_diagnose "$support/runtime"; echo "bez: untrusted packaged runtime" >&2; exit 1; }
   [[ -x "$support/runtime/smart-dns-preferences" ]] || exit 1
@@ -181,6 +218,11 @@ printf '%s ALL=(root) NOPASSWD: %s tailscale-smart-status, %s tailscale-smart-pl
 if [[ "$watchdog_approved" == 1 ]]; then
   printf '%s ALL=(root) NOPASSWD: %s native-watchdog-enroll, %s native-watchdog-readback, %s native-route-off-check\n' \
     "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"
+fi
+# The fixed native entrypoints still revalidate STOP and exact root receipt,
+# route/DNS preimages, current generation and runtime policy at use.
+if [[ "$watchdog_effects_approved" == 1 ]]; then
+  printf '%s ALL=(root) NOPASSWD: %s native-watchdog-fd, %s dns-guarded-on\n' "$login" "$helper" "$helper" >> "$stage/sudoers"
 fi
 /usr/sbin/visudo -cf "$stage/sudoers"
 

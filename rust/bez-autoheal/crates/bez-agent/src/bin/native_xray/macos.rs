@@ -1,3 +1,8 @@
+#[path = "dns_service_scope.rs"]
+mod dns_service_scope;
+#[path = "guarded_resolver_admission.rs"]
+mod guarded_resolver_approval;
+
 use super::policy::{Ipv4Net, Policy};
 use bez_platform::adapters::macos_xray::{
     prepare_native_tun_config, send_tun_fd, MacosXrayAdapter, MacosXrayPlan, XrayStatus,
@@ -39,6 +44,22 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
         }
         ["authorize-guarded-dns", "--owner-uid", uid] => {
             authorize_guarded_dns(owner_argument(uid)?)?;
+            Ok(0)
+        }
+        ["guarded-resolver-admission", "--owner-uid", uid] => {
+            guarded_resolver_admission(owner_argument(uid)?)?;
+            Ok(0)
+        }
+        ["guarded-resolver-undo-receipt", "--owner-uid", uid] => {
+            guarded_resolver_undo_receipt(owner_argument(uid)?)?;
+            Ok(0)
+        }
+        ["guarded-resolver-apply", "--owner-uid", uid] => {
+            guarded_resolver_apply(owner_argument(uid)?)?;
+            Ok(0)
+        }
+        ["guarded-resolver-undo", "--owner-uid", uid] => {
+            guarded_resolver_undo(owner_argument(uid)?)?;
             Ok(0)
         }
         ["verify-routes-off", "--owner-uid", uid] => {
@@ -364,16 +385,27 @@ fn root_route_observation(uid: u32) -> Result<(Vec<String>, String, usize)> {
     Ok((routes, fingerprint, absent))
 }
 
-fn root_dns_observation() -> Result<(String, usize)> {
+fn root_dns_observation(uid: u32, require_service: bool) -> Result<(String, usize)> {
+    let path = Path::new(SUPPORT).join("native-watchdog-dns-scope.approved");
+    let approval = match fs::symlink_metadata(&path) {
+        Ok(_) => Some(read_guarded_root_file(&path, 128)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !require_service => None,
+        Err(_) => return Err("guarded DNS service scope is not provisioned".into()),
+    };
+    let scope = approval
+        .as_ref()
+        .map(|bytes| {
+            dns_service_scope::parse(bytes, uid).ok_or("invalid guarded DNS service scope")
+        })
+        .transpose()?;
     let input = Path::new(SUPPORT).join("smart-dns-preferences");
     trusted_metadata(&input, false)?;
     let executable = input.to_str().ok_or("invalid fixed DNS readback path")?;
-    let bytes = command(
-        executable,
-        &["watchdog-preimage"],
-        None,
-        Duration::from_secs(3),
-    )?;
+    let args = match scope.as_ref() {
+        Some(scope) => vec!["watchdog-preimage-service", scope.location, scope.service],
+        None => vec!["watchdog-preimage"],
+    };
+    let bytes = command(executable, &args, None, Duration::from_secs(3))?;
     let decoded: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| "invalid DNS preimage readback")?;
     if decoded["schema"].as_str() != Some("bez.native-watchdog-dns-preimage.v1")
@@ -389,10 +421,27 @@ fn root_dns_observation() -> Result<(String, usize)> {
         .map(|services| services.len())
         .filter(|count| (1..=256).contains(count))
         .ok_or("invalid DNS preimage count")?;
+    if let Some(scope) = scope {
+        if count != 1
+            || decoded["location"].as_str() != Some(scope.location)
+            || decoded["services"].get(scope.service).is_none()
+        {
+            return Err("guarded DNS readback did not match the approved SC service".into());
+        }
+    }
     Ok((bez_platform::runtime_update::hash_bytes(&bytes), count))
 }
 
 fn readback_watchdog(uid: u32) -> Result<()> {
+    let (report, _, _) = inspect_watchdog_readback(uid, false)?;
+    println!("{report}");
+    Ok(())
+}
+
+fn inspect_watchdog_readback(
+    uid: u32,
+    require_service: bool,
+) -> Result<(serde_json::Value, String, String)> {
     use super::watchdog_enrollment::Enrollment;
     if unsafe { libc::getuid() } != 0
         || unsafe { libc::geteuid() } != 0
@@ -415,7 +464,7 @@ fn readback_watchdog(uid: u32) -> Result<()> {
         std::str::from_utf8(&bytes).map_err(|_| "invalid watchdog receipt encoding")?,
     )?;
     let (routes, scope, absent) = root_route_observation(uid)?;
-    let (dns_scope, dns_count) = root_dns_observation()?;
+    let (dns_scope, dns_count) = root_dns_observation(uid, require_service)?;
     let (boot, now) = enrollment_clock()?;
     if !receipt.allows_route_readback(uid, &binding, boot, now, &scope, routes.len())
         || read_bounded(&path, 320)? != bytes
@@ -437,15 +486,51 @@ fn readback_watchdog(uid: u32) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.to_string()),
     };
-    println!(
-        "{}",
-        serde_json::json!({"schema":"bez.native-watchdog-network-readback.v1",
+    let report = serde_json::json!({"schema":"bez.native-watchdog-network-readback.v1",
         "expectedRoutesAbsent":routes.len(),"confirmedRoutesAbsent":absent,
          "routePreimageMatches":routes.len()==absent,"dnsPreimageMatches":receipt.exact_dns_scope(&dns_scope, dns_count),
         "expectedDNSServices":receipt.expected_dns_count(),"observedDNSServices":dns_count,
         "guardedRouteCheckpointVerified":checkpoint_verified,
         "guardedDNSCheckpointVerified":dns_writer_verified,
-        "activationPermitted":false})
+        "activationPermitted":false});
+    Ok((
+        report,
+        bez_platform::runtime_update::hash_bytes(&bytes),
+        dns_scope,
+    ))
+}
+
+fn guarded_resolver_undo_receipt(uid: u32) -> Result<()> {
+    if !stop_requested(uid) {
+        return Err("guarded resolver undo requires the current STOP latch".into());
+    }
+    let (report, generation, dns_preimage) = inspect_watchdog_readback(uid, true)?;
+    let support = Path::new(SUPPORT);
+    let approval_bytes =
+        read_guarded_root_file(&support.join("native-watchdog-lab-resolver.approved"), 256)?;
+    let approval = guarded_resolver_approval::parse(&approval_bytes, uid, &generation)
+        .ok_or("guarded resolver undo belongs to another lab generation")?;
+    let restored =
+        read_guarded_root_file(&support.join("native-watchdog-scoped-dns-restored"), 256)?;
+    if report["dnsPreimageMatches"].as_bool() != Some(true)
+        || report["expectedDNSServices"].as_u64() != Some(1)
+        || report["guardedDNSCheckpointVerified"].as_bool() != Some(true)
+        || restored
+            != format!(
+                "bez.native-watchdog-scoped-dns-restored.v1\n{uid}\n{generation}\n{dns_preimage}\n"
+            )
+            .as_bytes()
+    {
+        return Err("guarded scoped DNS undo was not proven".into());
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "schema": "bez.native-watchdog-lab-resolver-undo.v1",
+            "ownerUid": uid, "generation": generation, "dnsPreimageSha256": dns_preimage,
+            "resolverSha256": approval.binary, "configSha256": approval.configuration,
+            "restored": true, "activationPermitted": false
+        })
     );
     Ok(())
 }
@@ -475,7 +560,7 @@ fn enroll_watchdog(uid: u32) -> Result<()> {
     }
     let binding = read_watchdog_binding()?;
     let (routes, scope, absent) = root_route_observation(uid)?;
-    let (dns_scope, dns_count) = root_dns_observation()?;
+    let (dns_scope, dns_count) = root_dns_observation(uid, false)?;
     if absent != routes.len() {
         return Err("native watchdog enrollment found an existing exact route".into());
     }
@@ -814,6 +899,12 @@ fn matches_product_scope(uid: u32, hash: &str) -> Result<Option<bool>> {
 }
 
 fn authorize_guarded_dns(uid: u32) -> Result<()> {
+    let (generation, _, _) = guarded_dns_witness(uid)?;
+    println!("guarded-dns-preimage-bound:{generation}");
+    Ok(())
+}
+
+fn guarded_dns_witness(uid: u32) -> Result<(String, String, Vec<String>)> {
     use super::watchdog_enrollment::Enrollment;
     if unsafe { libc::getuid() } != 0
         || unsafe { libc::geteuid() } != 0
@@ -858,7 +949,7 @@ fn authorize_guarded_dns(uid: u32) -> Result<()> {
     )? {
         return Err("guarded DNS route moved or was replaced".into());
     }
-    let (dns_scope, dns_count) = root_dns_observation()?;
+    let (dns_scope, dns_count) = root_dns_observation(uid, true)?;
     let (boot, now) = enrollment_clock()?;
     if !receipt.matches(uid, &binding, boot, now)
         || !receipt.exact_scope(&scope, routes.len())
@@ -870,11 +961,235 @@ fn authorize_guarded_dns(uid: u32) -> Result<()> {
     {
         return Err("guarded DNS pre-effect witness has changed or expired".into());
     }
+    Ok((
+        bez_platform::runtime_update::hash_bytes(&bytes),
+        dns_scope,
+        routes,
+    ))
+}
+
+fn bounded_guarded_resolver_artifact(path: &Path, mode: u32, limit: u64) -> Result<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| "guarded resolver artifact missing")?;
+    let before = file
+        .metadata()
+        .map_err(|_| "guarded resolver artifact metadata missing")?;
+    if !before.is_file()
+        || before.uid() != 0
+        || before.mode() & 0o777 != mode
+        || before.nlink() != 1
+        || before.len() == 0
+        || before.len() > limit
+    {
+        return Err("untrusted guarded resolver artifact".into());
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "guarded resolver artifact read failed")?;
+    let after = fs::symlink_metadata(path).map_err(|_| "guarded resolver artifact disappeared")?;
+    if bytes.len() as u64 != before.len()
+        || before.ino() != after.ino()
+        || before.dev() != after.dev()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+    {
+        return Err("guarded resolver artifact changed during read".into());
+    }
+    Ok(bytes)
+}
+
+fn verify_guarded_resolver_lab(
+    uid: u32,
+    generation: &str,
+    routes: &[String],
+) -> Result<(String, String)> {
+    // This isolated test permission is not a signed production package
+    // admission. No installed policy grants this command by default.
+    if routes != [SYNTHETIC_GUARDED_ROUTE] {
+        return Err("guarded resolver lab scope is not isolated".into());
+    }
+    let support = Path::new(SUPPORT);
+    let runtime = support.join("runtime");
+    trusted_metadata(&runtime, true)?;
+    let approval_path = support.join("native-watchdog-lab-resolver.approved");
+    let approval_bytes = read_guarded_root_file(&approval_path, 256)?;
+    let approval = guarded_resolver_approval::parse(&approval_bytes, uid, generation)
+        .ok_or("guarded resolver lab approval does not match this generation")?;
+    let binary =
+        bounded_guarded_resolver_artifact(&runtime.join("bez-smart-dns-go"), 0o755, 64 << 20)?;
+    let config_bytes = bounded_guarded_resolver_artifact(
+        &support.join("native-watchdog-lab-resolver.json"),
+        0o644,
+        4096,
+    )?;
+    let bind = serde_json::from_slice::<serde_json::Value>(&config_bytes)
+        .map_err(|_| "invalid guarded loopback resolver configuration")?;
+    let cfg = &bind["standaloneDns"];
+    if bind.as_object().is_none_or(|rows| {
+        rows.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "standaloneDns" | "defaultClientId" | "clients" | "rules"
+            )
+        })
+    }) || cfg["host"].as_str() != Some("127.0.0.1")
+        || cfg["dnsPort"].as_u64() != Some(28153)
+        || cfg
+            .get("dohPort")
+            .is_some_and(|port| port.as_u64() != Some(0))
+        || cfg["answerMode"].as_str() != Some("local_tun")
+        || cfg["ruleScope"].as_str() != Some("desktop")
+        || bez_platform::runtime_update::hash_bytes(&binary) != approval.binary
+        || bez_platform::runtime_update::hash_bytes(&config_bytes) != approval.configuration
+        || read_guarded_root_file(&approval_path, 256)? != approval_bytes
+        || stop_requested(uid)
+    {
+        return Err("guarded resolver artifacts or approval changed".into());
+    }
+    Ok((
+        approval.binary.to_owned(),
+        approval.configuration.to_owned(),
+    ))
+}
+
+fn guarded_resolver_admission(uid: u32) -> Result<()> {
+    let (generation, dns_preimage, routes) = guarded_dns_witness(uid)?;
+    let (binary_sha, config_sha) = verify_guarded_resolver_lab(uid, &generation, &routes)?;
+    let parent = Path::new(SUPPORT);
+    let path = parent.join("native-watchdog-lab-resolver-owner");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)
+        .map_err(|_| "guarded resolver direct-owner permit was already consumed")?;
+    file.write_all(
+        format!("bez.native-watchdog-lab-resolver-owner.v1\n{uid}\n{generation}\n").as_bytes(),
+    )
+    .map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| error.to_string())?;
     println!(
-        "guarded-dns-preimage-bound:{}",
-        bez_platform::runtime_update::hash_bytes(&bytes)
+        "{}",
+        serde_json::json!({
+            "schema": "bez.native-watchdog-lab-resolver-admission.v1",
+            "ownerUid": uid, "generation": generation, "dnsPreimageSha256": dns_preimage,
+            "resolverSha256": binary_sha, "configSha256": config_sha,
+            "port": 28153, "labExecutionPermitted": true, "activationPermitted": false
+        })
     );
     Ok(())
+}
+
+fn record_guarded_dns_generation(uid: u32, generation: &str) -> Result<()> {
+    let parent = Path::new(SUPPORT);
+    let path = parent.join("native-watchdog-dns-generation");
+    let bytes = format!("bez.native-watchdog-dns-generation.v1\n{uid}\n{generation}\n");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)
+        .map_err(|_| "guarded DNS generation already reserved or unavailable")?;
+    file.write_all(bytes.as_bytes())
+        .map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| error.to_string())
+}
+
+fn guarded_resolver_scoped_cas(uid: u32, generation: &str, dns: &str, apply: bool) -> Result<()> {
+    let parent = Path::new(SUPPORT);
+    let bytes = read_guarded_root_file(&parent.join("native-watchdog-dns-scope.approved"), 128)?;
+    let scope = dns_service_scope::parse(&bytes, uid).ok_or("invalid guarded DNS service scope")?;
+    let executable = parent.join("smart-dns-preferences");
+    trusted_metadata(&executable, false)?;
+    let executable = executable
+        .to_str()
+        .ok_or("invalid fixed preferences path")?;
+    command(
+        executable,
+        &[
+            "scoped-dns-cas",
+            if apply { "apply" } else { "undo" },
+            &uid.to_string(),
+            generation,
+            scope.location,
+            scope.service,
+            dns,
+        ],
+        None,
+        Duration::from_secs(8),
+    )?;
+    Ok(())
+}
+
+fn guarded_resolver_apply(uid: u32) -> Result<()> {
+    let (generation, dns, routes) = guarded_dns_witness(uid)?;
+    verify_guarded_resolver_lab(uid, &generation, &routes)?;
+    let owner = Path::new(SUPPORT).join("native-watchdog-lab-resolver-owner");
+    if read_guarded_root_file(&owner, 128)?
+        != format!("bez.native-watchdog-lab-resolver-owner.v1\n{uid}\n{generation}\n").as_bytes()
+    {
+        return Err("guarded resolver direct owner was not admitted".into());
+    }
+    let probe = command(
+        "/usr/bin/dig",
+        &[
+            "@127.0.0.1",
+            "-p",
+            "28153",
+            "+short",
+            "+time=1",
+            "+tries=1",
+            "bez-smart-dns.invalid",
+            "A",
+        ],
+        None,
+        Duration::from_secs(3),
+    )?;
+    if probe != b"127.0.0.1\n" || stop_requested(uid) {
+        return Err("guarded lab resolver not ready".into());
+    }
+    record_guarded_dns_generation(uid, &generation)?;
+    guarded_resolver_scoped_cas(uid, &generation, &dns, true)
+}
+
+fn guarded_resolver_undo(uid: u32) -> Result<()> {
+    if !stop_requested(uid) {
+        return Err("guarded resolver undo requires the current STOP latch".into());
+    }
+    let (_, generation, _) = inspect_watchdog_readback(uid, true)?;
+    let parent = Path::new(SUPPORT);
+    let bytes = read_guarded_root_file(
+        &parent.join(format!("native-watchdog-enrollment-{uid}")),
+        320,
+    )?;
+    let receipt = super::watchdog_enrollment::Enrollment::decode(
+        std::str::from_utf8(&bytes).map_err(|_| "invalid scoped undo enrollment encoding")?,
+    )?;
+    let (routes, scope, _) = root_route_observation(uid)?;
+    let approval =
+        read_guarded_root_file(&parent.join("native-watchdog-lab-resolver.approved"), 256)?;
+    if bez_platform::runtime_update::hash_bytes(&bytes) != generation
+        || routes.as_slice() != [SYNTHETIC_GUARDED_ROUTE]
+        || matches_product_scope(uid, &scope)? != Some(true)
+        || guarded_resolver_approval::parse(&approval, uid, &generation).is_none()
+        || receipt.expected_dns_count() != 1
+    {
+        return Err("guarded scope changed before root undo".into());
+    }
+    guarded_resolver_scoped_cas(uid, &generation, receipt.expected_dns_digest(), false)
 }
 
 fn guarded_fd_generation(uid: u32, channel: &mut UnixStream) -> Result<String> {
@@ -903,7 +1218,7 @@ fn guarded_fd_generation(uid: u32, channel: &mut UnixStream) -> Result<String> {
     if !allowed || routes.is_empty() || absent != routes.len() {
         return Err("guarded FD scope is not exactly root-approved and absent".into());
     }
-    let (dns_scope, dns_count) = root_dns_observation()?;
+    let (dns_scope, dns_count) = root_dns_observation(uid, false)?;
     let (boot, now) = enrollment_clock()?;
     if !receipt.matches(uid, binding, boot, now)
         || !receipt.exact_scope(&scope, routes.len())

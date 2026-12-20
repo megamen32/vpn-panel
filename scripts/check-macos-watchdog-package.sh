@@ -3,6 +3,8 @@
 # activation or rollback timing test. No test authorization is provisioned.
 set -euo pipefail
 umask 077
+phase="host guards"
+trap 'code=$?; if [[ "$code" != 0 ]]; then printf "package acceptance failed: %s (exit %s)\n" "$phase" "$code" >&2; fi' EXIT
 [[ "$(uname -s)" == Darwin &&
    "${GITHUB_ACTIONS:-}" == true &&
    "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
@@ -24,6 +26,7 @@ shopt -s nullglob
 packages=("$out"/*/Bez-*-macos-*.pkg)
 [[ "${#packages[@]}" == 1 ]]
 pkg="${packages[0]}"
+phase="expand exact package"
 /usr/sbin/pkgutil --expand-full "$pkg" "$out/expanded"
 payload="$out/expanded/Payload/Library/Application Support/BezVPN/runtime"
 watchdog="$payload/bez-canary-watchdog"
@@ -53,28 +56,37 @@ assert.equal(runtime.sourceCommit,sha);
 assert.equal(runtime.platform,receipt.platform);
 assert.deepEqual(Object.keys(runtime.artifacts).sort(),["bez","bez-native-dns","bez-native-xray","bez-tray"]);
 NODE
+phase="snapshot default network"
 /usr/sbin/scutil --dns > "$out/dns.before"
 (/sbin/route -n get default || true) > "$out/default.before" 2>&1
+phase="run Apple installer and product postinstall"
 sudo -n /usr/sbin/installer -pkg "$pkg" -target /
+phase="verify installed watchdog ownership and bytes"
 [[ "$(/usr/bin/stat -f '%Su:%Sg:%Lp:%l' "$runtime/bez-canary-watchdog")" == root:wheel:755:1 ]]
 [[ "$(/usr/bin/stat -f '%Su:%Sg:%Lp:%l' "$runtime/bez-canary-watchdog.sha256")" == root:wheel:644:1 ]]
 cmp -s "$watchdog" "$runtime/bez-canary-watchdog"
 cmp -s "$sidecar" "$runtime/bez-canary-watchdog.sha256"
+phase="verify absent approval markers"
 for f in native-watchdog-package-approved native-watchdog-enrollment.enabled native-route-off-verification.enabled; do
   [[ ! -e "$support/$f" && ! -L "$support/$f" ]]
 done
+phase="verify installed command policy"
 sudo -n /bin/cat "$policy" > "$out/installed-policy"
 grep -Fq 'native-check' "$out/installed-policy"
 if grep -Eq 'native-watchdog-(enroll|readback|fd)|native-route-off-check|dns-guarded-on' "$out/installed-policy"; then
   echo "watchdog commands unexpectedly granted by default" >&2; exit 1
 fi
+phase="invoke installed fixed native-check"
 sudo -k -n "$helper" native-check >/dev/null
 # GitHub runner's pre-existing administrative access allows invoking the
 # exact installed helper to prove the native broker still rejects staging.
+phase="invoke installed fixed enrollment without marker"
 if sudo -n "$helper" native-watchdog-enroll > "$out/guard.log" 2>&1; then
   echo "package unexpectedly enabled watchdog enrollment" >&2; exit 1
 fi
-grep -Fq "native watchdog enrollment is not provisioned" "$out/guard.log"
+# Absent approval is rejected by trusted_metadata before reading its contents.
+grep -Fq "missing trusted component: $support/native-watchdog-enrollment.enabled" "$out/guard.log"
+phase="compare DNS and default route"
 /usr/sbin/scutil --dns > "$out/dns.after"
 (/sbin/route -n get default || true) > "$out/default.after" 2>&1
 cmp -s "$out/dns.before" "$out/dns.after"
