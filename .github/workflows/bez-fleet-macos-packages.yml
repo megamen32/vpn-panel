@@ -59,7 +59,7 @@ jobs:
         with:
           name: bez-mac-lab-${{ matrix.platform }}-${{ env.BEZ_PACKAGED_SOURCE }}
           path: |
-            ${{ runner.temp }}/bez-packaged-go/Bez-*.pkg
-            ${{ runner.temp }}/bez-packaged-go/Bez-*.pkg.json
+            ${{ runner.temp }}/bez-packaged-go/1.4.3/Bez-*.pkg
+            ${{ runner.temp }}/bez-packaged-go/1.4.3/Bez-*.pkg.json
           if-no-files-found: error
           retention-days: 7
