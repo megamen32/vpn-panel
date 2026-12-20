@@ -25,6 +25,13 @@ def sandbox_options(config):
     return {**config, "options": {**active, **{k: v for k, v in overrides.items() if k in active}}}
 
 
+def app_container_name(slug):
+    """Supervisor 2026.12 uses app_* for fresh (and migrated) containers."""
+    if not re.fullmatch(r"[a-z0-9_]+", slug):
+        raise ValueError("invalid Supervisor app slug")
+    return "app_" + slug
+
+
 def fixture_dns_answer(query):
     """Respond only to example.com's A question with a TEST-NET-2 address."""
     question = bytes.fromhex("076578616d706c6503636f6d0000010001")

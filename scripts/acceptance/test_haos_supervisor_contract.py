@@ -3,7 +3,7 @@ import struct
 import unittest
 
 from haos_supervisor_contract import (
-    LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, serial_start_pattern, smart_git_route, store_config,
+    LAB_IMAGE, app_container_name, check_transition, sandbox_options, serial_result_pattern, serial_start_pattern, smart_git_route, store_config,
     supervisor_current, fixture_dns_answer,
 )
 
@@ -94,3 +94,10 @@ class Contract(unittest.TestCase):
         begin = re.search(serial_start_pattern("123abc"), output)
         end = re.search(serial_result_pattern("123abc"), output[begin.end():])
         self.assertEqual(output[begin.end():begin.end() + end.start()].strip(), image)
+
+    def test_native_current_supervisor_uses_app_container_prefix(self):
+        slug = "bca33843_bezrabotnyi_transparent_smart_edge"
+        self.assertEqual(app_container_name(slug), "app_" + slug)
+        for malformed in ["", "a; true", "a b"]:
+            with self.assertRaises(ValueError):
+                app_container_name(malformed)

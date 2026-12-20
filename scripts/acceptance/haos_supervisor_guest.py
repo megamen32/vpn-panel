@@ -17,7 +17,7 @@ import pexpect
 import yaml
 
 from haos_supervisor_contract import (
-    LAB_IMAGE, check_transition, fixture_dns_answer, sandbox_options, serial_result_pattern, serial_start_pattern,
+    LAB_IMAGE, app_container_name, check_transition, fixture_dns_answer, sandbox_options, serial_result_pattern, serial_start_pattern,
     smart_git_route,
     store_config, supervisor_current,
 )
@@ -145,7 +145,7 @@ def dns(port):
     return FIXTURE_ANSWER in ans.splitlines()
 
 
-def app_dns(vm, slug, phase, upstream):
+def app_dns(vm, container, phase, upstream):
     initial = upstream.answers
     try:
         return wait_ready(lambda: dns(21053) and upstream.answers > initial, 150,
@@ -153,7 +153,7 @@ def app_dns(vm, slug, phase, upstream):
     except RuntimeError:
         print(f"{phase} fixture upstream answers during probe: {upstream.answers - initial}", flush=True)
         for label, probe in [
-            ("owned container", f"docker inspect -f '{{{{.State.Status}}}} {{{{if .State.Health}}}}{{{{.State.Health.Status}}}}{{{{end}}}}' addon_{slug}"),
+            ("owned container", f"docker inspect -f '{{{{.State.Status}}}} {{{{if .State.Health}}}}{{{{.State.Health.Status}}}}{{{{end}}}}' {container}"),
             ("DNS listener", "ss -lun | grep -F ':1053 '"),
         ]:
             try:
@@ -246,15 +246,16 @@ def main():
         if len(slugs) != 1 or not re.fullmatch(r"[a-z0-9_]+", slugs[0]):
             raise RuntimeError("expected exactly one fixture store app")
         slug = slugs[0]
+        container = app_container_name(slug)
         command(vm, f"ha apps install {slug}", timeout=420)
         if cli_json(vm, f"apps info {slug}").get("state") != "started":
             command(vm, f"ha apps start {slug}", timeout=180)
         before = cli_json(vm, f"apps info {slug}")
-        baseline_image = command(vm, f"docker inspect -f '{{{{.Image}}}}' addon_{slug}")
+        baseline_image = command(vm, f"docker inspect -f '{{{{.Image}}}}' {container}")
         if baseline_image != (RUN / "baseline-image-id").read_text().strip():
             raise RuntimeError("running baseline image ID differs from pinned registry baseline")
         print(f"Supervisor baseline {before.get('version')} state {before.get('state')} matches pinned image {baseline_image}", flush=True)
-        before_dns = app_dns(vm, slug, "baseline", upstream)
+        before_dns = app_dns(vm, container, "baseline", upstream)
         print("Supervisor baseline is answering the fixture DNS query", flush=True)
 
         publish_store(candidate, "0.1.41")
@@ -263,12 +264,12 @@ def main():
                    180, "0.1.41 visible in the Supervisor Store")
         command(vm, f"ha apps update {slug}", timeout=420)
         after = cli_json(vm, f"apps info {slug}")
-        installed_image = command(vm, f"docker inspect -f '{{{{.Image}}}}' addon_{slug}")
+        installed_image = command(vm, f"docker inspect -f '{{{{.Image}}}}' {container}")
         if installed_image != (RUN / "candidate-image-id").read_text().strip():
             raise RuntimeError("installed image ID differs from the exact candidate build")
-        observed = command(vm, f"docker exec addon_{slug} cat /usr/share/bez/source-revision")
+        observed = command(vm, f"docker exec {container} cat /usr/share/bez/source-revision")
         print(f"Supervisor candidate {after.get('version')} state {after.get('state')} matches pinned image {installed_image}", flush=True)
-        after_dns = app_dns(vm, slug, "candidate", upstream)
+        after_dns = app_dns(vm, container, "candidate", upstream)
         check_transition(before, after, revision, observed, before_dns, after_dns)
         print(f"HAOS Supervisor 0.1.40 -> 0.1.41; aarch64; DNS before/after; revision {observed}; image {installed_image}")
     finally:
