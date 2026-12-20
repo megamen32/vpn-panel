@@ -1,7 +1,7 @@
-name: Bez native Intel installed Go watchdog safe-off
+name: Bez native installed Go watchdog safe-off
 on:
   push:
-    branches: ['acceptance/macos-packaged-go-watchdog-intel']
+    branches: ['acceptance/macos-packaged-go-watchdog-intel', 'acceptance/windows-final-migration']
     paths:
       - '.github/workflows/bez-macos-packaged-go-watchdog.yml'
       - 'scripts/check-macos-packaged-go-watchdog.sh'
@@ -16,11 +16,17 @@ permissions:
 jobs:
   installed:
     if: github.event.repository.private == false
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15-intel, arch: x86_64, platform: macos-x64}
+          - {runner: macos-15, arch: arm64, platform: macos-arm64}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
-      BEZ_PACKAGE_ARCH: x86_64
-      BEZ_PACKAGE_PLATFORM: macos-x64
+      BEZ_PACKAGE_ARCH: ${{ matrix.arch }}
+      BEZ_PACKAGE_PLATFORM: ${{ matrix.platform }}
       CARGO_BUILD_JOBS: "2"
       RUSTUP_TOOLCHAIN: "1.82.0"
       GOTOOLCHAIN: local
