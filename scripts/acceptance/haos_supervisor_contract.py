@@ -49,6 +49,10 @@ def smart_git_route(method, target):
     return None
 
 
+def serial_start_pattern(key):
+    return rf"(?:^|[\r\n])__HAOS_BEGIN_{re.escape(key)}[\r\n]+"
+
+
 def serial_result_pattern(key):
     return rf"(?:^|[\r\n])__HAOS_{re.escape(key)}_(\d+)[\r\n]"
 

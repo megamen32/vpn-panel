@@ -17,7 +17,8 @@ import pexpect
 import yaml
 
 from haos_supervisor_contract import (
-    LAB_IMAGE, check_transition, fixture_dns_answer, sandbox_options, serial_result_pattern, smart_git_route,
+    LAB_IMAGE, check_transition, fixture_dns_answer, sandbox_options, serial_result_pattern, serial_start_pattern,
+    smart_git_route,
     store_config, supervisor_current,
 )
 
@@ -102,8 +103,9 @@ def publish_store(source, version):
 
 def command(vm, text, timeout=100, private=False, pre_auth_debug=False):
     key = hashlib.sha256(text.encode()).hexdigest()[:14]
-    vm.sendline(f"{text}; printf '\\n__HAOS_{key}_%s\\n' \"$?\"")
+    vm.sendline(f"printf '\\n__HAOS_BEGIN_{key}\\n'; {text}; printf '\\n__HAOS_{key}_%s\\n' \"$?\"")
     try:
+        vm.expect(serial_start_pattern(key), timeout=min(timeout, 45))
         vm.expect(serial_result_pattern(key), timeout=timeout)
     except (pexpect.TIMEOUT, pexpect.EOF):
         if pre_auth_debug:

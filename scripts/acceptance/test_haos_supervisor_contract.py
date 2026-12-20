@@ -1,8 +1,9 @@
+import re
 import struct
 import unittest
 
 from haos_supervisor_contract import (
-    LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, smart_git_route, store_config,
+    LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, serial_start_pattern, smart_git_route, store_config,
     supervisor_current, fixture_dns_answer,
 )
 
@@ -86,3 +87,10 @@ class Contract(unittest.TestCase):
             "direct_dns_host": "10.0.2.2", "direct_dns_port": 15353, "fallback_dns_enabled": False,
         })
         self.assertEqual(options["direct_dns_host"], "9.9.9.11")
+
+    def test_command_receipt_omits_prior_interactive_prompt_for_exact_digest(self):
+        image = "sha256:" + "1" * 64
+        output = f"# printf echo\\n\r\n__HAOS_BEGIN_123abc\r\r\n{image}\r\r\n__HAOS_123abc_0\r\n# "
+        begin = re.search(serial_start_pattern("123abc"), output)
+        end = re.search(serial_result_pattern("123abc"), output[begin.end():])
+        self.assertEqual(output[begin.end():begin.end() + end.start()].strip(), image)
