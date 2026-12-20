@@ -125,6 +125,9 @@ def main():
         assert current is True
         print("Supervisor healthy and current", flush=True)
 
+        # Supervisor requires a hostname without a port. Stay entirely inside
+        # the QEMU guest/host user network; this name is never public DNS.
+        command(vm, f"printf '\\n10.0.2.2 {PREFIX} # bezvpn-supervisor-lab\\n' >> /etc/hosts")
         cert = base64.b64encode((RUN / "tls" / "ca.crt").read_bytes()).decode()
         # HAOS ships a read-only root. Overlay this existing directory inside the
         # disposable guest only, preserving its defaults and using Docker's
@@ -138,6 +141,9 @@ def main():
         password = (RUN / "registry-password").read_text().strip()
         command(vm, f"ha docker registries add {PREFIX} --username bezvpn-fixture "
                     f"--password {shlex.quote(password)}", private=True)
+        registries = cli_json(vm, "docker registries").get("registries", {})
+        if registries.get(PREFIX, {}).get("username") != "bezvpn-fixture":
+            raise RuntimeError("Supervisor did not register the isolated registry hostname")
 
         command(vm, "ha store add http://10.0.2.2:18080/store/.git", timeout=200)
         catalog = cli_json(vm, "store apps")

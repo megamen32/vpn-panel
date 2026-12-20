@@ -3,7 +3,7 @@
 import re
 
 PUBLIC_IMAGE = "ghcr.io/megamen32/vpn-panel-haos-smart-edge"
-LAB_IMAGE = "10.0.2.2:18443/vpn-panel-haos-smart-edge"
+LAB_IMAGE = "registry.bezvpn.test/vpn-panel-haos-smart-edge"
 
 
 def store_config(source, version):

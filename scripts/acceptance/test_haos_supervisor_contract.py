@@ -1,9 +1,11 @@
 import unittest
 
-from haos_supervisor_contract import check_transition, serial_result_pattern, store_config, supervisor_current
+from haos_supervisor_contract import (
+    LAB_IMAGE, check_transition, serial_result_pattern, store_config, supervisor_current,
+)
 
 REV = "27c1b65ad9913f61c9dda0e969c65293387a5880"
-REGISTRY = "10.0.2.2:18443/vpn-panel-haos-smart-edge"
+REGISTRY = "registry.bezvpn.test/vpn-panel-haos-smart-edge"
 SOURCE = 'name: Lab\nversion: "0.1.41"\nimage: "ghcr.io/megamen32/vpn-panel-haos-smart-edge"\n'
 
 
@@ -43,3 +45,9 @@ class Contract(unittest.TestCase):
         for proposed in [{**ready, "update_available": True}, {**ready, "healthy": False},
                          {**ready, "version": "2026.6.1"}, {**ready, "version_latest": None}, {}]:
             self.assertFalse(supervisor_current(proposed))
+
+    def test_lab_registry_key_is_a_supervisor_valid_hostname_without_port(self):
+        # Supervisor SCHEMA_DOCKER_REGISTRY uses this host-only grammar.
+        host = LAB_IMAGE.split("/")[0]
+        self.assertRegex(host, r"^([a-z0-9]+(-[a-z0-9]+)*\.)+[a-z]{2,}$")
+        self.assertEqual(host, "registry.bezvpn.test")
