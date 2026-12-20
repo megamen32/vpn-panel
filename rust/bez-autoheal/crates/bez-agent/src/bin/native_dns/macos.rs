@@ -1,3 +1,6 @@
+#[cfg(test)]
+#[path = "desktop_dns_plan.rs"]
+mod desktop_dns_plan;
 #[path = "fallback.rs"]
 mod fallback;
 #[path = "hosts.rs"]
@@ -110,6 +113,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             action.as_str(),
             "check"
                 | "on"
+                | "guarded-on"
                 | "off"
                 | "service-on"
                 | "service-off"
@@ -171,7 +175,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     }
     let input = if matches!(
         action.as_str(),
-        "on" | "service-on" | "service-off" | "health-config" | "vpn-on"
+        "on" | "guarded-on" | "service-on" | "service-off" | "health-config" | "vpn-on"
     ) {
         let mut bytes = Vec::new();
         std::io::stdin()
@@ -200,6 +204,33 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     let Some(_lock) = acquire_lock(action == "health")? else {
         return Ok(0);
     };
+    if action == "guarded-on" {
+        let map = input
+            .as_object()
+            .filter(|map| map.len() == 2)
+            .ok_or("invalid guarded DNS envelope")?;
+        let binding = map
+            .get("binding")
+            .and_then(Value::as_str)
+            .ok_or("missing guarded DNS binding")?;
+        map.get("config")
+            .ok_or("missing guarded DNS configuration")?;
+        // Never recover stale foreign state as part of admitting this generation.
+        for name in [
+            "smart-dns-network.plist",
+            "smart-dns-pending.json",
+            "smart-dns-global",
+            "native-fallback-owner.json",
+            "native-fallback-pending.json",
+            "native-hosts-pending.json",
+        ] {
+            if exists(&support(name)) {
+                return Err("guarded DNS requires a clean ownership preimage".into());
+            }
+        }
+        context.authorize_guarded_dns(binding)?;
+        return Err("guarded DNS service-bound write is not wired to exact recovery".into());
+    }
     let recovery = context
         .recover_fallback()
         .and_then(|_| context.recover_hosts())
@@ -213,8 +244,10 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     )?;
     if stopped {
         context.stop_idle_watch()?;
-        if matches!(action.as_str(), "on" | "service-on" | "vpn-on")
-            || (action.starts_with("hosts-") && action != "hosts-off")
+        if matches!(
+            action.as_str(),
+            "on" | "guarded-on" | "service-on" | "vpn-on"
+        ) || (action.starts_with("hosts-") && action != "hosts-off")
         {
             return Err("Manual STOP latch blocks Smart DNS activation".into());
         }
@@ -223,7 +256,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
         }
     }
     let result = match action.as_str() {
-        "on" | "service-on" => context.enable(&input, selected.as_deref()),
+        "on" | "service-on" => context.enable(&input, selected.as_deref(), None),
         "off" | "service-off" => context
             .disable(selected.as_deref())
             .and_then(|_| context.stop_idle_watch()),
@@ -253,8 +286,10 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
         if let Err(error) = cleanup {
             return Err(format!("STOP cleanup failed: {error}"));
         }
-        if matches!(action.as_str(), "on" | "service-on" | "vpn-on")
-            || (action.starts_with("hosts-") && action != "hosts-off")
+        if matches!(
+            action.as_str(),
+            "on" | "guarded-on" | "service-on" | "vpn-on"
+        ) || (action.starts_with("hosts-") && action != "hosts-off")
         {
             return Err("Smart DNS activation cancelled by STOP".into());
         }
@@ -284,7 +319,7 @@ impl Context {
             trusted(Path::new(directory), true)?;
         }
         let mut components = vec![BINARY];
-        if matches!(action, "check" | "on" | "service-on") {
+        if matches!(action, "check" | "on" | "guarded-on" | "service-on") {
             components.extend([ENGINE, PREFERENCES]);
         } else if exists(&support("smart-dns-network.plist")) {
             components.push(PREFERENCES);
@@ -483,7 +518,73 @@ impl Context {
         remove(&saved)
     }
 
-    fn enable(&self, input: &Value, selected: Option<&str>) -> Result<()> {
+    fn authorize_guarded_dns(&self, binding: &str) -> Result<String> {
+        self.cancellation()?;
+        if binding.len() != 64
+            || !binding
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("invalid guarded DNS binding".into());
+        }
+        let broker = "/Library/Application Support/BezVPN/runtime/bez-native-xray";
+        trusted(Path::new(broker), false)?;
+        let frame = format!("{binding}\n");
+        let uid = self.uid.to_string();
+        let reply = try_run_guarded_with_owner(
+            broker,
+            &["authorize-guarded-dns", "--owner-uid", &uid],
+            Some(frame.as_bytes()),
+            Duration::from_secs(9),
+            Some(&self.stop),
+            Some(self.uid),
+        )?;
+        if !reply.success {
+            return Err("native guarded DNS receipt is unverified".into());
+        }
+        let generation = std::str::from_utf8(&reply.stdout)
+            .map_err(|_| "invalid guarded DNS receipt encoding")?
+            .strip_prefix("guarded-dns-preimage-bound:")
+            .and_then(|value| value.strip_suffix('\n'))
+            .ok_or("native guarded DNS receipt is unverified")?;
+        if generation.len() != 64
+            || !generation
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("native guarded DNS generation is unverified".into());
+        }
+        self.cancellation()?;
+        Ok(generation.into())
+    }
+    fn record_guarded_dns_checkpoint(&self, generation: &str) -> Result<()> {
+        self.cancellation()?;
+        let path = support("native-watchdog-dns-generation");
+        let record = format!(
+            "bez.native-watchdog-dns-generation.v1\n{}\n{generation}\n",
+            self.uid
+        );
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)
+            .map_err(|error| error.to_string())?;
+        file.write_all(record.as_bytes())
+            .map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        fs::File::open(SUPPORT)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|error| error.to_string())?;
+        self.cancellation()
+    }
+    fn enable(
+        &self,
+        input: &Value,
+        selected: Option<&str>,
+        guarded_binding: Option<&str>,
+    ) -> Result<()> {
         self.cancellation()?;
         if tailscale::configured(self.uid)? {
             return Err(
@@ -557,6 +658,10 @@ impl Context {
                 .any(|answer| answer == "127.0.0.1")
             {
                 return Err("Локальный Smart DNS не отвечает".into());
+            }
+            if let Some(binding) = guarded_binding {
+                let generation = self.authorize_guarded_dns(binding)?;
+                self.record_guarded_dns_checkpoint(&generation)?;
             }
             self.preferences("apply", selected)?;
             if self.snapshot()?.is_empty() {
@@ -1352,9 +1457,22 @@ fn try_run_guarded(
     timeout: Duration,
     stop: Option<&Path>,
 ) -> Result<Output> {
-    let mut child = Command::new(program)
-        .args(args)
-        .env_clear()
+    try_run_guarded_with_owner(program, args, input, timeout, stop, None)
+}
+fn try_run_guarded_with_owner(
+    program: &str,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+    stop: Option<&Path>,
+    verified_owner: Option<u32>,
+) -> Result<Output> {
+    let mut child_command = Command::new(program);
+    child_command.args(args).env_clear();
+    if let Some(uid) = verified_owner {
+        child_command.env("SUDO_UID", uid.to_string());
+    }
+    let mut child = child_command
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("HOME", "/var/root")
         .env("LC_ALL", "C")

@@ -13,6 +13,9 @@ privileged:
   - NET_ADMIN
 
 options:
+  routing_profile: "gateway"
+  routing_policy: "smart"
+  dns_integration: "dns_only"
   dns_listen_host: "0.0.0.0"
   dns_port: 1053
   doh_port: 18053
@@ -59,6 +62,9 @@ options:
   public_tls_cert_file: ""
   public_tls_key_file: ""
 schema:
+  routing_profile: "list(gateway|standalone)"
+  routing_policy: "list(smart|full)"
+  dns_integration: "list(dns_only|dns_tun)"
   dns_listen_host: "str"
   dns_port: "int(1,65535)"
   doh_port: "int(1,65535)"

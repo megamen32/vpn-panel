@@ -32,6 +32,9 @@ if command=='nslookup':
  print((r/'dns-answer').read_text()); sys.exit(0)
 if command=='nc': sys.exit(0)
 if command=='curl':
+ evidence=r/'tls-witness'
+ if evidence.exists():
+  print(evidence.read_text(),end=''); sys.exit(0)
  print('200',end=''); sys.exit(0)
 if command=='uci':
  args=[a for a in args if a!='-q']
@@ -376,4 +379,28 @@ test("successful and rolled-back switches retain their exact cause and probe evi
   assert.match(await readFile(path.join(dir,second,"decision"),"utf8"),/reason=manual-force/);
   assert.equal((await readFile(path.join(dir,second,"outcome"),"utf8")).trim(),"rolled-back");
   assert.match(f.success("--status"),/^active=backup/);
+});
+
+test("opt-in TLS witness rejects DNS-only, old-edge and unverified evidence before commit", async (t) => {
+  const f = await fixture(t);
+  await f.health(false, true); // no requirement for the failed worker to answer
+  for (const evidence of ["200", "200 10.77.0.12 443 0", "200 10.77.0.40 2443 20"]) {
+    await writeFile(path.join(f.root, "tls-witness"), evidence);
+    const result = f.run("--force", "backup", "--verify-candidate-tls");
+    assert.notEqual(result.status, 0, "route was committed without candidate TLS evidence");
+    assert.deepEqual(await f.read("config/firewall"), f.firewall);
+    assert.deepEqual(await f.read("config/dhcp"), f.dhcp);
+    assert.match(result.stderr, /candidate TLS witness failed/);
+  }
+  await writeFile(path.join(f.root, "tls-witness"), "200 10.77.0.40 2443 0");
+  f.success("--force", "backup", "--verify-candidate-tls");
+  const firewall = await f.read("config/firewall");
+  assert.equal(firewall["firewall.vpn_panel_transparent_https.dest_ip"], "10.77.0.40");
+  const calls = await f.calls();
+  const witness = calls.findLastIndex(call => call[0] === "curl");
+  assert.ok(witness > 0);
+  assert.ok(calls.slice(0, witness).some(call => call[0] === "fw4" && call[1] === "reload"));
+  assert.equal(calls[witness][1], "--disable");
+  assert.ok(calls[witness].includes("discord.com:443:10.77.0.40:2443"));
+  assert.ok(!calls[witness].some(arg => ["-k", "--insecure"].includes(arg)));
 });

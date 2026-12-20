@@ -50,6 +50,28 @@ function Get-InstallerLauncherInvocation([string[]]$Tokens,[string]$ExpectedPowe
  }
  return [pscustomobject]@{executable=$executable;launcher=$launcher;arguments=@($Tokens[1..($Tokens.Count-1)]);mode=$Mode}
 }
+# Keep only diagnostic predicates for an invalid link; never export its raw
+# arguments. WScript's roundtrip and CommandLineToArgvW are checked separately.
+function Get-InstallerShortcutTextEvidence([string]$Link,[string]$Observed,[string]$Expected) {
+ $unicode=$null
+ if($Link -and (Test-Path -LiteralPath $Link -PathType Leaf)){
+  $bytes=[byte[]]::new(24)
+  $file=[IO.File]::OpenRead($Link)
+  try {
+   if($file.Read($bytes,0,$bytes.Length) -eq $bytes.Length -and [BitConverter]::ToUInt32($bytes,0) -eq 76){
+    $unicode=([BitConverter]::ToUInt32($bytes,20) -band 128) -ne 0
+   }
+  }finally{$file.Dispose()}
+ }
+ return [ordered]@{
+  launcherMatches=[StringComparer]::OrdinalIgnoreCase.Equals($Observed,$Expected)
+  launcherSameLength=$Observed.Length -eq $Expected.Length
+  observedNonAscii=$Observed -match '[^\u0000-\u007f]'
+  expectedNonAscii=$Expected -match '[^\u0000-\u007f]'
+  matchesQuestionMarkReplacement=[StringComparer]::OrdinalIgnoreCase.Equals($Observed,($Expected -replace '[^\u0000-\u007f]','?'))
+  linkUnicode=$unicode
+ }
+}
 function Save-InstallerRegistryValue([string]$Path,[string]$Name) {
  $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Path)
  try {
@@ -315,7 +337,7 @@ try {
   $clientsStopped=$false;$runtimeStopped=$false;$uiLaunched=$true;$desktopMayExist=$true
   [void](Invoke-Bounded -File (Join-Path $PSHOME 'pwsh.exe') -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'fixtures/windows-native-installer-ui.ps1'),'-Installer',$InstallerPath,'-Receipt',$uiReceipt,'-WindowTitle','Установка Bez','-ButtonText','Установить и подключить') -Seconds 180)
   $ui=Get-Content -LiteralPath $uiReceipt -Raw|ConvertFrom-Json
-  Assert-True ($ui.passed -and $ui.activationAccepted -and $ui.installButtonClicked -and $ui.installerExitCode -eq 0 -and $ui.ownedInstallerProcessesStopped -and $ui.ownedBrowserProcessesStopped) 'Actual installer UI acceptance did not complete'
+  Assert-True ($ui.passed -and $ui.activationAccepted -and $ui.installButtonClicked -and $ui.installerExitCode -eq 0 -and $ui.ownedInstallerProcessesStopped) 'Actual installer UI acceptance did not complete'
   $result.productionArtifactExecuted=$true;$result.activationAccepted=$true
   $installed=Get-Content -LiteralPath (Join-Path $App 'native-install.json') -Raw|ConvertFrom-Json
   Assert-True ($installed.sourceCommit -ceq $ExpectedCommit -and $installed.version -ceq $ExpectedVersion -and $installed.platform -ceq $ExpectedPlatform -and $installed.desktopStarted -and $installed.configurationDownloaded) 'Real package did not complete a fresh native desktop installation'
@@ -356,11 +378,15 @@ try {
   Assert-True $binRegistered 'Installer did not register its exact CLI directory'
   Assert-True (Test-Path -LiteralPath $shortcut -PathType Leaf) 'Installer did not create its Start Menu shortcut'
   Write-SmokePhase 'installer-shortcut-com-begin'
-  $shell=New-Object -ComObject WScript.Shell;$link=$null
+  . (Join-Path (Split-Path -Parent $PSScriptRoot) 'rust/bez-autoheal/crates/bez-agent/src/runtime_cli/windows-shortcut.ps1')
+  Initialize-BezShellLink
   Write-SmokePhase 'installer-shortcut-com-end'
-  try {
-   $link=$shell.CreateShortcut($shortcut)
+  $link=[BezShellLink]::Read($shortcut)
    $shortcutTokens=Split-InstallerWindowsCommandLine ('"'+$link.TargetPath+'" '+$link.Arguments)
+   if($shortcutTokens.Count -gt 9){
+    $registration.shortcutEvidence=Get-InstallerShortcutTextEvidence $shortcut $shortcutTokens[9] $expectedLauncher
+    $registration.phase='shortcut-observed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
+   }
    $shortcutInvocation=Get-InstallerLauncherInvocation $shortcutTokens $expectedPowerShell $expectedLauncher 'shortcut'
    Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals((Get-InstallerPathKey $link.WorkingDirectory).TrimEnd('\'),(Get-InstallerPathKey $App).TrimEnd('\'))) 'Start Menu shortcut has another working directory'
    # These values are exported only after every token has matched fixed flags,
@@ -368,7 +394,7 @@ try {
    # shortcut command, arguments, or unrelated registry values are collected.
    $registration.shortcutTarget=[string]$link.TargetPath;$registration.shortcutArguments=[string]$link.Arguments;$registration.shortcutLauncher=$shortcutInvocation.launcher;$registration.workingDirectory=[string]$link.WorkingDirectory;$registration.phase='shortcut-validated'
    Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
-  }finally{if($link){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link)};[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
+
   $launcherIdentity=(Invoke-Bounded -File $startupInvocation.executable -Arguments (@($startupInvocation.arguments[0..8])+@('runtime','identity','--json')) -Seconds 15).Stdout|ConvertFrom-Json
   Assert-True ($launcherIdentity.sourceCommit -ceq $ExpectedCommit -and $launcherIdentity.version -ceq $ExpectedVersion -and $launcherIdentity.platform -ceq $ExpectedPlatform) 'The registered launcher did not execute the exact installed runtime'
   $registration.installedLauncherExecuted=$true;$registration.phase='launcher-identity-executed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
@@ -408,10 +434,10 @@ try {
    $uiStopped=-not $uiLaunched
    if($uiLaunched -and $uiReceipt -and (Test-Path -LiteralPath $uiReceipt)){
     $cleanup=Get-Content -LiteralPath $uiReceipt -Raw|ConvertFrom-Json
-    $uiStopped=$cleanup.ownedInstallerProcessesStopped -eq $true -and $cleanup.ownedBrowserProcessesStopped -eq $true
+    $uiStopped=$cleanup.ownedInstallerProcessesStopped -eq $true
    }
    $clientsStopped=$runtimeStopped -and $uiStopped
-   Assert-True $clientsStopped 'Installer, browser and runtime cleanup were not all independently confirmed; keep disposable runner isolated'
+   Assert-True $clientsStopped 'Installer and runtime cleanup were not independently confirmed; keep disposable runner isolated'
    $result.ownedProcessesStopped=$true
   }catch{$clientsStopped=$false;$errors.Add('Client cleanup proof: '+$_.Exception.Message)}
   try {

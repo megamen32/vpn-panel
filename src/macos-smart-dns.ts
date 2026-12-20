@@ -18,12 +18,212 @@ export const macosPrimarySmartDnsPython = String.raw`def system_dns_applied():
 /** Configure the native DNS server address and port without disturbing Internet Sharing. */
 export const macosSmartDnsPreferences = String.raw`import Foundation
 import SystemConfiguration
+import CryptoKit
+import Darwin
 
 enum DnsError: Error, CustomStringConvertible {
     case failed(String)
     var description: String {
         if case let .failed(message) = self { return message }
         return "Could not configure DNS"
+    }
+}
+
+// Scoped readback uses current authoritative SystemConfiguration IDs only.
+func watchdogDnsPreimage(expectedLocation: String? = nil, target: String? = nil) throws -> Data {
+    guard let prefs = SCPreferencesCreate(nil, "Bez guarded DNS readback" as CFString, nil)
+    else { throw DnsError.failed("DNS readback preferences unavailable") }
+    return try watchdogDnsPreimage(prefs, expectedLocation: expectedLocation, target: target)
+}
+
+func watchdogDnsPreimage(_ prefs: SCPreferences, expectedLocation: String?, target: String?) throws -> Data {
+    guard let location = SCNetworkSetCopyCurrent(prefs),
+          let locationID = SCNetworkSetGetSetID(location) as String?,
+          let services = SCNetworkSetCopyServices(location) as? [SCNetworkService], services.count <= 256
+    else { throw DnsError.failed("DNS readback scope unavailable") }
+    guard expectedLocation == nil || expectedLocation == locationID
+    else { throw DnsError.failed("DNS readback location changed") }
+    var rows: [String:[String:Any]] = [:]
+    for service in services where SCNetworkServiceGetEnabled(service) {
+        guard let dns = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeDNS) else { continue }
+        guard let id = SCNetworkServiceGetServiceID(service) as String?, rows[id] == nil
+        else { throw DnsError.failed("DNS readback service identity ambiguous") }
+        if let target = target, id != target { continue }
+        let configuration = SCNetworkProtocolGetConfiguration(dns) as? [String:Any] ?? [:]
+        let addressKey = kSCPropNetDNSServerAddresses as String, portKey = kSCPropNetDNSServerPort as String
+        var row: [String:Any] = [:]
+        if let values = configuration[addressKey] {
+            guard let addresses = values as? [String], addresses.count <= 32,
+                  addresses.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) else {
+                throw DnsError.failed("DNS address readback is not canonical")
+            }
+            row["addresses"] = addresses
+        }
+        if let value = configuration[portKey] {
+            guard let port = value as? NSNumber, CFGetTypeID(port) != CFBooleanGetTypeID(),
+                  port.intValue > 0, port.intValue <= 65535, port.doubleValue == Double(port.intValue) else {
+                throw DnsError.failed("DNS port readback is not canonical")
+            }
+            row["port"] = port.intValue
+        }
+        rows[id] = row
+    }
+    if let target = target {
+        guard rows.count == 1, rows[target] != nil
+        else { throw DnsError.failed("Exact DNS readback service unavailable") }
+    }
+    guard !rows.isEmpty else { throw DnsError.failed("No verifiable DNS services") }
+    return try JSONSerialization.data(withJSONObject:["schema":"bez.native-watchdog-dns-preimage.v1",
+        "location":locationID, "services":rows], options:[.sortedKeys])
+}
+
+// Guarded DNS uses only protected fixed records and an authoritative SC service.
+// Legacy apply/restore do not interpret this journal.
+let guardedDNSDirectory = "/Library/Application Support/BezVPN"
+let guardedDNSJournalPath = guardedDNSDirectory + "/native-watchdog-scoped-dns-undo"
+let guardedDNSGenerationPath = guardedDNSDirectory + "/native-watchdog-dns-generation"
+
+struct GuardedDNSUndo: Codable {
+    let uid: UInt32
+    let generation: String
+    let location: String
+    let service: String
+    let expectedDigest: String
+    let appliedDigest: String
+    let originalKeys: Data
+}
+
+func guardedDigest(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+func guardedReadRootRecord(_ path: String, limit: Int) throws -> Data? {
+    let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    if fd < 0 && errno == ENOENT { return nil }
+    guard fd >= 0 else { throw DnsError.failed("Could not open guarded DNS record") }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    var st = stat()
+    guard fstat(fd, &st) == 0, st.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+          st.st_uid == 0, st.st_mode & 0o777 == 0o600, st.st_nlink == 1,
+          st.st_size > 0, st.st_size <= off_t(limit),
+          let data = try file.read(upToCount: limit + 1), off_t(data.count) == st.st_size
+    else { throw DnsError.failed("Untrusted guarded DNS record") }
+    return data
+}
+
+func guardedWriteRootRecord(_ path: String, _ data: Data) throws {
+    guard data.count <= 16384 else { throw DnsError.failed("Oversize guarded DNS undo") }
+    let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw DnsError.failed("Could not reserve guarded DNS undo") }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    try file.write(contentsOf: data)
+    try file.synchronize()
+    let directory = open(guardedDNSDirectory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard directory >= 0 else { throw DnsError.failed("Could not open guarded DNS directory") }
+    defer { close(directory) }
+    guard fsync(directory) == 0 else { throw DnsError.failed("Could not checkpoint guarded DNS undo") }
+}
+
+func guardedWriteNewJournal(_ journal: GuardedDNSUndo) throws {
+    try guardedWriteRootRecord(guardedDNSJournalPath, PropertyListEncoder().encode(journal))
+}
+
+func scopedDigest(_ prefs: SCPreferences, _ location: String, _ service: String) throws -> String {
+    try guardedDigest(watchdogDnsPreimage(prefs, expectedLocation: location, target: service))
+}
+
+func guardedDNSCompareAndSwap(apply: Bool, uid: UInt32, generation: String, location: String,
+                              serviceID: String, expectedDigest: String) throws {
+    func canonicalDigest(_ x: String) -> Bool {
+        x.utf8.count == 64 && x.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+    func validateGuardedDNSGeneration(_ generation: String) throws {
+        let expected = Data("bez.native-watchdog-dns-generation.v1\n\(uid)\n\(generation)\n".utf8)
+        guard try guardedReadRootRecord(guardedDNSGenerationPath, limit: 256) == expected
+        else { throw DnsError.failed("Missing exact guarded DNS transaction generation") }
+    }
+    func recordRestored() throws {
+        let path = guardedDNSDirectory + "/native-watchdog-scoped-dns-restored"
+        let expected = Data("bez.native-watchdog-scoped-dns-restored.v1\n\(uid)\n\(generation)\n\(expectedDigest)\n".utf8)
+        if let prior = try guardedReadRootRecord(path, limit: 256) {
+            guard prior == expected else { throw DnsError.failed("Scoped DNS restore receipt belongs to another generation") }
+        } else {
+            try guardedWriteRootRecord(path, expected)
+        }
+    }
+    guard getuid() == 0, geteuid() == 0, uid > 0, canonicalDigest(generation),
+          canonicalDigest(expectedDigest), UUID(uuidString: location) != nil,
+          UUID(uuidString: serviceID) != nil,
+          let preferences = SCPreferencesCreate(nil, "Bez guarded DNS transaction" as CFString, nil),
+          SCPreferencesLock(preferences, true)
+    else { throw DnsError.failed("Could not admit guarded DNS service transaction") }
+    defer { SCPreferencesUnlock(preferences) }
+    SCPreferencesSynchronize(preferences)
+    try validateGuardedDNSGeneration(generation)
+    let observedDigest = try scopedDigest(preferences, location, serviceID)
+    guard let service = SCNetworkServiceCopy(preferences, serviceID as CFString),
+          let dns = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeDNS)
+    else { throw DnsError.failed("Approved DNS service is not available") }
+    let addressKey = kSCPropNetDNSServerAddresses as String, portKey = kSCPropNetDNSServerPort as String
+    var next = SCNetworkProtocolGetConfiguration(dns) as? [String:Any] ?? [:]
+    let targetDigest: String
+    if apply {
+        guard let store = SCDynamicStoreCreate(nil, "Bez isolated DNS scope" as CFString, nil, nil)
+        else { throw DnsError.failed("Cannot verify nonprimary guarded DNS scope") }
+        var primaryServices = Set<String>()
+        for family in ["IPv4", "IPv6"] {
+            let key = "State:/Network/Global/\(family)" as CFString
+            if let state = SCDynamicStoreCopyValue(store, key) as? [String:Any],
+               let primary = state["PrimaryService"] as? String { primaryServices.insert(primary) }
+        }
+        guard !primaryServices.isEmpty, !primaryServices.contains(serviceID)
+        else { throw DnsError.failed("Refusing to apply guarded lab DNS to the primary service") }
+        guard observedDigest == expectedDigest,
+              try guardedReadRootRecord(guardedDNSJournalPath, limit: 16384) == nil
+        else { throw DnsError.failed("Guarded DNS preimage or undo ownership changed") }
+        let originals = next.filter { $0.key == addressKey || $0.key == portKey }
+        let bytes = try PropertyListSerialization.data(fromPropertyList: originals, format: .binary, options: 0)
+        let addresses = ["127.0.0.1"], port = ${BEZ_DNS_RESOLVER_PORT}
+        let post = try JSONSerialization.data(withJSONObject: [
+            "schema":"bez.native-watchdog-dns-preimage.v1", "location":location,
+            "services":[serviceID:["addresses":addresses, "port":port] as [String:Any]]
+        ], options:[.sortedKeys])
+        targetDigest = guardedDigest(post)
+        guard targetDigest != expectedDigest
+        else { throw DnsError.failed("Guarded DNS did not own the proposed preimage") }
+        try guardedWriteNewJournal(GuardedDNSUndo(uid:uid, generation:generation, location:location,
+            service:serviceID, expectedDigest:expectedDigest, appliedDigest:targetDigest, originalKeys:bytes))
+        next[addressKey] = addresses
+        next[portKey] = port
+    } else {
+        guard let data = try guardedReadRootRecord(guardedDNSJournalPath, limit: 16384)
+        else { throw DnsError.failed("Guarded DNS undo record unavailable") }
+        let journal = try PropertyListDecoder().decode(GuardedDNSUndo.self, from: data)
+        guard journal.uid == uid, journal.generation == generation, journal.location == location,
+              journal.service == serviceID, journal.expectedDigest == expectedDigest,
+              canonicalDigest(journal.appliedDigest)
+        else { throw DnsError.failed("Guarded DNS undo belongs to another transaction") }
+        if observedDigest == expectedDigest { try recordRestored(); return } // already restored
+        guard observedDigest == journal.appliedDigest,
+              let original = try PropertyListSerialization.propertyList(from: journal.originalKeys,
+                  format: nil) as? [String:Any]
+        else { throw DnsError.failed("Guarded DNS was replaced; preserving independent preferences") }
+        next[addressKey] = original[addressKey]
+        next[portKey] = original[portKey]
+        targetDigest = expectedDigest
+    }
+    try validateGuardedDNSGeneration(generation)
+    guard SCNetworkProtocolSetConfiguration(dns, next.isEmpty ? nil : next as CFDictionary),
+          SCPreferencesCommitChanges(preferences), SCPreferencesApplyChanges(preferences),
+          let reopened = SCPreferencesCreate(nil, "Bez guarded DNS transaction readback" as CFString, nil)
+    else { throw DnsError.failed("Guarded DNS commit not confirmed; undo retained") }
+    if apply {
+        guard try scopedDigest(reopened, location, serviceID) == targetDigest
+        else { throw DnsError.failed("Guarded DNS applied readback failed; undo retained") }
+    } else {
+        guard try scopedDigest(reopened, location, serviceID) == expectedDigest
+        else { throw DnsError.failed("Guarded DNS restored readback failed; undo retained") }
+        try recordRestored()
     }
 }
 
@@ -65,6 +265,7 @@ func configure(action: String, snapshot: URL, target: String?) throws {
     }
 
     var changes: [(SCNetworkProtocol, [String: Any])] = []
+    var restored: [String: [String: Any]] = [:]
     var found = false
     for service in services where restore || SCNetworkServiceGetEnabled(service) {
         guard let serviceID = SCNetworkServiceGetServiceID(service) as String?,
@@ -76,6 +277,7 @@ func configure(action: String, snapshot: URL, target: String?) throws {
             guard let original = saved.removeValue(forKey: serviceID), usesBez(configuration) else { continue }
             configuration[addressKey] = original[addressKey]
             configuration[portKey] = original[portKey]
+            restored[serviceID] = configuration.filter { $0.key == addressKey || $0.key == portKey }
         } else {
             guard !usesBez(configuration) else { continue }
             saved[serviceID] = configuration.filter { $0.key == addressKey || $0.key == portKey }
@@ -99,9 +301,49 @@ func configure(action: String, snapshot: URL, target: String?) throws {
     guard changes.isEmpty || (SCPreferencesCommitChanges(preferences) && SCPreferencesApplyChanges(preferences)) else {
         throw DnsError.failed("Could not apply macOS DNS preferences")
     }
+    if !restored.isEmpty {
+        // A successful apply request is not proof of the committed DNS values.
+        // Reopen preferences while the writer still holds its lock; on failure
+        // leave the original journal in place so the supervisor keeps the resolver.
+        guard let readback = SCPreferencesCreate(nil, "Bez Smart DNS rollback readback" as CFString, nil) else {
+            throw DnsError.failed("DNS rollback readback unavailable; saved preferences retained")
+        }
+        for (serviceID, original) in restored {
+            guard let service = SCNetworkServiceCopy(readback, serviceID as CFString),
+                  let dns = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeDNS) else {
+                throw DnsError.failed("DNS rollback service unavailable; saved preferences retained")
+            }
+            let configuration = SCNetworkProtocolGetConfiguration(dns) as? [String: Any] ?? [:]
+            let observed = configuration.filter { $0.key == addressKey || $0.key == portKey }
+            guard NSDictionary(dictionary: observed).isEqual(to: original) else {
+                throw DnsError.failed("DNS rollback readback mismatch; saved preferences retained")
+            }
+        }
+    }
     if restore { try writeSnapshot() }
 }
 
+if CommandLine.arguments.dropFirst() == ["watchdog-preimage"] {
+    do { FileHandle.standardOutput.write(try watchdogDnsPreimage()); exit(0) }
+    catch { FileHandle.standardError.write(Data("DNS preimage readback failed\n".utf8)); exit(1) }
+}
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "watchdog-preimage-service" {
+    do {
+        FileHandle.standardOutput.write(try watchdogDnsPreimage(
+            expectedLocation: CommandLine.arguments[2], target: CommandLine.arguments[3]))
+        exit(0)
+    } catch { FileHandle.standardError.write(Data("Scoped DNS preimage readback failed\n".utf8)); exit(1) }
+}
+if CommandLine.arguments.count == 8, CommandLine.arguments[1] == "scoped-dns-cas" {
+    let action = CommandLine.arguments[2]
+    guard ["apply", "undo"].contains(action), let uid = UInt32(CommandLine.arguments[3]) else { exit(2) }
+    do {
+        try guardedDNSCompareAndSwap(apply: action == "apply", uid: uid, generation: CommandLine.arguments[4],
+            location: CommandLine.arguments[5], serviceID: CommandLine.arguments[6],
+            expectedDigest: CommandLine.arguments[7])
+        exit(0)
+    } catch { FileHandle.standardError.write(Data("Scoped DNS CAS failed\n".utf8)); exit(1) }
+}
 guard (3...4).contains(CommandLine.arguments.count), ["apply", "restore"].contains(CommandLine.arguments[1]) else { exit(2) }
 do {
     try configure(action: CommandLine.arguments[1], snapshot: URL(fileURLWithPath: CommandLine.arguments[2]), target: CommandLine.arguments.count == 4 ? CommandLine.arguments[3] : nil)
@@ -569,7 +811,7 @@ case "$1" in
     bez_native_dns_trusted || { echo "bez: untrusted native DNS controller" >&2; exit 1; }
     exec "$support/runtime/bez-native-dns" check --owner-uid __BEZ_PROXY_UID__
     ;;
-  dns-on|dns-off|dns-service-on|dns-service-off|dns-sync-hosts|dns-health-config)
+  dns-on|dns-off|dns-service-on|dns-service-off|dns-sync-hosts|dns-health-config|dns-guarded-on)
     bez_native_dns_trusted || { echo "bez: untrusted native DNS controller" >&2; exit 1; }
     exec "$support/runtime/bez-native-dns" "${"$"}{1#dns-}" --owner-uid __BEZ_PROXY_UID__
     ;;

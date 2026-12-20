@@ -43,7 +43,9 @@ struct Lease: Codable {
     var tokenDigest = ""
     var stopReason: String? = nil
     var expiredAt: Double? = nil
+    var expiredAtUptime: Double? = nil
     var durableProxyRequired: Bool? = nil
+    var packagedWatchdogSHA256: String? = nil
 }
 struct Clock {
     var epoch: Double
@@ -123,6 +125,7 @@ func state(_ directory: URL) throws -> Lease {
           value.absoluteDeadlineEpoch == origin.absoluteDeadlineEpoch, value.absoluteDeadlineUptime == origin.absoluteDeadlineUptime,
           value.candidates == origin.candidates, value.tokenDigest == origin.tokenDigest,
           value.durableProxyRequired == origin.durableProxyRequired,
+          value.packagedWatchdogSHA256 == origin.packagedWatchdogSHA256,
           value.deadlineEpoch <= origin.absoluteDeadlineEpoch, value.deadlineUptime <= origin.absoluteDeadlineUptime,
           ["armed", "expired", "disarmed", "recovered", "arm-failed"].contains(value.phase) else {
         throw Failure("Mutable lease does not match immutable enrollment")
@@ -149,7 +152,7 @@ struct CommandResult {
     var processAlive: Bool = false
     var json: Object { ["code": Int(code), "timedOut": timedOut, "truncated": truncated, "pid": Int(processID), "stillRunning": processAlive] }
 }
-func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, maximumOutput: Int = 32768) -> CommandResult {
+func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, maximumOutput: Int = 32768, input: Data? = nil) -> CommandResult {
     return autoreleasepool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
@@ -159,7 +162,16 @@ func execute(_ executable: String, _ arguments: [String], timeout: Double = 5, m
         // FileHandle/Pipe autoreleases otherwise accumulate in the long watch loop.
         // Close both ends even when Process.run throws, or a child times out.
         defer { try? writer.close(); try? reader.close() }
-        process.standardOutput = pipe; process.standardError = pipe; process.standardInput = FileHandle.nullDevice
+        process.standardOutput = pipe; process.standardError = pipe
+        if let input {
+            guard input.count <= 256 else { return CommandResult(code: 126, output: "input too large") }
+            let request = Pipe()
+            do {
+                try request.fileHandleForWriting.write(contentsOf: input)
+                try request.fileHandleForWriting.close()
+            } catch { return CommandResult(code: 126, output: "could not prepare bounded input") }
+            process.standardInput = request
+        } else { process.standardInput = FileHandle.nullDevice }
         do { try process.run() } catch { return CommandResult(code: 127, output: error.localizedDescription) }
         try? writer.close() // The spawned child owns its duplicated output descriptor.
         let descriptor = reader.fileDescriptor
@@ -391,7 +403,9 @@ func nativeRuntimeName(_ executable: String, candidates: [String], home: String)
     return name
 }
 func nativeRunnerArguments(_ args: [String], app: String) -> Bool {
-    args.count == 4 && Array(args.dropFirst()) == ["run", app + "/bin/xray", app + "/config.json"]
+    if args.count == 4 { return Array(args.dropFirst()) == ["run", app + "/bin/xray", app + "/config.json"] }
+    return args.count == 5 && args[1] == "run-guarded" && args[2] == app + "/bin/xray" && args[3] == app + "/config.json" &&
+        args[4].range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil
 }
 func nativePreparedConfig(_ path: String, app: String) -> Bool {
     let prefix = app + "/.native-rust-", suffix = ".json"
@@ -505,6 +519,8 @@ func userJobArgumentsOwned(_ label: String, _ arguments: [String], candidates: [
     default: return false
     }
 }
+// These are identity observations only. They are included in the already
+// digest-bound setup baseline; no consumer is ever launched by enrollment.
 func loadedJobMatches(_ result: CommandResult, arguments: [String]) -> Bool {
     guard inventoryOutputValid(result), let executable = arguments.first else { return false }
     var programs: [String] = [], blocks: [[String]] = [], block: [String]? = nil
@@ -646,9 +662,12 @@ func restoreIfNeeded(_ inputs: NetworkInputs, dnsOwned: Bool,
     if plan.changes == 0 { return plan.result(writeSkipped: true) }
     return try write(plan)
 }
-func matchingStop(_ lease: Lease, _ directory: URL, _ latch: Object) -> Bool {
-    lease.phase == "expired" && latch["schema"] as? String == "bez.canary.stop.v1" &&
+func matchingStopOwner(_ lease: Lease, _ directory: URL, _ latch: Object) -> Bool {
+    latch["schema"] as? String == "bez.canary.stop.v1" &&
         latch["leaseId"] as? String == lease.leaseId && latch["directory"] as? String == directory.path
+}
+func matchingStop(_ lease: Lease, _ directory: URL, _ latch: Object) -> Bool {
+    lease.phase == "expired" && matchingStopOwner(lease, directory, latch)
 }
 func requireNetworkRestoreFence(_ directory: URL) throws {
     try protectedFile(stopURL.path)
@@ -710,9 +729,19 @@ func networkWorker(_ directory: URL, restore: Bool, dnsOwned: Bool) throws -> Ob
 func remainingOwnedProxy(_ directory: URL) -> Int {
     boundedNetwork(directory, restore: false).value?["remainingOwnedProxy"] as? Int ?? -1
 }
+// Publish a complete latch only when the name is absent. In particular a
+// dangling symlink or explicit external STOP remains an activation fence.
+func publishStopIfAbsent(_ latch: Object, _ url: URL) throws {
+    let staged = url.deletingLastPathComponent().appendingPathComponent(".stop-" + UUID().uuidString)
+    defer { try? fm.removeItem(at: staged) }
+    try writeObject(latch, staged)
+    guard link(staged.path, url.path) == 0 || errno == EEXIST else {
+        throw Failure("Could not publish watchdog STOP without overwriting an existing latch")
+    }
+}
 func setStop(_ lease: Lease, _ directory: URL) throws {
-    try writeObject(["schema": "bez.canary.stop.v1", "leaseId": lease.leaseId, "directory": directory.path,
-                     "expiredAt": lease.expiredAt ?? Clock.now.epoch, "reason": lease.stopReason ?? (lease.forced ? "forced-control-loss" : "control-contact-lost")], stopURL)
+    try publishStopIfAbsent(["schema": "bez.canary.stop.v1", "leaseId": lease.leaseId, "directory": directory.path,
+                             "expiredAt": lease.expiredAt ?? Clock.now.epoch, "reason": lease.stopReason ?? (lease.forced ? "forced-control-loss" : "control-contact-lost")], stopURL)
 }
 
 func knownPorts(_ directory: URL) -> [Int] {
@@ -892,6 +921,195 @@ func authenticate(_ directory: URL, _ supplied: String?) throws {
     let key = try Data(contentsOf: expected)
     guard key.count >= 32, digest(key) == (try enrollment(directory)).tokenDigest else { throw Failure("Invalid lease token") }
 }
+// Read enrollment artifacts without following symlinks or accepting unbounded data.
+func setupEnrollmentBytes(_ url: URL, max: Int, privateRequired: Bool = false) throws -> Data {
+    let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+    guard descriptor >= 0 else { throw Failure("Could not open guarded setup input") }
+    let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    defer { try? file.close() }
+    var metadata = stat()
+    guard fstat(descriptor, &metadata) == 0, metadata.st_uid == userID, metadata.st_nlink == 1,
+          metadata.st_mode & S_IFMT == S_IFREG,
+          metadata.st_mode & (privateRequired ? 0o077 : 0o022) == 0,
+          metadata.st_size >= 0, metadata.st_size <= Int64(max) else {
+        throw Failure("Invalid ownership or bound for guarded setup input")
+    }
+    let data = try file.read(upToCount: max + 1) ?? Data()
+    let observed = try fileInfo(url.path)
+    guard data.count == Int(metadata.st_size), observed.st_dev == metadata.st_dev, observed.st_ino == metadata.st_ino,
+          observed.st_uid == metadata.st_uid, observed.st_size == metadata.st_size, observed.st_mode == metadata.st_mode,
+          observed.st_mtimespec.tv_sec == metadata.st_mtimespec.tv_sec,
+          observed.st_mtimespec.tv_nsec == metadata.st_mtimespec.tv_nsec else {
+        throw Failure("Guarded setup input changed during observation")
+    }
+    return data
+}
+
+let setupFileReplaySHA256 = "dd72631a36c81b4879fb361181ceb018427c6ef3a0b773034e97f2397bd82700"
+
+func setupPreimageCandidate(_ bytes: Data, uid: UInt32) throws -> String {
+    guard bytes.last == 0, String(data: bytes, encoding: .utf8) != nil else {
+        throw Failure("Invalid guarded setup preimage")
+    }
+    let fields = bytes.dropLast().split(separator: 0, omittingEmptySubsequences: false)
+        .map { String(decoding: $0, as: UTF8.self) }
+    guard fields.count >= 15, fields.count <= 396, (fields.count - 12) % 3 == 0,
+          fields[0] == "bez.setup.preimage.v1", fields[1] == String(uid),
+          fields[2].range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+          fields[3..<10].allSatisfy({ $0 == "0" || $0 == "1" }) else {
+        throw Failure("Guarded setup preimage header is invalid")
+    }
+    return fields[2]
+}
+
+func fixedNetworkWitness(_ action: String, bindingSHA: String, timeout: Double) throws -> CommandResult {
+    guard ["native-watchdog-enroll", "native-watchdog-readback",
+           "native-watchdog-resolver-admission", "native-watchdog-resolver-apply",
+           "native-watchdog-resolver-undo", "native-watchdog-resolver-undo-receipt"].contains(action),
+          bindingSHA.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+          timeout > 0 else { throw Failure("Invalid guarded network witness request") }
+    try requireProxyControlTrust()
+    return execute("/usr/bin/sudo", ["-k", "-n", rootHelper, action], timeout: timeout,
+                   maximumOutput: 4096, input: Data((bindingSHA + "\n").utf8))
+}
+func bindSetup(_ directory: URL, token: String?, nonce: String?, preimageSHA: String?, candidatePath: String?,
+               networkWitness: Bool = false) throws -> String {
+    try authenticate(directory, token)
+    return try withControlLock {
+        let lease = try state(directory)
+        guard lease.phase == "armed", remaining(lease, Clock.now) >= 15,
+              !pathEntryExists(stopURL.path), try status(directory)["watchdogAlive"] as? Bool == true,
+              let nonce, nonce.range(of: "^[.]bez-setup[.][a-zA-Z0-9]{8}$", options: .regularExpression) != nil,
+              let preimageSHA, preimageSHA.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+              let candidatePath, lease.candidates.contains(candidatePath) else {
+            throw Failure("Guarded setup lease unavailable, stopped or mismatch")
+        }
+        let baselineURL = directory.appendingPathComponent("baseline.json")
+        let baselineData = try setupEnrollmentBytes(baselineURL, max: 65536, privateRequired: true)
+        guard let baseline = try JSONSerialization.jsonObject(with: baselineData) as? Object,
+              baseline["setupCandidatePath"] as? String == candidatePath,
+              let expectedCandidate = baseline["setupCandidateSHA256"] as? String,
+              digest(try setupEnrollmentBytes(URL(fileURLWithPath: candidatePath), max: 16 * 1024 * 1024)) == expectedCandidate else {
+            throw Failure("Guarded setup candidate is not the exact enrolled file")
+        }
+        let stage = userHome.appendingPathComponent(".local/bin").appendingPathComponent(nonce)
+        let stageInfo = try fileInfo(stage.path)
+        guard stage.resolvingSymlinksInPath().path == stage.path, stageInfo.st_uid == userID,
+              stageInfo.st_mode & S_IFMT == S_IFDIR, stageInfo.st_mode & 0o077 == 0 else {
+            throw Failure("Guarded setup stage is not private")
+        }
+        let preimage = try setupEnrollmentBytes(stage.appendingPathComponent("preimage-v1"), max: 65536, privateRequired: true)
+        guard digest(preimage) == preimageSHA, try setupPreimageCandidate(preimage, uid: userID) == expectedCandidate else {
+            throw Failure("Guarded setup preimage does not match the candidate")
+        }
+        let replay = try setupEnrollmentBytes(stage.appendingPathComponent("setup-replay.py"), max: 65536, privateRequired: true)
+        guard digest(replay) == setupFileReplaySHA256 else { throw Failure("Unknown guarded setup replay implementation") }
+        let network = try setupEnrollmentBytes(directory.appendingPathComponent("network-before.plist"), max: 1024 * 1024, privateRequired: true)
+        let proxies = try setupEnrollmentBytes(directory.appendingPathComponent("proxy-before.plist"), max: 1024 * 1024, privateRequired: true)
+        let binding = directory.appendingPathComponent("setup-binding.json")
+        guard remaining(lease, Clock.now) >= 15, !pathEntryExists(stopURL.path), !pathEntryExists(binding.path) else {
+            throw Failure("Guarded setup is already bound, expired or stopped")
+        }
+        try writeObject(["schema":"bez.canary.setup-binding.v1", "leaseId":lease.leaseId,
+                         "nonce":nonce, "preimageSHA256":preimageSHA, "candidatePath":candidatePath,
+                         "candidateSHA256":expectedCandidate, "baselineSHA256":digest(baselineData),
+                         "networkBeforeSHA256":digest(network), "proxyBeforeSHA256":digest(proxies),
+                         "networkWitnessRequested":networkWitness], binding)
+        if networkWitness {
+            let bindingSHA = digest(try setupEnrollmentBytes(binding, max: 65536, privateRequired: true))
+            let result = try fixedNetworkWitness("native-watchdog-enroll", bindingSHA: bindingSHA, timeout: 12)
+            guard inventoryOutputValid(result), result.output == "native-watchdog-enrollment-bound\n",
+                  !pathEntryExists(stopURL.path), remaining(try state(directory), Clock.now) >= 10 else {
+                throw Failure("Guarded root network witness did not acknowledge setup")
+            }
+        }
+        return "setup-bound:" + nonce + ":" + preimageSHA
+    }
+}
+
+// Read the actual restored plist and current native pointer after replay,
+/// not the backup alone. Identity evidence can never authorize launch on its own.
+func expiredSetupFileReplay(_ lease: Lease, _ directory: URL) throws -> Object? {
+    let descriptor = directory.appendingPathComponent("setup-binding.json")
+    guard pathEntryExists(descriptor.path) else { return nil }
+    guard lease.phase == "expired", lease.forced == false, lease.stopReason == nil,
+          let expiredAtUptime = lease.expiredAtUptime else { return ["status":"unverified-expiry"] }
+    let stop = try setupEnrollmentBytes(stopURL, max: 4096, privateRequired: true)
+    guard let latch = try JSONSerialization.jsonObject(with: stop) as? Object,
+          matchingStop(lease, directory, latch), latch["reason"] as? String == "control-contact-lost" else {
+        return ["status":"external-stop-preserved"]
+    }
+    let record = try setupEnrollmentBytes(descriptor, max: 65536, privateRequired: true)
+    guard let binding = try JSONSerialization.jsonObject(with: record) as? Object,
+          binding["schema"] as? String == "bez.canary.setup-binding.v1",
+          binding["leaseId"] as? String == lease.leaseId,
+          let nonce = binding["nonce"] as? String,
+          nonce.range(of: "^[.]bez-setup[.][a-zA-Z0-9]{8}$", options: .regularExpression) != nil,
+          let preimageSHA = binding["preimageSHA256"] as? String,
+          preimageSHA.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else {
+        throw Failure("Guarded setup replay binding is invalid")
+    }
+    for (key, name, size) in [("baselineSHA256","baseline.json",65536),
+        ("networkBeforeSHA256","network-before.plist",1048576), ("proxyBeforeSHA256","proxy-before.plist",1048576)] {
+        let captured = try setupEnrollmentBytes(directory.appendingPathComponent(name), max: size, privateRequired: true)
+        guard binding[key] as? String == digest(captured) else { throw Failure("Guarded setup baseline changed") }
+    }
+    let homeBin = userHome.appendingPathComponent(".local/bin")
+    let stage = homeBin.appendingPathComponent(nonce)
+    let stageInfo = try fileInfo(stage.path)
+    guard stage.resolvingSymlinksInPath().path == stage.path, stageInfo.st_uid == userID,
+          stageInfo.st_mode & S_IFMT == S_IFDIR, stageInfo.st_mode & 0o077 == 0 else {
+        throw Failure("Guarded setup replay stage is not private")
+    }
+    let preimage = try setupEnrollmentBytes(stage.appendingPathComponent("preimage-v1"), max: 65536, privateRequired: true)
+    let bytes = try setupEnrollmentBytes(stage.appendingPathComponent("setup-replay.py"), max: 65536, privateRequired: true)
+    guard digest(preimage) == preimageSHA, digest(bytes) == setupFileReplaySHA256,
+          let code = String(data: bytes, encoding: .utf8) else { throw Failure("Guarded setup replay bytes changed") }
+    let now = Clock.now.uptime
+    let budget = min(10, expiredAtUptime + 100 - now - 1)
+    guard now >= expiredAtUptime, budget > 0 else { return ["status":"rollback-window-expired"] }
+    let result = execute("/usr/bin/python3", ["-I", "-c", code, "recover-expired", stopURL.path, digest(stop), lease.leaseId, directory.path,
+        homeBin.path, appRoot.path, nonce, preimageSHA, homeBin.appendingPathComponent("bez").path,
+        appRoot.appendingPathComponent("config.json").path, appRoot.appendingPathComponent("config-base.json").path,
+        userHome.appendingPathComponent("Library/LaunchAgents/com.bezrabotnyi.bez-web.plist").path,
+        userHome.appendingPathComponent("Library/LaunchAgents/com.bezrabotnyi.bez-tray.plist").path], timeout: budget)
+    guard inventoryOutputValid(result), !result.processAlive,
+          let replay = try? JSONSerialization.jsonObject(with: Data(result.output.utf8)) as? Object,
+          replay["servicesRestarted"] as? Bool == false,
+          let restored = replay["restored"] as? Int, restored >= 0,
+          let before = replay["alreadyBefore"] as? Int, before >= 0,
+          let pending = replay["unacknowledged"] as? Int, pending >= 0,
+          restored + before + pending == 5 else {
+        return ["status":"file-replay-not-verified","worker":result.json]
+    }
+    var receipt: Object = ["status":pending == 0 ? "acknowledged-files-restored" : "partial-file-replay",
+                           "restored":restored, "alreadyBefore":before, "unacknowledged":pending, "servicesRestarted":false]
+    if pending == 0, exactBoolean(binding["networkWitnessRequested"]) == true {
+        do {
+            let remainingBudget = min(12, expiredAtUptime + 100 - Clock.now.uptime - 1)
+            guard digest(try setupEnrollmentBytes(stopURL, max: 4096, privateRequired: true)) == digest(stop)
+            else { throw Failure("STOP changed before guarded root readback") }
+            let result = try fixedNetworkWitness("native-watchdog-readback", bindingSHA: digest(record), timeout: remainingBudget)
+            guard inventoryOutputValid(result),
+                  let proof = try JSONSerialization.jsonObject(with: Data(result.output.utf8)) as? Object,
+                  proof["schema"] as? String == "bez.native-watchdog-network-readback.v1",
+                  exactBoolean(proof["activationPermitted"]) == false,
+                  digest(try setupEnrollmentBytes(stopURL, max: 4096, privateRequired: true)) == digest(stop)
+            else { throw Failure("Guarded root readback was not verified") }
+            var witness: Object = ["status":"root-readback-observed",
+                "routePreimageMatches":exactBoolean(proof["routePreimageMatches"]) == true,
+                "dnsPreimageMatches":exactBoolean(proof["dnsPreimageMatches"]) == true,
+                "activationPermitted":false]
+            // Relay actual root claims, never synthesize missing evidence.
+            for key in ["guardedRouteCheckpointVerified", "guardedDNSCheckpointVerified"] {
+                if let observed = exactBoolean(proof[key]) { witness[key] = observed }
+            }
+            receipt["guardedNetworkWitness"] = witness
+        } catch { receipt["guardedNetworkWitness"] = ["status":"root-readback-unverified","activationPermitted":false] }
+    }
+    return receipt
+}
+
 func projectedProxyControl(_ receipt: Object, baseline: Object, now: Double) -> Object {
     let fromReceipt = receipt["proxyControl"] as? Object
     let source = fromReceipt ?? (baseline["proxyControl"] as? Object) ?? [:]
@@ -975,17 +1193,33 @@ func rootCleanupRequests(_ roots: [String], exists: (String) -> Bool = pathEntry
     return (dns, vpn)
 }
 let rootCleanupTimeout = 60.0
+let rootCleanupVPNReserve = 18.0
+let rootCleanupTerminationReserve = 1.0
 func rootOffCommands(dns: Bool, vpn: Bool,
                      progress: (String) -> Void,
                      run: (String, Double) -> CommandResult = { action, timeout in
                          execute("/usr/bin/sudo", ["-k", "-n", rootHelper, action], timeout: timeout)
-                     }) -> (dns: CommandResult, vpn: CommandResult) {
-    // The controller can spend 12 seconds acquiring its lock before bounded rollback.
-    // Always attempt both independent cleanup paths, even when the first one times out.
-    progress("dns-off")
-    let dnsResult = dns ? run("dns-off", rootCleanupTimeout) : CommandResult(code: 0, output: "")
-    progress("vpn-off")
-    let vpnResult = vpn ? run("vpn-off", rootCleanupTimeout) : CommandResult(code: 0, output: "")
+                     },
+                     now: () -> Double = { ProcessInfo.processInfo.systemUptime }) -> (dns: CommandResult, vpn: CommandResult) {
+    // The pair shares one monotonic budget. Reserve time for the second
+    // action and for bounded process termination; a timeout is not proof
+    // that an already submitted privileged mutation stopped.
+    let started = now()
+    let deadline = started + rootCleanupTimeout
+    var lastObserved = started
+    func attempt(_ action: String, required: Bool, reserve: Double) -> CommandResult {
+        progress(action)
+        guard required else { return CommandResult(code: 0, output: "") }
+        let observed = now()
+        let budget = deadline - observed - reserve - rootCleanupTerminationReserve
+        guard observed.isFinite, observed >= lastObserved, budget.isFinite, budget > 0 else {
+            return CommandResult(code: 124, output: "shared root cleanup deadline unavailable or exhausted", timedOut: true)
+        }
+        lastObserved = observed
+        return run(action, budget)
+    }
+    let dnsResult = attempt("dns-off", required: dns, reserve: vpn ? rootCleanupVPNReserve : 0)
+    let vpnResult = attempt("vpn-off", required: vpn, reserve: 0)
     return (dnsResult, vpnResult)
 }
 struct OffStability {
@@ -1019,7 +1253,35 @@ func requireDurableProxyRestore(probe: () throws -> DurableProxyProof = { try pr
     }
     return proof
 }
-func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], clearStop: Bool,
+let installedWatchdogPath = "/Library/Application Support/BezVPN/runtime/bez-canary-watchdog"
+
+func installedWatchdogDigest() throws -> String {
+    for directory in ["/Library", "/Library/Application Support", "/Library/Application Support/BezVPN",
+                      "/Library/Application Support/BezVPN/runtime"] {
+        let metadata = try fileInfo(directory)
+        guard metadata.st_uid == 0, metadata.st_mode & S_IFMT == S_IFDIR, metadata.st_mode & 0o022 == 0
+        else { throw Failure("Installed watchdog has an untrusted ancestor") }
+    }
+    func bytes(_ path: String, mode: mode_t, length: Int) throws -> Data {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure("Installed watchdog artifact unavailable") }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var metadata = stat()
+        guard fstat(fd, &metadata) == 0, metadata.st_uid == 0, metadata.st_gid == 0,
+              metadata.st_mode & S_IFMT == S_IFREG, metadata.st_mode & 0o777 == mode,
+              metadata.st_nlink == 1, metadata.st_size > 0, metadata.st_size <= off_t(length),
+              let data = try file.read(upToCount: length + 1), off_t(data.count) == metadata.st_size
+        else { throw Failure("Installed watchdog artifact identity is untrusted") }
+        return data
+    }
+    let marker = try bytes(installedWatchdogPath + ".sha256", mode: 0o644, length: 65)
+    let actual = digest(try bytes(installedWatchdogPath, mode: 0o755, length: 8 * 1024 * 1024))
+    guard marker.count == 65, let expected = String(data: marker.dropLast(), encoding: .utf8),
+          marker.last == 10, actual == expected
+    else { throw Failure("Installed watchdog differs from package receipt") }
+    return actual
+}
+func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], clearStop: Bool, setupCandidate: String? = nil,
          proxyProbe: () throws -> DurableProxyProof = { try proxyProof("proxy-capabilities") }) throws -> Object {
     guard userID >= 500, (5...180).contains(ttl), maximum >= ttl, maximum <= 3600, !candidates.isEmpty else { throw Failure("Invalid canary lease parameters") }
     // Global is enrolled only after the installed fixed root component proves a clean, durable restore path.
@@ -1030,7 +1292,10 @@ func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], c
         guard !fm.fileExists(atPath: directory.appendingPathComponent("state.json").path),
               !fm.fileExists(atPath: guardPlist.path) else { throw Failure("Disarm the previous watchdog before arming another lease") }
         guard serviceAbsent(execute("/bin/launchctl", ["print", domain + "/" + guardLabel])) else { throw Failure("An existing watchdog service is still loaded") }
-        if pathEntryExists(stopURL.path) && !clearStop { throw Failure("Manual stop is latched; a reviewed new lease requires --clear-stop") }
+        if pathEntryExists(stopURL.path) {
+            let note = clearStop ? "Arming cannot clear STOP; " : ""
+            throw Failure(note + "manual stop is latched; recover the exact owning lease first")
+        }
         guard loadedRootJobs().isEmpty, !rootArtifacts.contains(where: pathEntryExists) else {
             throw Failure("Canary enrollment requires root DNS/VPN off and no pending native recovery artifacts")
         }
@@ -1059,18 +1324,39 @@ func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], c
         guard disabled.code == 0 else { throw Failure("Could not snapshot launchd enable state") }
         guard userLabels.allSatisfy({ disabledLabelState(disabled, $0) != nil }) else { throw Failure("Could not parse launchd enable state") }
         let previouslyDisabled = userLabels.filter { disabledLabelState(disabled, $0) == true }
-        try writeObject(["previouslyDisabled": previouslyDisabled, "proxyControl": recovery.summary,
-                         "proxyControlObservedAt": recoveryObservedAt], directory.appendingPathComponent("baseline.json"))
+        var baseline: Object = ["previouslyDisabled": previouslyDisabled, "proxyControl": recovery.summary,
+                              "proxyControlObservedAt": recoveryObservedAt]
+        if let setupCandidate {
+            guard candidates.contains(setupCandidate) else { throw Failure("Guarded setup candidate must be an exact lease candidate") }
+            baseline["setupCandidatePath"] = setupCandidate
+            baseline["setupCandidateSHA256"] = digest(try setupEnrollmentBytes(URL(fileURLWithPath: setupCandidate), max: 16 * 1024 * 1024))
+        }
         let binary = directory.appendingPathComponent("watchdog")
-        let original = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-        try protectedFile(original.path, executable: true)
+        let invokedURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        let original = invokedURL.resolvingSymlinksInPath()
+        var packagedDigest: String?
+        if original.path == installedWatchdogPath {
+            guard CommandLine.arguments[0] == installedWatchdogPath, invokedURL.path == installedWatchdogPath
+            else { throw Failure("Installed watchdog must be invoked by its canonical package path") }
+            packagedDigest = try installedWatchdogDigest()
+        } else {
+            try protectedFile(original.path, executable: true)
+        }
         try fm.copyItem(at: original, to: binary); try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        if let packagedDigest = packagedDigest {
+            guard try installedWatchdogDigest() == packagedDigest,
+                  digest(try setupEnrollmentBytes(binary, max: 8 * 1024 * 1024, privateRequired: true)) == packagedDigest
+            else { throw Failure("Installed watchdog changed while enrolling lease") }
+            baseline["packagedWatchdogSHA256"] = packagedDigest
+        }
+        try writeObject(baseline, directory.appendingPathComponent("baseline.json"))
         let now = Clock.now
         var lease = Lease(leaseId: UUID().uuidString, uid: userID, ttl: ttl, createdEpoch: now.epoch, createdUptime: now.uptime,
                           deadlineEpoch: now.epoch + ttl, deadlineUptime: now.uptime + ttl,
                           absoluteDeadlineEpoch: now.epoch + maximum, absoluteDeadlineUptime: now.uptime + maximum,
                           lastEpoch: now.epoch, candidates: candidates)
         lease.durableProxyRequired = true
+        lease.packagedWatchdogSHA256 = packagedDigest
         let enrollmentInventory = processInventory(lease)
         guard enrollmentInventory.errors.isEmpty else { throw Failure("Process inventory is not complete") }
         guard enrollmentInventory.processes.allSatisfy({ !$0.kind.hasPrefix("native-vpn") }) else { throw Failure("Canary enrollment requires native VPN off") }
@@ -1098,11 +1384,8 @@ func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], c
     while ProcessInfo.processInfo.systemUptime < deadline {
         let current = try status(directory)
         if current["watchdogAlive"] as? Bool == true {
-            if clearStop {
-                try withControlLock {
-                    guard remaining(try state(directory), Clock.now) > 0 else { throw Failure("New watchdog lease already expired") }
-                    if pathEntryExists(stopURL.path) { try fm.removeItem(at: stopURL) }
-                }
+            guard !pathEntryExists(stopURL.path) else {
+                throw Failure("STOP appeared during enrollment; client remains stopped")
             }
             output.merge(try status(directory), uniquingKeysWith: { _, next in next })
             return output
@@ -1114,6 +1397,116 @@ func arm(_ directory: URL, ttl: Double, maximum: Double, candidates: [String], c
     try? fm.removeItem(at: guardPlist)
     throw Failure("Watchdog startup was not verified; client unchanged")
 }
+// No packaged default installs this root-owned per-lease lab request or
+// grants its sudo commands. The root witness is the only activation authority.
+let guardedLabResolverRequest = "/Library/Application Support/BezVPN/native-watchdog-lab-resolver-request"
+let guardedLabResolverBinary = "/Library/Application Support/BezVPN/runtime/bez-smart-dns-go"
+let guardedLabResolverConfig = "/Library/Application Support/BezVPN/native-watchdog-lab-resolver.json"
+
+func guardedLabResolverRequested(_ lease: Lease) -> Bool {
+    guard let metadata = try? fileInfo(guardedLabResolverRequest), metadata.st_uid == 0,
+          metadata.st_mode & S_IFMT == S_IFREG, metadata.st_mode & 0o777 == 0o644,
+          metadata.st_nlink == 1, metadata.st_size > 0, metadata.st_size <= 128,
+          let data = try? Data(contentsOf: URL(fileURLWithPath: guardedLabResolverRequest)) else { return false }
+    return data == Data("bez.native-watchdog-lab-resolver-request.v1\n\(lease.uid)\n\(lease.leaseId)\n".utf8)
+}
+
+final class GuardedLabResolver {
+    private let child: Process
+    private let bindingSHA: String
+    private let admission: Object
+    private var applyRequested = false
+    private var complete = false
+
+    static func start(_ lease: Lease, _ directory: URL) throws -> GuardedLabResolver? {
+        guard guardedLabResolverRequested(lease), !pathEntryExists(stopURL.path),
+              remaining(lease, Clock.now) >= 12 else { return nil }
+        let setup = directory.appendingPathComponent("setup-binding.json")
+        guard pathEntryExists(setup.path) else { return nil }
+        let setupBytes = try setupEnrollmentBytes(setup, max: 65536, privateRequired: true)
+        guard let setupProof = try JSONSerialization.jsonObject(with: setupBytes) as? Object,
+              setupProof["leaseId"] as? String == lease.leaseId,
+              setupProof["networkWitnessRequested"] as? Bool == true
+        else { throw Failure("No exact guarded lab setup binding") }
+        let bindingPA = digest(setupBytes)
+        let result = try fixedNetworkWitness("native-watchdog-resolver-admission", bindingSHA: bindingPA, timeout: 7)
+        guard inventoryOutputValid(result), let bytes = result.output.data(using: .utf8),
+              let receipt = try JSONSerialization.jsonObject(with: bytes) as? Object,
+              receipt["schema"] as? String == "bez.native-watchdog-lab-resolver-admission.v1",
+              receipt["ownerUid"] as? UInt32 == lease.uid, receipt["port"] as? Int == 28153,
+              exactBoolean(receipt["labExecutionPermitted"]) == true,
+              exactBoolean(receipt["activationPermitted"]) == false,
+              let binarySHA = receipt["resolverSha256"] as? String,
+              let configSHA = receipt["configSha256"] as? String else {
+            throw Failure("No root-verified isolated resolver admission")
+        }
+        try protectedFile(guardedLabResolverBinary, owner: 0, executable: true)
+        try protectedFile(guardedLabResolverConfig, owner: 0)
+        let binary = try fileInfo(guardedLabResolverBinary), config = try fileInfo(guardedLabResolverConfig)
+        guard binary.st_size > 0, binary.st_size <= 64 * 1024 * 1024, binary.st_nlink == 1,
+              config.st_size > 0, config.st_size <= 4096, config.st_nlink == 1,
+              digest(try Data(contentsOf: URL(fileURLWithPath: guardedLabResolverBinary))) == binarySHA,
+              digest(try Data(contentsOf: URL(fileURLWithPath: guardedLabResolverConfig))) == configSHA,
+              !pathEntryExists(stopURL.path) else { throw Failure("Guarded resolver artifacts changed") }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: guardedLabResolverBinary)
+        process.environment = ["SMART_DNS_CONFIG":guardedLabResolverConfig,
+            "SMARTDNS_STATE_DIR":directory.appendingPathComponent("guarded-resolver-state").path,
+            "SMARTDNS_CACHE_FILE":directory.appendingPathComponent("guarded-resolver-cache").path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        return GuardedLabResolver(process, binding: bindingPA, admission: receipt)
+    }
+
+    private init(_ process: Process, binding: String, admission: Object) {
+        child = process
+        bindingSHA = binding
+        self.admission = admission
+    }
+
+    func applyOnce() throws {
+        guard !applyRequested, child.isRunning, !pathEntryExists(stopURL.path) else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        while ProcessInfo.processInfo.systemUptime < deadline, child.isRunning, !pathEntryExists(stopURL.path) {
+            let probe = execute("/usr/bin/dig", ["@127.0.0.1", "-p", "28153", "+short", "+time=1",
+                "+tries=1", "bez-smart-dns.invalid", "A"], timeout: 1.5)
+            if inventoryOutputValid(probe), probe.output == "127.0.0.1\n" {
+                applyRequested = true // a timeout does not prove that root did not write
+                let result = try fixedNetworkWitness("native-watchdog-resolver-apply", bindingSHA: bindingSHA, timeout: 12)
+                guard inventoryOutputValid(result) else { throw Failure("Scoped root DNS apply not verified") }
+                return
+            }
+        }
+        throw Failure("Owned lab resolver readiness unavailable")
+    }
+
+    func restoreAndStop() throws {
+        if complete { return }
+        if applyRequested {
+            let undone = try fixedNetworkWitness("native-watchdog-resolver-undo", bindingSHA: bindingSHA, timeout: 12)
+            guard inventoryOutputValid(undone) else { throw Failure("Scoped root DNS undo not verified") }
+            let proof = try fixedNetworkWitness("native-watchdog-resolver-undo-receipt", bindingSHA: bindingSHA, timeout: 9)
+            guard inventoryOutputValid(proof), let bytes = proof.output.data(using: .utf8),
+                  let receipt = try JSONSerialization.jsonObject(with: bytes) as? Object,
+                  receipt["schema"] as? String == "bez.native-watchdog-lab-resolver-undo.v1",
+                  exactBoolean(receipt["restored"]) == true,
+                  exactBoolean(receipt["activationPermitted"]) == false,
+                  (["generation","dnsPreimageSha256","resolverSha256","configSha256"].allSatisfy {
+                      receipt[$0] as? String == admission[$0] as? String && receipt[$0] != nil
+                  }),
+                  receipt["ownerUid"] as? UInt32 == admission["ownerUid"] as? UInt32
+            else { throw Failure("Exact guarded resolver undo receipt was not proven") }
+        }
+        // Only this original live handle can be stopped; no PID is read from disk.
+        if child.isRunning { child.terminate() }
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        while child.isRunning && ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        guard !child.isRunning else { throw Failure("Owned resolver did not exit after scoped undo") }
+        complete = true
+    }
+}
+
 func watch(_ directory: URL) throws {
     let descriptor = open(directory.appendingPathComponent("watch.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
     guard descriptor >= 0 else { throw Failure("Cannot create watchdog singleton lock") }
@@ -1121,7 +1514,20 @@ func watch(_ directory: URL) throws {
     guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return }
     // Enrollment is written once before launchd. A restart cannot renew its budget.
     var lease = try enrollment(directory)
+    if let digestFromArm = lease.packagedWatchdogSHA256 {
+        let baselineURL = directory.appendingPathComponent("baseline.json")
+        let baselineBytes = try setupEnrollmentBytes(baselineURL, max: 65536, privateRequired: true)
+        let fixed = directory.appendingPathComponent("watchdog")
+        guard let baseline = try JSONSerialization.jsonObject(with: baselineBytes) as? Object,
+              baseline["packagedWatchdogSHA256"] as? String == digestFromArm,
+              CommandLine.arguments[0] == fixed.path,
+              try installedWatchdogDigest() == digestFromArm,
+              digest(try setupEnrollmentBytes(fixed, max: 8 * 1024 * 1024, privateRequired: true)) == digestFromArm
+        else { throw Failure("Packaged watchdog lease executable identity changed") }
+    }
     var stability = OffStability(), settled = false
+    var guardedResolver: GuardedLabResolver? = nil
+    var guardedLabAttempted = false
     let quietSeconds = nativeQuietSeconds(lease.candidates, home: userHome.path)
     var allDisabled = Set(((try? object(directory.appendingPathComponent("receipt.json")))?["stoppedLabels"] as? [String]) ?? [])
     while true {
@@ -1133,6 +1539,7 @@ func watch(_ directory: URL) throws {
                 value.watchdogPID = getpid()
                 if value.phase != "armed" || remaining(value, now) <= 0 {
                     value.phase = "expired"; value.expiredAt = value.expiredAt ?? now.epoch
+                    value.expiredAtUptime = value.expiredAtUptime ?? now.uptime
                     try setStop(value, directory)
                 }
                 value.lastEpoch = now.epoch
@@ -1152,6 +1559,18 @@ func watch(_ directory: URL) throws {
                 // Recovery/disarm and expired cleanup share the same lock.
                 lease = try state(directory)
                 guard lease.phase == "expired" else { return }
+                if guardedResolver == nil && guardedLabResolverRequested(lease) &&
+                    pathEntryExists("/Library/Application Support/BezVPN/native-watchdog-lab-resolver-owner") {
+                    try cleanupProgress(lease, directory, phase: "scoped-resolver-owner-lost",
+                                        errors: ["Original guarded resolver handle no longer available"], stoppedLabels: [])
+                    return
+                }
+                do { try guardedResolver?.restoreAndStop() }
+                catch {
+                    try cleanupProgress(lease, directory, phase: "scoped-resolver-undo",
+                                        errors: ["Owned resolver retained: scoped DNS undo not verified"], stoppedLabels: [])
+                    return
+                }
                 var receipt: Object
                 if stability.passes > 0 {
                     let observed = readOnlyOffState(lease, directory)
@@ -1172,12 +1591,31 @@ func watch(_ directory: URL) throws {
                 receipt["requiredQuietSeconds"] = quietSeconds
                 receipt["quietSeconds"] = stability.cleanSince.map { max(0, uptime - $0) } ?? 0
                 receipt["safeOff"] = settled
+                if settled, receipt["setupFileReplay"] == nil {
+                    do { receipt["setupFileReplay"] = try expiredSetupFileReplay(lease, directory) }
+                    catch { receipt["setupFileReplay"] = ["status":"file-replay-not-verified"] }
+                }
                 do { try writeObject(receipt, directory.appendingPathComponent("receipt.json")) }
                 catch { stability = OffStability(); settled = false }
                 if settled { waitTime = 3 }
             }
             Thread.sleep(forTimeInterval: waitTime)
-        } else { Thread.sleep(forTimeInterval: 0.5) }
+        } else {
+            if !guardedLabAttempted && guardedLabResolverRequested(lease) {
+                do {
+                    guardedResolver = try GuardedLabResolver.start(lease, directory)
+                    if let resolver = guardedResolver {
+                        guardedLabAttempted = true
+                        try resolver.applyOnce()
+                    }
+                } catch {
+                    guardedLabAttempted = true
+                    // No retry or restart. The exact live child, if created, is
+                    // kept until expiry can independently prove scoped undo.
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
     }
 }
 func recover(_ directory: URL, token: String?, acknowledge: Bool) throws -> Object {
@@ -1193,7 +1631,7 @@ func recover(_ directory: URL, token: String?, acknowledge: Bool) throws -> Obje
         }
         guard lease.phase == "expired" || lease.phase == "disarmed", receipt["safeOff"] as? Bool == true,
               processInventory(lease).errors.isEmpty, ownedProcesses(lease).isEmpty, loadedRootJobs().isEmpty, remainingOwnedProxy(directory) == 0,
-              try object(stopURL)["leaseId"] as? String == lease.leaseId else { throw Failure("Safe off and a matching stop latch are required") }
+              matchingStopOwner(lease, directory, try object(stopURL)) else { throw Failure("Safe off and a matching stop latch are required") }
         guard readOnlyOffState(lease, directory)["safeOff"] as? Bool == true else { throw Failure("Fresh complete off readback is required") }
         try requireProxyQuiescenceForExit(lease)
         let previous = (try object(directory.appendingPathComponent("baseline.json")))["previouslyDisabled"] as? [String] ?? []
@@ -1206,6 +1644,10 @@ func recover(_ directory: URL, token: String?, acknowledge: Bool) throws -> Obje
             let before = directory.appendingPathComponent("auto-update-before")
             if fm.fileExists(atPath: before.path) { try writeData(Data(contentsOf: before), update) }
             else { try? fm.removeItem(at: update) }
+        }
+        try protectedFile(stopURL.path)
+        guard matchingStopOwner(lease, directory, try object(stopURL)) else {
+            throw Failure("STOP ownership changed during manual recovery")
         }
         try fm.removeItem(at: stopURL)
         lease.phase = "recovered"; try save(lease, directory)
@@ -1224,12 +1666,15 @@ func main() throws {
         var candidates: [String] = []
         for index in arguments.indices where arguments[index] == "--candidate" && index + 1 < arguments.count { candidates.append(arguments[index + 1]) }
         try emit(arm(directory, ttl: Double(option("--ttl") ?? "90") ?? 0, maximum: Double(option("--max-seconds") ?? "900") ?? 0,
-                     candidates: candidates, clearStop: arguments.contains("--clear-stop"))); return
+                     candidates: candidates, clearStop: arguments.contains("--clear-stop"), setupCandidate: option("--setup-candidate"))); return
     }
     try privateDirectory(directory)
     switch command {
     case "network-check": try emit(networkWorker(directory, restore: false, dnsOwned: arguments.contains("--dns-owned")))
     case "network-restore": try emit(networkWorker(directory, restore: true, dnsOwned: arguments.contains("--dns-owned")))
+    case "bind-setup": print(try bindSetup(directory, token: option("--token-file"), nonce: option("--nonce"),
+                                            preimageSHA: option("--preimage-sha"), candidatePath: option("--candidate"),
+                                            networkWitness: option("--network-witness") == "1"))
     case "watch": try watch(directory)
     case "status": try emit(status(directory))
     case "heartbeat":
@@ -1484,6 +1929,26 @@ func durableProxyFixtures(_ original: Lease, _ directory: URL) throws -> Int {
     let pacBefore: Object = ["HTTPEnable": 0, "ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": "https://before.invalid/pac"]
     let pacRecord = ["original": pacBefore, "applied": pacApplied]
     pacApplied["ProxyAutoConfigURLString"] = "https://changed.invalid/pac"
+    let externalStopDirectory = fm.temporaryDirectory.appendingPathComponent("bez-stop-fixture-" + UUID().uuidString)
+    try fm.createDirectory(at: externalStopDirectory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? fm.removeItem(at: externalStopDirectory) }
+    let externalStop = externalStopDirectory.appendingPathComponent("STOP.json")
+    let explicit = Data("explicit-stop\n".utf8)
+    try writeData(explicit, externalStop)
+    try publishStopIfAbsent(["leaseId": "canary"], externalStop)
+    let preservedStop = try Data(contentsOf: externalStop)
+    try check(preservedStop == explicit, "watchdog replaced explicit STOP contents")
+    try fm.removeItem(at: externalStop)
+    try fm.createSymbolicLink(atPath: externalStop.path, withDestinationPath: externalStop.path + ".missing")
+    try publishStopIfAbsent(["leaseId": "canary"], externalStop)
+    let externalInfo = try fileInfo(externalStop.path)
+    try check(externalInfo.st_mode & S_IFMT == S_IFLNK, "watchdog replaced a dangling STOP")
+    try fm.removeItem(at: externalStop)
+    try publishStopIfAbsent(["leaseId": "canary"], externalStop)
+    try publishStopIfAbsent(["leaseId": "foreign"], externalStop)
+    let publishedStop = try object(externalStop)
+    try check(publishedStop["leaseId"] as? String == "canary", "first watchdog STOP did not remain authoritative")
+
     let (preserved, restored, _) = restoredProxy(pacApplied, [pacRecord])
     try check(restored == 1 && preserved["ProxyAutoConfigEnable"] as? Int == 0 &&
               preserved["ProxyAutoConfigURLString"] as? String == "https://changed.invalid/pac", "PAC URL belongs to the full CAS group")
@@ -1495,6 +1960,16 @@ func durableProxyFixtures(_ original: Lease, _ directory: URL) throws -> Int {
 
 
 func nativeRuntimeFixtures(_ directory: URL) throws -> Int {
+    let hash = String(repeating: "a", count: 64)
+    let fixtureFields = ["bez.setup.preimage.v1", String(userID), hash, "1", "0", "0", "0", "0", "0", "0",
+                         "absent", "", "absent", "", "/fixture/bez"]
+    let encoded = fixtureFields.flatMap { Array($0.utf8) + [UInt8(0)] }
+    guard try setupPreimageCandidate(Data(encoded), uid: userID) == hash,
+          (try? setupPreimageCandidate(Data(encoded.dropLast()), uid: userID)) == nil,
+          (try? setupPreimageCandidate(Data(encoded), uid: userID &+ 1)) == nil else {
+        throw Failure("guarded setup preimage decoder accepted inconsistent evidence")
+    }
+
     var checks = 0
     func check(_ condition: Bool, _ message: String) throws {
         checks += 1
@@ -1610,13 +2085,20 @@ func nativeRuntimeFixtures(_ directory: URL) throws -> Int {
     }
     try check(rootCleanupRequests(["com.bezrabotnyi.bez-vpn (status unknown)"], exists: { _ in false }).vpn, "unknown root job state skipped")
     var actions: [String] = [], budgets: [Double] = [], progress: [String] = []
+    var simulatedNow = 500.0
     let cleanup = rootOffCommands(dns: true, vpn: true, progress: { progress.append($0) }, run: { action, budget in
         actions.append(action); budgets.append(budget)
+        simulatedNow += budget + rootCleanupTerminationReserve
         return action == "dns-off" ? CommandResult(code: 124, output: "", timedOut: true) : CommandResult(code: 0, output: "")
-    })
+    }, now: { simulatedNow })
     try check(actions == ["dns-off", "vpn-off"] && cleanup.dns.timedOut && cleanup.vpn.code == 0, "DNS timeout prevented independent VPN cleanup")
-    try check(budgets.count == 2 && budgets.allSatisfy { $0 >= 45 && $0 <= 90 }, "root rollback budget is insufficient or unbounded")
+    try check(budgets == [41, 17] && simulatedNow == 560, "root rollback exceeded shared command budget")
     try check(progress == ["dns-off", "vpn-off"], "independent cleanup progress missing")
+    var invalidClock = [500.0, 499.0]
+    let refused = rootOffCommands(dns: true, vpn: false, progress: { _ in }, run: { _, _ in
+        fatalError("invalid cleanup clock activated a command")
+    }, now: { invalidClock.removeFirst() })
+    try check(refused.dns.timedOut && refused.vpn.code == 0, "backwards monotonic cleanup clock was not refused")
     var stability = OffStability()
     for uptime in [100.0, 101, 129.99] { try check(!stability.observe(clean: true, uptime: uptime, quietSeconds: 30), "native quiescence accepted too early") }
     try check(stability.observe(clean: true, uptime: 130, quietSeconds: 30), "continuous native quiescence not accepted")

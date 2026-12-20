@@ -13,6 +13,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub mod macos_go_dns_candidate;
+
 pub const SCHEMA: &str = "bez.runtime.v1";
 pub const MANIFEST: &str = "runtime-manifest.json";
 pub const REQUIRED_FILES: [&str; 4] = ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"];
@@ -500,20 +502,58 @@ pub fn recover_interrupted_with(
     }
     ensure_directory(root)?;
     let _lock = StoreLock::acquire(root)?;
-    let recovered = recover_locked(root)?;
-    if recovered {
-        restored()?;
-    }
-    Ok(recovered)
+    recover_locked(root, None, |_| restored())
 }
-fn recover_locked(root: &Path) -> Result<bool, String> {
-    let path = root.join("update-journal.json");
-    if !path.exists() {
-        return Ok(false);
+
+/// Recover only the exact verified previous and interrupted runtime artifacts
+/// selected by the guarded caller. The digests bind the canonical manifests,
+/// not just source revisions; verification also checks every artifact.
+pub fn recover_expected_interrupted_with(
+    root: &Path,
+    previous_digest: &str,
+    interrupted_digest: &str,
+    restored: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<bool, String> {
+    if !is_hash(previous_digest, 64) || !is_hash(interrupted_digest, 64) {
+        return Err("guarded runtime recovery requires exact manifest digests".to_owned());
     }
-    let mut journal: Journal =
-        serde_json::from_slice(&bounded(&path, 4096)?).map_err(|e| e.to_string())?;
-    if journal.phase != "activating" {
+    ensure_directory(root)?;
+    let _lock = StoreLock::acquire(root)?;
+    recover_locked(root, Some((previous_digest, interrupted_digest)), |path| {
+        restored(path.ok_or("guarded runtime recovery had no previous release")?)
+    })
+}
+
+pub fn manifest_digest(manifest: &Manifest) -> Result<String, String> {
+    let encoded = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
+    let hash = ring::digest::digest(&SHA256, &encoded);
+    Ok(hex(hash.as_ref()))
+}
+
+fn read_journal(root: &Path) -> Result<Option<Journal>, String> {
+    let path = root.join("update-journal.json");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => serde_json::from_slice(&bounded(&path, 4096)?)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn recovery_pending(journal: &Journal) -> bool {
+    matches!(journal.phase.as_str(), "activating" | "restoringConsumers")
+}
+
+fn recover_locked(
+    root: &Path,
+    expected: Option<(&str, &str)>,
+    restored: impl FnOnce(Option<&Path>) -> Result<(), String>,
+) -> Result<bool, String> {
+    let Some(mut journal) = read_journal(root)? else {
+        return Ok(false);
+    };
+    if !recovery_pending(&journal) {
         return Ok(false);
     }
     if !valid_pointer(&journal.next)
@@ -525,16 +565,37 @@ fn recover_locked(root: &Path) -> Result<bool, String> {
         return Err("runtime update journal pointer is invalid".to_owned());
     }
     let current = pointer(root)?;
-    if current.as_ref() == Some(&journal.next) {
-        if let Some(previous) = &journal.previous {
-            verify_bundle(&root.join(previous))?;
+    let previous_path = journal.previous.as_ref().map(|p| root.join(p));
+    let previous_manifest = previous_path.as_deref().map(verify_bundle).transpose()?;
+    if let Some((previous_digest, interrupted_digest)) = expected {
+        let Some(previous_manifest) = previous_manifest.as_ref() else {
+            return Err("guarded runtime recovery had no previous release".to_owned());
+        };
+        let interrupted = verify_bundle(&root.join(&journal.next))?;
+        if manifest_digest(previous_manifest)? != previous_digest
+            || manifest_digest(&interrupted)? != interrupted_digest
+        {
+            return Err("guarded runtime recovery did not match the enrolled artifacts".to_owned());
         }
+    }
+    if journal.phase == "activating" && current.as_ref() == Some(&journal.next) {
         set_pointer(root, journal.previous.as_deref())?;
     } else if current != journal.previous {
         return Err(
             "runtime revision changed during interrupted update; preserved newer revision"
                 .to_owned(),
         );
+    }
+    let path = root.join("update-journal.json");
+    if journal.phase != "restoringConsumers" {
+        journal.phase = "restoringConsumers".to_owned();
+        atomic_json(&path, &journal)?;
+    }
+    // A timed-out or killed restorer must leave a durable retry point, even
+    // though the previous pointer is already back in place.
+    restored(previous_path.as_deref())?;
+    if pointer(root)? != journal.previous {
+        return Err("runtime pointer changed while restoring consumers".to_owned());
     }
     journal.phase = "rolledBack".to_owned();
     atomic_json(&path, &journal)?;
@@ -609,7 +670,11 @@ where
 {
     ensure_directory(root)?;
     let _lock = StoreLock::acquire(root)?;
-    recover_locked(root)?;
+    if read_journal(root)?.as_ref().is_some_and(recovery_pending) {
+        return Err(
+            "interrupted native runtime recovery must complete before installation".to_owned(),
+        );
+    }
     let previous_target = pointer(root)?;
     let previous = current_manifest(root)?;
     if previous.as_ref().map(|v| v.source_commit.as_str()) != expected_previous {
@@ -959,6 +1024,197 @@ mod tests {
         );
         assert!(!recover_interrupted(&root).unwrap());
     }
+    const INTERRUPTED_FIXTURE_EXIT: i32 = 47;
+
+    fn run_interrupted_fixture(root: &Path, source: &Path, previous: &str) {
+        use std::{
+            process::Command,
+            thread,
+            time::{Duration, Instant},
+        };
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runtime_update::tests::interrupted_activation_fixture_child",
+                "--ignored",
+            ])
+            .env("BEZ_TEST_INTERRUPTED_FIXTURE_ROOT", root)
+            .env("BEZ_TEST_INTERRUPTED_FIXTURE_SOURCE", source)
+            .env("BEZ_TEST_INTERRUPTED_FIXTURE_PREVIOUS", previous)
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(INTERRUPTED_FIXTURE_EXIT));
+                break;
+            }
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("isolated activation fixture did not reach the crash boundary");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    #[ignore = "test harness subprocess only"]
+    fn interrupted_activation_fixture_child() {
+        let root = PathBuf::from(std::env::var_os("BEZ_TEST_INTERRUPTED_FIXTURE_ROOT").unwrap());
+        let source =
+            PathBuf::from(std::env::var_os("BEZ_TEST_INTERRUPTED_FIXTURE_SOURCE").unwrap());
+        let previous = std::env::var("BEZ_TEST_INTERRUPTED_FIXTURE_PREVIOUS").unwrap();
+        assert_eq!(root.file_name().unwrap(), "runtime");
+        assert_eq!(source.file_name().unwrap(), "candidate-b");
+        assert_eq!(root.parent(), source.parent());
+        assert!(root
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("bez-runtime-update-"));
+        let _ = install_bundle(&root, &source, Some(&previous), |destination| {
+            assert_eq!(current_directory(&root)?.as_deref(), Some(destination));
+            // Exit a disposable test executable without unwinding the installer.
+            // The real store lock is released by the OS, not by Rust Drop.
+            std::process::exit(INTERRUPTED_FIXTURE_EXIT);
+        });
+        panic!("activation did not reach its real acceptance callback");
+    }
+
+    #[test]
+    fn actual_interrupted_activation_recovers_without_synthesizing_a_journal() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        let b = f.bundle('b');
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        let previous = pointer(&root).unwrap().unwrap();
+        let current_receipt = root.join("runtime-update.json");
+        let previous_receipt = fs::read(&current_receipt).unwrap();
+        let expected_next = release_slot(&verify_bundle(&b).unwrap());
+        run_interrupted_fixture(&root, &b, &"a".repeat(40));
+
+        let journal_path = root.join("update-journal.json");
+        let journal: Journal = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+        assert_eq!(journal.phase, "activating");
+        assert_eq!(journal.previous.as_ref(), Some(&previous));
+        assert_eq!(journal.next, expected_next);
+        assert_eq!(pointer(&root).unwrap().as_ref(), Some(&expected_next));
+        assert_eq!(fs::read(&current_receipt).unwrap(), previous_receipt);
+        #[cfg(unix)]
+        assert!(
+            with_committed_current(&root, &"b".repeat(40), |_| -> Result<(), String> {
+                panic!("interrupted candidate must not be visible as committed");
+            })
+            .unwrap()
+            .is_none()
+        );
+
+        assert!(recover_interrupted_with(&root, || {
+            assert_eq!(pointer(&root)?.as_ref(), Some(&previous));
+            assert!(StoreLock::acquire(&root).is_err());
+            Ok(())
+        })
+        .unwrap());
+        assert_eq!(pointer(&root).unwrap().as_ref(), Some(&previous));
+        let journal: Journal = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+        assert_eq!(journal.phase, "rolledBack");
+        assert_eq!(journal.previous.as_ref(), Some(&previous));
+        assert_eq!(journal.next, expected_next);
+        assert_eq!(fs::read(&current_receipt).unwrap(), previous_receipt);
+        #[cfg(unix)]
+        assert!(
+            with_committed_current(&root, &"b".repeat(40), |_| -> Result<(), String> {
+                panic!("interrupted candidate must not be visible as committed");
+            })
+            .unwrap()
+            .is_none()
+        );
+        assert!(!recover_interrupted(&root).unwrap());
+        let installed = install_bundle(&root, &b, Some(&"a".repeat(40)), |_| Ok(())).unwrap();
+        assert_eq!(installed.current_commit, "b".repeat(40));
+    }
+
+    #[test]
+    fn interrupted_consumer_restore_is_retried_after_the_pointer_was_restored() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        let b = f.bundle('b');
+        let old = "a".repeat(40);
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        let previous = pointer(&root).unwrap().unwrap();
+        run_interrupted_fixture(&root, &b, &old);
+
+        let error = recover_interrupted_with(&root, || {
+            assert_eq!(pointer(&root)?.as_ref(), Some(&previous));
+            assert!(StoreLock::acquire(&root).is_err());
+            Err("native consumers did not recover".to_owned())
+        })
+        .unwrap_err();
+        assert_eq!(error, "native consumers did not recover");
+        assert_eq!(pointer(&root).unwrap().as_ref(), Some(&previous));
+        let phase = || {
+            let bytes = fs::read(root.join("update-journal.json")).unwrap();
+            serde_json::from_slice::<Journal>(&bytes).unwrap().phase
+        };
+        assert_eq!(phase(), "restoringConsumers");
+        assert!(install_bundle(&root, &b, Some(&old), |_| panic!(
+            "incomplete recovery must fence installation"
+        ))
+        .is_err());
+        assert!(recover_interrupted_with(&root, || {
+            assert_eq!(pointer(&root)?.as_ref(), Some(&previous));
+            assert!(StoreLock::acquire(&root).is_err());
+            Ok(())
+        })
+        .unwrap());
+        assert_eq!(phase(), "rolledBack");
+        assert!(!recover_interrupted(&root).unwrap());
+    }
+
+    #[test]
+    fn guarded_recovery_rejects_another_interrupted_revision() {
+        let f = Fixture::new();
+        let root = f.0.join("runtime");
+        let a = f.bundle('a');
+        let b = f.bundle('b');
+        let old = "a".repeat(40);
+        let previous_digest = manifest_digest(&verify_bundle(&a).unwrap()).unwrap();
+        let candidate_digest = manifest_digest(&verify_bundle(&b).unwrap()).unwrap();
+        install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+        let previous = pointer(&root).unwrap().unwrap();
+        run_interrupted_fixture(&root, &b, &old);
+        let next = pointer(&root).unwrap();
+        for (prior, interrupted) in [
+            ("c".repeat(64), candidate_digest.clone()),
+            (previous_digest.clone(), "c".repeat(64)),
+        ] {
+            assert!(
+                recover_expected_interrupted_with(&root, &prior, &interrupted, |_| {
+                    panic!("unexpected transaction must not rebind consumers")
+                })
+                .is_err()
+            );
+            assert_eq!(pointer(&root).unwrap(), next);
+        }
+        assert!(recover_expected_interrupted_with(
+            &root,
+            &previous_digest,
+            &candidate_digest,
+            |previous_path| {
+                assert_eq!(Some(previous_path), current_directory(&root)?.as_deref());
+                assert_eq!(verify_bundle(previous_path)?.source_commit, old);
+                Ok(())
+            }
+        )
+        .unwrap());
+        assert_eq!(pointer(&root).unwrap().as_ref(), Some(&previous));
+    }
+
     #[test]
     fn windows_keeps_different_slot_bytes_even_when_the_pointer_moved() {
         for platform in ["windows-x64", "windows-arm64"] {

@@ -14,6 +14,9 @@ on:
       - "tests/fixtures/windows-native-readiness.ps1"
       - "tests/fixtures/windows-native-search-identity.ps1"
       - "tests/windows-native-readiness.test.ts"
+      - "tests/smart-dns-acceptance.test.mjs"
+      - "tests/fixtures/*smart-dns*.mjs"
+      - "tests/fixtures/windows-smart-dns-snapshot.ps1"
       - "src/windows-*.ts"
       - "src/bez-native-runtime.ts"
       - "config/**"
@@ -28,6 +31,10 @@ on:
         description: Exact earlier public source commit for the real native updater transition
         type: string
         required: true
+      verify_legacy_migration_fallback:
+        description: Explicitly exercise operator migration on the final acceptance ref
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -69,6 +76,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Run production shortcut bootstrap with Windows PowerShell 5
+        shell: pwsh
+        run: |
+          $ps5=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps5 -NoLogo -NoProfile -File ./tests/fixtures/windows-shortcut-powershell51.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Prepare bounded native evidence paths
         run: |
           $ErrorActionPreference='Stop'
@@ -239,6 +252,11 @@ jobs:
             if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
             if(-not (Select-String -LiteralPath $log -Pattern 'test result: ok\. [1-9][0-9]* passed' -Quiet)){throw "No Windows tests executed for $filter"}
           }
+      - name: Verify installer artifact hashing with no PowerShell hash cmdlet
+        run: |
+          $ps5=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps5 -NoLogo -NoProfile -File ./tests/fixtures/windows-installer-artifact-hash.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Verify native subprocess deadlines and tray recovery
         run: |
           $ErrorActionPreference='Stop'
@@ -258,6 +276,14 @@ jobs:
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bez-tray registration::tests -- --nocapture 2>&1 | Tee-Object -FilePath $trayLog
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           if(-not (Select-String -LiteralPath $trayLog -Pattern 'test result: ok\. 3 passed' -Quiet)){throw 'Native tray recovery regressions did not execute'}
+      - name: Verify Smart DNS acceptance receipt fixtures without changing the runner network
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null; $parseErrors=$null
+          $null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE 'tests/fixtures/windows-smart-dns-snapshot.ps1'),[ref]$tokens,[ref]$parseErrors)
+          if($parseErrors.Count){throw ($parseErrors | Out-String)}
+          node --test tests/smart-dns-acceptance.test.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'smart-dns-receipt-fixtures.log')
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Exercise Windows NRPT apply and restore
         env:
           BEZ_WINDOWS_NRPT_ACCEPTANCE: "1"
@@ -336,10 +362,12 @@ jobs:
           & ./scripts/test-windows-native.ps1 -PayloadDir $payload -InstallerPath $installer -ExpectedCommit $env:GITHUB_SHA -ExpectedVersion $manifest.version -ExpectedPlatform $env:BEZ_PLATFORM -ReportDir $report -RequireTrayRegistration:($env:REQUIRE_TRAY -eq 'true')
       - name: Verify automatic upgrade between exact source commits
         timeout-minutes: 15
+        env:
+          VERIFY_LEGACY_MIGRATION_FALLBACK: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/acceptance/windows-final-migration' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.verify_legacy_migration_fallback }}
         run: |
           $ErrorActionPreference='Stop'
           $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
-          & ./scripts/test-windows-native-update.ps1 -PayloadDir $payload -BaselineRuntime $env:BEZ_BASELINE_RUNTIME -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $env:BEZ_CI_OUT 'update')
+          & ./scripts/test-windows-native-update.ps1 -PayloadDir $payload -BaselineRuntime $env:BEZ_BASELINE_RUNTIME -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $env:BEZ_CI_OUT 'update') -VerifyLegacyMigrationFallback:($env:VERIFY_LEGACY_MIGRATION_FALLBACK -ceq 'true')
       - name: Restore owned Windows desktop fixture
         if: always()
         run: |
@@ -376,6 +404,7 @@ jobs:
               "Automatic upgrade and consumers: $($update.automaticUpgradePassed) / $($update.currentConsumersVerified)"
               "Modified payload rejected: $($update.modifiedDownloadRejected)"
               "Interrupted journal recovery: $($update.interruptedJournalRecoveryPassed)"
+              "Interruption coverage: $($update.interruptionCoverage)"
               "Temporary trust removed: $($update.temporaryTrustRemoved)"
             ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }

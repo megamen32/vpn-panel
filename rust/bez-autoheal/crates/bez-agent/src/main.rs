@@ -1,5 +1,6 @@
 pub mod browser_recovery;
 pub mod commands;
+mod desktop_dns_bundle;
 pub mod gateway_cli;
 pub mod legacy;
 pub mod native_cli;
@@ -77,6 +78,13 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if let Some(output) = desktop_dns_bundle::check(&arguments, std::io::stdin().lock())? {
+        print!("{output}");
+        return Ok(());
+    }
+    if let Some(message) = native_cli::smart_dns_unavailable(cfg!(windows), &arguments) {
+        return Err(message.into());
+    }
     if let Some(result) = browser_recovery::dispatch(&arguments) {
         return result.map_err(|error| -> Box<dyn std::error::Error> { error });
     }
@@ -147,6 +155,7 @@ fn print_smart_dns_config(arguments: &[String]) -> Result<(), Box<dyn std::error
     let mut platform = None;
     let mut cache = None;
     let mut socks_port = None;
+    let mut go_resolver = None;
     let mut index = 0;
     while index < arguments.len() {
         let value = arguments[index].as_str();
@@ -154,6 +163,7 @@ fn print_smart_dns_config(arguments: &[String]) -> Result<(), Box<dyn std::error
             "--platform" => &mut platform,
             "--cache" => &mut cache,
             "--socks-port" => &mut socks_port,
+            "--go-resolver" => &mut go_resolver,
             _ => return Err(format!("unknown smart-dns-config argument: {value}").into()),
         };
         index += 1;
@@ -169,12 +179,20 @@ fn print_smart_dns_config(arguments: &[String]) -> Result<(), Box<dyn std::error
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
     let payload: serde_json::Value = serde_json::from_str(&input)?;
-    let config = bez_platform::policy::smart_dns::compile_smart_dns_config(
-        &payload,
-        &platform,
-        std::path::Path::new(&cache),
-        socks_port,
-    )?;
+    use bez_platform::policy::smart_dns::{
+        compile_smart_dns_config, compile_smart_dns_go_transport,
+    };
+    let cache = std::path::Path::new(&cache);
+    let config = match go_resolver {
+        Some(endpoint) => compile_smart_dns_go_transport(
+            &payload,
+            &platform,
+            cache,
+            socks_port,
+            endpoint.parse()?,
+        )?,
+        None => compile_smart_dns_config(&payload, &platform, cache, socks_port)?,
+    };
     println!("{}", serde_json::to_string(&config)?);
     Ok(())
 }

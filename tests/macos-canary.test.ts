@@ -56,7 +56,7 @@ test("setup failure preserves restored files and backups without reloading servi
   writeFileSync(join(base,"STOP.json"),"{}");
   const stage=join(root,"stage");mkdirSync(stage);writeFileSync(join(stage,"file-0"),"previous config");
   const config=join(root,"config");writeFileSync(config,"candidate config");
-  const restore=macosPackagedSetupShell.match(/  setup_restore\(\) \{[\s\S]*?\n  \}\n  trap/)?.[0].replace(/\n  trap$/,"");
+  const restore=macosPackagedSetupShell.match(/^(  setup_restore\(\) \{[\s\S]*?^  \})$/m)?.[1];
   assert.ok(restore,"real setup rollback function must be extracted");
   const shell=`stage="$FIXTURE_USER_ROOT/stage"\npaths=("$FIXTURE_USER_ROOT/config")\nCLI_PATH="$FIXTURE_USER_ROOT/cli"\nwas_installed=1; was_xray=1; was_web=1; was_tray=1; was_global=1\nLABEL=bez; WEB_LABEL=web; TRAY_LABEL=tray; LAUNCH_DOMAIN=fixture\nlaunchctl() { echo "$*" >> "$FIXTURE_USER_ROOT/actions"; }\nwait_proxy() { echo wait >> "$FIXTURE_USER_ROOT/actions"; }\napply_proxies() { echo proxy >> "$FIXTURE_USER_ROOT/actions"; }\nread_ports() { return 0; }\n${restore.replaceAll("$HOME","$FIXTURE_USER_ROOT")}\n(exit 17)\nsetup_restore`;
   const result=spawnSync("/bin/bash",["-c",shell],{encoding:"utf8",env:{...process.env,FIXTURE_USER_ROOT:root}});

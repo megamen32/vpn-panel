@@ -86,6 +86,8 @@ type config struct {
 	UDPListen         listenCfg           `json:"udpListen"` // optional plain DNS-over-UDP (default :5353)
 	PublicDNSListen   listenCfg           `json:"publicDnsListen"`
 	LoopbackDNSListen listenCfg           `json:"loopbackDnsListen"`
+	StandaloneDNS     bool                `json:"-"`
+	DesktopDNSRules   bool                `json:"-"`
 	StaticA           map[string][]string `json:"staticA"`
 	StaticASuffix     map[string][]string `json:"staticASuffix"`
 	StaticAExclude    []string            `json:"staticAExclude"`
@@ -121,6 +123,8 @@ type config struct {
 	// is available. Most useful for OpenWRT-style routers that hand out
 	// static DHCP leases and can't speak DoH/DoT.
 	ClientsByIP map[string]string `json:"clientsByIP"`
+
+	StandaloneAnswerMode string `json:"-"`
 }
 
 type listenCfg struct {
@@ -287,21 +291,20 @@ func newRuntime() *runtime {
 // `/api/internal/smart-dns/clients` sync (every account that generated a
 // smart-dns client shows up here), so this never returns "".
 func (rt *runtime) clientByIP(ip string) string {
-	ip = normalizeIP(ip)
-	if ip == "" {
-		if c := currentConfig.DefaultClientID; c != "" {
-			return c
+	return rt.clientForIP(ip, currentConfig.DefaultClientID)
+}
+
+func (rt *runtime) clientForIP(ip, defaultClientID string) string {
+	if ip = normalizeIP(ip); ip != "" {
+		rt.mu.RLock()
+		cid, ok := rt.clientsByIP[ip]
+		rt.mu.RUnlock()
+		if ok {
+			return cid
 		}
-		return rt.firstEnabledClient()
 	}
-	rt.mu.RLock()
-	cid, ok := rt.clientsByIP[ip]
-	rt.mu.RUnlock()
-	if ok {
-		return cid
-	}
-	if c := currentConfig.DefaultClientID; c != "" {
-		return c
+	if defaultClientID != "" {
+		return defaultClientID
 	}
 	return rt.firstEnabledClient()
 }
@@ -330,6 +333,21 @@ func loadConfig(path string) (*config, *runtime, error) {
 		return nil, nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
+	cfg, rt, err := parseConfig(raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := rt.initializePolicyState(path, raw, cfg); err != nil {
+		rt.lastSyncError = "durable policy restore rejected"
+		log.Printf("durable policy restore skipped: %v", err)
+	}
+	return cfg, rt, nil
+}
+
+// parseConfig builds the resolver from startup bytes without reading state,
+// opening listeners, or starting the upstream/network lifecycle.
+func parseConfig(raw []byte) (*config, *runtime, error) {
+	var err error
 	// Two-pass: first unmarshal into a generic struct so we can split
 	// "clients" (local seed map) from runtime state, then into runtime.
 	var rawCfg struct {
@@ -341,6 +359,7 @@ func loadConfig(path string) (*config, *runtime, error) {
 		UDPListen         listenCfg                 `json:"udpListen"`
 		PublicDNSListen   listenCfg                 `json:"publicDnsListen"`
 		LoopbackDNSListen listenCfg                 `json:"loopbackDnsListen"`
+		StandaloneDNS     json.RawMessage           `json:"standaloneDns"`
 		StaticA           map[string][]string       `json:"staticA"`
 		StaticASuffix     map[string][]string       `json:"staticASuffix"`
 		StaticAExclude    []string                  `json:"staticAExclude"`
@@ -369,7 +388,7 @@ func loadConfig(path string) (*config, *runtime, error) {
 		Rules             []routingRule             `json:"rules"`
 	}
 	if err := json.Unmarshal(raw, &rawCfg); err != nil {
-		return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, nil, err
 	}
 
 	cfg := &config{
@@ -450,6 +469,29 @@ func loadConfig(path string) (*config, *runtime, error) {
 		if cfg.LoopbackDNSListen.Profile == "" {
 			cfg.LoopbackDNSListen.Profile = "local"
 		}
+	}
+	standalone, err := parseStandaloneDNS(rawCfg.StandaloneDNS)
+	if err != nil {
+		return nil, nil, err
+	}
+	if standalone != nil {
+		if len(cfg.StaticA) != 0 || len(cfg.StaticASuffix) != 0 {
+			return nil, nil, errors.New("standaloneDns cannot inherit static addresses")
+		}
+
+		if standalone.desktopRules && cfg.Sync.URL != "" {
+			return nil, nil, errors.New("standalone desktop DNS cannot use gateway sync")
+		}
+		cfg.StandaloneDNS = true
+		cfg.StandaloneAnswerMode = standalone.answerMode
+		cfg.DesktopDNSRules = standalone.desktopRules
+		cfg.UDPListen, cfg.DoHListen = standalone.dns, standalone.doh
+		cfg.PublicDoHListen = nil
+		cfg.DoTListen, cfg.PublicDNSListen, cfg.LoopbackDNSListen = listenCfg{}, listenCfg{}, listenCfg{}
+		cfg.TLS, cfg.EdgeAuth, cfg.EdgeUDP = tlsCfg{}, edgeAuth{}, edgeUDP{}
+		cfg.DoHTLS, cfg.ProxyProtocol = false, false
+		cfg.SmartEdge = nil
+		cfg.EdgeProfiles = map[string]*smartEdge{"local": standalone.edge}
 	}
 	if cfg.DirectDNS.Host == "" {
 		// Quad9 ECS keeps GeoDNS answers aligned with the direct client egress.
@@ -594,10 +636,6 @@ func loadConfig(path string) (*config, *runtime, error) {
 	if !validPolicyRevision(cfg.PolicyRevision) {
 		return nil, nil, errors.New("invalid policyRevision")
 	}
-	if err := rt.initializePolicyState(path, raw, cfg); err != nil {
-		rt.lastSyncError = "durable policy restore rejected"
-		log.Printf("durable policy restore skipped: %v", err)
-	}
 	return cfg, rt, nil
 }
 
@@ -605,9 +643,15 @@ func loadConfig(path string) (*config, *runtime, error) {
 // upstream transports, and transient edge authorizations stay with the running
 // runtime so a panel policy edit cannot disconnect active consumers.
 func (rt *runtime) reloadPolicy(path string) error {
+	if rt.usesDesktopDNSRules() {
+		return errors.New("standalone desktop DNS policy changes require restart")
+	}
 	cfg, next, err := loadConfig(path)
 	if err != nil {
 		return err
+	}
+	if cfg.DesktopDNSRules {
+		return errors.New("policy reload cannot switch to standalone desktop DNS")
 	}
 	rt.policyMu.Lock()
 	defer rt.policyMu.Unlock()
@@ -890,8 +934,21 @@ func (rt *runtime) routeForDefaultLocked(name string, profile string, defaultRou
 	return route
 }
 
+// The reviewed desktop rule scope changes rule matching, not the listener's
+// local transport or authorization profile.
+func (rt *runtime) usesDesktopDNSRules() bool {
+	return rt.startupConfig != nil && rt.startupConfig.StandaloneDNS && rt.startupConfig.DesktopDNSRules
+}
+
 func (rt *runtime) routeForDefaultLockedWithMatch(name string, profile string, defaultRoute string) (string, bool) {
 	n := normalizeName(name)
+	if rt.usesDesktopDNSRules() && normalizeProfile(profile) == "local" {
+		selected := bestRuleForDNSCondition(n, "externalDns", rt.rules)
+		if selected == nil || selected.Through[0] == "direct" {
+			return "direct", selected != nil
+		}
+		return "proxy", true
+	}
 	if rt.staticAExclude[n] {
 		return "direct", true
 	}
@@ -925,13 +982,9 @@ func (rt *runtime) routeForDefaultLockedWithMatch(name string, profile string, d
 	return defaultRoute, false
 }
 
-func routeFromRules(name, profile string, rules []routingRule) (string, bool) {
+func bestRuleForDNSCondition(name, condition string, rules []routingRule) *routingRule {
 	var selected *routingRule
 	best := -1
-	condition := "externalDns"
-	if profile == "local" {
-		condition = "internalDns"
-	}
 	for index := range rules {
 		rule := &rules[index]
 		if rule.Match == "set" || !contains(rule.Conditions, condition) || len(rule.Through) == 0 {
@@ -950,6 +1003,15 @@ func routeFromRules(name, profile string, rules []routingRule) (string, bool) {
 			selected, best = rule, score
 		}
 	}
+	return selected
+}
+
+func routeFromRules(name, profile string, rules []routingRule) (string, bool) {
+	condition := "externalDns"
+	if profile == "local" {
+		condition = "internalDns"
+	}
+	selected := bestRuleForDNSCondition(name, condition, rules)
 	if selected == nil {
 		if profile == "public" {
 			for _, rule := range rules {
@@ -1100,6 +1162,14 @@ func (rt *runtime) resolveContext(ctx context.Context, query []byte, clientID, p
 	cid, ok := rt.lookupClient(clientID)
 	if !ok {
 		return nil, fmt.Errorf("client disabled or unknown: %s", clientID)
+	}
+	if rt.startupConfig != nil && rt.startupConfig.StandaloneDNS {
+		if rt.usesDesktopDNSRules() && normalizeProfile(profile) != "local" {
+			return makeErrorResponse(query, 5), nil
+		}
+		if response := standaloneDNSProbe(query, q); response != nil {
+			return response, nil
+		}
 	}
 	if ips := rt.staticAForName(q.Name); len(ips) > 0 && q.QClass == 1 {
 		switch q.QType {
@@ -1259,6 +1329,16 @@ func (d *dohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u, err := url.Parse(r.RequestURI)
 	if err != nil {
 		http.Error(w, "bad url", http.StatusBadRequest)
+		return
+	}
+	if currentConfig != nil && currentConfig.StandaloneDNS &&
+		(u.Path != "/dns-query" && !strings.HasPrefix(u.Path, "/dns-query/")) {
+		http.NotFound(w, r)
+		return
+	}
+	if currentConfig != nil && currentConfig.StandaloneDNS &&
+		r.Method != http.MethodGet && r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	if u.Path == "/status" {
@@ -1900,6 +1980,19 @@ func effectiveInactivityMs(cfgVal int) int64 {
 
 func main() {
 	cfgPath := os.Getenv("SMART_DNS_CONFIG")
+	if len(os.Args) > 1 && os.Args[1] == "--check-config" {
+		if len(os.Args) != 2 || cfgPath == "" {
+			log.Fatal("config check: use SMART_DNS_CONFIG=<candidate-file> smartdns --check-config")
+		}
+		result, err := checkStandaloneConfig(cfgPath)
+		if err != nil {
+			log.Fatalf("config check: %v", err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal("config check: cannot write report")
+		}
+		return
+	}
 	if cfgPath == "" {
 		cfgPath = defaultConfigPath
 	}
@@ -1936,36 +2029,39 @@ func main() {
 	rt.synthCfg = rt.edgeProfiles["public"]
 	rt.watchPolicyReload(cfgPath)
 
-	// DoH
-	dh := &dohServer{rt: rt, defaultID: cfg.DefaultClientID}
-	hs := &http.Server{
-		Addr:    net.JoinHostPort(cfg.DoHListen.Host, strconv.Itoa(cfg.DoHListen.Port)),
-		Handler: dh,
-	}
-	dohListener, err := net.Listen("tcp", hs.Addr)
-	if err != nil {
-		log.Fatalf("doh setup error: %v", err)
-	}
-	// The public edge sits behind an SNI router that passes the real client
-	// address with the PROXY protocol. Without it the resolver would only see
-	// the router and would grant the edge authorization to the wrong address.
-	if cfg.ProxyProtocol {
-		dohListener = &proxyProtocolListener{Listener: dohListener}
-	}
-	go func() {
-		log.Printf("DoH listening %s", hs.Addr)
-		var serveErr error
-		if cfg.DoHTLS && cfg.TLS.CertFile != "" && cfg.TLS.KeyFile != "" {
-			// ServeTLS loads the certificate and negotiates HTTP/2 through
-			// ALPN, which RFC 8484 requires from a DoH server.
-			serveErr = hs.ServeTLS(dohListener, cfg.TLS.CertFile, cfg.TLS.KeyFile)
-		} else {
-			serveErr = hs.Serve(dohListener)
+	// DoH is optional in the standalone loopback-only preset.
+	if cfg.DoHListen.Port != 0 {
+		// DoH
+		dh := &dohServer{rt: rt, defaultID: cfg.DefaultClientID}
+		hs := &http.Server{
+			Addr:    net.JoinHostPort(cfg.DoHListen.Host, strconv.Itoa(cfg.DoHListen.Port)),
+			Handler: dh,
 		}
-		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			log.Printf("doh exit: %v", serveErr)
+		dohListener, err := net.Listen("tcp", hs.Addr)
+		if err != nil {
+			log.Fatalf("doh setup error: %v", err)
 		}
-	}()
+		// The public edge sits behind an SNI router that passes the real client
+		// address with the PROXY protocol. Without it the resolver would only see
+		// the router and would grant the edge authorization to the wrong address.
+		if cfg.ProxyProtocol {
+			dohListener = &proxyProtocolListener{Listener: dohListener}
+		}
+		go func() {
+			log.Printf("DoH listening %s", hs.Addr)
+			var serveErr error
+			if cfg.DoHTLS && cfg.TLS.CertFile != "" && cfg.TLS.KeyFile != "" {
+				// ServeTLS loads the certificate and negotiates HTTP/2 through
+				// ALPN, which RFC 8484 requires from a DoH server.
+				serveErr = hs.ServeTLS(dohListener, cfg.TLS.CertFile, cfg.TLS.KeyFile)
+			} else {
+				serveErr = hs.Serve(dohListener)
+			}
+			if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				log.Printf("doh exit: %v", serveErr)
+			}
+		}()
+	}
 
 	// The public DoH listener of the edge. It is a second socket on purpose:
 	// the local listener stays on plain HTTP for the LAN and for the panel

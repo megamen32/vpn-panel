@@ -2,6 +2,38 @@
 use super::*;
 use bez_platform::adapters::windows_native as os;
 
+pub(super) fn updater_migration_status() -> Result<String> {
+    use super::legacy_updater::{migration, Evidence};
+    use os::UpdaterJobReadback;
+    let root = native_cli::state_dir()?;
+    let observation = match runtime_update::current_directory(&runtime_root()?) {
+        Ok(Some(slot)) if runtime_update::verify_bundle(&slot).is_ok() => {
+            match os::inspect_installed_updater(&root, &runtime_update::artifact_path(&slot, "bez"))
+            {
+                Ok(UpdaterJobReadback::Absent) => Evidence::NoOwnedProcess,
+                Ok(UpdaterJobReadback::Current) => Evidence::CurrentOwnedProcess,
+                Ok(UpdaterJobReadback::DifferentOwned) => Evidence::DifferentOwnedProcess,
+                Ok(UpdaterJobReadback::Unverified) | Err(_) => Evidence::Unverified,
+            }
+        }
+        _ => Evidence::Unverified,
+    };
+    let outcome = migration(observation);
+    Ok(format!(
+        "{}\n",
+        json!({
+            "schema": "bez.windows.updater-migration.v1",
+            "state": outcome.state,
+            "requiresOperatorConsent": outcome.requires_consent,
+            "requiresUpdaterIdle": outcome.requires_consent,
+            "operatorCommands": outcome.operator_commands,
+            "notice": outcome.requires_consent.then_some(
+                "Wait for any active update to finish. With operator approval only, stop the owned desktop services and start again from the installed launcher."
+            ),
+        })
+    ))
+}
+
 pub(super) fn service_loaded(label: &str) -> Result<bool> {
     Ok(os::job_running(&native_cli::state_dir()?, label)?.is_some())
 }
@@ -181,16 +213,11 @@ $Bin='{}'
 $Programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
 $Directory=Join-Path $Programs 'Bez'
 [void][IO.Directory]::CreateDirectory($Directory)
-$Shell=New-Object -ComObject WScript.Shell
-$Shortcut=$Shell.CreateShortcut((Join-Path $Directory 'Bez.lnk'))
-# WScript.Shell receives absolute normalized Win32 paths, not mixed
-# separators or a command-line string as a shortcut target.
-$Shortcut.TargetPath=[IO.Path]::GetFullPath('{}')
+Initialize-BezShellLink
+$Target=[IO.Path]::GetFullPath('{}')
 $Launcher=[IO.Path]::GetFullPath('{}')
-$Shortcut.Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{{0}}" web' -f $Launcher
-$Shortcut.WorkingDirectory=[IO.Path]::GetFullPath('{}')
-$Shortcut.WindowStyle=7
-$Shortcut.Save()
+$Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{{0}}" web' -f $Launcher
+[BezShellLink]::Save((Join-Path $Directory 'Bez.lnk'),$Target,$Arguments,[IO.Path]::GetFullPath('{}'))
 $Existing=[Environment]::GetEnvironmentVariable('Path','User')
 $Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.TrimEnd('\')}})
 [Environment]::SetEnvironmentVariable('Path',(@($Bin)+$Rest -join ';'),'User')
@@ -204,6 +231,8 @@ $Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.Tr
     // legacy console input codepage. No credential is embedded in this helper.
     let registration = root.join(".desktop-registration.ps1");
     let mut bytes = vec![0xef, 0xbb, 0xbf];
+    bytes.extend_from_slice(include_bytes!("windows-shortcut.ps1"));
+    bytes.push(b'\n');
     bytes.extend_from_slice(script.as_bytes());
     write_private(&registration, &bytes)?;
     let registered = checked(

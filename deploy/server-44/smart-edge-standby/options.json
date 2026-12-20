@@ -1,4 +1,7 @@
 {
+  "routing_profile": "gateway",
+  "routing_policy": "smart",
+  "dns_integration": "dns_only",
   "dns_listen_host": "10.77.0.40",
   "dns_port": 2053,
   "doh_port": 28053,

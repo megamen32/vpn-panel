@@ -95,6 +95,78 @@ __SMART_DNS_PREFERENCES__
 BEZ_SMART_DNS_SWIFT
 __BEZ_PACKAGE_OWNERSHIP_REPAIR__
 __BEZ_PACKAGE_RUNTIME_GUARD__
+# An older package may carry neither file. A partial/tampered new pair is
+# rejected before installing any helper or sudo grant.
+watchdog="$support/runtime/bez-canary-watchdog"
+watchdog_receipt="$support/runtime/bez-canary-watchdog.sha256"
+watchdog_approval="$support/native-watchdog-package-approved"
+watchdog_sha=""
+watchdog_approved=0
+check_packaged_watchdog() {
+  local asset="$1" receipt="$2" data
+  [[ -f "$asset" && ! -L "$asset" && -x "$asset" && -f "$receipt" && ! -L "$receipt" ]] || return 1
+  [[ "$(stat -f '%u:%Lp:%l' "$asset")" =~ ^0:755:1$ && "$(stat -f '%u:%Lp:%l' "$receipt")" =~ ^0:644:1$ ]] || return 1
+  data="$(stat -f '%z' "$asset")" || return 1
+  [[ "$data" =~ ^[0-9]{1,8}$ ]] && (( data > 0 && data <= 8388608 )) || return 1
+  [[ "$(stat -f '%z' "$receipt")" == 65 ]] || return 1
+  watchdog_sha="$(cat "$receipt")" || return 1
+  [[ "$watchdog_sha" =~ ^[a-f0-9]{64}$ ]] || return 1
+  [[ "$(shasum -a 256 "$asset" | awk 'NR==1 {print $1}')" == "$watchdog_sha" ]]
+}
+if [[ -e "$watchdog" || -L "$watchdog" || -e "$watchdog_receipt" || -L "$watchdog_receipt" ]]; then
+  bez_package_runtime_trusted "$support/runtime" && check_packaged_watchdog "$watchdog" "$watchdog_receipt" ||
+    { echo "bez: packaged watchdog identity verification failed" >&2; exit 1; }
+fi
+check_watchdog_approval() {
+  local approval="$1" proxy_uid="$2" watchdog_sha="$3" approved_value
+  [[ -n "$watchdog_sha" && -f "$approval" && ! -L "$approval" &&
+     "$(stat -f '%u:%Lp:%l' "$approval")" =~ ^0:600:1$ &&
+     "$(stat -f '%z' "$approval")" == "$(printf '%s:%s\n' "$proxy_uid" "$watchdog_sha" | wc -c | tr -d ' ')" ]] || return 1
+  approved_value="$(cat "$approval")" || return 1
+  [[ "$approved_value" == "$proxy_uid:$watchdog_sha" ]]
+}
+if [[ -e "$watchdog_approval" || -L "$watchdog_approval" ]]; then
+  check_watchdog_approval "$watchdog_approval" "$proxy_uid" "$watchdog_sha" ||
+    { echo "bez: watchdog package approval does not match installed owner and artifact" >&2; exit 1; }
+  watchdog_approved=1
+fi
+# Network-effect grants require separate root approval of the staged policy,
+# package bytes and normalized route scope for the exact installing UID.
+# This never creates, rewrites, or infers any evidence or enablement record.
+check_watchdog_effect_approval() {
+  local approval="$1" routes="$2" enrollment="$3" staged="$4"
+  local proxy_uid="$5" watchdog_sha="$6" package_approved="$7"
+  local file policy_sha first approval_bytes routes_bytes enrollment_bytes uid_bytes
+  [[ "$package_approved" == 1 && "$proxy_uid" =~ ^[0-9]{1,10}$ &&
+     "$watchdog_sha" =~ ^[a-f0-9]{64}$ ]] || return 1
+  for file in "$approval" "$routes" "$enrollment" "$staged"; do
+    [[ -f "$file" && ! -L "$file" && "$(stat -f '%u:%Lp:%l' "$file")" == 0:600:1 ]] || return 1
+  done
+  approval_bytes="$(stat -f '%z' "$approval")" || return 1
+  routes_bytes="$(stat -f '%z' "$routes")" || return 1
+  enrollment_bytes="$(stat -f '%z' "$enrollment")" || return 1
+  uid_bytes="$(printf '%s' "$proxy_uid" | wc -c | tr -d ' ')" || return 1
+  [[ "$approval_bytes" == "$((227 + uid_bytes))" &&
+     "$routes_bytes" == "$((92 + uid_bytes))" &&
+     "$enrollment_bytes" == 34 ]] || return 1
+  [[ "$(cat "$enrollment")" == 'bez.native-watchdog-enrollment.v1' ]] || return 1
+  policy_sha="$(shasum -a 256 "$staged" | awk 'NR==1 {print $1}')" || return 1
+  [[ "$policy_sha" =~ ^[a-f0-9]{64}$ ]] || return 1
+  first="$(cat "$routes")" || return 1
+  local scope
+  scope="$(printf '%s\n' "$first" | awk -F: 'NR==2 {print $2}')" || return 1
+  [[ "$scope" =~ ^[a-f0-9]{64}$ ]] || return 1
+  cmp -s "$routes" <(printf 'bez.native-route-scope.v1\n%s:%s\n' "$proxy_uid" "$scope") &&
+    cmp -s "$approval" <(printf 'bez.native-watchdog-effects.v1\n%s:%s:%s:%s\n' "$proxy_uid" "$watchdog_sha" "$policy_sha" "$scope")
+}
+watchdog_effects="$support/native-watchdog-effects.approved"
+watchdog_effects_approved=0
+if [[ -e "$watchdog_effects" || -L "$watchdog_effects" ]]; then
+  check_watchdog_effect_approval "$watchdog_effects" "$support/native-watchdog-product-routes.approved" \
+    "$support/native-watchdog-enrollment.enabled" "$stage/native-xray-policy.json" "$proxy_uid" "$watchdog_sha" "$watchdog_approved" ||
+    { echo "bez: exact watchdog network-effect approval does not match" >&2; exit 1; }
+  watchdog_effects_approved=1
+fi
 if [[ -e "$support/runtime" || -L "$support/runtime" ]]; then
   bez_package_runtime_trusted "$support/runtime" || { bez_package_runtime_diagnose "$support/runtime"; echo "bez: untrusted packaged runtime" >&2; exit 1; }
   [[ -x "$support/runtime/smart-dns-preferences" ]] || exit 1
@@ -141,6 +213,17 @@ printf '%s ALL=(root) NOPASSWD: %s dns-port-check, %s dns-guard-check, %s dns-on
 printf '%s ALL=(root) NOPASSWD: %s dns-service-on, %s dns-service-off, %s dns-sync-hosts, %s dns-health-config\n' "$login" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s proxy-capabilities, %s proxy-on, %s proxy-off\n' "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s tailscale-smart-status, %s tailscale-smart-plan, %s tailscale-smart-apply, %s tailscale-smart-restore\n' "$login" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
+# Provision only these fixed proof operations for the explicitly approved
+# installing UID. Do not install an activation marker or a guarded FD grant.
+if [[ "$watchdog_approved" == 1 ]]; then
+  printf '%s ALL=(root) NOPASSWD: %s native-watchdog-enroll, %s native-watchdog-readback, %s native-route-off-check\n' \
+    "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"
+fi
+# The fixed native entrypoints still revalidate STOP and exact root receipt,
+# route/DNS preimages, current generation and runtime policy at use.
+if [[ "$watchdog_effects_approved" == 1 ]]; then
+  printf '%s ALL=(root) NOPASSWD: %s native-watchdog-fd, %s dns-guarded-on\n' "$login" "$helper" "$helper" >> "$stage/sudoers"
+fi
 /usr/sbin/visudo -cf "$stage/sudoers"
 
 version=1.13.14

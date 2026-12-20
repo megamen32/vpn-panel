@@ -19,63 +19,10 @@ function Invoke-NativeTransportAcceptance([string]$Bez,[string]$App,[string]$Dir
  $errors=[Collections.Generic.List[string]]::new()
  $readyPath=Join-Path $Directory 'tls-ready.json'
  $stopPath=Join-Path $Directory 'tls-stop'
- $serverPath=Join-Path $Directory 'tls-origin.ps1'
+ $serverPath=Join-Path $PSScriptRoot 'fixtures/windows-native-transport-origin.ps1'
  $proof='bez-windows-'+[Guid]::NewGuid().ToString('N')
- # A self-signed fixture is trusted only by the explicit curl --cacert file and
- # the exact certificate hash in the system-proxy consumer. No root store edit.
- $source=@'
-param([string]$Ready,[string]$Stop,[string]$Proof)
-$ErrorActionPreference='Stop'
-$Utf8=[Text.UTF8Encoding]::new($false)
-$root=Split-Path -Parent $Ready
-$rsa=[Security.Cryptography.RSA]::Create(2048)
-$request=[Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=bez-transport.invalid',$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
-$san=[Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
-$san.AddDnsName('bez-transport.invalid')
-$request.CertificateExtensions.Add($san.Build())
-$request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false,$false,0,$true))
-$request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature,$true))
-$cert=$request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddHours(1))
-$certificate=Join-Path $root 'tls-origin.pem'
-[IO.File]::WriteAllText($certificate,$cert.ExportCertificatePem(),$Utf8)
-$listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
-$listener.Start()
-$readyValue=@{port=$listener.LocalEndpoint.Port;certificate=$certificate;thumbprint=$cert.Thumbprint}
-[IO.File]::WriteAllText($Ready,($readyValue|ConvertTo-Json -Compress),$Utf8)
-$requests=[Collections.Generic.List[object]]::new()
-try {
- $deadline=[DateTime]::UtcNow.AddSeconds(150)
- while(-not (Test-Path -LiteralPath $Stop) -and [DateTime]::UtcNow -lt $deadline){
-  if(-not $listener.Pending()){Start-Sleep -Milliseconds 50;continue}
-  $client=$listener.AcceptTcpClient();$tls=$null
-  try{
-   $client.ReceiveTimeout=10000;$client.SendTimeout=10000
-   $tls=[Net.Security.SslStream]::new($client.GetStream(),$false)
-   $tls.ReadTimeout=10000;$tls.WriteTimeout=10000
-   $tls.AuthenticateAsServer($cert,$false,[Security.Authentication.SslProtocols]::Tls12,$false)
-   $bytes=[Collections.Generic.List[byte]]::new()
-   while($bytes.Count -lt 16384){
-    $next=$tls.ReadByte();if($next -lt 0){break};$bytes.Add([byte]$next)
-    if($bytes.Count -ge 4 -and [Text.Encoding]::ASCII.GetString($bytes.ToArray()).EndsWith("`r`n`r`n")){break}
-   }
-   $head=[Text.Encoding]::ASCII.GetString($bytes.ToArray())
-   if(-not $head.StartsWith('GET /proof HTTP/1.1')){throw 'Unexpected TLS fixture request'}
-   $body=[Text.Encoding]::UTF8.GetBytes($Proof)
-   $headers=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: text/plain`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n")
-   $tls.Write($headers,0,$headers.Length);$tls.Write($body,0,$body.Length);$tls.Flush()
-   $requests.Add(@{method='GET';path='/proof';tls=$true})
-  }catch{
-   [IO.File]::AppendAllText((Join-Path $root 'tls-errors.log'),($_.Exception.Message+"`n"),$Utf8)
-  }finally{if($tls){$tls.Dispose()};$client.Dispose()}
- }
-}finally{
- $listener.Stop();$cert.Dispose();$rsa.Dispose()
- [IO.File]::WriteAllText((Join-Path $root 'tls-requests.json'),($requests.ToArray()|ConvertTo-Json -Depth 5),$Utf8)
-}
-'@
  try {
   [void](Invoke-Bounded -File $Bez -Arguments @('runtime','stop') -Seconds 20)
-  [IO.File]::WriteAllText($serverPath,$source,$Utf8)
   $info=[Diagnostics.ProcessStartInfo]::new()
   $info.FileName=Join-Path $PSHOME 'pwsh.exe'
   $info.UseShellExecute=$false;$info.CreateNoWindow=$true
@@ -133,8 +80,9 @@ try {
   Assert-True ($response.Stdout -ceq $proof) 'Real HTTPS CONNECT request through native Windows HTTP returned the wrong content'
   $result.httpConnectPassed=$true
   [void](Invoke-Bounded -File $Bez -Arguments @('connection','http') -Seconds 25)
-  $status=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/status' -TimeoutSec 10 -NoProxy
-  Assert-True ($status.connection -ceq 'global' -and $status.proxyManaged -eq $true) 'WinINet proxy was not owned and verified by the native Windows adapter'
+  # The legacy status projects a global connection as its transport label (http/socks).
+  $status=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 10 -NoProxy
+  Assert-True ($status.connection -ceq 'global' -and $status.proxyManaged -eq $true) ('WinINet readback expected connection=global and proxyManaged=true; connection='+$status.connection+', proxyManaged='+$status.proxyManaged)
   $journal=[IO.File]::ReadAllText((Join-Path $App 'windows-proxy.json'))|ConvertFrom-Json
   Assert-True ($journal.applied.server -ceq ('http=127.0.0.1:'+$http+';https=127.0.0.1:'+$http)) 'Windows adapter applied an unexpected system proxy'
   $result.systemProxyReadbackPassed=$true
