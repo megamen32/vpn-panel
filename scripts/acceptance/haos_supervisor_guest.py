@@ -10,17 +10,65 @@ import re
 import shlex
 import subprocess
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 import pexpect
 import yaml
 
 from haos_supervisor_contract import (
-    LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, store_config, supervisor_current,
+    LAB_IMAGE, check_transition, sandbox_options, serial_result_pattern, smart_git_route, store_config, supervisor_current,
 )
 
 SLUG = "bezrabotnyi_transparent_smart_edge"
 PREFIX = LAB_IMAGE.split("/")[0]
 RUN = Path(os.environ["RUNNER_TEMP"]) / "haos-lab"
+STORE_PATH = "/store/.git"
+
+
+class PrivateGitStore(BaseHTTPRequestHandler):
+    """Expose only smart HTTP fetch/shallow clone for the disposable repo."""
+
+    def handle_read(self):
+        route = smart_git_route(self.command, self.path)
+        if route is None:
+            self.send_error(404)
+            return
+        path, query = route
+        length = self.headers.get("Content-Length", "0")
+        if not (length.isascii() and length.isdecimal()) or int(length) > 1024 * 1024:
+            self.send_error(413)
+            return
+        env = {
+            "PATH": os.environ["PATH"],
+            "GIT_PROJECT_ROOT": str(RUN / "http"),
+            "GIT_HTTP_EXPORT_ALL": "1",
+            "REQUEST_METHOD": self.command,
+            "PATH_INFO": path,
+            "QUERY_STRING": query,
+            "CONTENT_LENGTH": length,
+            "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+            "HTTP_GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+        }
+        try:
+            result = subprocess.run(["git", "http-backend"], env=env, input=self.rfile.read(int(length)),
+                                    capture_output=True, timeout=30, check=True)
+            head, body = result.stdout.split(b"\r\n\r\n", 1)
+            headers = dict(line.split(": ", 1) for line in head.decode("ascii").split("\r\n"))
+            status = int(headers.pop("Status", "200").split()[0])
+        except (ValueError, subprocess.SubprocessError):
+            self.send_error(502, "Fixture Git backend failed")
+            return
+        self.send_response(status)
+        for key, value in headers.items():
+            if key.lower() != "content-length":
+                self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = handle_read
+    do_POST = handle_read
 
 
 def exec_host(*argv, **kw):
@@ -39,7 +87,6 @@ def publish_store(source, version):
     exec_host("git", "-C", str(repo), "add", ".", stdout=subprocess.DEVNULL)
     exec_host("git", "-C", str(repo), "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
               "commit", "-m", version, stdout=subprocess.DEVNULL)
-    exec_host("git", "-C", str(repo), "update-server-info")
 
 
 def command(vm, text, timeout=100, private=False, pre_auth_debug=False):
@@ -88,10 +135,20 @@ def main():
     revision = os.environ["CANDIDATE_SHA"]
     candidate = RUN / "candidate-config.yaml"
     publish_store(RUN / "baseline-config.yaml", "0.1.40")
-    server = subprocess.Popen(["python3", "-m", "http.server", "18080", "--bind", "127.0.0.1",
-                               "--directory", str(RUN / "http")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    server = ThreadingHTTPServer(("127.0.0.1", 18080), PrivateGitStore)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     vm = None
     try:
+        clone = RUN / "shallow-store-preflight"
+        # Same Git service, path, port and flags Supervisor uses. The guest
+        # reaches this loopback service through the QEMU host alias 10.0.2.2.
+        exec_host("git", "clone", "--depth=1", "--recurse-submodules", "--shallow-submodules",
+                  f"http://127.0.0.1:18080{STORE_PATH}", str(clone))
+        baseline = yaml.safe_load((clone / SLUG / "config.yaml").read_text())
+        if str(baseline["version"]) != "0.1.40":
+            raise RuntimeError("shallow Store preflight did not retrieve the pinned baseline")
+        print("Smart HTTP shallow Store clone verified before VM boot", flush=True)
         vm = pexpect.spawn("qemu-system-aarch64", [
             "-machine", "virt", "-accel", "tcg,thread=multi", "-cpu", "cortex-a72", "-smp", "2", "-m", "4096",
             "-bios", "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "-nographic", "-no-reboot",
@@ -145,7 +202,7 @@ def main():
         if registries.get(PREFIX, {}).get("username") != "bezvpn-fixture":
             raise RuntimeError("Supervisor did not register the isolated registry hostname")
 
-        command(vm, "ha store add http://10.0.2.2:18080/store/.git", timeout=200)
+        command(vm, f"ha store add http://10.0.2.2:18080{STORE_PATH}", timeout=200)
         catalog = cli_json(vm, "store apps")
         slugs = [app["slug"] for app in catalog["addons"] if app["slug"].endswith("_" + SLUG)]
         if len(slugs) != 1 or not re.fullmatch(r"[a-z0-9_]+", slugs[0]):
@@ -177,8 +234,9 @@ def main():
     finally:
         if vm is not None:
             vm.close(force=True)
-        server.terminate()
-        server.wait(timeout=10)
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
 
 
 if __name__ == "__main__":

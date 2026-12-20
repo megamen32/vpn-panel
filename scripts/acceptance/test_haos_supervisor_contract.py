@@ -1,7 +1,7 @@
 import unittest
 
 from haos_supervisor_contract import (
-    LAB_IMAGE, check_transition, serial_result_pattern, store_config, supervisor_current,
+    LAB_IMAGE, check_transition, serial_result_pattern, smart_git_route, store_config, supervisor_current,
 )
 
 REV = "27c1b65ad9913f61c9dda0e969c65293387a5880"
@@ -51,3 +51,18 @@ class Contract(unittest.TestCase):
         host = LAB_IMAGE.split("/")[0]
         self.assertRegex(host, r"^([a-z0-9]+(-[a-z0-9]+)*\.)+[a-z]{2,}$")
         self.assertEqual(host, "registry.bezvpn.test")
+
+    def test_smart_git_only_allows_read_only_store_clone_requests(self):
+        for method, url in [
+            ("GET", "/store/.git/info/refs?service=git-upload-pack"),
+            ("POST", "/store/.git/git-upload-pack"),
+        ]:
+            self.assertIsNotNone(smart_git_route(method, url))
+        for method, url in [
+            ("GET", "/store/.git/info/refs?service=git-receive-pack"),
+            ("POST", "/store/.git/git-receive-pack"),
+            ("GET", "/outside/.git/info/refs?service=git-upload-pack"),
+            ("GET", "/store/.git/../data"),
+            ("POST", "/store/.git/git-upload-pack?mock=true"),
+        ]:
+            self.assertIsNone(smart_git_route(method, url))

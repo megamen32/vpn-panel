@@ -1,6 +1,7 @@
 """Pure store-manifest and receipt contract for the disposable HAOS guest."""
 
 import re
+from urllib.parse import urlsplit
 
 PUBLIC_IMAGE = "ghcr.io/megamen32/vpn-panel-haos-smart-edge"
 LAB_IMAGE = "registry.bezvpn.test/vpn-panel-haos-smart-edge"
@@ -20,6 +21,17 @@ def sandbox_options(config):
     overrides = {"edge_ipv4": "10.0.2.15", "smartdns_sync_url": "http://127.0.0.1:1/lab-only",
                  "ai_route_enabled": False, "telegram_tproxy_enabled": False}
     return {**config, "options": {**active, **{k: v for k, v in overrides.items() if k in active}}}
+
+
+def smart_git_route(method, target):
+    url = urlsplit(target)
+    allowed = (
+        ("GET", "/store/.git/info/refs", "service=git-upload-pack"),
+        ("POST", "/store/.git/git-upload-pack", ""),
+    )
+    if not (url.scheme or url.netloc or url.fragment) and (method, url.path, url.query) in allowed:
+        return url.path, url.query
+    return None
 
 
 def serial_result_pattern(key):
