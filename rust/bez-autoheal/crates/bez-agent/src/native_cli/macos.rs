@@ -1174,15 +1174,7 @@ pub(super) fn smart_dns_on(root: &Path, service: Option<&str>) -> Result<()> {
         return Err("disable the other connected VPN before Smart DNS".into());
     }
     ensure_daemon(root)?;
-    let runtime: Value =
-        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
-    let profile = DesktopSnapshot::read(root)?.profile;
-    let base = if matches!(profile.as_str(), "all" | "ru") {
-        configuration::download_profile(root, "smart")?
-    } else {
-        runtime.clone()
-    };
-    let rules = configuration::dns_rules(&base, &runtime);
+    let rules = configuration::chosen_sites(root)?;
     let request = json!({"service":service.unwrap_or(""),"socksPort":DesktopSnapshot::read(root)?.socks_port,"rules":rules});
     // Compile once natively before giving any effect authority to the helper.
     bez_platform::policy::smart_dns::compile_smart_dns_config(

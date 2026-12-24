@@ -1,7 +1,7 @@
-//! The full VPN of this user: asks the administrator's part, which was allowed
+//! The full VPN and Smart DNS of this user: asks the administrator's part, which was allowed
 //! once, to open or close the tunnel.
 use super::*;
-use bez_core::policy::full_tunnel::{servers, Request};
+use bez_core::policy::full_tunnel::{servers, NameRule, Request, LONGEST_REQUEST};
 
 #[cfg(target_os = "linux")]
 #[path = "linux_administrator.rs"]
@@ -11,7 +11,7 @@ mod administrator;
 mod administrator;
 
 /// The version of the administrator's part this client can talk to.
-const PROTOCOL: &str = "2";
+const PROTOCOL: &str = "3";
 /// What this user asked for. While it is there the engine keeps out of the
 /// tunnel it carries.
 const REQUEST: &str = "full-tunnel.json";
@@ -26,19 +26,47 @@ pub(super) fn requested(root: &Path) -> Result<Option<Request>> {
         return Ok(None);
     }
     Ok(Some(serde_json::from_slice(&read_file(
-        &path, 1_048_576, true,
+        &path,
+        LONGEST_REQUEST,
+        true,
     )?)?))
 }
-fn wanted(root: &Path) -> Result<Request> {
+/// What should go into the tunnel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Everything,
+    ChosenSites,
+}
+fn wanted(root: &Path, names: Option<Vec<NameRule>>) -> Result<Request> {
     let config: Value =
         serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
     Request {
         socks_port: DesktopSnapshot::read(root)?.socks_port,
         servers: servers(&config),
-        kill_switch: kill_switch(root),
+        kill_switch: names.is_none() && kill_switch(root),
+        names,
     }
     .checked()
     .map_err(Into::into)
+}
+/// Which sites need the VPN, by the engine's own rules. A profile that sends
+/// everything through the VPN names none, so the ordinary list helps out.
+fn chosen_sites(root: &Path) -> Result<Vec<NameRule>> {
+    names(configuration::chosen_sites(root)?)
+}
+fn names(rules: Vec<Value>) -> Result<Vec<NameRule>> {
+    let plain = |list: Vec<String>| {
+        list.into_iter()
+            .map(|name| name.trim_matches('.').to_ascii_lowercase())
+            .filter(|name| bez_core::policy::full_tunnel::is_name(name))
+            .collect::<Vec<_>>()
+    };
+    let rules = serde_json::from_value::<Vec<NameRule>>(rules.into())?;
+    Ok(rules
+        .into_iter()
+        .map(|(way, below, alone)| (way, plain(below), plain(alone)))
+        .filter(|(_, below, alone)| !below.is_empty() || !alone.is_empty())
+        .collect())
 }
 fn phase(expected: &str) -> bool {
     administrator::status().is_some_and(|value| value["phase"] == expected)
@@ -46,7 +74,26 @@ fn phase(expected: &str) -> bool {
 fn open() -> bool {
     phase("open")
 }
-/// `None` while the full VPN is not asked for, else whether it works.
+/// Open, and for this very wish: a tunnel of another mode does not count.
+fn open_for(request: &[u8]) -> bool {
+    let asked = bez_platform::runtime_update::hash_bytes(request);
+    administrator::status().is_some_and(|value| value["phase"] == "open" && value["asked"] == asked)
+}
+/// The mode that the tunnel was asked for, as the page calls it.
+pub(super) fn mode(root: &Path) -> &'static str {
+    match requested(root) {
+        Ok(Some(request)) if request.names.is_some() => "smart-dns",
+        _ => "vpn",
+    }
+}
+/// What the page shows about Smart DNS here.
+pub(super) fn smart_dns_state(root: &Path) -> Value {
+    let asked = requested(root).ok().flatten().is_some() && mode(root) == "smart-dns";
+    let works = asked && open();
+    json!({"configured":asked,"active":works,"running":works,"scoped":false,
+        "state":if works { "running" } else if asked { "configured" } else { "off" }})
+}
+/// `None` while no tunnel is asked for, else whether it works.
 pub(super) fn observed(root: &Path) -> Option<bool> {
     match requested(root) {
         Ok(None) => None,
@@ -73,13 +120,28 @@ pub(super) fn vpn_on(root: &Path, requested: &str) -> Result<()> {
     if !matches!(requested, "auto" | "sing-box") {
         return Err("на этой системе полный VPN включается через sing-box".into());
     }
-    let request = wanted(root)?;
-    atomic_write(&root.join(REQUEST), &serde_json::to_vec(&request)?)?;
+    switch_on(root, Kind::Everything)
+}
+/// Only the sites that need the VPN go into the tunnel.
+pub(super) fn smart_dns_on(root: &Path, service: Option<&str>) -> Result<()> {
+    if service.is_some() {
+        return Err("Smart DNS для отдельной сетевой службы есть только на macOS".into());
+    }
+    switch_on(root, Kind::ChosenSites)?;
+    restore_proxy(root)
+}
+fn switch_on(root: &Path, kind: Kind) -> Result<()> {
+    let sites = (kind == Kind::ChosenSites)
+        .then(|| chosen_sites(root))
+        .transpose()?;
+    let request = wanted(root, sites)?;
+    let bytes = serde_json::to_vec(&request)?;
+    atomic_write(&root.join(REQUEST), &bytes)?;
     let result = ensure_daemon(root).and_then(|()| {
-        if open() {
+        if open_for(&bytes) {
             Ok(())
         } else {
-            administrator::on(&serde_json::to_vec(&request)?)
+            administrator::on(&bytes)
         }
     });
     if let Err(error) = result {
@@ -107,7 +169,13 @@ pub(super) fn follow_servers(root: &Path) -> Result<()> {
     let Some(before) = requested(root)? else {
         return Ok(());
     };
-    let now = wanted(root)?;
+    // A list that came from the panel stays until the mode is chosen again.
+    let whole = matches!(DesktopSnapshot::read(root)?.profile.as_str(), "all" | "ru");
+    let names = match &before.names {
+        Some(_) if !whole => Some(chosen_sites(root)?),
+        names => names.clone(),
+    };
+    let now = wanted(root, names)?;
     if now == before {
         return Ok(());
     }
@@ -119,7 +187,7 @@ pub(super) fn kill_switch(root: &Path) -> bool {
 }
 /// The tunnel was asked for and nothing may go around it.
 pub(super) fn guarded(root: &Path) -> bool {
-    kill_switch(root) && observed(root).is_some()
+    kill_switch(root) && observed(root).is_some() && mode(root) == "vpn"
 }
 pub(super) fn set_kill_switch(root: &Path, on: bool) -> Result<()> {
     let value = format!("enabled={}\n", u8::from(on));

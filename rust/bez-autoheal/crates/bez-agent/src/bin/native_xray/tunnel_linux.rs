@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -195,6 +196,24 @@ fn open_ways() {
         }
     }
 }
+/// Whom the system asks. A small resolver of its own on this computer passes
+/// the questions on to those that the other files name.
+pub(super) fn resolvers() -> Vec<IpAddr> {
+    [
+        "/etc/resolv.conf",
+        "/run/systemd/resolve/resolv.conf",
+        "/run/NetworkManager/no-stub-resolv.conf",
+    ]
+    .iter()
+    .filter_map(|file| fs::read_to_string(file).ok())
+    .flat_map(|text| {
+        text.lines()
+            .filter_map(|line| line.trim().strip_prefix("nameserver"))
+            .filter_map(|address| address.trim().parse().ok())
+            .collect::<Vec<_>>()
+    })
+    .collect()
+}
 /// Leaves nothing of ours in the network settings.
 pub(super) fn clean() -> Result<()> {
     let _ = call("nft", &["-f", "-"], rules::NO_GUARD);
@@ -297,7 +316,7 @@ fn owner() -> u32 {
 fn on() -> Result<()> {
     let mut bytes = Vec::new();
     std::io::stdin()
-        .take(262_144)
+        .take(rules::LONGEST_REQUEST)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     let request = serde_json::from_slice::<Request>(&bytes)

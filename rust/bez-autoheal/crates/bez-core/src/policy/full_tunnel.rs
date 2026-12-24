@@ -24,6 +24,20 @@ const NEAR_NAMES: [&str; 5] = ["local", "lan", "home.arpa", "internal", "localdo
 /// returns, unless the person asked to keep it closed.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// What happens to a site in the Smart DNS mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Way {
+    Proxy,
+    Direct,
+    Block,
+}
+/// The way, names together with everything below them, names alone.
+pub type NameRule = (Way, Vec<String>, Vec<String>);
+
+/// The longest wish that is read at all: thousands of sites fit in.
+pub const LONGEST_REQUEST: u64 = 2 * 1024 * 1024;
+
 /// What the client asks the administrator's part to do. It holds no commands
 /// and no paths to write to: whoever sends it can only move their own traffic.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +48,10 @@ pub struct Request {
     pub servers: BTreeSet<String>,
     /// Without a working connection the internet stays closed.
     pub kill_switch: bool,
+    /// Smart DNS: only these sites go into the tunnel, everything else stays as
+    /// it was. The first rule that fits a name decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<NameRule>>,
 }
 impl Request {
     pub fn checked(self) -> Result<Self, String> {
@@ -42,6 +60,16 @@ impl Request {
         }
         if self.servers.len() > 2000 || !self.servers.iter().all(|server| is_host(server)) {
             return Err("недопустимый список серверов".into());
+        }
+        let rules = self.names.as_deref().unwrap_or_default();
+        let known = |name: &String| is_name(name);
+        if rules.len() > 4096
+            || (self.names.is_some() && self.kill_switch)
+            || !rules
+                .iter()
+                .all(|(_, below, alone)| below.iter().chain(alone).all(known))
+        {
+            return Err("недопустимый список сайтов".into());
         }
         Ok(self)
     }
@@ -56,6 +84,11 @@ fn is_host(value: &str) -> bool {
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
             }))
+}
+
+/// The name of a site and not its address.
+pub fn is_name(value: &str) -> bool {
+    is_host(value) && value.parse::<IpAddr>().is_err()
 }
 
 /// Where the engine's servers live, from its own configuration.
@@ -104,8 +137,60 @@ pub enum System {
     Windows,
 }
 
+/// Stand-in addresses that programs get for a site.
+const STAND_INS: &str = "198.18.0.0/15";
+const STAND_INS_6: &str = "fc00::/18";
+/// Addresses of the tunnel's own card.
+const CARD_ADDRESS: &str = "172.19.0.1/30";
+
+/// The resolvers of this computer as they are without us.
+pub fn outer_resolvers(found: impl IntoIterator<Item = IpAddr>) -> BTreeSet<IpAddr> {
+    found
+        .into_iter()
+        .filter(|address| match address {
+            IpAddr::V4(four) => !four.is_loopback() && !matches!(four.octets(), [172, 19, 0, _]),
+            IpAddr::V6(six) => !six.is_loopback() && six.segments()[0] & 0xffc0 != 0xfe80,
+        })
+        .collect()
+}
+/// Which questions get a stand-in, which are refused, which go on as before.
+fn chosen_names(rules: &[NameRule], empty: &Value) -> Vec<Value> {
+    rules
+        .iter()
+        .filter(|(_, below, alone)| !below.is_empty() || !alone.is_empty())
+        .flat_map(|(way, below, alone)| {
+            let with = |action: Value| {
+                let mut rule = action;
+                if !below.is_empty() {
+                    rule["domain_suffix"] = json!(below);
+                }
+                if !alone.is_empty() {
+                    rule["domain"] = json!(alone);
+                }
+                rule
+            };
+            match way {
+                Way::Proxy => vec![with(empty.clone()), with(stand_in())],
+                Way::Direct => vec![with(json!({"action":"route","server":"near"}))],
+                Way::Block => vec![with(json!({"action":"predefined","rcode":"NXDOMAIN"}))],
+            }
+        })
+        .collect()
+}
+/// Programs forget a stand-in as soon as the VPN is off.
+fn stand_in() -> Value {
+    json!({"query_type":["A","AAAA"],"action":"route","server":"stand-ins","rewrite_ttl":1})
+}
+
 /// The configuration of sing-box. `ipv6` is whether this computer has it.
-pub fn tunnel(request: &Request, ipv6: bool, stack: Stack, system: System) -> Value {
+/// `resolvers` matter to Smart DNS alone: questions to them go into the tunnel.
+pub fn tunnel(
+    request: &Request,
+    ipv6: bool,
+    stack: Stack,
+    system: System,
+    resolvers: &BTreeSet<IpAddr>,
+) -> Value {
     let (addresses, names): (Vec<_>, Vec<_>) = request
         .servers
         .iter()
@@ -125,11 +210,11 @@ pub fn tunnel(request: &Request, ipv6: bool, stack: Stack, system: System) -> Va
     } else {
         empty(&["HTTPS", "SVCB", "AAAA"])
     };
-    let mut card = json!(["172.19.0.1/30"]);
-    let mut stand_ins = json!({"type":"fakeip","tag":"stand-ins","inet4_range":"198.18.0.0/15"});
+    let mut card = json!([CARD_ADDRESS]);
+    let mut stand_ins = json!({"type":"fakeip","tag":"stand-ins","inet4_range":STAND_INS});
     if ipv6 {
-        card = json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"]);
-        stand_ins["inet6_range"] = json!("fc00::/18");
+        card = json!([CARD_ADDRESS, "fdfe:dcba:9876::1/126"]);
+        stand_ins["inet6_range"] = json!(STAND_INS_6);
     }
     let mut config = json!({
         "log":{"level":"error"},
@@ -139,12 +224,7 @@ pub fn tunnel(request: &Request, ipv6: bool, stack: Stack, system: System) -> Va
                 {"type":"tcp","tag":"far","server":FAR_RESOLVER,"detour":"engine"},
                 {"type":"local","tag":"near"},
             ],
-            "rules":[
-                near,
-                without_address,
-                // Programs forget a stand-in as soon as the VPN is off.
-                {"query_type":["A","AAAA"],"action":"route","server":"stand-ins","rewrite_ttl":1},
-            ],
+            "rules":[near, without_address, stand_in()],
             "final":"far",
         },
         "inbounds":[{
@@ -167,6 +247,44 @@ pub fn tunnel(request: &Request, ipv6: bool, stack: Stack, system: System) -> Va
             "final":"engine","auto_detect_interface":true,"default_domain_resolver":"near",
         },
     });
+    if let Some(rules) = &request.names {
+        let near = config["dns"]["rules"][0].clone();
+        let rest = chosen_names(rules, &config["dns"]["rules"][1]);
+        config["dns"]["rules"] = [vec![near], rest].concat().into();
+        config["dns"]["final"] = json!("near");
+        // Everything else keeps its own way: only stand-ins, the probe and the
+        // resolvers lead into the tunnel.
+        let whole =
+            |address: &IpAddr| format!("{address}/{}", if address.is_ipv4() { 32 } else { 128 });
+        let near = resolvers
+            .iter()
+            .filter(|address| ipv6 || address.is_ipv4())
+            .map(whole)
+            .collect::<Vec<_>>();
+        let probe = PROBE
+            .split(':')
+            .next()
+            .map(|address| format!("{address}/32"));
+        config["inbounds"][0]["route_address"] = [STAND_INS.to_owned()]
+            .into_iter()
+            .chain(ipv6.then(|| STAND_INS_6.to_owned()))
+            .chain(probe)
+            .chain(near.iter().cloned())
+            .collect();
+        config["inbounds"][0]["strict_route"] = json!(system == System::Windows);
+        if !near.is_empty() {
+            // A browser that asks its resolver over HTTPS falls back to the
+            // ordinary question, which we answer.
+            let route = config["route"]["rules"].as_array_mut();
+            if let Some(route) = route {
+                route.insert(
+                    1,
+                    json!({"ip_cidr":near,"port":[443,853],"action":"reject"}),
+                );
+                route.push(json!({"ip_cidr":near,"action":"route","outbound":"direct"}));
+            }
+        }
+    }
     if system == System::Linux {
         config["route"]["default_mark"] = json!(MARK);
     }
@@ -304,13 +422,20 @@ mod tests {
                 .map(str::to_owned)
                 .into(),
             kill_switch: false,
+            names: None,
         }
     }
 
     // Protects: names of sites leave the computer only through the VPN.
     #[test]
     fn only_the_server_and_home_names_are_asked_nearby() {
-        let config = tunnel(&request(), true, Stack::System, System::Linux);
+        let config = tunnel(
+            &request(),
+            true,
+            Stack::System,
+            System::Linux,
+            &BTreeSet::new(),
+        );
         let rules = config["dns"]["rules"].as_array().unwrap();
         let near = rules
             .iter()
@@ -329,7 +454,13 @@ mod tests {
     }
     #[test]
     fn without_ipv6_nothing_mentions_it() {
-        let config = tunnel(&request(), false, Stack::Own, System::Linux);
+        let config = tunnel(
+            &request(),
+            false,
+            Stack::Own,
+            System::Linux,
+            &BTreeSet::new(),
+        );
         assert_eq!(config["inbounds"][0]["address"], json!(["172.19.0.1/30"]));
         assert_eq!(config["inbounds"][0]["strict_route"], false);
         assert_eq!(config["inbounds"][0]["stack"], "gvisor");
@@ -341,7 +472,13 @@ mod tests {
     // Protects: Windows knows no marks and must not ask the other cards.
     #[test]
     fn windows_forbids_every_other_way_to_a_name() {
-        let config = tunnel(&request(), false, Stack::System, System::Windows);
+        let config = tunnel(
+            &request(),
+            false,
+            Stack::System,
+            System::Windows,
+            &BTreeSet::new(),
+        );
         assert_eq!(config["inbounds"][0]["strict_route"], true);
         assert!(config["route"]["default_mark"].is_null());
         let card = engine(
@@ -431,5 +568,72 @@ mod tests {
         assert_eq!(act(true, Some(PATIENCE), true), Act::Hold);
         assert_eq!(act(false, Some(PATIENCE), true), Act::Open);
         assert_eq!(act(true, None, false), Act::Hold);
+    }
+
+    fn smart(names: Vec<NameRule>) -> Request {
+        Request {
+            names: Some(names),
+            ..request()
+        }
+    }
+    // Protects: with Smart DNS a site off the list keeps its own way.
+    #[test]
+    fn only_chosen_sites_go_into_the_tunnel() {
+        let names = |list: &[&str]| {
+            list.iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let request = smart(vec![
+            (Way::Direct, names(&["open.example"]), vec![]),
+            (Way::Proxy, names(&["example"]), names(&["one.test"])),
+            (Way::Block, vec![], names(&["ads.test"])),
+        ])
+        .checked()
+        .unwrap();
+        let home = "192.168.1.1".parse::<IpAddr>().unwrap();
+        let config = tunnel(
+            &request,
+            false,
+            Stack::System,
+            System::Linux,
+            &[home].into(),
+        );
+        assert_eq!(
+            config["inbounds"][0]["route_address"],
+            json!(["198.18.0.0/15", "192.0.2.1/32", "192.168.1.1/32"])
+        );
+        assert_eq!(config["dns"]["final"], "near");
+        let actions = config["dns"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|rule| rule["server"].as_str().or(rule["rcode"].as_str()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(actions, ["near", "NOERROR", "stand-ins", "NXDOMAIN"]);
+        assert_eq!(config["dns"]["rules"][3]["domain"], json!(["one.test"]));
+        // The resolver itself stays reachable, but not past our answers.
+        let route = config["route"]["rules"].as_array().unwrap();
+        assert_eq!(route[1]["action"], "reject");
+        assert_eq!(route.last().unwrap()["outbound"], "direct");
+    }
+    #[test]
+    fn a_list_of_sites_holds_only_names() {
+        for name in ["10.0.0.1", "a b", "x\"y", ""] {
+            let rule = (Way::Proxy, vec![name.to_owned()], vec![]);
+            assert!(smart(vec![rule]).checked().is_err(), "{name}");
+        }
+        let closed = Request {
+            kill_switch: true,
+            ..smart(vec![])
+        };
+        assert!(closed.checked().is_err());
+    }
+    #[test]
+    fn our_own_resolver_is_not_an_outer_one() {
+        let found = ["127.0.0.53", "172.19.0.2", "192.168.1.1", "::1", "fe80::1"];
+        let outer = outer_resolvers(found.iter().map(|address| address.parse().unwrap()));
+        assert_eq!(outer, ["192.168.1.1".parse().unwrap()].into());
     }
 }

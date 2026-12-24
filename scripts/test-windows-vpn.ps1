@@ -128,6 +128,21 @@ try{
  [void](Client @('connection','vpn'))
  Within 10 {Blocked-Opens} 'the full VPN did not come back'
 
+ Say 'Smart DNS: only the sites that need it'
+ $settings.routing.rules+=@{type='field';domain=@('domain:blocked.example');outboundTag='server'}
+ foreach($name in @('config.json','config-base.json')){Write-Settings (Join-Path $App $name) $settings}
+ $log=Join-Path $Work 'server-access.log'
+ [void](Client @('connection','smart-dns'))
+ Within 10 {Blocked-Opens} 'a site that needs the VPN does not open with Smart DNS'
+ Start-Sleep -Seconds 1
+ $lines=@(Get-Content -LiteralPath $log).Count
+ if((Page 'http://www.msftconnecttest.com/connecttest.txt') -cne '200'){throw 'an ordinary site does not open with Smart DNS'}
+ if(@(Get-Content -LiteralPath $log|Select-Object -Skip $lines|Select-String 'msftconnecttest').Count){throw 'an ordinary site goes through the VPN with Smart DNS'}
+ [void](Client @('connection','vpn'))
+ Within 10 {Blocked-Opens} 'the full VPN did not come back after Smart DNS'
+ if((Page 'http://www.msftconnecttest.com/connecttest.txt') -cne '200'){throw 'an ordinary site does not open after Smart DNS'}
+ if(-not (Select-String -LiteralPath $log -Pattern 'msftconnecttest' -Quiet)){throw 'the full VPN stays as narrow as Smart DNS'}
+
  Say 'The kill switch'
  [void](Client @('vpn','kill-switch','on'))
  Within 20 {(Blocked-Opens) -and (Internet-Opens)} 'the VPN does not work with the kill switch'

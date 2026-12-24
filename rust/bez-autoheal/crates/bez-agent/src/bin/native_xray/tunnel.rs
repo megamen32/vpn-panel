@@ -4,8 +4,9 @@
 use bez_core::policy::full_tunnel::{self as rules, Act, Request, Stack};
 use bez_platform::runtime_update::hash_bytes;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::fs;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -22,7 +23,7 @@ pub use system::execute;
 type Result<T> = std::result::Result<T, String>;
 
 /// The client asks for a new installation only when this number has changed.
-const PROTOCOL: &str = "2";
+const PROTOCOL: &str = "3";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const SING_BOX: &str = "85f570b96754cd7c354d28e50f66e9340b374e06b5d77ec9e15e8d04f0c87a25";
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
@@ -64,8 +65,17 @@ fn sing_box(path: &str) -> Result<Vec<u8>> {
     Ok(engine)
 }
 
+/// Whom this computer asks for names. Only Smart DNS has to know them.
+fn resolvers(request: &Request) -> BTreeSet<IpAddr> {
+    if request.names.is_none() {
+        return BTreeSet::new();
+    }
+    rules::outer_resolvers(system::resolvers())
+}
+
 struct Tunnel {
     child: Child,
+    resolvers: BTreeSet<IpAddr>,
     _lifetime: system::Lifetime,
 }
 impl Tunnel {
@@ -81,10 +91,18 @@ impl Tunnel {
     fn start(request: &Request, stack: Stack, doors: &mut system::Doors) -> Result<Self> {
         // Without the guard a program tied to the network card could still ask
         // the local network, so the tunnel does not open without it.
-        system::hold_names(request)?;
+        if request.names.is_none() {
+            system::hold_names(request)?;
+        }
         let folder = system::state()?;
         let config = folder.join("sing-box.json");
-        let mut settings = rules::tunnel(request, system::ipv6(), stack, system::PLACE);
+        let mut settings = rules::tunnel(
+            request,
+            system::ipv6(),
+            stack,
+            system::PLACE,
+            &resolvers(request),
+        );
         system::keep_log(&mut settings);
         let text = settings.to_string();
         system::place(&config, text.as_bytes(), 0o600)?;
@@ -99,6 +117,7 @@ impl Tunnel {
         let mut tunnel = Self {
             _lifetime: system::Lifetime::of(&child)?,
             child,
+            resolvers: resolvers(request),
         };
         let deadline = Instant::now() + system::SLOWEST_START;
         while !system::card_ready() {
@@ -178,6 +197,13 @@ fn serve(stop: impl Fn(Duration) -> bool) -> Result<()> {
                 "waiting",
                 Some("sing-box остановился, запускаю снова"),
             )?;
+        }
+        // Another network has other resolvers.
+        if tunnel
+            .as_ref()
+            .is_some_and(|open| open.resolvers != resolvers(&request))
+        {
+            tunnel = None;
         }
         let silent = silent_since.map(|since| since.elapsed());
         match rules::act(tunnel.is_some(), silent, request.kill_switch) {

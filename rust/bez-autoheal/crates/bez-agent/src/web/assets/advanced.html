@@ -1121,8 +1121,10 @@ function applyDesktopCapabilities(data, busy) {
   }
   const visible = (id, value) => { const node = document.getElementById(id); if (node) node.hidden = !value; };
   const smartDns = bezDesktopSupports("connections", "smart-dns");
-  for (const id of ["mode-recommendation", "connection-compare", "connection-compare-hint", "smart-dns-health-settings"])
+  for (const id of ["mode-recommendation", "connection-compare", "connection-compare-hint"])
     visible(id, smartDns);
+  // Its own helper with timings exists only there.
+  visible("smart-dns-health-settings", smartDns && String(bezDesktopState?.platform || "").startsWith("macos"));
   const hosts = bezDesktopSupports("actions", "hosts-target");
   visible("hosts", hosts);
   const networks = ready && bezDesktopState.network?.available !== false;

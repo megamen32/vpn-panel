@@ -5,7 +5,8 @@ use super::*;
 use bez_platform::adapters::{windows_native as os, windows_network, windows_proxy};
 use bez_platform::runtime_update::hash_bytes;
 pub(super) use full_tunnel::{
-    guarded, kill_switch, set_kill_switch, tunnel_offer, vpn_off_mode, vpn_on, vpn_setup,
+    guarded, kill_switch, set_kill_switch, smart_dns_on, tunnel_offer, vpn_off_mode, vpn_on,
+    vpn_setup,
 };
 pub(crate) use full_tunnel::{vpn_installed, vpn_status};
 use serde::{Deserialize, Serialize};
@@ -253,7 +254,7 @@ pub(super) fn reading(root: &Path, desktop: &DesktopSnapshot) -> Result<SystemRe
         // Asked for and not there: it waits for the engine or for a network.
         "unknown"
     } else if running && tunnel == Some(true) {
-        "vpn"
+        full_tunnel::mode(root)
     } else if !running {
         "off"
     } else if applied {
@@ -270,7 +271,7 @@ pub(super) fn reading(root: &Path, desktop: &DesktopSnapshot) -> Result<SystemRe
         proxy_managed: running && applied,
         proxy_error: proxy.err().map(|error| error.to_string()),
         network,
-        smart_dns: no_smart_dns(),
+        smart_dns: full_tunnel::smart_dns_state(root),
     })
 }
 

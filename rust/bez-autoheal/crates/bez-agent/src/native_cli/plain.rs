@@ -1,9 +1,8 @@
-//! Answers of a system that has no Smart DNS or per-service network settings
-//! in BezVPN yet. Turning them off always succeeds, so a
+//! Answers of a system that has no per-service network settings in BezVPN. Turning them off always succeeds, so a
 //! shutdown stays the same everywhere; turning them on says it is not there.
 use super::*;
 
-const NO_SMART_DNS: &str = "Smart DNS на этой системе пока недоступен";
+const NO_CHECKS: &str = "Проверки Smart DNS настраиваются только на macOS";
 const NO_HOSTS: &str = "Правка hosts на этой системе пока недоступна";
 const NO_SERVICES: &str = "Настройки отдельных сетевых служб есть только на macOS";
 
@@ -13,14 +12,11 @@ pub(super) struct DnsScope;
 /// Why a command cannot be done here. Asked before anything is changed.
 pub(super) fn refusal_without_network_services(words: &[&str]) -> Option<&'static str> {
     match words {
-        ["connection" | "tray-connection", "vpn", ..] | ["vpn", "on", ..] => {
+        ["connection" | "tray-connection", "vpn" | "smart-dns", ..] | ["vpn", "on", ..] => {
             full_tunnel::vpn_refusal()
         }
-        ["connection" | "tray-connection", "smart-dns", ..]
-        | ["service-prepare" | "service-smart-dns" | "service-dns-restore", ..] => {
-            Some(NO_SMART_DNS)
-        }
-        ["smart-dns-health", rest @ ..] if rest != ["get"] => Some(NO_SMART_DNS),
+        ["service-prepare" | "service-smart-dns" | "service-dns-restore", ..] => Some(NO_SERVICES),
+        ["smart-dns-health", rest @ ..] if rest != ["get"] => Some(NO_CHECKS),
         ["network-services", ..] => Some(NO_SERVICES),
         ["hosts", ..] => Some(NO_HOSTS),
         _ => None,
@@ -41,13 +37,10 @@ pub(super) fn dns_scope(_root: &Path) -> Result<Option<DnsScope>> {
     Ok(None)
 }
 pub(super) fn apply_dns_scope(_root: &Path, _scope: &DnsScope, _policy: &Value) -> Result<()> {
-    Err(NO_SMART_DNS.into())
-}
-pub(super) fn smart_dns_on(_root: &Path, _service: Option<&str>) -> Result<()> {
-    Err(NO_SMART_DNS.into())
+    Err(NO_SERVICES.into())
 }
 pub(super) fn restore_service_dns(_root: &Path, _service: &str) -> Result<()> {
-    Err(NO_SMART_DNS.into())
+    Err(NO_SERVICES.into())
 }
 /// The defaults: the page shows them, and nothing here can change them.
 pub(super) fn health_settings() -> Result<Value> {
@@ -56,7 +49,7 @@ pub(super) fn health_settings() -> Result<Value> {
     Ok(settings)
 }
 pub(super) fn apply_health_settings(_settings: &Value) -> Result<Value> {
-    Err(NO_SMART_DNS.into())
+    Err(NO_CHECKS.into())
 }
 pub(super) fn network_payload(_root: &Path) -> Result<Value> {
     Err(NO_SERVICES.into())
@@ -76,9 +69,6 @@ pub(super) fn shutdown_verified(_root: &Path) -> Result<()> {
 /// The engine always runs under its supervisor on these systems.
 pub(super) fn unsupervised_engine_pid() -> Result<u32> {
     Err("Xray requires its owned supervisor and child".into())
-}
-pub(super) fn no_smart_dns() -> Value {
-    json!({"configured":false,"active":false,"running":false,"state":"unsupported","scoped":false})
 }
 
 /// What has to be restarted when the runtime under it is replaced.

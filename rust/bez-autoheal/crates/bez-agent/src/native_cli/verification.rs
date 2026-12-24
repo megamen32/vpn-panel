@@ -227,8 +227,9 @@ fn site_opens(url: &str, proxy: Option<&str>) -> bool {
 }
 fn path_works(desktop: &DesktopSnapshot, mode: &str) -> bool {
     match mode {
+        #[cfg(target_os = "macos")]
         "smart-dns" => smart_dns_probe::verify().is_ok(),
-        "vpn" => any_parallel(&SITES, |url| site_opens(url, None)),
+        "vpn" | "smart-dns" => any_parallel(&SITES, |url| site_opens(url, None)),
         "global" | "local" => {
             let proxy = if desktop.proxy_mode == "socks" {
                 format!("socks5h://127.0.0.1:{}", desktop.socks_port)

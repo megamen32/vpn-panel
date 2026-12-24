@@ -1200,7 +1200,22 @@ pub(super) fn set_country(root: &Path, profile: &str, cc: &str, ai: &str) -> Res
     })();
     saved.finish(action)
 }
-pub(super) fn dns_rules(base: &Value, runtime: &Value) -> Vec<Value> {
+/// Which sites Smart DNS sends through the VPN. A profile that sends everything
+/// there names none, so the list of the ordinary profile helps out.
+pub(super) fn chosen_sites(root: &Path) -> Result<Vec<Value>> {
+    let runtime: Value =
+        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
+    Ok(match DesktopSnapshot::read(root)?.profile.as_str() {
+        "all" | "ru" => dns_rules(&download_profile(root, "smart")?, &own_rules(runtime)),
+        _ => dns_rules(&runtime, &runtime),
+    })
+}
+/// The running configuration speaks only for the person's own rules here.
+fn own_rules(mut runtime: Value) -> Value {
+    runtime["api"] = Value::Null;
+    runtime
+}
+fn dns_rules(base: &Value, runtime: &Value) -> Vec<Value> {
     let local = |v: &Value| {
         v["ruleTag"].as_str().is_some_and(|tag| {
             tag.starts_with("bez-site-")
@@ -1269,6 +1284,21 @@ pub(super) fn dns_rules(base: &Value, runtime: &Value) -> Vec<Value> {
 }
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    // Protects: Smart DNS under the profile "everything through the VPN" still
+    // knows the ordinary list, and the person's own rules go first.
+    #[test]
+    fn the_ordinary_list_helps_a_profile_without_one() {
+        let rule = |tag: &str, name: &str, way: &str| json!({"ruleTag":tag,"domain":[format!("domain:{name}")],"outboundTag":way});
+        let running = json!({"api":{"tag":"bez-api"},"routing":{"rules":[
+            rule("bez-user-1", "own.example", "direct"), rule("all", "everything.example", "server")]}});
+        let ordinary = json!({"routing":{"rules":[rule("list", "blocked.example", "server")]}});
+        let sites = dns_rules(&ordinary, &own_rules(running));
+        assert_eq!(sites[0], json!(["direct", ["own.example"], []]));
+        assert_eq!(sites[1], json!(["proxy", ["blocked.example"], []]));
+        assert!(!json!(sites).to_string().contains("everything"));
+    }
 
     #[test]
     fn old_full_policy_editor_preserves_system_candidate_but_explicit_false_clears_it() {
@@ -1303,7 +1333,6 @@ mod tests {
         .unwrap();
         assert_eq!(inherited.get("egressGuard"), Some(&Value::Null));
     }
-    use super::*;
     #[test]
     fn dns_policy_preserves_order_and_ignores_ip_scopes() {
         let base = json!({"routing":{"rules":[

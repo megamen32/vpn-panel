@@ -5,7 +5,8 @@ use super::*;
 use bez_platform::adapters::linux_service::{Kind, Service};
 use bez_platform::adapters::{linux_network, linux_process};
 pub(super) use full_tunnel::{
-    guarded, kill_switch, set_kill_switch, tunnel_offer, vpn_off_mode, vpn_on, vpn_setup,
+    guarded, kill_switch, set_kill_switch, smart_dns_on, tunnel_offer, vpn_off_mode, vpn_on,
+    vpn_setup,
 };
 pub(crate) use full_tunnel::{vpn_installed, vpn_status};
 use linux_services::ENGINE;
@@ -136,7 +137,7 @@ pub(super) fn reading(root: &Path, desktop: &DesktopSnapshot) -> Result<SystemRe
             (_, Err(_)) | (false, Ok(true)) => "unknown",
             // Asked for and not there: it waits for the engine or for a network.
             _ if tunnel == Some(false) => "unknown",
-            (true, _) if tunnel == Some(true) => "vpn",
+            (true, _) if tunnel == Some(true) => full_tunnel::mode(root),
             (false, _) => "off",
             (true, Ok(true)) => "global",
             (true, Ok(false)) => "local",
@@ -144,7 +145,7 @@ pub(super) fn reading(root: &Path, desktop: &DesktopSnapshot) -> Result<SystemRe
         proxy_managed: running && managed.as_ref().is_ok_and(|managed| *managed),
         proxy_error: managed.err().map(|error| error.to_string()),
         network,
-        smart_dns: no_smart_dns(),
+        smart_dns: full_tunnel::smart_dns_state(root),
     })
 }
 pub(super) const TAILSCALE_HELPER: bool = false;

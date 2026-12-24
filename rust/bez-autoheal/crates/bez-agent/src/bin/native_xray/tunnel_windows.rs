@@ -3,7 +3,7 @@
 use super::{Result, PROTOCOL};
 use crate::windows_job::Job;
 use bez_core::policy::doors::doors;
-use bez_core::policy::full_tunnel::{Request, System, CARD};
+use bez_core::policy::full_tunnel::{Request, System, CARD, LONGEST_REQUEST};
 use bez_platform::adapters::windows_doors;
 use bez_platform::adapters::windows_native as os;
 use bez_platform::adapters::windows_network;
@@ -39,7 +39,7 @@ pub(super) fn wish() -> Result<Vec<u8>> {
         .open(files::wish()?)
         .map_err(|error| error.to_string())?;
     let meta = file.metadata().map_err(|error| error.to_string())?;
-    if meta.file_attributes() & 0x400 != 0 || meta.len() > 262_144 {
+    if meta.file_attributes() & 0x400 != 0 || meta.len() > LONGEST_REQUEST {
         return Err("непонятная просьба клиента".into());
     }
     let mut bytes = Vec::new();
@@ -73,6 +73,10 @@ pub(super) fn hold_names(_request: &Request) -> Result<()> {
     Ok(())
 }
 pub(super) fn release_names() {}
+/// Nobody here has to be caught: sing-box forbids Windows to ask past it.
+pub(super) fn resolvers() -> Vec<std::net::IpAddr> {
+    Vec::new()
+}
 /// Who may leave besides the home network: the tunnel's card and the engine.
 #[derive(Default)]
 pub(super) struct Doors {

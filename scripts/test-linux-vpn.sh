@@ -133,6 +133,24 @@ bezvpn connection vpn --unverified; opens blocked.example site || fail "the seco
 bezvpn off; opens blocked.example router || fail "off"
 at_home ip rule | diff "$work/rules-before" - || fail "rules are left"
 
+say "Smart DNS: only the sites that need it"
+group='{"name":"Blocked","domains":["blocked.example"],"enabled":true,"country":"any","strategy":"leastping"}'
+[[ $(groups "\"action\":\"save\",\"group\":$group") == *'"Blocked"'* ]] || fail "the group of sites is not saved"
+says_smart_dns() { [[ $(state) == *'"connection":"smart-dns"'* ]]; }
+past_the_vpn() { [[ $(page direct.example) == "direct 10.50.0.2" ]]; }
+bezvpn connection smart-dns --unverified || fail "Smart DNS does not come up"
+opens blocked.example site || fail "a site that needs the VPN does not open with Smart DNS"
+past_the_vpn || fail "an ordinary site goes through the VPN: $(page direct.example)"
+opens nas.lan router || fail "a computer of the home network is out of reach with Smart DNS"
+[[ $(page 93.184.0.10) == "site 10.50.0.2" ]] || fail "an address goes through the VPN"
+within 5 says_smart_dns || fail "the page does not say that Smart DNS is on: $(state | head -c 300)"
+if grep 'query\[' "$work/home-names.log" | tail -n 3 | grep blocked; then fail "the home network heard the name of a blocked site"; fi
+bezvpn connection vpn --unverified
+if past_the_vpn; then fail "the full VPN stays as narrow as Smart DNS"; fi
+bezvpn connection smart-dns --unverified; past_the_vpn || fail "Smart DNS stays as wide as the full VPN"
+opens blocked.example site || fail "Smart DNS after the full VPN"
+bezvpn off; opens blocked.example router || fail "off after Smart DNS"
+
 if [[ -x /usr/lib/systemd/systemd-resolved ]]; then
   say "Names go through systemd-resolved, as on Ubuntu and Fedora"
   inside systemd-sysusers; inside systemctl reload dbus; inside systemctl enable --now systemd-resolved || fail "systemd-resolved does not start"
@@ -143,6 +161,10 @@ if [[ -x /usr/lib/systemd/systemd-resolved ]]; then
   bezvpn connection vpn --unverified; : > "$work/home-names.log"; inside resolvectl flush-caches
   asks blocked.example site || fail "the resolver goes past the VPN"
   asks nas.lan router || fail "a computer of the home network has no name"
+  bezvpn connection smart-dns --unverified; inside resolvectl flush-caches
+  asks blocked.example site || fail "Smart DNS does not work with the resolver"
+  [[ $(inside curl --silent --max-time 4 --noproxy '*' http://direct.example/) == "direct 10.50.0.2" ]] || fail "an ordinary site goes through the VPN with the resolver"
+  bezvpn connection vpn --unverified; inside resolvectl flush-caches; : > "$work/home-names.log"; asks blocked.example site || fail "the full VPN after Smart DNS"
   if grep 'query\[' "$work/home-names.log" | grep -vE '(server\.example|nas\.lan) '; then fail "the home network heard the name of a site"; fi
   bezvpn off; inside resolvectl flush-caches
   asks blocked.example router || fail "the earlier DNS did not return"
