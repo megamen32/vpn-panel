@@ -158,36 +158,27 @@ fn write_state(path: &Path, child: u32, revision: &str) -> Result<(), String> {
     let _ = fs::remove_file(temporary);
     result
 }
-fn stop_latch(_root: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        let Some(parent) = _root.parent() else {
-            return true;
-        };
-        match fs::symlink_metadata(parent.join("BezCanary/STOP.json")) {
-            Ok(_) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(_) => true,
-        }
+/// macOS keeps the mark next to the client's folder, the other systems in it.
+fn stop_mark(root: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        Some(root.parent()?.join("BezCanary/STOP.json"))
+    } else {
+        Some(root.join("STOP.json"))
     }
-    #[cfg(windows)]
-    {
-        match fs::symlink_metadata(_root.join("STOP.json")) {
-            Ok(_) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(_) => true,
-        }
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        false
-    }
+}
+/// A mark that cannot be read counts as set.
+fn stop_latch(root: &Path) -> bool {
+    stop_mark(root).is_none_or(|mark| {
+        !fs::symlink_metadata(mark).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 pub(super) fn run(binary: &Path, config: &Path) -> Result<i32, String> {
     #[cfg(unix)]
     {
         let uid = unsafe { libc::getuid() };
-        if uid == 0 || unsafe { libc::geteuid() } != uid {
+        // On a Linux server the owner of the client is often root itself.
+        let foreign_root = uid == 0 && !cfg!(target_os = "linux");
+        if foreign_root || unsafe { libc::geteuid() } != uid {
             return Err("proxy supervisor must run as the installing user".into());
         }
     }

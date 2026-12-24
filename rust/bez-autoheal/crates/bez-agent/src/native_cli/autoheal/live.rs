@@ -336,12 +336,6 @@ fn brief(status: &str, detail: &str) -> Value {
         "running":false,"healing":false,"finishedAtUnixMs":now_ms()})
 }
 pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Result<Value> {
-    if !cfg!(any(target_os = "macos", windows)) {
-        return Ok(brief(
-            "unavailable",
-            "Автовосстановление недоступно на этой платформе",
-        ));
-    }
     if !guard() {
         return Err("support_consent_expired".into());
     }

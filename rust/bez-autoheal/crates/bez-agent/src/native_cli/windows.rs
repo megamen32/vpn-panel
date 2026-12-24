@@ -48,6 +48,12 @@ pub(super) fn command_arguments<'a>(program: &Path, args: &[&'a str]) -> Vec<&'a
         .collect()
 }
 
+pub(super) fn base_dir() -> Result<PathBuf> {
+    os::default_state_dir().map_err(Into::into)
+}
+pub(super) fn log_file(root: &Path) -> Result<PathBuf> {
+    Ok(root.join("runtime-jobs/xray-supervisor.stderr.log"))
+}
 pub(super) fn loaded(root: &Path) -> Result<bool> {
     Ok(os::job_running(root, ENGINE_JOB)?.is_some())
 }
@@ -118,6 +124,9 @@ fn journal(root: &Path) -> Result<Option<ProxyJournal>> {
         return Err("unknown Windows proxy journal".into());
     }
     Ok(Some(value))
+}
+pub(super) fn refusal(words: &[&str]) -> Option<&'static str> {
+    refusal_without_network_services(words)
 }
 pub(super) fn apply_proxy(root: &Path, mode: &str) -> Result<()> {
     check_stop()?;

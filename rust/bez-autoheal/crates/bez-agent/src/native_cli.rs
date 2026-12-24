@@ -20,15 +20,19 @@ pub(crate) use browser_extension::refresh as refresh_browser_extension;
 mod configuration;
 mod egress;
 mod healing;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod launchctl_state;
 mod log_limits;
 pub(crate) use log_limits::{own_logs, shorten_logs};
-#[cfg(not(windows))]
-mod launchctl_state;
 mod smart_dns_probe;
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub(crate) use launchctl_state::disabled as desktop_service_disabled;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_proxy;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_services;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;
@@ -74,16 +78,18 @@ pub(crate) fn network_context() -> Option<Value> {
     system::network_context()
 }
 
+/// Linux also runs the bare programs, on servers and in checks: there the
+/// client exists only where it was set up.
 pub fn available() -> bool {
-    cfg!(any(target_os = "macos", windows)) || std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_some()
+    cfg!(any(target_os = "macos", windows))
+        || std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_some()
+        || system::base_dir().is_ok_and(|root| root.join("state").is_file())
 }
 pub fn state_dir() -> Result<PathBuf> {
-    #[cfg(windows)]
-    return bez_platform::adapters::windows_native::default_state_dir().map_err(Into::into);
-    if let Some(path) = std::env::var_os("BEZ_DESKTOP_STATE_DIR") {
-        return Ok(path.into());
+    match std::env::var_os("BEZ_DESKTOP_STATE_DIR") {
+        Some(path) if !cfg!(windows) => Ok(path.into()),
+        _ => system::base_dir(),
     }
-    Ok(home()?.join("Library/Application Support/BezVPN"))
 }
 fn home() -> Result<PathBuf> {
     #[cfg(windows)]
@@ -110,6 +116,14 @@ pub struct ClientConfiguration {
     pub config_token: String,
     #[serde(default)]
     pub version: Option<String>,
+}
+/// The client also works with subscriptions of other VPNs, without an account:
+/// only a damaged one stops an installation.
+pub(crate) fn check_account() -> Result<()> {
+    if sources::has_account(&state_dir()?) {
+        client_configuration()?;
+    }
+    Ok(())
 }
 pub fn client_configuration() -> Result<ClientConfiguration> {
     let path = state_dir()?.join("native-client.json");
@@ -252,10 +266,15 @@ pub fn diagnostic_speed(endpoint: &str) -> Result<Value> {
 pub fn quick_group_probe_plan() -> Result<Value> {
     autoheal::quick_group_probe_plan()
 }
+/// Whether this system can do it: the page offers only this.
 pub fn supports(args: &[String]) -> bool {
-    if cfg!(windows) && !windows_command_supported(args) {
-        return false;
-    }
+    knows(args) && refusal(args).is_none()
+}
+fn refusal(args: &[String]) -> Option<&'static str> {
+    system::refusal(&args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+/// Whether this is a command of the client at all.
+pub fn knows(args: &[String]) -> bool {
     if !available() {
         return false;
     }
@@ -276,6 +295,7 @@ pub fn supports(args: &[String]) -> bool {
             | "check"
             | "cline"
             | "connection"
+            | "on"
             | "tray-connection"
             | "off"
             | "service-prepare"
@@ -309,30 +329,15 @@ pub fn supports(args: &[String]) -> bool {
         _ => false,
     }
 }
-fn windows_command_supported(args: &[String]) -> bool {
-    let parts = args.iter().map(String::as_str).collect::<Vec<_>>();
-    !matches!(
-        parts.as_slice(),
-        ["connection" | "tray-connection", "vpn" | "smart-dns", ..]
-            | ["vpn", "on", ..]
-            | [
-                "hosts"
-                    | "network-services"
-                    | "service-prepare"
-                    | "service-smart-dns"
-                    | "service-dns-restore"
-                    | "smart-dns-health",
-                ..
-            ]
-    )
-}
-
 pub fn execute(args: &[String]) -> Result<String> {
     execute_guarded(args, || true)
 }
 pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<String> {
-    if !supports(args) {
+    if !knows(args) {
         return Err("native command is unavailable".into());
+    }
+    if let Some(reason) = refusal(args) {
+        return Err(reason.into());
     }
     let root = state_dir()?;
     let parts: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -463,7 +468,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         ["network"] => network_status(false),
         ["network", "--brief"] => network_status(true),
         ["logs"] => {
-            let path = home()?.join("Library/Logs/BezVPN.log");
+            let path = system::log_file(&root)?;
             let contents = match read_file(&path, MAX_FILE, false) {
                 Ok(b) => String::from_utf8_lossy(&b).into_owned(),
                 Err(_) if !path.exists() => return Ok("bez: no log yet\n".into()),
@@ -498,10 +503,12 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             system::shutdown_verified(&root)?;
             Ok("{\"schema\":\"bez.guarded-off.v1\",\"verified\":true}\n".into())
         }
+        // Everything at once where the system can do it, else the local port.
+        ["on"] => connection(&root, everyday_mode()),
         ["off"] | ["connection" | "tray-connection", "off"] => {
             shutdown(&root)?;
             verification::dismiss(&root);
-            Ok("bez: off; previous macOS proxy settings restored\n".into())
+            Ok("BezVPN выключен, прежние настройки сети возвращены\n".into())
         }
         ["connection" | "tray-connection", mode] => connection(&root, mode),
         // Quick setup measures and rolls back by itself.
@@ -630,7 +637,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     }
 }
 fn help() -> &'static str {
-    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
+    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  on                      Подключить так, как эта система умеет лучше всего\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -645,17 +652,9 @@ pub fn secure_token() -> Result<String> {
     }
     Ok(result)
 }
-fn check_stop() -> Result<()> {
-    #[cfg(windows)]
-    {
-        let root = state_dir()?;
-        if root.join("STOP.json").symlink_metadata().is_ok() {
-            return Err("Bez is paused by its STOP guard".into());
-        }
-        return Ok(());
-    }
-    let p = home()?.join("Library/Application Support/BezCanary/STOP.json");
-    if fs::symlink_metadata(p).is_ok() {
+/// A person or a watchdog put the client on hold.
+pub(crate) fn check_stop() -> Result<()> {
+    if system::stop_mark()?.symlink_metadata().is_ok() {
         return Err("подключение остановлено защитой проверки; сначала восстановите управление через watchdog".into());
     }
     Ok(())
@@ -1049,17 +1048,9 @@ mod runtime_lock_tests {
 pub(crate) fn desktop_operation_lock() -> Result<RuntimeLock> {
     RuntimeLock::acquire(&state_dir()?)
 }
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub(crate) fn desktop_service_process(output: &str) -> Result<Option<Value>> {
-    #[cfg(any(target_os = "macos", all(test, unix)))]
-    {
-        macos_runtime::desktop_service_process(output)
-    }
-    #[cfg(not(any(target_os = "macos", all(test, unix))))]
-    {
-        let _ = output;
-        Err("native GUI process observation requires macOS".into())
-    }
+    macos_runtime::desktop_service_process(output)
 }
 pub struct ProcessResult {
     pub status: i32,
@@ -1423,6 +1414,13 @@ fn vpn_off(root: &Path) -> Result<()> {
     vpn_off_mode(root, true)
 }
 
+fn everyday_mode() -> &'static str {
+    if system::refusal(&["connection", "global"]).is_none() {
+        "global"
+    } else {
+        "local"
+    }
+}
 fn connection(root: &Path, mode: &str) -> Result<String> {
     verified(root, mode, || apply_connection(root, mode))
 }
@@ -1731,7 +1729,7 @@ fn engine_runs_config(record: Option<&Value>, revision: Option<&str>) -> bool {
         .is_some_and(|running| revision == Some(running))
 }
 fn active_routes(root: &Path, config: &Value, revision: Option<&str>, running: bool) -> Vec<Value> {
-    if !running || !cfg!(any(target_os = "macos", windows)) {
+    if !running {
         return Vec::new();
     }
     let configured = autoheal::configured_groups(config);

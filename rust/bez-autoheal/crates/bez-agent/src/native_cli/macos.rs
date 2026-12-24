@@ -1602,3 +1602,16 @@ pub(super) fn wait_ports(root: &Path) -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+pub(super) fn base_dir() -> Result<PathBuf> {
+    Ok(home()?.join("Library/Application Support/BezVPN"))
+}
+pub(super) fn log_file(_root: &Path) -> Result<PathBuf> {
+    Ok(home()?.join("Library/Logs/BezVPN.log"))
+}
+pub(super) fn refusal(_words: &[&str]) -> Option<&'static str> {
+    None
+}
+pub(super) fn stop_mark() -> Result<PathBuf> {
+    Ok(home()?.join("Library/Application Support/BezCanary/STOP.json"))
+}

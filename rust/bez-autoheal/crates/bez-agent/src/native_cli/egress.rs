@@ -558,7 +558,16 @@ fn owned_process_pair(supervisor: &str, child: &str, parent: u32, pid: u32, owne
         && child.2 == owner
         && child.3 == "xray"
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn process_status(pid: u32) -> Result<String> {
+    let found = bez_platform::adapters::linux_process::process(pid)
+        .ok_or("the engine process is not observed")?;
+    Ok(format!(
+        "{} {} {} {}",
+        found.pid, found.parent, found.owner, found.name
+    ))
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn process_status(pid: u32) -> Result<String> {
     checked(
         Path::new("/bin/ps"),

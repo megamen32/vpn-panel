@@ -4,11 +4,32 @@
 use super::*;
 
 const NO_SMART_DNS: &str = "Smart DNS на этой системе пока недоступен";
+const NO_VPN: &str = "Полный VPN на этой системе пока недоступен";
+const NO_HOSTS: &str = "Правка hosts на этой системе пока недоступна";
 const NO_SERVICES: &str = "Настройки отдельных сетевых служб есть только на macOS";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DnsScope;
 
+/// Why a command cannot be done here. Asked before anything is changed.
+pub(super) fn refusal_without_network_services(words: &[&str]) -> Option<&'static str> {
+    match words {
+        ["connection" | "tray-connection", "vpn", ..] | ["vpn", "on", ..] => Some(NO_VPN),
+        ["connection" | "tray-connection", "smart-dns", ..]
+        | ["service-prepare" | "service-smart-dns" | "service-dns-restore", ..] => {
+            Some(NO_SMART_DNS)
+        }
+        ["smart-dns-health", rest @ ..] if rest != ["get"] => Some(NO_SMART_DNS),
+        ["network-services", ..] => Some(NO_SERVICES),
+        ["hosts", ..] => Some(NO_HOSTS),
+        _ => None,
+    }
+}
+
+/// The hold lies next to the state it stops.
+pub(super) fn stop_mark() -> Result<PathBuf> {
+    Ok(state_dir()?.join("STOP.json"))
+}
 pub(super) fn dns_off(_root: &Path) -> Result<()> {
     Ok(())
 }
@@ -43,13 +64,13 @@ pub(super) fn change_network_service(_root: &Path, _request: &Value) -> Result<S
     Err(NO_SERVICES.into())
 }
 pub(super) fn hosts_apply(_root: &Path, _action: &str, _confirmed: bool) -> Result<String> {
-    Err("Правка hosts на этой системе пока недоступна".into())
+    Err(NO_HOSTS.into())
 }
 pub(crate) fn vpn_status() -> Result<VpnStatus> {
     Ok(VpnStatus::Unavailable)
 }
 pub(super) fn vpn_on(_root: &Path, _requested: &str) -> Result<()> {
-    Err("Полный VPN на этой системе пока недоступен".into())
+    Err(NO_VPN.into())
 }
 pub(super) fn vpn_off_mode(_root: &Path, _resume_local: bool) -> Result<()> {
     Ok(())

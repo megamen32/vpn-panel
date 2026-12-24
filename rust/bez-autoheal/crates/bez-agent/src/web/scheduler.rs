@@ -196,12 +196,7 @@ pub(super) fn configure(payload: &Value) -> WebResponse {
     }
 }
 fn stop_latched() -> bool {
-    std::env::var_os("HOME").is_some_and(|home| {
-        std::path::PathBuf::from(home)
-            .join("Library/Application Support/BezCanary/STOP.json")
-            .symlink_metadata()
-            .is_ok()
-    })
+    crate::native_cli::check_stop().is_err()
 }
 /// An engine restart drops every balancer override, leaving groups on their
 /// fallback exit. Once the new engine has run for this long, a round starts

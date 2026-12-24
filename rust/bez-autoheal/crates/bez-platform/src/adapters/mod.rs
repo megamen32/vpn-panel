@@ -14,6 +14,17 @@ pub mod egress_guard;
 
 pub mod infrastructure;
 
+// Their text and tables are pure and tested everywhere; the files they read
+// exist only on Linux.
+#[cfg(unix)]
+pub mod linux_network;
+#[cfg(unix)]
+pub mod linux_process;
+#[cfg(unix)]
+pub mod linux_proxy;
+#[cfg(unix)]
+pub mod linux_service;
+
 #[cfg(windows)]
 pub mod windows_native;
 

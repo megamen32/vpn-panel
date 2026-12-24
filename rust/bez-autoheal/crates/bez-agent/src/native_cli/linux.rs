@@ -1,54 +1,137 @@
-//! Linux: the client's commands read and check, the service comes next.
+//! Linux: the engine is a service of the user's systemd, the network is read
+//! from the kernel's own tables.
 pub(crate) use super::plain::*;
 use super::*;
+use bez_platform::adapters::linux_service::{Kind, Service};
+use bez_platform::adapters::{linux_network, linux_process};
+use linux_services::ENGINE;
 
-const NOT_YET: &str = "BezVPN на Linux пока не умеет запускать подключение";
+/// The engine answers questions about its routes here.
+const API_PORT: u16 = 28111;
+
+pub(super) fn base_dir() -> Result<PathBuf> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    Ok(match data {
+        Some(path) => path,
+        None => home()?.join(".local/share"),
+    }
+    .join("bezvpn"))
+}
+pub(super) fn log_file(root: &Path) -> Result<PathBuf> {
+    Ok(root.join("runtime-jobs/bezvpn.log"))
+}
 
 pub(super) fn loaded(_root: &Path) -> Result<bool> {
-    Ok(false)
+    linux_services::loaded(ENGINE)
 }
-pub(super) fn stop_daemon(_root: &Path) -> Result<()> {
-    Ok(())
-}
-pub(super) fn ensure_daemon(_root: &Path) -> Result<()> {
-    Err(NOT_YET.into())
+pub(super) fn stop_daemon(root: &Path) -> Result<()> {
+    linux_services::stop(ENGINE)?;
+    remove_if_exists(&root.join("native-xray-proxy-state.json"))
 }
 pub(super) fn engine_pid(_root: &Path) -> Result<u32> {
-    Err(NOT_YET.into())
+    linux_services::state(ENGINE)?
+        .pid
+        .ok_or_else(|| "Xray supervisor is not observed".into())
 }
-pub(super) fn apply_proxy(_root: &Path, _mode: &str) -> Result<()> {
-    Err(NOT_YET.into())
+fn engine_identity(root: &Path) -> Result<u32> {
+    let revision = bez_platform::runtime_update::hash_bytes(&read_file(
+        &root.join("config.json"),
+        MAX_FILE,
+        false,
+    )?);
+    egress::owned_child_pid(root, &revision)
 }
-pub(super) fn restore_proxy(_root: &Path) -> Result<()> {
+fn answers(root: &Path, desktop: &DesktopSnapshot) -> bool {
+    engine_identity(root).is_ok_and(|pid| {
+        linux_process::tcp_listeners_owned(pid, &[desktop.http_port, desktop.socks_port, API_PORT])
+    })
+}
+fn text_path(path: PathBuf) -> Result<String> {
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| "путь к BezVPN содержит нечитаемые символы".into())
+}
+pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
+    progress::step(root, ProgressStage::Connecting);
+    check_stop()?;
+    let desktop = DesktopSnapshot::read(root)?;
+    linux_services::ensure(&Service {
+        name: ENGINE,
+        description: "BezVPN: подключение",
+        kind: Kind::Daemon,
+        program: native_runner()?,
+        arguments: vec![
+            "proxy".into(),
+            text_path(engine_binary(root).canonicalize()?)?,
+            text_path(root.join("config.json").canonicalize()?)?,
+        ],
+        environment: vec![("XRAY_LOCATION_ASSET".into(), text_path(root.join("bin"))?)],
+        log: log_file(root)?,
+    })?;
+    progress::step(root, ProgressStage::Verifying);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !answers(root, &desktop) {
+        if Instant::now() >= deadline {
+            let _ = stop_daemon(root);
+            return Err("ядро не открыло свои локальные порты: проверьте, не заняты ли они, и посмотрите `bez logs`".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     Ok(())
 }
+pub(super) fn apply_proxy(root: &Path, mode: &str) -> Result<()> {
+    linux_proxy::apply(root, mode)
+}
+pub(super) fn restore_proxy(root: &Path) -> Result<()> {
+    linux_proxy::restore(root)
+}
+/// The system proxy exists only where the desktop has one.
+pub(super) fn refusal(words: &[&str]) -> Option<&'static str> {
+    match words {
+        ["connection" | "tray-connection", "global" | "http" | "socks", ..] => {
+            linux_proxy::desktop()
+                .is_none()
+                .then_some(linux_proxy::NO_DESKTOP)
+        }
+        _ => refusal_without_network_services(words),
+    }
+}
+/// systemd starts the enabled engine itself after a login or a reboot.
 pub(super) fn resume_requested(_root: &Path) -> Result<bool> {
     Ok(false)
 }
 pub(super) fn network_context() -> Option<Value> {
-    Some(
-        json!({"key":"unknown","kind":"unknown","label":"Сеть не определена","evidence":"unknown","path":"unknown"}),
-    )
+    Some(linux_network::observe())
 }
 pub(super) fn network_status(brief: bool) -> Result<String> {
+    let value = linux_network::observe();
+    let label = value["label"].as_str().unwrap_or("Сеть не определена");
     Ok(if brief {
-        "unknown\n"
+        format!("{label}\n")
     } else {
-        "Сеть: не определена\n"
-    }
-    .into())
+        format!("{value}\n")
+    })
 }
-pub(super) fn reading(_root: &Path, d: &DesktopSnapshot) -> Result<SystemReading> {
+pub(super) fn reading(root: &Path, desktop: &DesktopSnapshot) -> Result<SystemReading> {
+    let running = answers(root, desktop);
+    let managed = linux_proxy::managed(root);
+    let mut network = linux_network::observe();
+    network["available"] = json!(false);
+    network["services"] = json!([]);
     Ok(SystemReading {
-        running: d.socks_listening,
-        connection: match (d.socks_listening, d.global_proxy_requested) {
-            (false, false) => "off",
-            (true, false) => "local",
-            (_, true) => "unknown",
+        running,
+        connection: match (running, &managed) {
+            // The desktop goes to a port where nobody answers.
+            (_, Err(_)) | (false, Ok(true)) => "unknown",
+            (false, _) => "off",
+            (true, Ok(true)) => "global",
+            (true, Ok(false)) => "local",
         },
-        proxy_managed: false,
-        proxy_error: None,
-        network: json!({"available":false,"state":"unavailable","services":[],"ports":{"http":d.http_port,"socks":d.socks_port},"scopedDns":null}),
+        proxy_managed: running && managed.as_ref().is_ok_and(|managed| *managed),
+        proxy_error: managed.err().map(|error| error.to_string()),
+        network,
         smart_dns: no_smart_dns(),
     })
 }

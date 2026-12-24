@@ -94,9 +94,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         print!("{output}");
         return Ok(());
     }
-    if cfg!(any(target_os = "macos", windows))
-        && std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_none()
-    {
+    if native_cli::available() && std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_none() {
         let path = native_cli::state_dir().map_err(|e| -> Box<dyn std::error::Error> { e })?;
         std::env::set_var("BEZ_DESKTOP_STATE_DIR", &path);
     }
@@ -111,7 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         return Ok(());
     }
-    if native_cli::supports(&arguments) {
+    if native_cli::knows(&arguments) {
         let output =
             native_cli::execute(&arguments).map_err(|e| -> Box<dyn std::error::Error> { e })?;
         print!("{output}");
@@ -870,13 +868,9 @@ fn native_desktop_state_dir() -> Option<PathBuf> {
     std::env::var_os("BEZ_DESKTOP_STATE_DIR")
         .map(PathBuf::from)
         .or_else(|| {
-            if cfg!(target_os = "macos") {
-                std::env::var_os("HOME")
-                    .map(|home| PathBuf::from(home).join("Library/Application Support/BezVPN"))
-                    .filter(|dir| dir.join("state").is_file())
-            } else {
-                None
-            }
+            native_cli::state_dir()
+                .ok()
+                .filter(|dir| dir.join("state").is_file())
         })
 }
 

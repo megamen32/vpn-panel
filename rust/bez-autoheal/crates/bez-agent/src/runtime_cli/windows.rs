@@ -2,7 +2,18 @@
 use super::*;
 use bez_platform::adapters::windows_native as os;
 
-pub(super) fn service_loaded(label: &str) -> Result<bool> {
+pub(super) const WITH_TRAY: bool = true;
+pub(super) use super::plain_services::{capture, reload, restore, Backup};
+
+pub(super) fn authorize_components() -> Result<String> {
+    Err("Windows requests network privileges when the selected network mode needs them".into())
+}
+/// The update watcher notices the request by itself.
+pub(super) fn kick_update() -> Result<()> {
+    Ok(())
+}
+
+pub(super) fn loaded(label: &str) -> Result<bool> {
     Ok(os::job_running(&native_cli::state_dir()?, label)?.is_some())
 }
 pub(super) fn stop_service(label: &str) -> Result<()> {
@@ -39,28 +50,6 @@ pub(super) fn ensure_service(label: &str, _enable: bool) -> Result<()> {
         &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         &environment,
     )?;
-    Ok(())
-}
-pub(super) fn capture_services() -> Result<Vec<ServiceBackup>> {
-    [WEB_LABEL, TRAY_LABEL]
-        .into_iter()
-        .map(|label| {
-            Ok(ServiceBackup {
-                label,
-                bytes: None,
-                loaded: service_loaded(label)?,
-                disabled: false,
-            })
-        })
-        .collect()
-}
-pub(super) fn restore_services(backups: &[ServiceBackup]) -> Result<()> {
-    for old in backups {
-        stop_service(old.label)?;
-        if old.loaded {
-            ensure_service(old.label, true)?;
-        }
-    }
     Ok(())
 }
 pub(super) fn open_dashboard() -> Result<()> {
@@ -237,7 +226,6 @@ $Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.Tr
     Ok(())
 }
 pub(super) fn bootstrap(directory: &Path, start_desktop: bool) -> Result<String> {
-    platform_required()?;
     stop_latch()?;
     native_cli::client_configuration()?;
     let manifest = runtime_update::verify_bundle(directory)?;

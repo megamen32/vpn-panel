@@ -8,6 +8,7 @@ on:
       - "config/**"
       - "src/bez-version.ts"
       - "scripts/build-native-runtime.mjs"
+      - "scripts/*-linux-client.sh"
       - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-linux.yml"
   pull_request:
@@ -17,6 +18,7 @@ on:
       - "config/**"
       - "src/bez-version.ts"
       - "scripts/build-native-runtime.mjs"
+      - "scripts/*-linux-client.sh"
       - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-linux.yml"
   workflow_dispatch:
@@ -38,7 +40,7 @@ jobs:
     name: ${{ matrix.platform }}
     # The older system on purpose: its C library is the oldest one supported.
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -92,16 +94,24 @@ jobs:
         run: |
           version=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).version' \
             "$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA/runtime-manifest.json")
-          name="Bez-$version-${{ matrix.platform }}"
-          mkdir "$RUNNER_TEMP/package"
           runtime="$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA"
-          cp rust/bez-autoheal/assets/icon/app-256.png "$runtime/bez.png"
-          tar --create --gzip --owner=0 --group=0 --sort=name --mtime="@$(git log -1 --format=%ct)" \
-            --file "$RUNNER_TEMP/package/$name.tar.gz" \
-            --directory "$runtime" .
-          tar --list --file "$RUNNER_TEMP/package/$name.tar.gz" ./bez.png
-          cd "$RUNNER_TEMP/package"
-          sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256"
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) \
+            scripts/pack-linux-client.sh "$runtime" "$RUNNER_TEMP/xray" "$RUNNER_TEMP/package"
+          tar --list --file "$RUNNER_TEMP/package/BezVPN-$version-${{ matrix.platform }}.tar.gz" \
+            "BezVPN-$version-${{ matrix.platform }}/setup"
+
+      # A person's own services need a session that outlives a login.
+      - name: Install, break, update and remove the packed client
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet --no-install-recommends \
+            dbus-user-session gsettings-desktop-schemas dconf-gsettings-backend dconf-service \
+            libglib2.0-bin libkf5config-bin
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemctl --user start dbus.socket
+          scripts/test-linux-client.sh "$RUNNER_TEMP"/package/BezVPN-*.tar.gz
 
       - name: Keep the package
         uses: actions/upload-artifact@v4
