@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/bez-domain",
+    "crates/bez-import",
     "crates/bez-probes",
     "crates/bez-telemetry",
     "crates/bez-runtime",

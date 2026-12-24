@@ -356,17 +356,19 @@ try {
   Assert-True $binRegistered 'Installer did not register its exact CLI directory'
   Assert-True (Test-Path -LiteralPath $shortcut -PathType Leaf) 'Installer did not create its Start Menu shortcut'
   Write-SmokePhase 'installer-shortcut-com-begin'
-  $shell=New-Object -ComObject WScript.Shell;$link=$null
+  # WScript.Shell reads a link through the system code page and cannot show a
+  # path with other letters, so the Unicode link object of the shell reads it.
+  $shell=New-Object -ComObject Shell.Application;$link=$null
   Write-SmokePhase 'installer-shortcut-com-end'
   try {
-   $link=$shell.CreateShortcut($shortcut)
-   $shortcutTokens=Split-InstallerWindowsCommandLine ('"'+$link.TargetPath+'" '+$link.Arguments)
+   $link=$shell.NameSpace([string](Split-Path -Parent $shortcut)).ParseName((Split-Path -Leaf $shortcut)).GetLink
+   $shortcutTokens=Split-InstallerWindowsCommandLine ('"'+$link.Path+'" '+$link.Arguments)
    $shortcutInvocation=Get-InstallerLauncherInvocation $shortcutTokens $expectedPowerShell $expectedLauncher 'shortcut'
    Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals((Get-InstallerPathKey $link.WorkingDirectory).TrimEnd('\'),(Get-InstallerPathKey $App).TrimEnd('\'))) 'Start Menu shortcut has another working directory'
    # These values are exported only after every token has matched fixed flags,
    # native actions and the exact installed/system paths. No arbitrary Run or
    # shortcut command, arguments, or unrelated registry values are collected.
-   $registration.shortcutTarget=[string]$link.TargetPath;$registration.shortcutArguments=[string]$link.Arguments;$registration.shortcutLauncher=$shortcutInvocation.launcher;$registration.workingDirectory=[string]$link.WorkingDirectory;$registration.phase='shortcut-validated'
+   $registration.shortcutTarget=[string]$link.Path;$registration.shortcutArguments=[string]$link.Arguments;$registration.shortcutLauncher=$shortcutInvocation.launcher;$registration.workingDirectory=[string]$link.WorkingDirectory;$registration.phase='shortcut-validated'
    Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
   }finally{if($link){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link)};[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
   $launcherIdentity=(Invoke-Bounded -File $startupInvocation.executable -Arguments (@($startupInvocation.arguments[0..8])+@('runtime','identity','--json')) -Seconds 15).Stdout|ConvertFrom-Json

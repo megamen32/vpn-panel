@@ -181,16 +181,22 @@ $Bin='{}'
 $Programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
 $Directory=Join-Path $Programs 'Bez'
 [void][IO.Directory]::CreateDirectory($Directory)
-$Shell=New-Object -ComObject WScript.Shell
-$Shortcut=$Shell.CreateShortcut((Join-Path $Directory 'Bez.lnk'))
-# WScript.Shell receives absolute normalized Win32 paths, not mixed
-# separators or a command-line string as a shortcut target.
-$Shortcut.TargetPath=[IO.Path]::GetFullPath('{}')
+# WScript.Shell keeps only letters of the system code page: a Russian account
+# name on English Windows became "????" and the shortcut opened nothing. The
+# link object of the shell is Unicode, but it opens only an existing file.
+$Draft=Join-Path $Directory 'Bez-new.lnk'
+[IO.File]::WriteAllBytes($Draft,[byte[]]@())
+$Item=(New-Object -ComObject Shell.Application).NameSpace([string]$Directory).ParseName('Bez-new.lnk')
+if(-not $Item){{throw 'The Start menu folder is unavailable'}}
+$Shortcut=$Item.GetLink
+# Absolute normalized Win32 paths, not mixed separators or a command line.
+$Shortcut.Path=[IO.Path]::GetFullPath('{}')
 $Launcher=[IO.Path]::GetFullPath('{}')
 $Shortcut.Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{{0}}" web' -f $Launcher
 $Shortcut.WorkingDirectory=[IO.Path]::GetFullPath('{}')
-$Shortcut.WindowStyle=7
+$Shortcut.ShowCommand=7
 $Shortcut.Save()
+Move-Item -LiteralPath $Draft -Destination (Join-Path $Directory 'Bez.lnk') -Force
 $Existing=[Environment]::GetEnvironmentVariable('Path','User')
 $Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.TrimEnd('\')}})
 [Environment]::SetEnvironmentVariable('Path',(@($Bin)+$Rest -join ';'),'User')

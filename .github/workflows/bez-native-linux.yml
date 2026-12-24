@@ -43,8 +43,10 @@ jobs:
         include:
           - platform: linux-x64
             runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
           - platform: linux-arm64
             runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
     steps:
       - name: Check out public source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,8 +58,10 @@ jobs:
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
 
+      # Without the target this also fetches Windows-only packages, and some of
+      # them need a newer Rust than the supported one.
       - name: Fetch locked dependencies
-        run: cargo fetch --locked --manifest-path rust/bez-autoheal/Cargo.toml
+        run: cargo fetch --locked --target "${{ matrix.target }}" --manifest-path rust/bez-autoheal/Cargo.toml
 
       # The build itself runs offline from the exact commit, then starts the
       # built program and compares what it reports with the package receipt.
