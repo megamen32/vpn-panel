@@ -435,6 +435,15 @@ pub(super) fn status(root: &Path) -> Result<Value> {
         &root.join("egress-guard-state.json"),
         json!({"enabled":enabled(&config),"groups":[]}),
     )?;
+    if let Some(groups) = result["guard"]["groups"].as_array_mut() {
+        for group in groups {
+            if let (Some(route), true) = (group["route"].as_str(), group["observation"].is_object())
+            {
+                group["observation"] =
+                    annotate(route, &group["observation"], "exit that opened this group");
+            }
+        }
+    }
     Ok(result)
 }
 pub(super) fn enabled(config: &Value) -> bool {
@@ -689,8 +698,10 @@ fn finish_reconcile(root: &Path, result: Result<Value>) -> Result<Value> {
 }
 /// At most this many new trace probes per guarded group and reconcile tick.
 const PROBES_PER_GROUP: usize = 3;
-fn needs_refresh(checked_at: u64, now: u64) -> bool {
-    checked_at > now || now.saturating_sub(checked_at) > 60_000
+/// How long the scheduler trusts a country it has seen.
+const REUSE_MS: u64 = 60_000;
+fn needs_refresh(checked_at: u64, now: u64, reuse_ms: u64) -> bool {
+    checked_at > now || now.saturating_sub(checked_at) >= reuse_ms
 }
 /// Routes worth checking for a guarded group, best first.
 ///
@@ -820,8 +831,9 @@ fn guard_outcome(verdicts: &[(String, egress::Admission)], selected: Option<&str
 const COMMIT_DEFERRED: &str = "egress commit deferred: another Bez operation owns the runtime lock";
 
 /// The CLI check: probes and commit run without the runtime lock, as before.
+/// A person who asks for a check gets a new one, never the last answer.
 pub(super) fn reconcile(root: &Path) -> Result<Value> {
-    reconcile_with(root, || reconcile_inner(root, &|| Ok(None)))
+    reconcile_with(root, || reconcile_inner(root, 0, &|| Ok(None)))
 }
 
 /// The scheduler's tick and auto-heal. Trace probes take up to 6 s each and
@@ -831,7 +843,7 @@ pub(super) fn reconcile(root: &Path) -> Result<Value> {
 /// web and runtime updates locked out for as long as routes kept failing.
 pub(super) fn reconcile_committing_under_runtime_lock(root: &Path) -> Result<Value> {
     reconcile_with(root, || {
-        reconcile_inner(root, &|| match RuntimeLock::acquire(root) {
+        reconcile_inner(root, REUSE_MS, &|| match RuntimeLock::acquire(root) {
             Ok(lock) => Ok(Some(lock)),
             Err(error) if error.to_string() == "another Bez operation owns the runtime lock" => {
                 Err(COMMIT_DEFERRED.into())
@@ -850,6 +862,7 @@ fn reconcile_with(root: &Path, inner: impl FnOnce() -> Result<Value>) -> Result<
 
 fn reconcile_inner(
     root: &Path,
+    reuse_ms: u64,
     commit_lock: &dyn Fn() -> Result<Option<RuntimeLock>>,
 ) -> Result<Value> {
     use bez_platform::adapters::egress_guard;
@@ -923,7 +936,7 @@ fn reconcile_inner(
                 let stale = endpoint == bez_platform::policy::system_route::TAG
                     || cached
                         .as_ref()
-                        .is_none_or(|v| needs_refresh(v.checked_at_unix_ms, now_ms()));
+                        .is_none_or(|v| needs_refresh(v.checked_at_unix_ms, now_ms(), reuse_ms));
                 let observed = if stale
                     && probes_left > 0
                     && refreshed.len() < 8
@@ -1347,8 +1360,12 @@ mod tests {
     }
     #[test]
     fn refresh_window_rejects_future_and_old_samples() {
-        assert!(!needs_refresh(1_000, 30_000));
-        assert!(needs_refresh(1_000, 62_000));
-        assert!(needs_refresh(5_000, 1_000));
+        assert!(!needs_refresh(1_000, 30_000, REUSE_MS));
+        assert!(needs_refresh(1_000, 62_000, REUSE_MS));
+        assert!(needs_refresh(5_000, 1_000, REUSE_MS));
+        assert!(
+            needs_refresh(1_000, 1_000, 0),
+            "a person asked for a new check"
+        );
     }
 }

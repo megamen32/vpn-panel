@@ -4,7 +4,6 @@
 use super::*;
 
 const NO_SMART_DNS: &str = "Smart DNS на этой системе пока недоступен";
-pub(super) const NO_VPN: &str = "Полный VPN на этой системе пока недоступен";
 const NO_HOSTS: &str = "Правка hosts на этой системе пока недоступна";
 const NO_SERVICES: &str = "Настройки отдельных сетевых служб есть только на macOS";
 
@@ -14,7 +13,9 @@ pub(super) struct DnsScope;
 /// Why a command cannot be done here. Asked before anything is changed.
 pub(super) fn refusal_without_network_services(words: &[&str]) -> Option<&'static str> {
     match words {
-        ["connection" | "tray-connection", "vpn", ..] | ["vpn", "on", ..] => Some(NO_VPN),
+        ["connection" | "tray-connection", "vpn", ..] | ["vpn", "on", ..] => {
+            full_tunnel::vpn_refusal()
+        }
         ["connection" | "tray-connection", "smart-dns", ..]
         | ["service-prepare" | "service-smart-dns" | "service-dns-restore", ..] => {
             Some(NO_SMART_DNS)

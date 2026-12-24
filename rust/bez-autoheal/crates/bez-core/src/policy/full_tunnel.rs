@@ -97,8 +97,15 @@ pub enum Stack {
 /// outside ever sees it.
 pub const PROBE: &str = "192.0.2.1:53";
 
+/// Systems differ in how a tunnel keeps its own traffic apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    Linux,
+    Windows,
+}
+
 /// The configuration of sing-box. `ipv6` is whether this computer has it.
-pub fn tunnel(request: &Request, ipv6: bool, stack: Stack) -> Value {
+pub fn tunnel(request: &Request, ipv6: bool, stack: Stack, system: System) -> Value {
     let (addresses, names): (Vec<_>, Vec<_>) = request
         .servers
         .iter()
@@ -124,7 +131,7 @@ pub fn tunnel(request: &Request, ipv6: bool, stack: Stack) -> Value {
         card = json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"]);
         stand_ins["inet6_range"] = json!("fc00::/18");
     }
-    json!({
+    let mut config = json!({
         "log":{"level":"error"},
         "dns":{
             "servers":[
@@ -142,7 +149,9 @@ pub fn tunnel(request: &Request, ipv6: bool, stack: Stack) -> Value {
         },
         "inbounds":[{
             "type":"tun","tag":"programs","interface_name":CARD,"address":card,"mtu":1500,
-            "auto_route":true,"strict_route":ipv6,"route_exclude_address":outside,
+            "auto_route":true,
+            // Windows asks every network card for a name unless this forbids it.
+            "strict_route":ipv6 || system == System::Windows,"route_exclude_address":outside,
             "stack":match stack { Stack::System => "mixed", Stack::Own => "gvisor" },
         }],
         "outbounds":[
@@ -152,20 +161,23 @@ pub fn tunnel(request: &Request, ipv6: bool, stack: Stack) -> Value {
         "route":{
             "rules":[
                 {"port":53,"action":"hijack-dns"},
-                {"process_name":["xray"],"action":"route","outbound":"direct"},
+                {"process_name":["xray","xray.exe"],"action":"route","outbound":"direct"},
                 {"ip_is_private":true,"action":"route","outbound":"direct"},
             ],
-            "final":"engine","auto_detect_interface":true,"default_mark":MARK,
-            "default_domain_resolver":"near",
+            "final":"engine","auto_detect_interface":true,"default_domain_resolver":"near",
         },
-    })
+    });
+    if system == System::Linux {
+        config["route"]["default_mark"] = json!(MARK);
+    }
+    config
 }
 
 /// The engine's configuration while the tunnel is on: it reaches its servers
 /// and the sites without a VPN through the network card, past every tunnel, and
 /// asks for names at the far end.
 pub fn engine(source: &Value, card: &str) -> Result<Value, String> {
-    if card.is_empty() || card.len() > 15 || card.contains(['/', ' ']) {
+    if card.is_empty() || card.len() > 256 || card.contains(char::is_control) {
         return Err("неизвестна сетевая карта с интернетом".into());
     }
     let mut config = source.clone();
@@ -298,7 +310,7 @@ mod tests {
     // Protects: names of sites leave the computer only through the VPN.
     #[test]
     fn only_the_server_and_home_names_are_asked_nearby() {
-        let config = tunnel(&request(), true, Stack::System);
+        let config = tunnel(&request(), true, Stack::System, System::Linux);
         let rules = config["dns"]["rules"].as_array().unwrap();
         let near = rules
             .iter()
@@ -317,7 +329,7 @@ mod tests {
     }
     #[test]
     fn without_ipv6_nothing_mentions_it() {
-        let config = tunnel(&request(), false, Stack::Own);
+        let config = tunnel(&request(), false, Stack::Own, System::Linux);
         assert_eq!(config["inbounds"][0]["address"], json!(["172.19.0.1/30"]));
         assert_eq!(config["inbounds"][0]["strict_route"], false);
         assert_eq!(config["inbounds"][0]["stack"], "gvisor");
@@ -325,6 +337,21 @@ mod tests {
         assert!(!config["inbounds"][0]["route_exclude_address"]
             .to_string()
             .contains("2001"));
+    }
+    // Protects: Windows knows no marks and must not ask the other cards.
+    #[test]
+    fn windows_forbids_every_other_way_to_a_name() {
+        let config = tunnel(&request(), false, Stack::System, System::Windows);
+        assert_eq!(config["inbounds"][0]["strict_route"], true);
+        assert!(config["route"]["default_mark"].is_null());
+        let card = engine(
+            &json!({"outbounds":[{"protocol":"freedom"}]}),
+            "Беспроводная сеть 2",
+        );
+        assert_eq!(
+            card.unwrap()["outbounds"][0]["streamSettings"]["sockopt"]["interface"],
+            "Беспроводная сеть 2"
+        );
     }
     // Protects: the engine's own traffic never returns into the tunnel.
     #[test]

@@ -1618,6 +1618,9 @@ pub(super) fn vpn_setup(_root: &Path) -> Result<()> {
 pub(super) fn kill_switch(_root: &Path) -> bool {
     false
 }
+pub(super) fn tunnel_offer(_root: &Path) -> VpnOffer {
+    VpnOffer::default()
+}
 pub(super) fn guarded(_root: &Path) -> bool {
     false
 }

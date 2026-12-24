@@ -73,8 +73,10 @@ fn connect(address: SocketAddr, interface: Option<&str>, timeout: Duration) -> b
     if let Some(interface) = interface {
         return bound_connect(address, interface, timeout).unwrap_or(false);
     }
-    #[cfg(not(unix))]
-    let _ = interface;
+    #[cfg(windows)]
+    if interface.is_some() {
+        return bez_platform::adapters::windows_network::connects_directly(address, timeout);
+    }
     TcpStream::connect_timeout(&address, timeout).is_ok()
 }
 /// Keeps a socket on one network card.
@@ -189,8 +191,7 @@ fn direct_reachable(mode: &str) -> bool {
     let network = matches!(mode, "vpn" | "unknown").then(crate::web::current_network_context);
     let interface = network
         .as_ref()
-        .and_then(|value| value["interface"].as_str())
-        .filter(|_| cfg!(unix));
+        .and_then(|value| value["interface"].as_str());
     any_parallel(&DIRECT, |target| {
         connect(SocketAddr::from(target), interface, Duration::from_secs(4))
     })

@@ -3,7 +3,8 @@
 # the archive by an ordinary user, allowed once by the administrator, under a
 # real systemd that runs in a network of its own behind a lying home router.
 # Protects: one password is enough, the mode survives a restart of the computer
-# and of the engine, off and remove leave nothing.
+# and of the engine, a forbidden country is never used, off and remove leave
+# nothing.
 # Usage (root, on a disposable computer): xray=PATH test-linux-vpn.sh ARCHIVE USER
 set -euo pipefail
 export LC_ALL=C.UTF-8
@@ -30,6 +31,7 @@ mount --make-rprivate /
 for folder in $folders; do
   mount -t overlay overlay -o "lowerdir=/\$folder,upperdir=$work/disk/\$folder/up,workdir=$work/disk/\$folder/work" "/\$folder"
 done
+grep -qF -- "$(sed -n 2p "$work/world.pem")" /etc/ssl/certs/ca-certificates.crt || cat "$work/world.pem" >> /etc/ssl/certs/ca-certificates.crt
 # These places are emptied by a system that starts.
 mount -t tmpfs tmpfs /tmp; mount -t tmpfs tmpfs /var/tmp; mount -t tmpfs tmpfs /run
 # Only the services of the system itself, not those of this machine.
@@ -90,6 +92,25 @@ says_vpn || fail "the page does not say that the VPN is on: $(state | head -c 30
 # The other way of carrying packets is only for a firewall that refuses this one.
 inside grep -q '"stack":"mixed"' /run/bezvpn/sing-box.json || fail "the tunnel took the slower way without a reason"
 
+say "Never through a forbidden country"
+api() { at_home curl --silent --max-time 10 "http://127.0.0.1:28110$1" "${@:2}"; }
+field() { python3 -I -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
+group='{"name":"Test","domains":["blocked.example"],"enabled":true,"country":"any","strategy":"leastping","egressGuard":{"denyCountries":["RU"],"unknown":"block"}}'
+groups() { api /api/site-groups -H "X-Bez-CSRF: $(api /api/v1/session | field csrfToken)" -H 'Content-Type: application/json' --data "{\"revision\":\"$(api /api/site-groups | field revision)\",$1}"; }
+saved=$(groups "\"action\":\"save\",\"group\":$group")
+[[ $saved == *'"denyCountries":["RU"]'* ]] || fail "the ban is not saved: $saved"
+proxied() { [[ $(at_home curl --silent --max-time 4 --proxy http://127.0.0.1:10809 "http://$1/") == "$2 "* ]]; }
+closed_to_proxy() { ! proxied blocked.example site; }
+within 20 opens blocked.example site || fail "an allowed country is closed: $(api /api/egress)"
+echo RU > "$work/country"; bezvpn egress check > "$work/egress.log"
+shut blocked.example && closed_to_proxy || fail "a site opens through a forbidden country: $(api /api/egress)"
+opens direct.example direct || fail "the ban closed the other sites"
+bezvpn connection local --unverified
+closed_to_proxy && proxied direct.example direct || fail "the ban does not work without the full VPN"
+echo FI > "$work/country"; bezvpn egress check > "$work/egress.log"
+proxied blocked.example site || fail "the site stays closed after the exit changed: $(api /api/egress)"
+bezvpn connection vpn --unverified; within 20 opens blocked.example site || fail "the site stays closed in the full VPN"
+
 say "The computer restarts"
 halt
 # A real computer starts with empty network settings; this network outlives it.
@@ -99,6 +120,11 @@ within 5 opens blocked.example router || fail "the network is not back after the
 boot
 within 30 opens blocked.example site || fail "the VPN did not return after a restart"
 within 5 says_vpn || fail "the page lost the mode after a restart"
+echo RU > "$work/country"; bezvpn egress check > "$work/egress.log"
+shut blocked.example || fail "the ban is lost after a restart"
+group=$(api /api/site-groups | python3 -I -c 'import json, sys; print(next(g["id"] for g in json.load(sys.stdin)["groups"] if g["name"] == "Test"))')
+[[ $(groups "\"action\":\"delete\",\"id\":\"$group\"") != *'"Test"'* ]] || fail "the group is not deleted"
+within 10 opens blocked.example site || fail "the site stays closed without the ban"
 
 say "Off and back to a proxy"
 bezvpn connection local --unverified; opens blocked.example router || fail "the tunnel stays after leaving the mode"

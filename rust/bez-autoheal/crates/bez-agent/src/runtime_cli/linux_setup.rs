@@ -94,7 +94,7 @@ pub(super) fn setup(link: Option<&str>) -> Result<String> {
 /// Stops everything and removes the programs. Settings stay unless asked for.
 pub(super) fn remove(settings_too: bool) -> Result<String> {
     native_cli::execute(&["off".into()])?;
-    native_cli::linux_tunnel::uninstall()?;
+    native_cli::full_tunnel::uninstall()?;
     for label in [UPDATE_LABEL, WEB_LABEL] {
         stop_service(label)?;
     }

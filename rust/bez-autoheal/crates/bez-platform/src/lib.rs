@@ -4,6 +4,8 @@ pub mod log_files;
 pub mod persistence;
 pub mod protocol;
 pub mod runtime_update;
+#[cfg(windows)]
+pub mod tunnel_files;
 pub mod ui;
 
 pub use bez_core::{diagnostics, model, policy};

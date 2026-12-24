@@ -1372,6 +1372,13 @@ async fn handle_native_legacy(
             "proxy-mode".into(),
             payload["mode"].as_str().unwrap_or("").into(),
         ],
+        // Only where the system asks for the confirmation in its own window.
+        "/api/vpn" if payload["setup"] == true => {
+            if !crate::native_cli::vpn_offer().setup_here {
+                return Some(action_error_response("invalid_value"));
+            }
+            vec!["vpn".into(), "setup".into()]
+        }
         "/api/vpn" if payload["killSwitch"].is_boolean() => {
             let value = if payload["killSwitch"] == true {
                 "on"

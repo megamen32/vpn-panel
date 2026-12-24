@@ -1,7 +1,9 @@
 # Sourced by the tests of the full VPN. Makes two network namespaces: `bvhome`
 # with one computer, and `bvworld` with its home router, a VPN server and sites.
 # The router answers a blocked site with its own address, as a home Smart DNS
-# does. The caller sets `work` (a folder), `xray` and `fail`.
+# does. `1.1.1.1` tells which country an exit is in, as Cloudflare does: the file
+# `$work/country` holds the answer, `$work/world.pem` is its certificate.
+# The caller sets `work` (a folder), `xray` and `fail`.
 id=7c1d3c3e-3d53-4d5b-9f0e-6d2a9a1c1f11
 six=; [[ ! -e /proc/net/if_inet6 ]] || six=yes
 gone() { ip netns pids "$1" 2>/dev/null | xargs -r kill -9 2>/dev/null || true; ip netns del "$1" 2>/dev/null || true; }
@@ -34,23 +36,33 @@ the_world() {
   # The router answers a blocked site with its own address, as a home Smart DNS does.
   names home-names 10.50.0.1 --address=/blocked.example/10.50.0.9 --address=/direct.example/93.184.0.20 --address=/server.example/93.184.0.5 --address=/nas.lan/10.50.0.9
   names far-names 1.1.1.1 --address=/blocked.example/93.184.0.10 --address=/direct.example/93.184.0.20
+  echo FI > "$work/country"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1 -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
   cat > "$work/world.py" <<'PY'
-import http.server, socket, socketserver, sys, threading
+import http.server, pathlib, socket, socketserver, ssl, sys, threading
+here = pathlib.Path(sys.argv[1])
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = f"{self.server.name} {self.client_address[0]}\n".encode()
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self, *args): pass
+class Country(Page):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ip=8.8.4.4\nloc=" + (here / "country").read_bytes())
 class Six(http.server.ThreadingHTTPServer): address_family = socket.AF_INET6
 class Echo(socketserver.BaseRequestHandler):
     def handle(self): self.request[1].sendto(self.request[0] + self.client_address[0].encode(), self.client_address)
 def start(server, name=None): server.name = name; threading.Thread(target=server.serve_forever).start()
 for address, name in (("93.184.0.10", "site"), ("93.184.0.20", "direct"), ("10.50.0.9", "router")):
     start(http.server.ThreadingHTTPServer((address, 80), Page), name)
-if sys.argv[1:]: start(Six(("2a00:1450::10", 80), Page), "six")
+country = http.server.ThreadingHTTPServer(("1.1.1.1", 443), Country)
+safe = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); safe.load_cert_chain(here / "world.pem", here / "world.key")
+country.socket = safe.wrap_socket(country.socket, server_side=True)
+start(country)
+if sys.argv[2:]: start(Six(("2a00:1450::10", 80), Page), "six")
 start(socketserver.ThreadingUDPServer(("93.184.0.10", 7), Echo))
 PY
-  outside python3 -I "$work/world.py" $six &
+  outside python3 -I "$work/world.py" "$work" $six &
   cat > "$work/server.json" <<JSON
 {"log":{"loglevel":"warning"},"dns":{"servers":["1.1.1.1"]},"outbounds":[{"protocol":"freedom","settings":{"domainStrategy":"UseIP"}}],
 "inbounds":[{"listen":"93.184.0.5","port":4430,"protocol":"vless","settings":{"clients":[{"id":"$id"}],"decryption":"none"}}]}

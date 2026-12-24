@@ -1,0 +1,77 @@
+//! The administrator's part of the full VPN on Windows: a service that this
+//! user may start and stop since the one confirmation at its installation.
+use super::super::*;
+use bez_platform::adapters::{windows_native as os, windows_service as services};
+use bez_platform::runtime_update::hash_bytes;
+use bez_platform::tunnel_files as files;
+
+pub(super) const NOT_SET_UP: &str =
+    "Полному VPN один раз нужно разрешение администратора. Выполните: bez vpn setup";
+pub(super) const SETUP: &str = "bez vpn setup";
+pub(super) const ASKS_IN_A_WINDOW: bool = true;
+pub(super) const HAS_KILL_SWITCH: bool = false;
+pub(super) const SING_BOX_NAME: &str = "sing-box.exe";
+/// The very first start also installs the driver of the network card.
+const PATIENCE: Duration = Duration::from_secs(45);
+
+pub(super) fn protocol() -> Result<String> {
+    text(&files::programs()?.join("protocol"))
+}
+/// A service that has died may have left "open" behind.
+pub(super) fn status() -> Option<Value> {
+    let bytes = fs::read(files::state().ok()?.join("status.json")).ok()?;
+    services::running(files::SERVICE)
+        .unwrap_or(false)
+        .then(|| serde_json::from_slice(&bytes).ok())?
+}
+pub(super) fn on(request: &[u8]) -> Result<()> {
+    let wish = files::wish()?;
+    services::stop(files::SERVICE)?;
+    fs::write(&wish, request)?;
+    services::start(files::SERVICE)?;
+    let asked = hash_bytes(request);
+    let deadline = Instant::now() + PATIENCE;
+    let mut reason = "служба BezVPN не отвечает".to_owned();
+    while Instant::now() < deadline {
+        if let Some(status) = status().filter(|status| status["asked"] == asked) {
+            if status["phase"] == "open" {
+                return Ok(());
+            }
+            if let Some(text) = status["reason"].as_str() {
+                text.clone_into(&mut reason);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    off()?;
+    Err(format!("полный VPN не включился: {reason}").into())
+}
+pub(super) fn off() -> Result<()> {
+    remove_if_exists(&files::wish()?)?;
+    Ok(services::stop(files::SERVICE)?)
+}
+pub(super) fn uninstall() -> Result<()> {
+    elevated(&["tunnel".into(), "uninstall".into()])
+}
+fn elevated(words: &[String]) -> Result<()> {
+    let runner = native_runner()?;
+    let folder = runner.parent().ok_or("runtime directory is missing")?;
+    if os::run_elevated(&runner, words, folder)? == 0 {
+        return Ok(());
+    }
+    let reason = files::state()
+        .ok()
+        .and_then(|state| fs::read_to_string(state.join("install-error.txt")).ok())
+        .unwrap_or_default();
+    Err(format!("полный VPN не настроен {reason}").trim_end().into())
+}
+/// Windows asks for a confirmation in its own window.
+pub(super) fn setup(engine: &Path) -> Result<()> {
+    let engine = engine.to_str().ok_or("нечитаемый путь")?;
+    elevated(&[
+        "tunnel".into(),
+        "install".into(),
+        engine.into(),
+        os::user_sid()?,
+    ])
+}

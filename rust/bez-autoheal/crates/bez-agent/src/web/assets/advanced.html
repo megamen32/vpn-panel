@@ -419,6 +419,8 @@
     .group-editor .group-enabled { display:flex; align-items:center; gap:8px; }
     .group-editor .group-enabled input { width:auto; margin:0; }
     .group-actions { display:flex; gap:8px; flex-wrap:wrap; }
+    .group-row .group-exit { color:var(--text); }
+    .group-row .group-exit[data-closed="true"] { color:#f0b36a; }
     .group-row[data-enabled="false"] strong { color:var(--muted); }
     .group-editor .hint { margin-top:3px; }
     .group-fields { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -742,8 +744,9 @@
       </div>
       <div class="update-panel" id="vpn-setup" hidden>
         <strong>Полный VPN для всех программ</strong>
-        <p class="hint">Один раз нужен пароль администратора. Выполните команду в терминале, потом здесь появится режим VPN.</p>
-        <div class="smart-actions"><code id="vpn-setup-command"></code><button class="secondary" id="vpn-setup-copy" type="button">Скопировать</button></div>
+        <p class="hint" id="vpn-setup-hint"></p>
+        <div class="smart-actions" id="vpn-setup-terminal"><code id="vpn-setup-command"></code><button class="secondary" id="vpn-setup-copy" type="button">Скопировать</button></div>
+        <div class="smart-actions" id="vpn-setup-window"><button class="primary" id="vpn-setup-allow" type="button">Разрешить</button></div>
         <div class="notice" id="vpn-setup-notice" role="status"></div>
       </div>
       <div class="update-panel" id="kill-switch-panel" hidden>
@@ -1977,6 +1980,11 @@ function render(data) {
   document.getElementById("vpn-off").hidden = !vpnRunning && !vpnUnknown;
   document.getElementById("vpn-setup").hidden = updateView || !vpn.setup;
   document.getElementById("vpn-setup-command").textContent = vpn.setup || "";
+  document.getElementById("vpn-setup-hint").textContent = vpn.setupHere
+    ? "Один раз нужно разрешение администратора: Windows спросит его в своём окне. Потом здесь появится режим VPN."
+    : "Один раз нужен пароль администратора. Выполните команду в терминале, потом здесь появится режим VPN.";
+  document.getElementById("vpn-setup-terminal").hidden = Boolean(vpn.setupHere);
+  document.getElementById("vpn-setup-window").hidden = !vpn.setupHere;
   document.getElementById("kill-switch-panel").hidden = updateView || typeof vpn.killSwitch !== "boolean";
   document.getElementById("kill-switch").setAttribute("aria-pressed", vpn.killSwitch === true ? "true" : "false");
   document.getElementById("kill-switch-label").textContent = vpn.killSwitch === true ? "Включено" : "Выключено";
@@ -2725,6 +2733,16 @@ document.getElementById("vpn-setup-copy").addEventListener("click", async functi
   try { await navigator.clipboard.writeText(document.getElementById("vpn-setup-command").textContent); sectionNotice("vpn-setup-notice", "Скопировано.", false); }
   catch (_) { sectionNotice("vpn-setup-notice", "Не удалось скопировать, выделите команду сами.", true); }
 });
+document.getElementById("vpn-setup-allow").addEventListener("click", async function () {
+  setBusy(true); sectionNotice("vpn-setup-notice", "Подтвердите в окне Windows…", false);
+  try {
+    const data = await request("/api/vpn", {setup: true});
+    if (data.status) render(data.status);
+    sectionNotice("connection-notice", data.message, false);
+    bezDesktopState = null; await loadDesktopCapabilities();
+  } catch (error) { sectionNotice("vpn-setup-notice", error.message, true); refresh(); }
+  finally { setBusy(false); }
+});
 document.getElementById("kill-switch").addEventListener("click", async function () {
   const on = this.getAttribute("aria-pressed") !== "true";
   setBusy(true); sectionNotice("kill-switch-notice", on ? "Включаю kill switch…" : "Выключаю kill switch…", false);
@@ -3053,10 +3071,49 @@ function renderRouteCatalog(catalog) {
   }
   body.replaceChildren(rows);
 }
+/* site-exit:start */
+function countryName(code) {
+  try { return new Intl.DisplayNames(["ru"],{type:"region"}).of(code)||code; } catch(_) { return code; }
+}
+/** Where the sites of a group see the person, and why they may be closed. */
+function groupExit(group, egress, routes) {
+  if(group.enabled===false||!egress)return null;
+  if(group.egressGuard){
+    const verdict=(egress.guard?.groups||[]).find(row=>row.id===group.id), seen=verdict?.observation;
+    if(verdict?.state==="allowed"&&seen?.country)
+      return seen.fresh?{text:"Сайты видят: "+countryName(seen.country),closed:false}:{text:"Закрыто: проверка страны устарела, идёт новая",closed:true};
+    if(verdict?.reason==="observed-egress-denied")return {text:"Закрыто: все проверенные выходы под вашим запретом",closed:true};
+    return {text:"Закрыто, пока не проверена страна выхода",closed:true};
+  }
+  const tag=(routes||[]).find(row=>row.group===(group.routingTag||"bez-user-"+group.id))?.tag, seen=egress.routes?.[tag];
+  return seen?.country?{text:(seen.fresh?"Сайты видят: ":"При прошлой проверке сайты видели: ")+countryName(seen.country),closed:false}:null;
+}
+/** The group with one country forbidden or allowed again. */
+function groupWithCountry(group, code, deny) {
+  const rest=(group.egressGuard?.denyCountries||[]).filter(value=>value!==code);
+  const countries=deny?[...rest,code]:rest;
+  if(!countries.length&&!group.egressGuard?.denyIps?.length)return {...group,egressGuard:null};
+  return {...group,egressGuard:{...(group.egressGuard||{}),denyCountries:countries,unknown:"block"}};
+}
+/* site-exit:end */
+/** Rewrites only the exit lines, so a poll never takes the focus or a message away. */
+function paintGroupExits() {
+  const client=typeof current==="undefined"?null:current;
+  for(const {group,line} of groupsView.exits||[]){
+    const exit=groupExit(group,client?.running?groupsView.egress:null,client?.endpoint?.routes);
+    line.hidden=!exit;line.textContent=exit?.text||"";line.dataset.closed=String(Boolean(exit?.closed));
+  }
+}
+async function refreshGroupExits() {
+  if(!groupsView.data||groupsView.loading||groupsView.busy)return;
+  groupsView.egress=await request("/api/egress").catch(()=>null);
+  paintGroupExits();
+}
 function renderGroups(data) {
   groupsView.data=data;
   renderRouteCatalog(data.routeCatalog);
   const list=groupEl("group-list"), fragment=document.createDocumentFragment();
+  groupsView.exits=[];
   for(const g of data.groups){
     const row=document.createElement("div"), copy=document.createElement("div"), name=document.createElement("strong"), meta=document.createElement("small"), actions=document.createElement("div"), toggle=document.createElement("button"), btn=document.createElement("button");
     row.className="group-row"; row.dataset.enabled=String(g.enabled!==false); name.textContent=g.name;
@@ -3072,14 +3129,18 @@ function renderGroups(data) {
     if(g.maxLatencyMs!=null)parts.push("до "+g.maxLatencyMs+" мс");
     if(g.minSpeedMbps!=null)parts.push("от "+g.minSpeedMbps+" Мбит/с");
     meta.textContent=parts.join(" · ");copy.append(name,meta);
+    const exit=document.createElement("small");exit.className="group-exit";copy.append(exit);groupsView.exits.push({group:g,line:exit});
+    const denied=(g.egressGuard?.denyCountries||[]).includes("RU"), ban=document.createElement("button");
+    ban.type="button";ban.className="secondary";ban.dataset.groupBan=g.id;ban.dataset.deny=String(!denied);
+    ban.textContent=denied?"Разрешить Россию":"Не через Россию";ban.setAttribute("aria-label",ban.textContent+", группа "+g.name);
     btn.type="button";btn.className="secondary";btn.textContent="Изменить";btn.dataset.groupId=g.id;
     btn.setAttribute("aria-label","Изменить группу "+g.name);
     actions.className="group-actions";toggle.type="button";toggle.className="secondary";toggle.dataset.groupToggle=g.id;
     toggle.textContent=g.enabled===false?"Включить":"Выключить";toggle.setAttribute("aria-label",toggle.textContent+" группу "+g.name);
     toggle.setAttribute("aria-pressed",String(g.enabled!==false));
-    btn.disabled=toggle.disabled=groupsView.busy||!groupEl("group-editor").hidden;actions.append(toggle,btn);row.append(copy,actions);fragment.append(row);
+    btn.disabled=toggle.disabled=ban.disabled=groupsView.busy||!groupEl("group-editor").hidden;if(g.enabled!==false)actions.append(ban);actions.append(toggle,btn);row.append(copy,actions);fragment.append(row);
   }
-  list.replaceChildren(fragment);
+  paintGroupExits();list.replaceChildren(fragment);
   sectionNotice("groups-notice",data.groups.length?"":"Групп пока нет.",false);
   groupEl("groups-refresh").hidden=true;
 }
@@ -3088,7 +3149,10 @@ async function loadGroups(force=false) {
   groupsView.loading=true;
   if(!groupsView.data)groupEl("group-new").disabled=true;
   if(!groupsView.data)sectionNotice("groups-notice","Читаем группы…",false);
-  try { renderGroups(await request("/api/site-groups")); }
+  try {
+    const [data,egress]=await Promise.all([request("/api/site-groups"),request("/api/egress").catch(()=>null)]);
+    groupsView.egress=egress;renderGroups(data);
+  }
   catch(error){sectionNotice("groups-notice",error.message,true);groupEl("groups-refresh").hidden=false;}
   finally{groupsView.loading=false;groupEl("group-new").disabled=!groupEl("group-editor").hidden;}
 }
@@ -3174,22 +3238,33 @@ async function changeGroup(action) {
 }
 groupEl("group-guard-enabled").addEventListener("change",groupGuardEditing);
 groupEl("group-new").onclick=async()=>{if(!groupsView.data)await loadGroups();if(groupEl("group-editor").hidden)openGroup(null);};
-async function toggleGroup(id) {
+async function saveFromRow(id, change, before, after) {
   if(groupsView.busy||!groupEl("group-editor").hidden)return;
   const g=groupsView.data?.groups.find(row=>row.id===id);
   if(!g)return;
-  const enabled=g.enabled===false;
   groupsView.busy=true;groupEl("group-new").disabled=true;
   for(const button of groupEl("group-list").querySelectorAll("button"))button.disabled=true;
-  sectionNotice("groups-notice",enabled?"Включаем группу…":"Переводим сайты на основной маршрут…",false);
+  sectionNotice("groups-notice",before,false);
   try {
-    const data=await request("/api/site-groups",{action:"save",revision:groupsView.data.revision,group:{...g,enabled}});
-    renderGroups(data);sectionNotice("groups-notice",enabled?"Группа включена.":"Группа выключена. Её сайты используют основной маршрут.",false);
+    const data=await request("/api/site-groups",{action:"save",revision:groupsView.data.revision,group:change(g)});
+    renderGroups(data);sectionNotice("groups-notice",after,false);
   } catch(error) {
     sectionNotice("groups-notice",error.message,true);groupEl("groups-refresh").hidden=false;
   } finally {groupsView.busy=false;groupEditing(false);}
 }
+function toggleGroup(id) {
+  const enabled=groupsView.data?.groups.find(row=>row.id===id)?.enabled===false;
+  return saveFromRow(id,g=>({...g,enabled}),enabled?"Включаем группу…":"Переводим сайты на основной маршрут…",
+    enabled?"Группа включена.":"Группа выключена. Её сайты используют основной маршрут.");
+}
+function banCountry(id, code, deny) {
+  return saveFromRow(id,g=>groupWithCountry(g,code,deny),"Сохраняем запрет…",
+    deny?"Готово: "+countryName(code)+" под запретом. Проверяем выход, до проверки сайты группы закрыты.":countryName(code)+" снова разрешена.");
+}
 groupEl("group-list").onclick=e=>{
+  const ban=e.target.closest("button[data-group-ban]");
+  if(ban){banCountry(ban.dataset.groupBan,"RU",ban.dataset.deny==="true");return;}
+
   const toggle=e.target.closest("button[data-group-toggle]");
   if(toggle){toggleGroup(toggle.dataset.groupToggle);return;}
   const id=e.target.closest("button[data-group-id]")?.dataset.groupId;
@@ -3435,6 +3510,7 @@ document.getElementById("browser-recovery-section").addEventListener("click", as
 /* merged-ui:end */
 
 setInterval(refresh, 5000);
+setInterval(()=>{if (activePage === "settings" && !document.hidden) refreshGroupExits();}, 5000);
 setInterval(refreshCliUpdate, 5000);
 setInterval(()=>{if (activePage === "advanced" && !document.hidden) refreshDiagnostics();}, 2500);
 setInterval(()=>{if ((activePage === "advanced" || quickCheckAt) && !document.hidden) refreshAutoHeal();}, 5000);

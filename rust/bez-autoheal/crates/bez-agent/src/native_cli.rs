@@ -19,6 +19,9 @@ mod browser_extension;
 pub(crate) use browser_extension::refresh as refresh_browser_extension;
 mod configuration;
 mod egress;
+mod first_choice;
+#[cfg(not(target_os = "macos"))]
+pub(crate) mod full_tunnel;
 mod healing;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod launchctl_state;
@@ -33,8 +36,6 @@ mod linux;
 mod linux_proxy;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_services;
-#[cfg(target_os = "linux")]
-pub(crate) mod linux_tunnel;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;
@@ -535,7 +536,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["vpn", "setup"] => {
             system::vpn_setup(&root)?;
-            Ok("Полный VPN разрешён. Включить: bezvpn connection vpn\n".into())
+            Ok("Полный VPN разрешён, теперь можно включить режим VPN.\n".into())
         }
         ["vpn", "kill-switch"] => Ok(format!(
             "Kill switch: {}\n",
@@ -1286,6 +1287,9 @@ pub fn capture_runtime_consumers() -> Result<RuntimeConsumers> {
 }
 /// Starts verifying the connection the system came up with.
 pub(crate) fn begin_connection_watch() -> Result<()> {
+    if let Err(error) = first_choice::settle(&state_dir()?) {
+        eprintln!("the automatic mode was not renewed: {error}");
+    }
     verification::started(&state_dir()?)
 }
 /// The names of connected VPN programs, as `scutil --nc list` prints them.
@@ -1308,15 +1312,21 @@ pub(crate) fn other_vpn_name() -> String {
     }
     String::new()
 }
-/// What the page offers for the full VPN: the kill switch once the VPN is
-/// allowed here, before that the command that allows it.
-pub(crate) fn vpn_offer() -> (Option<bool>, Option<&'static str>) {
-    let root = state_dir().ok().filter(|_| cfg!(target_os = "linux"));
-    match root {
-        Some(root) if vpn_installed() => (Some(system::kill_switch(&root)), None),
-        Some(root) if root.join("bin/sing-box").is_file() => (None, Some("bezvpn vpn setup")),
-        _ => (None, None),
-    }
+/// What the page offers for the full VPN.
+#[derive(serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VpnOffer {
+    /// Its state, once the VPN is allowed here and has one.
+    kill_switch: Option<bool>,
+    /// The command that allows the VPN, before that.
+    setup: Option<&'static str>,
+    /// The page itself can ask for the confirmation.
+    pub(crate) setup_here: bool,
+}
+pub(crate) fn vpn_offer() -> VpnOffer {
+    state_dir()
+        .map(|root| system::tunnel_offer(&root))
+        .unwrap_or_default()
 }
 /// One answer for the page and the tray about a state read a moment ago.
 pub(crate) fn main_status(state: &Value) -> Value {

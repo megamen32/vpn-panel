@@ -4,6 +4,10 @@ pub(super) use super::plain::*;
 use super::*;
 use bez_platform::adapters::{windows_native as os, windows_network, windows_proxy};
 use bez_platform::runtime_update::hash_bytes;
+pub(super) use full_tunnel::{
+    guarded, kill_switch, set_kill_switch, tunnel_offer, vpn_off_mode, vpn_on, vpn_setup,
+};
+pub(crate) use full_tunnel::{vpn_installed, vpn_status};
 use serde::{Deserialize, Serialize};
 
 const PROXY_JOURNAL: &str = "windows-proxy.json";
@@ -68,6 +72,14 @@ fn engine_identity(root: &Path) -> Result<u32> {
     let revision = hash_bytes(&read_file(&root.join("config.json"), MAX_FILE, false)?);
     egress::owned_child_pid(root, &revision)
 }
+/// Whether the running engine leaves through the network card, past the tunnel
+/// it carries.
+fn keeps_past_tunnels(root: &Path) -> bool {
+    fs::read(root.join("native-xray-proxy-state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|state| state["pastTunnels"] == true)
+}
 pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
     progress::step(root, ProgressStage::Connecting);
     check_stop()?;
@@ -75,14 +87,21 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
     if loaded(root)? && !os::job_uses_executable(root, ENGINE_JOB, &runner)? {
         stop_daemon(root)?;
     }
+    let past_tunnels = full_tunnel::requested(root)?.is_some();
+    if loaded(root)? && keeps_past_tunnels(root) != past_tunnels {
+        stop_daemon(root)?;
+    }
     if !loaded(root)? {
         let binary = engine_binary(root).canonicalize()?;
         let config = root.join("config.json").canonicalize()?;
-        let arguments = vec![
+        let mut arguments = vec![
             "proxy".into(),
             binary.to_str().ok_or("invalid engine path")?.into(),
             config.to_str().ok_or("invalid configuration path")?.into(),
         ];
+        if past_tunnels {
+            arguments.push("past-tunnels".into());
+        }
         os::start_job(
             root,
             ENGINE_JOB,
@@ -104,7 +123,7 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
             if os::tcp_listeners_owned(pid, &[desktop.http_port, desktop.socks_port, 28111])
                 .unwrap_or(false)
             {
-                return Ok(());
+                return full_tunnel::follow_servers(root);
             }
         }
         if Instant::now() >= deadline || !loaded(root)? {
@@ -195,30 +214,6 @@ pub(super) fn restore_proxy(root: &Path) -> Result<()> {
     remove_if_exists(&root.join("proxy-state"))?;
     Ok(())
 }
-pub(crate) fn vpn_status() -> Result<VpnStatus> {
-    Ok(VpnStatus::Unavailable)
-}
-pub(super) fn vpn_on(_root: &Path, _requested: &str) -> Result<()> {
-    Err(NO_VPN.into())
-}
-pub(super) fn vpn_off_mode(_root: &Path, _resume_local: bool) -> Result<()> {
-    Ok(())
-}
-pub(crate) fn vpn_installed() -> bool {
-    false
-}
-pub(super) fn vpn_setup(_root: &Path) -> Result<()> {
-    Err(NO_VPN.into())
-}
-pub(super) fn kill_switch(_root: &Path) -> bool {
-    false
-}
-pub(super) fn guarded(_root: &Path) -> bool {
-    false
-}
-pub(super) fn set_kill_switch(_root: &Path, _on: bool) -> Result<()> {
-    Err(NO_VPN.into())
-}
 pub(super) fn network_context() -> Option<Value> {
     Some(observed_network())
 }
@@ -251,8 +246,14 @@ pub(super) fn reading(root: &Path, desktop: &DesktopSnapshot) -> Result<SystemRe
     let applied = owned
         .as_ref()
         .is_some_and(|j| proxy.as_ref().is_ok_and(|p| *p == j.applied));
+    let tunnel = full_tunnel::observed(root);
     let connection = if proxy.is_err() || (!running && requested && applied) {
         "unknown"
+    } else if tunnel == Some(false) {
+        // Asked for and not there: it waits for the engine or for a network.
+        "unknown"
+    } else if running && tunnel == Some(true) {
+        "vpn"
     } else if !running {
         "off"
     } else if applied {
@@ -285,7 +286,7 @@ pub(super) fn resume_requested(root: &Path) -> Result<bool> {
     }
     let owns_proxy = journal(root)?
         .is_some_and(|j| windows_proxy::read().is_ok_and(|current| current == j.applied));
-    if desired == "local" || owns_proxy {
+    if desired == "local" || owns_proxy || full_tunnel::requested(root)?.is_some() {
         ensure_daemon(root)?;
         return Ok(true);
     }

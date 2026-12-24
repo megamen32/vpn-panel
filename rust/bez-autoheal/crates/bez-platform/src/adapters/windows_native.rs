@@ -221,10 +221,10 @@ impl Drop for OwnedHandle {
         }
     }
 }
-fn failure(operation: &str) -> String {
+pub(super) fn failure(operation: &str) -> String {
     format!("{operation}: {}", std::io::Error::last_os_error())
 }
-fn wide(value: &OsStr) -> Result<Vec<u16>> {
+pub(super) fn wide(value: &OsStr) -> Result<Vec<u16>> {
     let mut result = value.encode_wide().collect::<Vec<_>>();
     if result.contains(&0) {
         return Err("Windows path contains NUL".into());
@@ -354,7 +354,7 @@ pub fn reject_reparse(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn user_sid() -> Result<String> {
+pub fn user_sid() -> Result<String> {
     let mut token = ptr::null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), 8, &mut token) } == 0 {
         return Err(failure("read user token"));

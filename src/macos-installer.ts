@@ -2504,12 +2504,12 @@ def append_auto_heal_log(event, payload):
 def endpoint_selection(config):
     candidates = endpoint_candidates(config)
     try:
-        selected = ENDPOINT_STATE.read_text(encoding="utf-8").strip() or "auto-maxspeed"
+        selected = ENDPOINT_STATE.read_text(encoding="utf-8").strip() or "auto-balanced"
     except OSError:
-        selected = "auto-maxspeed"
-    if selected not in ("auto", "auto-maxspeed") and selected not in candidates:
-        selected = "auto-maxspeed"
-    return ("auto" if selected in ("auto", "auto-maxspeed") else "manual", selected)
+        selected = "auto-balanced"
+    if selected not in ("auto", "auto-balanced", "auto-maxspeed") and selected not in candidates:
+        selected = "auto-balanced"
+    return ("auto" if selected in ("auto", "auto-balanced", "auto-maxspeed") else "manual", selected)
 
 
 __BEZ_NETWORK_IDENTITY_PYTHON__
@@ -4814,8 +4814,8 @@ balancer_tags = {str(item.get("tag")) for item in routing.get("balancers", [])}
 proxy_balancer = "bez-de" if "bez-de" in balancer_tags else "bez-all"
 if proxy_balancer not in balancer_tags:
     raise SystemExit("custom policy requires a Bez proxy balancer")
-endpoint = (endpoint_path.read_text(encoding="utf-8").strip() if endpoint_path.exists() else "") or "auto-maxspeed"
-if endpoint not in ("auto", "auto-maxspeed"):
+endpoint = (endpoint_path.read_text(encoding="utf-8").strip() if endpoint_path.exists() else "") or "auto-balanced"
+if endpoint not in ("auto", "auto-balanced", "auto-maxspeed"):
     if endpoint not in outbound_tags:
         raise SystemExit(f"unknown Bez endpoint: {endpoint}")
 
@@ -4869,14 +4869,14 @@ dns_guard = {"ruleTag": "bez-dns-no-host", "type": "field", "inboundTag": ["bez-
              "ip": ["192.0.2.1/32"], "outboundTag": "block"}
 if any(item.get("tag") == "block" for item in config.get("outbounds", [])):
     routing["rules"].insert(2, dns_guard)
-if endpoint not in ("auto", "auto-maxspeed"):
+if endpoint not in ("auto", "auto-balanced", "auto-maxspeed"):
     for rule in routing["rules"]:
         if rule.pop("balancerTag", None) is not None:
             rule["outboundTag"] = endpoint
 # Keep the balancer and individual endpoint checks on the same running engine
 # as user traffic, including in native TUN mode where only it owns the utun.
 checks = []
-if endpoint in ("auto", "auto-maxspeed"):
+if endpoint in ("auto", "auto-balanced", "auto-maxspeed"):
     groups = dict.fromkeys(rule["balancerTag"] for rule in routing["rules"] if "balancerTag" in rule)
     checks.extend(("bez-canary-" + tag, "balancerTag", tag) for tag in groups)
 checks.extend(("bez-canary-node-" + item["tag"], "outboundTag", item["tag"])
@@ -5740,7 +5740,7 @@ status_bez() {
   local selected active
   selected="$(endpoint_selection)"
   case "$selected" in
-    auto|auto-maxspeed)
+    auto|auto-balanced|auto-maxspeed)
       echo "Endpoint: $(endpoint_auto_label "$selected")"
       active="$(active_endpoint_selection || true)"
       [[ -z "$active" ]] || echo "Active endpoint: $active"
@@ -5779,12 +5779,17 @@ endpoint_selection() {
   if [[ -r "$ENDPOINT_STATE" ]]; then
     head -n 1 "$ENDPOINT_STATE"
   else
-    echo auto-maxspeed
+    echo auto-balanced
   fi
 }
 ${macosCountryShell}
+endpoint_is_auto() { [[ "$1" == auto || "$1" == auto-balanced || "$1" == auto-maxspeed ]]; }
 endpoint_auto_label() {
-  if [[ "$1" == auto-maxspeed ]]; then echo "Auto (maxSpeed)"; else echo "Auto (leastPing)"; fi
+  case "$1" in
+    auto-balanced) echo "Auto" ;;
+    auto-maxspeed) echo "Auto (maxSpeed)" ;;
+    *) echo "Auto (leastPing)" ;;
+  esac
 }
 enable_endpoint_auto_checks() {
   "$BEZ_PYTHON" - "$APP_DIR/auto-heal.json" <<'PY'
@@ -5808,15 +5813,15 @@ set_endpoint_bez() {
   local endpoint="$1" previous tmp
   installed || die "run bez install first"
   read_ports || die "Bez proxy ports are unavailable"
-  if [[ "$endpoint" != auto && "$endpoint" != auto-maxspeed ]] && ! endpoint_candidates | grep -Fxq "$endpoint"; then
+  if ! endpoint_is_auto "$endpoint" && ! endpoint_candidates | grep -Fxq "$endpoint"; then
     die "unknown endpoint '$endpoint'; run: bez endpoint list"
   fi
   previous="$(endpoint_selection)"
   tmp="$(mktemp "$APP_DIR/.endpoint.XXXXXX")"
   printf '%s\n' "$endpoint" > "$tmp"
   chmod 600 "$tmp"
-  if [[ "$endpoint" == auto || "$endpoint" == auto-maxspeed ]]; then
-    if [[ "$previous" == auto || "$previous" == auto-maxspeed ]]; then
+  if endpoint_is_auto "$endpoint"; then
+    if endpoint_is_auto "$previous"; then
       mv "$tmp" "$ENDPOINT_STATE"
       enable_endpoint_auto_checks
       echo "bez: endpoint selection is $(endpoint_auto_label "$endpoint")"
@@ -5837,7 +5842,7 @@ set_endpoint_bez() {
     wait_proxy || true
     die "endpoint '$endpoint' did not pass the traffic check; restored '$previous'"
   fi
-  if [[ "$endpoint" == auto || "$endpoint" == auto-maxspeed ]]; then
+  if endpoint_is_auto "$endpoint"; then
     enable_endpoint_auto_checks
     echo "bez: endpoint selection is $(endpoint_auto_label "$endpoint")"
   else
@@ -5850,10 +5855,11 @@ endpoint_bez() {
     status) endpoint_selection ;;
     list) endpoint_candidates ;;
     auto)
-      case "${"$"}{2:-maxspeed}" in
+      case "${"$"}{2:-balanced}" in
+        balanced) set_endpoint_bez auto-balanced ;;
         leastping) set_endpoint_bez auto ;;
         maxspeed) set_endpoint_bez auto-maxspeed ;;
-        *) die "usage: bez endpoint auto [leastping|maxspeed]" ;;
+        *) die "usage: bez endpoint auto [balanced|leastping|maxspeed]" ;;
       esac
       ;;
     *) set_endpoint_bez "$action" ;;
@@ -6162,7 +6168,7 @@ help_bez() {
   Smart            — только нужные сервисы через VPN, остальное напрямую.
   Full             — весь внешний TCP/UDP через VPN, LAN/private напрямую.
   Custom           — твои правила из custom-policy.json поверх Smart.
-  Endpoint Auto     — bez endpoint auto leastping|maxspeed, выбор по HTTPS-замерам.
+  Endpoint Auto     — bez endpoint auto, выбор по HTTPS-замерам (или leastping, maxspeed).
   Endpoint manual   — один выбранный маршрут до возврата в Auto.
   bez vpn on        включить нативный TUN Xray, с резервом через sing-box.
   bez vpn on xray   включить и проверить нативный TUN Xray.

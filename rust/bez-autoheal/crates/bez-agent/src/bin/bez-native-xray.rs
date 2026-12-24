@@ -8,9 +8,12 @@ mod macos;
 mod policy;
 #[path = "native_xray/proxy.rs"]
 mod proxy;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[path = "native_xray/tunnel.rs"]
 mod tunnel;
+#[cfg(windows)]
+#[path = "native_xray/windows_job.rs"]
+mod windows_job;
 
 fn main() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
@@ -42,7 +45,7 @@ fn main() {
         return;
     }
     let words = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let ["tunnel", rest @ ..] = words.as_slice() {
         if let Err(error) = tunnel::execute(rest) {
             eprintln!("BezVPN: {error}");

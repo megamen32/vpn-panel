@@ -91,7 +91,7 @@ struct RunningProxy {
     child: Child,
     state_path: PathBuf,
     #[cfg(windows)]
-    job: Option<windows_job::Job>,
+    job: Option<crate::windows_job::Job>,
 }
 impl RunningProxy {
     fn stop(&mut self) -> Result<(), String> {
@@ -153,10 +153,10 @@ fn now() -> Result<Duration, String> {
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())
 }
-fn write_state(path: &Path, child: u32, revision: &str) -> Result<(), String> {
+fn write_state(path: &Path, child: u32, revision: &str, past_tunnels: bool) -> Result<(), String> {
     let bytes = serde_json::to_vec(
         &json!({"schema":1,"backend":"native-proxy","pid":std::process::id(),
-        "childPid":child,"configRevision":revision,"startedAtUnixMs":now()?.as_millis()}),
+        "childPid":child,"configRevision":revision,"pastTunnels":past_tunnels,"startedAtUnixMs":now()?.as_millis()}),
     )
     .map_err(|error| error.to_string())?;
     write_private(path, &bytes)
@@ -181,7 +181,11 @@ fn card() -> Option<String> {
     let network = bez_platform::adapters::linux_network::observe();
     network["interface"].as_str().map(str::to_owned)
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn card() -> Option<String> {
+    bez_platform::adapters::windows_network::card()
+}
+#[cfg(target_os = "macos")]
 fn card() -> Option<String> {
     None
 }
@@ -209,6 +213,15 @@ fn tunnel_copy(root: &Path, source: &Value, card: &str) -> Result<PathBuf, Strin
 /// `past_tunnels` ties the engine to the network card: the full VPN sends
 /// everything else on this computer into the engine.
 pub(super) fn run(binary: &Path, config: &Path, past_tunnels: bool) -> Result<i32, String> {
+    signals()?;
+    loop {
+        if let Some(code) = keep(binary, config, past_tunnels)? {
+            return Ok(code);
+        }
+    }
+}
+/// Keeps one engine. `None` asks for a new one: the network card has changed.
+fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>, String> {
     #[cfg(unix)]
     {
         let uid = unsafe { libc::getuid() };
@@ -231,12 +244,11 @@ pub(super) fn run(binary: &Path, config: &Path, past_tunnels: bool) -> Result<i3
     let source = read_source(config)?;
     let revision = hash_bytes(&source);
     let runtime: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
-    signals()?;
     let mut bound = None;
     let mut effective = config.to_owned();
     if past_tunnels {
         let Some(card) = wait_for_card(root) else {
-            return Ok(0);
+            return Ok(Some(0));
         };
         effective = tunnel_copy(root, &runtime, &card)?;
         bound = Some(card);
@@ -277,9 +289,9 @@ pub(super) fn run(binary: &Path, config: &Path, past_tunnels: bool) -> Result<i3
     };
     #[cfg(windows)]
     {
-        owned.job = Some(windows_job::Job::own(&owned.child)?);
+        owned.job = Some(crate::windows_job::Job::own(&owned.child)?);
     }
-    write_state(&owned.state_path, owned.child.id(), &revision)?;
+    write_state(&owned.state_path, owned.child.id(), &revision, past_tunnels)?;
     let mut guard = GuardWatch::new(revision);
     let mut guard_checked = Instant::now()
         .checked_sub(Duration::from_secs(1))
@@ -287,10 +299,10 @@ pub(super) fn run(binary: &Path, config: &Path, past_tunnels: bool) -> Result<i3
     loop {
         if STOP.load(Ordering::Relaxed) || stop_latch(root) {
             owned.stop()?;
-            return Ok(0);
+            return Ok(Some(0));
         }
         if let Some(status) = owned.child.try_wait().map_err(|error| error.to_string())? {
-            return Ok(status.code().unwrap_or(1));
+            return Ok(Some(status.code().unwrap_or(1)));
         }
         if guard_checked.elapsed() >= Duration::from_secs(1) {
             guard.tick(binary, config, Some(&runtime), owned.child.id())?;
@@ -299,97 +311,13 @@ pub(super) fn run(binary: &Path, config: &Path, past_tunnels: bool) -> Result<i3
             // network it waits for one to return.
             let now = bound.as_ref().and_then(|_| card());
             if now.is_some() && now != bound {
-                return Err("the network card has changed; restart required".into());
+                owned.stop()?;
+                return Ok(None);
             }
         }
         thread::sleep(Duration::from_millis(100));
     }
 }
-#[cfg(windows)]
-mod windows_job {
-    use std::{ffi::c_void, os::windows::io::AsRawHandle, process::Child};
-    type Handle = *mut c_void;
-    #[repr(C)]
-    #[derive(Default)]
-    struct BasicLimits {
-        process_time: i64,
-        job_time: i64,
-        flags: u32,
-        min_working_set: usize,
-        max_working_set: usize,
-        active_processes: u32,
-        affinity: usize,
-        priority: u32,
-        scheduling: u32,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct IoCounters {
-        read_operations: u64,
-        write_operations: u64,
-        other_operations: u64,
-        read_bytes: u64,
-        write_bytes: u64,
-        other_bytes: u64,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct ExtendedLimits {
-        basic: BasicLimits,
-        io: IoCounters,
-        process_memory: usize,
-        job_memory: usize,
-        peak_process_memory: usize,
-        peak_job_memory: usize,
-    }
-    #[link(name = "Kernel32")]
-    extern "system" {
-        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
-        fn SetInformationJobObject(
-            job: Handle,
-            class: i32,
-            information: *const c_void,
-            size: u32,
-        ) -> i32;
-        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
-        fn CloseHandle(handle: Handle) -> i32;
-    }
-    pub(super) struct Job(Handle);
-    impl Job {
-        pub(super) fn own(child: &Child) -> Result<Self, String> {
-            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if handle.is_null() {
-                return Err("cannot create owned proxy job".into());
-            }
-            let job = Self(handle);
-            let mut limits = ExtendedLimits::default();
-            limits.basic.flags = 0x2000;
-            if unsafe {
-                SetInformationJobObject(
-                    handle,
-                    9,
-                    &limits as *const _ as *const c_void,
-                    std::mem::size_of::<ExtendedLimits>() as u32,
-                )
-            } == 0
-            {
-                return Err("cannot bind proxy job lifetime".into());
-            }
-            if unsafe { AssignProcessToJobObject(handle, child.as_raw_handle()) } == 0 {
-                return Err("cannot own proxy child process".into());
-            }
-            Ok(job)
-        }
-    }
-    impl Drop for Job {
-        fn drop(&mut self) {
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

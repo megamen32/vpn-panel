@@ -109,9 +109,10 @@ pub(super) fn status(mut snapshot: Value) -> Value {
         crate::native_cli::vpn_installed(),
         crate::native_cli::native_runner().is_ok_and(|runner| runner.is_file()),
     );
-    let (kill_switch, setup) = crate::native_cli::vpn_offer();
-    state["vpn"]["killSwitch"] = json!(kill_switch);
-    state["vpn"]["setup"] = json!(setup);
+    let offer = json!(crate::native_cli::vpn_offer());
+    for name in ["killSwitch", "setup", "setupHere"] {
+        state["vpn"][name] = offer[name].clone();
+    }
     state["routeHistory"] = history_view(&state["network"], &config);
     state
 }

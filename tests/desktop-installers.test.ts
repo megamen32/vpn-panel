@@ -108,7 +108,7 @@ test("packaged Swift sources match the exact generated CLI heredoc bytes", () =>
 
 test("Windows installer embeds the complete shared native client and pinned engine without personal files", () => {
  const source=windowsInstallerSource({artifact:"out/Bez.exe",script:"work/setup.ps1",core:"scripts/desktop/bez-native-install.ps1",payload:"work/native",icon:"icon/app.ico"});
- for(const name of ["bez.exe","bez-tray.exe","bez-native-xray.exe","bez-native-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json"]){
+ for(const name of ["bez.exe","bez-tray.exe","bez-native-xray.exe","bez-native-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json"]){
   assert.ok(source.includes("File /oname="+name+" "), "missing complete payload component "+name);
  }
  assert.ok(source.includes('Icon "icon/app.ico"'));
@@ -154,7 +154,7 @@ test("NSIS compiles the generated installer with native literal paths",{skip:!na
  assert.ok(receipt.cases.length>=1);
  for(const result of receipt.cases){
   assert.equal(result.compiled,true);assert.equal(result.exactOutputPath,true);
-  assert.equal(result.embeddedFiles,13);assert.equal(result.missingSourceRejected,true);
+  assert.equal(result.embeddedFiles,15);assert.equal(result.missingSourceRejected,true);
  }
  t.diagnostic(JSON.stringify(receipt));
 });

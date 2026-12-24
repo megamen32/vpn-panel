@@ -3,11 +3,14 @@
 use super::*;
 use bez_core::policy::full_tunnel::{servers, Request};
 
-pub(super) const NOT_SET_UP: &str =
-    "Полному VPN один раз нужен пароль администратора. Выполните в терминале: bezvpn vpn setup";
-/// Installed by the administrator, belongs to root.
-const PROGRAMS: &str = "/usr/local/lib/bezvpn";
-const PHASE: &str = "/run/bezvpn/status.json";
+#[cfg(target_os = "linux")]
+#[path = "linux_administrator.rs"]
+mod administrator;
+#[cfg(windows)]
+#[path = "windows_administrator.rs"]
+mod administrator;
+use administrator::HAS_KILL_SWITCH;
+
 /// The version of the administrator's part this client can talk to.
 const PROTOCOL: &str = "1";
 /// What this user asked for. While it is there the engine keeps out of the
@@ -16,7 +19,7 @@ const REQUEST: &str = "full-tunnel.json";
 const KILL_SWITCH: &str = "kill-switch";
 
 pub(crate) fn vpn_installed() -> bool {
-    text(&Path::new(PROGRAMS).join("protocol")).is_ok_and(|found| found.trim() == PROTOCOL)
+    administrator::protocol().is_ok_and(|found| found.trim() == PROTOCOL)
 }
 pub(super) fn requested(root: &Path) -> Result<Option<Request>> {
     let path = root.join(REQUEST);
@@ -39,10 +42,7 @@ fn wanted(root: &Path) -> Result<Request> {
     .map_err(Into::into)
 }
 fn phase(expected: &str) -> bool {
-    fs::read(PHASE)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|value| value["phase"] == expected)
+    administrator::status().is_some_and(|value| value["phase"] == expected)
 }
 fn open() -> bool {
     phase("open")
@@ -56,30 +56,10 @@ pub(super) fn observed(root: &Path) -> Option<bool> {
     }
 }
 
-/// Words of the administrator's part. It answers for people.
-fn administrator(action: &str, input: Option<&[u8]>) -> Result<()> {
-    let program = Path::new(PROGRAMS).join("tunnel");
-    let words = ["tunnel", action];
-    let result = if uid() == 0 {
-        run(&program, &words, input, 30)
-    } else {
-        let program = program.to_str().ok_or("нечитаемый путь")?;
-        let sudo = Path::new("/usr/bin/sudo");
-        run(sudo, &["-n", program, "tunnel", action], input, 30)
-    }?;
-    if result.status == 0 {
-        return Ok(());
-    }
-    if result.stderr.contains("password is required") {
-        return Err(NOT_SET_UP.into());
-    }
-    let reason = result.stderr.trim();
-    Err(reason.strip_prefix("BezVPN: ").unwrap_or(reason).into())
-}
 fn ask(root: &Path, request: &Request) -> Result<()> {
     let bytes = serde_json::to_vec(request)?;
     atomic_write(&root.join(REQUEST), &bytes)?;
-    administrator("on", Some(&bytes))
+    administrator::on(&bytes)
 }
 
 pub(crate) fn vpn_status() -> Result<VpnStatus> {
@@ -92,7 +72,7 @@ pub(crate) fn vpn_status() -> Result<VpnStatus> {
 }
 pub(super) fn vpn_on(root: &Path, requested: &str) -> Result<()> {
     if !matches!(requested, "auto" | "sing-box") {
-        return Err("на Linux полный VPN включается через sing-box".into());
+        return Err("на этой системе полный VPN включается через sing-box".into());
     }
     let request = wanted(root)?;
     atomic_write(&root.join(REQUEST), &serde_json::to_vec(&request)?)?;
@@ -100,7 +80,7 @@ pub(super) fn vpn_on(root: &Path, requested: &str) -> Result<()> {
         if open() {
             Ok(())
         } else {
-            administrator("on", Some(&serde_json::to_vec(&request)?))
+            administrator::on(&serde_json::to_vec(&request)?)
         }
     });
     if let Err(error) = result {
@@ -116,7 +96,7 @@ pub(super) fn vpn_off_mode(root: &Path, resume_local: bool) -> Result<()> {
     if !root.join(REQUEST).exists() {
         return Ok(());
     }
-    administrator("off", None)?;
+    administrator::off()?;
     remove_if_exists(&root.join(REQUEST))?;
     if resume_local && loaded(root)? {
         ensure_daemon(root)?;
@@ -136,49 +116,57 @@ pub(super) fn follow_servers(root: &Path) -> Result<()> {
 }
 
 pub(super) fn kill_switch(root: &Path) -> bool {
-    text(&root.join(KILL_SWITCH)).is_ok_and(|value| value.trim() == "enabled=1")
+    HAS_KILL_SWITCH && text(&root.join(KILL_SWITCH)).is_ok_and(|value| value.trim() == "enabled=1")
 }
 /// The tunnel was asked for and nothing may go around it.
 pub(super) fn guarded(root: &Path) -> bool {
     kill_switch(root) && observed(root).is_some()
 }
 pub(super) fn set_kill_switch(root: &Path, on: bool) -> Result<()> {
+    if !HAS_KILL_SWITCH {
+        return Err("kill switch на этой системе пока недоступен".into());
+    }
     let value = format!("enabled={}\n", u8::from(on));
     atomic_write(&root.join(KILL_SWITCH), value.as_bytes())?;
     follow_servers(root)
 }
 
-/// Asks for the password in the terminal and installs the administrator's part.
+/// Asks the administrator once and installs their part.
 pub(super) fn vpn_setup(root: &Path) -> Result<()> {
-    let engine = root.join("bin/sing-box");
+    let engine = root.join("bin").join(administrator::SING_BOX_NAME);
     if !engine.is_file() {
         return Err(
-            "в этой установке нет sing-box: скачайте BezVPN для Linux заново и запустите setup"
-                .into(),
+            "в этой установке нет sing-box: скачайте BezVPN заново и установите поверх".into(),
         );
     }
-    let runner = native_runner()?;
-    let mut command = if uid() == 0 {
-        std::process::Command::new(&runner)
+    administrator::setup(&engine)
+}
+pub(super) fn tunnel_offer(root: &Path) -> VpnOffer {
+    let engine = root.join("bin").join(administrator::SING_BOX_NAME);
+    if vpn_installed() {
+        VpnOffer {
+            kill_switch: HAS_KILL_SWITCH.then(|| kill_switch(root)),
+            ..VpnOffer::default()
+        }
+    } else if engine.is_file() {
+        VpnOffer {
+            setup: Some(administrator::SETUP),
+            setup_here: administrator::ASKS_IN_A_WINDOW,
+            ..VpnOffer::default()
+        }
     } else {
-        let mut sudo = std::process::Command::new("/usr/bin/sudo");
-        sudo.arg("--").arg(&runner);
-        sudo
-    };
-    let done = command
-        .args(["tunnel", "install"])
-        .arg(&engine)
-        .status()
-        .map_err(|error| format!("не удалось запустить sudo: {error}"))?;
-    if !done.success() {
-        return Err("полный VPN не настроен".into());
+        VpnOffer::default()
     }
-    Ok(())
+}
+/// Why the full VPN cannot be switched on here yet.
+pub(super) fn vpn_refusal() -> Option<&'static str> {
+    (!vpn_installed()).then_some(administrator::NOT_SET_UP)
 }
 /// Takes the administrator's part away together with its rights.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn uninstall() -> Result<()> {
     if vpn_installed() {
-        administrator("uninstall", None)?;
+        administrator::uninstall()?;
     }
     Ok(())
 }

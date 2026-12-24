@@ -1,0 +1,68 @@
+name: Bez full VPN on Windows
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/bez-autoheal/crates/bez-core/src/policy/full_tunnel.rs"
+      - "rust/bez-autoheal/crates/bez-platform/src/adapters/windows_*"
+      - "rust/bez-autoheal/crates/bez-agent/src/bin/native_xray/**"
+      - "rust/bez-autoheal/crates/bez-agent/src/native_cli/full_tunnel.rs"
+      - "rust/bez-autoheal/crates/bez-agent/src/native_cli/windows*.rs"
+      - "scripts/test-windows-vpn.ps1"
+      - "scripts/desktop/dependencies.json"
+      - ".github/workflows/bez-windows-vpn.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bez-windows-vpn-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vpn:
+    if: github.event.repository.private == false
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the client
+        working-directory: rust/bez-autoheal
+        run: |
+          cargo build --locked --release -p bez-agent --bin bez --bin bez-native-xray
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+      - name: Fetch the pinned engines
+        run: |
+          $ErrorActionPreference='Stop'
+          $pins=(Get-Content -Raw scripts/desktop/dependencies.json|ConvertFrom-Json).windows.${{ matrix.arch }}
+          $engine=Join-Path $env:RUNNER_TEMP 'engine'
+          foreach($name in @('xray','singbox')){
+            $archive=Join-Path $env:RUNNER_TEMP ($name+'.zip')
+            & curl.exe --fail --location --silent --show-error --retry 3 --output $archive $pins.$name.url
+            if($LASTEXITCODE -ne 0){throw "Cannot fetch $name"}
+            if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $pins.$name.sha256){throw "Unexpected contents of $name"}
+            Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $env:RUNNER_TEMP $name)
+          }
+          [void](New-Item -ItemType Directory -Path $engine)
+          foreach($file in @('xray.exe','geoip.dat','geosite.dat')){Copy-Item (Join-Path $env:RUNNER_TEMP "xray/$file") $engine}
+          Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'singbox') -Recurse -Filter 'sing-box.exe'|Copy-Item -Destination $engine
+      - name: Check the full VPN
+        timeout-minutes: 12
+        run: ./scripts/test-windows-vpn.ps1 -Programs rust/bez-autoheal/target/release -Engine (Join-Path $env:RUNNER_TEMP 'engine')

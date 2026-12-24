@@ -32,3 +32,5 @@ pub mod windows_native;
 pub mod windows_network;
 #[cfg(windows)]
 pub mod windows_proxy;
+#[cfg(windows)]
+pub mod windows_service;

@@ -98,30 +98,37 @@ export async function prepareWindowsPayload({root,platform,commit,version,work,n
  await copyFile(path.join(built.directory,"runtime-manifest.json"),path.join(payload,"runtime-manifest.json"));
  await verifyRuntimeFiles(payload,{commit,platform,version});
  const pins=JSON.parse(await readFile(path.join(root,"scripts/desktop/dependencies.json"),"utf8")).windows?.[platform.split("-")[1]];
- if(!pins?.xray)throw Error("Pinned Windows engine is not available for this architecture");
- const archive=await download(pins.xray,work,"xray.zip"),engine=path.join(work,"xray");
- await rm(engine,{recursive:true,force:true});await mkdir(engine,{recursive:true});
- if(process.platform==="win32"){
-  const extract=path.join(work,"extract.ps1");
-  await writeFile(extract,windowsArchiveExtractionSource());
-  await run("powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",extract,archive,engine],{timeout:60000,maxBuffer:1024*1024});
- }else await run("unzip",["-o","-q",archive,"-d",engine],{timeout:60000});
+ if(!pins?.xray||!pins.singbox)throw Error("Pinned Windows engine is not available for this architecture");
+ const unpack=async(pin,name)=>{
+  const archive=await download(pin,work,name+".zip"),directory=path.join(work,name);
+  await rm(directory,{recursive:true,force:true});await mkdir(directory,{recursive:true});
+  if(process.platform==="win32"){
+   const extract=path.join(work,"extract.ps1");
+   await writeFile(extract,windowsArchiveExtractionSource());
+   await run("powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",extract,archive,directory],{timeout:60000,maxBuffer:1024*1024});
+  }else await run("unzip",["-o","-q",archive,"-d",directory],{timeout:60000});
+  return directory;
+ };
+ const engine=await unpack(pins.xray,"xray"),tunnelRoot=await unpack(pins.singbox,"singbox");
+ // The archive has one folder named after its version.
+ const tunnel=path.join(tunnelRoot,(await readdir(tunnelRoot)).find(name=>name.startsWith("sing-box-"))??"");
  const artifacts={};
- for(const name of ["xray.exe","geoip.dat","geosite.dat"]){
-  const source=path.join(engine,name);
+ for(const [name,from] of [["xray.exe",engine],["geoip.dat",engine],["geosite.dat",engine],["sing-box.exe",tunnel]]){
+  const source=path.join(from,name);
   if(!(await lstat(source)).isFile())throw Error("Incomplete pinned Windows engine payload: "+name);
   await copyFile(source,path.join(payload,name));const bytes=await readFile(path.join(payload,name));
   artifacts[name]={sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
  }
- await writeFile(path.join(payload,"engine-manifest.json"),JSON.stringify({schema:"bez.desktop.engines.v1",platform,xrayArchive:pins.xray,artifacts},null,2)+"\n");
- await writeFile(path.join(payload,"third-party-notices.txt"),"Xray-core v26.6.1\nLicense: Mozilla Public License 2.0\nSource: https://github.com/XTLS/Xray-core/tree/v26.6.1\nThe upstream engine keeps its own package ownership; native runtime updates preserve it.\n");
+ await writeFile(path.join(payload,"engine-manifest.json"),JSON.stringify({schema:"bez.desktop.engines.v1",platform,xrayArchive:pins.xray,singboxArchive:pins.singbox,artifacts},null,2)+"\n");
+ await writeFile(path.join(payload,"third-party-notices.txt"),"Xray-core v26.6.1\nLicense: Mozilla Public License 2.0\nSource: https://github.com/XTLS/Xray-core/tree/v26.6.1\nThe upstream engine keeps its own package ownership; native runtime updates preserve it.\n\nsing-box v1.13.14\nLicense: GNU General Public License 3.0 or later, see LICENSE.sing-box.txt\nSource: https://github.com/SagerNet/sing-box/tree/v1.13.14\nIt runs as a program of its own and carries the full VPN.\n");
+ await copyFile(path.join(tunnel,"LICENSE"),path.join(payload,"LICENSE.sing-box.txt"));
  try{await copyFile(path.join(engine,"LICENSE"),path.join(payload,"LICENSE.Xray.txt"));}catch(error){if(error.code!=="ENOENT")throw error;}
  return {payload,manifest};
 }
 // Compile-time File/OutFile paths keep native separators and literal dollar bytes.
 function nsisPath(value){return String(value).replaceAll('"','$\\"');}
 export function windowsInstallerSource({artifact,script,core,payload,icon,includeLicense=false}){
- const files=[...components.map(name=>artifactFilename("windows-x64",name)),"runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json","third-party-notices.txt"];
+ const files=[...components.map(name=>artifactFilename("windows-x64",name)),"runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json","third-party-notices.txt","LICENSE.sing-box.txt"];
  if(includeLicense)files.push("LICENSE.Xray.txt");
  // Mark the UTF-8 script independently of the Windows ANSI codepage.
  return "\ufeff"+[

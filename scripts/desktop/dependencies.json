@@ -35,12 +35,20 @@
       "xray": {
         "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-windows-64.zip",
         "sha256": "0a1ee8c8a45e11e865c725db195429c79b52ee960407065089c5be586f343248"
+      },
+      "singbox": {
+        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-windows-amd64.zip",
+        "sha256": "f580782c6dd10f7691c66cea1d7c421813c5fbf7e305d1ee7ce0c3a40d196341"
       }
     },
     "arm64": {
       "xray": {
         "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-windows-arm64-v8a.zip",
         "sha256": "b990d739e635c0c3f6fe0ac6d33ebae16d27576816c0bd469706af4f0f5a58b2"
+      },
+      "singbox": {
+        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-windows-arm64.zip",
+        "sha256": "b22b597063ccb0e2e4fff53f677fe896e882ec5560d74d8db4fca5a0fed0a7b6"
       }
     }
   },

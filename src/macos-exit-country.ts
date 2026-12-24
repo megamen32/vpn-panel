@@ -209,7 +209,7 @@ try:
     previous = stored_main_country(APP_DIR, profile)
     changed = main != previous
     if changed:
-        manual = state.exists() and state.read_text().strip() not in ("auto", "auto-maxspeed", "")
+        manual = state.exists() and state.read_text().strip() not in ("auto", "auto-balanced", "auto-maxspeed", "")
         if manual:
             raise ValueError("Для выбора страны включите автоматический маршрут")
         if main != "auto" and main not in main_country_options(config):

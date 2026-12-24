@@ -69,7 +69,7 @@ foreach($name in $components){Assert-Artifact ($name+'.exe') $manifest.artifacts
 $enginePath=Join-Path $PayloadDir 'engine-manifest.json'
 if((Assert-Regular $enginePath).Length -gt 16384){throw 'Engine manifest is too large'}
 $engines=[IO.File]::ReadAllText($enginePath)|ConvertFrom-Json
-$engineFiles=@('xray.exe','geoip.dat','geosite.dat')
+$engineFiles=@('xray.exe','geoip.dat','geosite.dat','sing-box.exe')
 if($engines.schema -cne 'bez.desktop.engines.v1' -or $engines.platform -cne $ExpectedPlatform -or @(Compare-Object $engineFiles @($engines.artifacts.PSObject.Properties.Name)).Count -ne 0){throw 'Invalid engine payload manifest'}
 foreach($name in $engineFiles){Assert-Artifact $name $engines.artifacts.$name}
 if((Assert-Regular $ProvisionPath).Length -gt 16384){throw 'Provisioning response is too large'}
@@ -130,7 +130,7 @@ foreach($name in $engineFiles) {
  else {[void](Assert-Regular $destination)}
 }
 Initialize-Private 'state' "mode=smart`n"
-Initialize-Private 'endpoint' "auto-maxspeed`n"
+Initialize-Private 'endpoint' "auto-balanced`n"
 Initialize-Private 'proxy-mode' "mode=http`n"
 Initialize-Private 'ports' "socks=10808`nhttp=10809`n"
 $clientPath=Join-Path $AppDir 'native-client.json'

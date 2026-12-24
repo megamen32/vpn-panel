@@ -1,0 +1,161 @@
+# The full VPN on a real Windows: one confirmation, then every program goes
+# through the server, names included, and whatever dies gives the network back.
+# Needs an administrator and a machine that nobody works on.
+param(
+ [Parameter(Mandatory)][string]$Programs, # bez.exe, bez-native-xray.exe
+ [Parameter(Mandatory)][string]$Engine    # xray.exe, geoip.dat, geosite.dat, sing-box.exe
+)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$Utf8=[Text.UTF8Encoding]::new($false)
+$Work=Join-Path ([IO.Path]::GetTempPath()) ('bezvpn-'+[Guid]::NewGuid().ToString('N'))
+$App=Join-Path $Work 'BezVPN'
+$Bez=Join-Path ([IO.Path]::GetFullPath($Programs)) 'bez.exe'
+$Curl=Join-Path $env:SystemRoot 'System32\curl.exe'
+$Installed=Join-Path $env:ProgramFiles 'BezVPN'
+$Service='BezVPNTunnel'
+$Rule='BezVPN test server'
+$env:BEZ_DESKTOP_STATE_DIR=$App
+$env:BEZ_HOME=$App
+$env:BEZ_RUNTIME_ROOT=Join-Path $App 'runtime'
+$env:BEZ_XRAY_CONFIG=Join-Path $App 'config.json'
+
+function Say([string]$Text){Write-Host "`n== $Text"}
+function Client([string[]]$Words,[switch]$MayFail){
+ $output=& $Bez @Words 2>&1|Out-String
+ $code=$LASTEXITCODE
+ Write-Host ('bez '+($Words -join ' ')+' -> '+$code+' '+$output.Trim())
+ if($code -ne 0 -and -not $MayFail){throw ('bez '+($Words -join ' ')+' failed: '+$output.Trim())}
+ return $code
+}
+# 403 comes only from the VPN server: the real internet has no such name.
+function Page([string]$Url){
+ $code=& $Curl -q --noproxy '*' --silent --max-time 5 --output NUL --write-out '%{http_code}' $Url
+ return [string]$code
+}
+function Blocked-Opens{(Page 'http://blocked.example/') -ceq '403'}
+function Internet-Opens{@('https://www.gstatic.com/generate_204','https://cp.cloudflare.com/generate_204').Where({(Page $_) -ceq '204'},'First').Count -eq 1}
+function Within([int]$Seconds,[scriptblock]$Test,[string]$Otherwise){
+ $end=[DateTime]::UtcNow.AddSeconds($Seconds)
+ while(-not (& $Test)){
+  if([DateTime]::UtcNow -ge $end){throw $Otherwise}
+  Start-Sleep -Milliseconds 300
+ }
+}
+function Card{Get-NetAdapter -Name 'bezvpn0' -ErrorAction SilentlyContinue}
+function Network{
+ $routes=Get-NetRoute -PolicyStore ActiveStore|Where-Object {$_.DestinationPrefix -in @('0.0.0.0/0','::/0')}|ForEach-Object {$_.InterfaceAlias+' '+$_.NextHop+' '+$_.RouteMetric}|Sort-Object
+ $names=Get-DnsClientServerAddress|Where-Object {$_.ServerAddresses}|ForEach-Object {$_.InterfaceAlias+' '+($_.ServerAddresses -join ',')}|Sort-Object
+ return (@($routes)+@($names)) -join "`n"
+}
+function Write-Settings($Path,$Value){[IO.File]::WriteAllText($Path,($Value|ConvertTo-Json -Depth 12),$Utf8)}
+
+$server=$null
+$before=Network
+try{
+ Say 'A computer without the VPN'
+ [void][IO.Directory]::CreateDirectory((Join-Path $App 'bin'))
+ foreach($name in @('xray.exe','geoip.dat','geosite.dat','sing-box.exe')){Copy-Item -LiteralPath (Join-Path $Engine $name) -Destination (Join-Path $App 'bin')}
+ $path=Get-NetRoute -DestinationPrefix '0.0.0.0/0'|Sort-Object {$_.RouteMetric+$_.InterfaceMetric}|Select-Object -First 1
+ $address=(Get-NetIPAddress -InterfaceIndex $path.InterfaceIndex -AddressFamily IPv4|Select-Object -First 1).IPAddress
+ $id=[Guid]::NewGuid().ToString()
+ if(Blocked-Opens){throw 'the blocked site opens without the VPN'}
+ if(-not (Internet-Opens)){throw 'this machine has no internet'}
+
+ Say 'A VPN server on the address of this computer'
+ $serverSettings=Join-Path $Work 'server.json'
+ Write-Settings $serverSettings ([ordered]@{
+  log=@{loglevel='warning';access=(Join-Path $Work 'server-access.log')}
+  inbounds=@(@{listen=$address;port=24430;protocol='vless';settings=@{clients=@(@{id=$id});decryption='none'}})
+  outbounds=@(@{protocol='freedom';tag='internet';settings=@{domainStrategy='UseIPv4'}},@{protocol='blackhole';tag='answer';settings=@{response=@{type='http'}}})
+  routing=@{rules=@(@{type='field';domain=@('full:blocked.example');outboundTag='answer'})}
+ })
+ [void](New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Program (Join-Path $App 'bin\xray.exe'))
+ Copy-Item -LiteralPath (Join-Path $App 'bin\xray.exe') -Destination (Join-Path $Work 'server.exe')
+ [void](New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Program (Join-Path $Work 'server.exe'))
+ $server=Start-Process -FilePath (Join-Path $Work 'server.exe') -ArgumentList @('run','-config',('"'+$serverSettings+'"')) -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Work 'server.log') -RedirectStandardError (Join-Path $Work 'server-error.log')
+ $settings=[ordered]@{
+  log=@{loglevel='info'}
+  api=@{tag='bez-api';services=@('RoutingService')}
+  inbounds=@(
+   @{tag='socks';listen='127.0.0.1';port=10808;protocol='socks';settings=@{auth='noauth';udp=$true}}
+   @{tag='http';listen='127.0.0.1';port=10809;protocol='http';settings=@{}}
+   @{tag='bez-api';listen='127.0.0.1';port=28111;protocol='dokodemo-door';settings=@{address='127.0.0.1'}}
+  )
+  outbounds=@(
+   @{tag='server';protocol='vless';settings=@{vnext=@(@{address=$address;port=24430;users=@(@{id=$id;encryption='none'})})}}
+   @{tag='direct';protocol='freedom';settings=@{domainStrategy='UseIPv4'}}
+  )
+  routing=@{domainStrategy='AsIs';balancers=@();rules=@(@{type='field';inboundTag=@('bez-api');outboundTag='bez-api'})}
+ }
+ foreach($name in @('config.json','config-base.json')){Write-Settings (Join-Path $App $name) $settings}
+ foreach($pair in @{'state'="mode=all`n";'endpoint'="auto-balanced`n";'proxy-mode'="mode=http`n";'ports'="socks=10808`nhttp=10809`n"}.GetEnumerator()){[IO.File]::WriteAllText((Join-Path $App $pair.Key),$pair.Value,$Utf8)}
+
+ Say 'The administrator allows it once'
+ if((Client @('connection','vpn') -MayFail) -eq 0){throw 'the full VPN came up without the administrator'}
+ [void](Client @('vpn','setup'))
+ if(-not (& sc.exe sdshow $Service|Out-String).Contains('LCRPWPLORC')){throw 'the user may not start and stop the service'}
+ if((Get-Service -Name $Service).Status -cne 'Stopped'){throw 'the service works before anybody asked for the VPN'}
+
+ Say 'The full VPN'
+ [void](Client @('connection','vpn'))
+ if(-not (Blocked-Opens)){throw 'the blocked site does not open'}
+ if(-not (Internet-Opens)){throw 'the internet does not open through the VPN'}
+ if(-not (Select-String -LiteralPath (Join-Path $Work 'server-access.log') -Pattern 'gstatic|cloudflare' -Quiet)){throw 'an ordinary site went past the server'}
+
+ Say 'No name leaves the computer'
+ foreach($resolver in @('8.8.8.8')+@(Get-DnsClientServerAddress -InterfaceIndex $path.InterfaceIndex -AddressFamily IPv4|ForEach-Object {$_.ServerAddresses})){
+  $answer=@(Resolve-DnsName -Name 'blocked.example' -Type A -Server $resolver -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object {$_.Type -eq 'A'}|ForEach-Object {$_.IPAddress})
+  Write-Host ($resolver+' -> '+($answer -join ','))
+  if(@($answer|Where-Object {$_ -notmatch '^198\.1[89]\.'}).Count){throw ('the resolver '+$resolver+' heard the name of a site')}
+ }
+
+ Say 'sing-box is killed, then the whole service'
+ Get-Process -Name 'sing-box'|Stop-Process -Force
+ Within 40 {Blocked-Opens} 'the tunnel did not return after sing-box was killed'
+ Get-Process -Name 'tunnel'|Stop-Process -Force
+ Within 40 {Blocked-Opens} 'the tunnel did not return after the service was killed'
+
+ Say 'The engine dies for good'
+ Get-Process -Name 'bez-native-xray'|Stop-Process -Force
+ Within 60 {(-not (Card)) -and (Internet-Opens)} 'the ordinary internet did not return'
+ if(Blocked-Opens){throw 'the VPN still answers without its engine'}
+ [void](Client @('connection','vpn'))
+ Within 10 {Blocked-Opens} 'the full VPN did not come back'
+
+ Say 'Off leaves nothing behind'
+ [void](Client @('off'))
+ Within 15 {(-not (Card)) -and (Internet-Opens)} 'the ordinary internet did not return after off'
+ if(Blocked-Opens){throw 'the VPN still works after off'}
+ Within 15 {(Get-Service -Name $Service).Status -ceq 'Stopped'} 'the service still works after off'
+ Within 15 {(Network) -ceq $before} ("the network settings changed`nbefore:`n"+$before+"`nafter:`n"+(Network))
+
+ Say 'Remove'
+ & (Join-Path ([IO.Path]::GetFullPath($Programs)) 'bez-native-xray.exe') tunnel uninstall
+ if($LASTEXITCODE -ne 0){throw 'the removal failed'}
+ if(Get-Service -Name $Service -ErrorAction SilentlyContinue){throw 'the service is left'}
+ if(Test-Path -LiteralPath $Installed){throw 'the folder is left'}
+ Say 'Everything passed'
+}catch{
+ Write-Host ('FAILED: '+$_.Exception.Message+"`n"+$_.ScriptStackTrace)
+ # Everything printed here belongs to this test: no account, server or person.
+ $ErrorActionPreference='Continue'
+ foreach($file in @((Join-Path $Installed 'state\status.json'),(Join-Path $Installed 'state\install-error.txt'),(Join-Path $Installed 'state\sing-box.log'),(Join-Path $Installed 'wish\tunnel.json'),(Join-Path $Work 'server.log'),(Join-Path $Work 'server-access.log'),(Join-Path $App 'connection-check.json'),(Join-Path $App 'full-tunnel.json'))+@(Get-ChildItem -Path (Join-Path $App 'runtime-jobs\*.log')|ForEach-Object {$_.FullName})){
+  Write-Host ('--- '+$file)
+  if(Test-Path -LiteralPath $file){Get-Content -LiteralPath $file -Tail 40|Out-Host}else{Write-Host 'absent'}
+ }
+ & sc.exe query $Service|Out-Host
+ & sc.exe qc $Service|Out-Host
+ Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Service Control Manager'} -MaxEvents 15 -ErrorAction SilentlyContinue|Where-Object {$_.Message -match 'BezVPN'}|ForEach-Object {$_.Message}|Out-Host
+ Get-NetAdapter|Format-Table Name,InterfaceDescription,Status|Out-Host
+ Network|Out-Host
+ & $Curl -q --noproxy '*' --verbose --max-time 5 --output NUL 'http://blocked.example/' 2>&1|Out-Host
+ throw
+}finally{
+ $ErrorActionPreference='Continue'
+ & $Bez off 2>&1|Out-Null
+ & $Bez runtime stop 2>&1|Out-Null
+ if($server -and -not $server.HasExited){Stop-Process -Id $server.Id -Force}
+ Get-NetFirewallRule -DisplayName $Rule -ErrorAction SilentlyContinue|Remove-NetFirewallRule
+ if(Get-Service -Name $Service -ErrorAction SilentlyContinue){& sc.exe stop $Service|Out-Null;& sc.exe delete $Service|Out-Null}
+}

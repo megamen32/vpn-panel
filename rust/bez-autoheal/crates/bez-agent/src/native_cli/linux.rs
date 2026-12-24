@@ -4,11 +4,11 @@ pub(super) use super::plain::*;
 use super::*;
 use bez_platform::adapters::linux_service::{Kind, Service};
 use bez_platform::adapters::{linux_network, linux_process};
-use linux_services::ENGINE;
-pub(super) use linux_tunnel::{
-    guarded, kill_switch, set_kill_switch, vpn_off_mode, vpn_on, vpn_setup,
+pub(super) use full_tunnel::{
+    guarded, kill_switch, set_kill_switch, tunnel_offer, vpn_off_mode, vpn_on, vpn_setup,
 };
-pub(crate) use linux_tunnel::{vpn_installed, vpn_status};
+pub(crate) use full_tunnel::{vpn_installed, vpn_status};
+use linux_services::ENGINE;
 
 /// The engine answers questions about its routes here.
 const API_PORT: u16 = 28111;
@@ -66,7 +66,7 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
         text_path(engine_binary(root).canonicalize()?)?,
         text_path(root.join("config.json").canonicalize()?)?,
     ];
-    if linux_tunnel::requested(root)?.is_some() {
+    if full_tunnel::requested(root)?.is_some() {
         arguments.push("past-tunnels".into());
     }
     linux_services::ensure(&Service {
@@ -87,7 +87,7 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    linux_tunnel::follow_servers(root)
+    full_tunnel::follow_servers(root)
 }
 pub(super) fn apply_proxy(root: &Path, mode: &str) -> Result<()> {
     linux_proxy::apply(root, mode)
@@ -103,10 +103,6 @@ pub(super) fn refusal(words: &[&str]) -> Option<&'static str> {
                 .is_none()
                 .then_some(linux_proxy::NO_DESKTOP)
         }
-        ["connection" | "tray-connection", "vpn", ..] | ["vpn", "on", ..] => {
-            (!vpn_installed()).then_some(linux_tunnel::NOT_SET_UP)
-        }
-        ["vpn", ..] => None,
         _ => refusal_without_network_services(words),
     }
 }
@@ -129,7 +125,7 @@ pub(super) fn network_status(brief: bool) -> Result<String> {
 pub(super) fn reading(root: &Path, desktop: &DesktopSnapshot) -> Result<SystemReading> {
     let running = answers(root, desktop);
     let managed = linux_proxy::managed(root);
-    let tunnel = linux_tunnel::observed(root);
+    let tunnel = full_tunnel::observed(root);
     let mut network = linux_network::observe();
     network["available"] = json!(false);
     network["services"] = json!([]);
