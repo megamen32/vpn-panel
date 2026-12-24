@@ -87,6 +87,9 @@ pub const MF_SEPARATOR: u32 = 0x800;
 pub const TPM_RETURNCMD: u32 = 0x100;
 pub const TPM_NONOTIFY: u32 = 0x80;
 pub const TPM_RIGHTBUTTON: u32 = 2;
+pub const IMAGE_ICON: u32 = 1;
+pub const SM_CXSMICON: i32 = 49;
+pub const SM_CYSMICON: i32 = 50;
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -129,15 +132,15 @@ unsafe extern "system" {
     pub fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     pub fn RegisterWindowMessageW(name: *const u16) -> u32;
     pub fn LoadIconW(instance: Handle, name: *const u16) -> Icon;
-    pub fn CreateIcon(
+    pub fn LoadImageW(
         instance: Handle,
+        name: *const u16,
+        kind: u32,
         width: i32,
         height: i32,
-        planes: u8,
-        bits: u8,
-        and_mask: *const u8,
-        xor_mask: *const u8,
-    ) -> Icon;
+        flags: u32,
+    ) -> Handle;
+    pub fn GetSystemMetrics(index: i32) -> i32;
     pub fn DestroyIcon(icon: Icon) -> i32;
     pub fn SetTimer(hwnd: Hwnd, id: usize, milliseconds: u32, callback: *const c_void) -> usize;
     pub fn KillTimer(hwnd: Hwnd, id: usize) -> i32;

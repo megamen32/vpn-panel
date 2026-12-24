@@ -365,6 +365,9 @@ try {
    $shortcutTokens=Split-InstallerWindowsCommandLine ('"'+$link.Path+'" '+$link.Arguments)
    $shortcutInvocation=Get-InstallerLauncherInvocation $shortcutTokens $expectedPowerShell $expectedLauncher 'shortcut'
    Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals((Get-InstallerPathKey $link.WorkingDirectory).TrimEnd('\'),(Get-InstallerPathKey $App).TrimEnd('\'))) 'Start Menu shortcut has another working directory'
+   $iconPath='';[void]$link.GetIconLocation([ref]$iconPath)
+   Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals((Get-InstallerPathKey $iconPath),(Get-InstallerPathKey (Join-Path $App 'bez.ico')))) 'Start Menu shortcut has no Bez icon'
+   Assert-True (Test-Path -LiteralPath $iconPath -PathType Leaf) 'The icon of the Start Menu shortcut is missing'
    # These values are exported only after every token has matched fixed flags,
    # native actions and the exact installed/system paths. No arbitrary Run or
    # shortcut command, arguments, or unrelated registry values are collected.

@@ -65,6 +65,27 @@ async function download(asset,dir,name){
  await run("curl",["--fail","--location","--retry","2","--connect-timeout","10","--max-time","180",asset.url,"--output",file],{timeout:200000,maxBuffer:1024*1024});
  await verifyFile(file,asset.sha256);return file;
 }
+const iconFolder="rust/bez-autoheal/assets/icon";
+/** True when a Windows program carries every image of the .ico: the linker and
+ * the installer compiler both store the images byte for byte. */
+export function carriesIcon(program,ico){
+ const count=ico.readUInt16LE(4);
+ return count>0&&Array.from({length:count},(_,index)=>6+16*index).every(at=>{
+  const start=ico.readUInt32LE(at+12);
+  return program.includes(ico.subarray(start,start+ico.readUInt32LE(at+8)));
+ });
+}
+async function requireIcon(program,icon){
+ if(!carriesIcon(await readFile(program),await readFile(icon)))throw Error("No application icon in "+path.basename(program));
+}
+/** Names that iconutil expects, each with the drawing of its real pixel size. */
+export const macosIconset=Object.fromEntries([16,32,128,256,512].flatMap(size=>[
+ ["icon_"+size+"x"+size+".png","app-"+size+".png"],
+ ["icon_"+size+"x"+size+"@2x.png","app-"+size*2+".png"],
+]));
+export function macosAppPlist(version){
+ return '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.bezrabotnyi.bez.setup</string><key>CFBundleName</key><string>Bez</string><key>CFBundleExecutable</key><string>Bez</string><key>CFBundleIconFile</key><string>Bez</string><key>CFBundleShortVersionString</key><string>'+version+'</string><key>CFBundleVersion</key><string>'+version+'</string><key>NSHighResolutionCapable</key><true/><key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Bez Activation</string><key>CFBundleTypeExtensions</key><array><string>bezactivation</string></array><key>CFBundleTypeRole</key><string>Viewer</string></dict></array></dict></plist>';
+}
 export function windowsArchiveExtractionSource(){
  return "param([string]$Archive,[string]$Destination)\n$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName System.IO.Compression.FileSystem\n[IO.Compression.ZipFile]::ExtractToDirectory($Archive,$Destination)\n";
 }
@@ -99,12 +120,12 @@ export async function prepareWindowsPayload({root,platform,commit,version,work,n
 }
 // Compile-time File/OutFile paths keep native separators and literal dollar bytes.
 function nsisPath(value){return String(value).replaceAll('"','$\\"');}
-export function windowsInstallerSource({artifact,script,core,payload,includeLicense=false}){
+export function windowsInstallerSource({artifact,script,core,payload,icon,includeLicense=false}){
  const files=[...components.map(name=>artifactFilename("windows-x64",name)),"runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json","third-party-notices.txt"];
  if(includeLicense)files.push("LICENSE.Xray.txt");
  // Mark the UTF-8 script independently of the Windows ANSI codepage.
  return "\ufeff"+[
-  "Unicode true","Name \"Bez\"","OutFile \""+nsisPath(artifact)+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
+  "Unicode true","Name \"Bez\"","Icon \""+nsisPath(icon)+"\"","OutFile \""+nsisPath(artifact)+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
   "Section","InitPluginsDir","SetOutPath \"$PLUGINSDIR\"","File /oname=setup.ps1 \""+nsisPath(script)+"\"",
   "File /oname=bez-native-install.ps1 \""+nsisPath(core)+"\"","SetOutPath \"$PLUGINSDIR\\native\"",
   ...files.map(name=>"File /oname="+name+" \""+nsisPath(path.join(payload,name))+"\""),
@@ -144,9 +165,12 @@ export async function buildInstaller(options){
   const {payload}=await prepareWindowsPayload({root,platform,commit,version,work,nativeRuntimeDir:options.nativeRuntimeDir,targetDir:options.targetDir});
   const core=path.join(root,"scripts/desktop/bez-native-install.ps1");
   const includeLicense=await lstat(path.join(payload,"LICENSE.Xray.txt")).then(()=>true,()=>false);
-  const nsi=windowsInstallerSource({artifact,script,core,payload,includeLicense});
+  const icon=path.join(root,iconFolder,"app.ico");
+  for(const name of components)await requireIcon(path.join(payload,artifactFilename(platform,name)),icon);
+  const nsi=windowsInstallerSource({artifact,script,core,payload,icon,includeLicense});
   const input=path.join(work,"setup.nsi");await writeFile(input,nsi);
   await run(options.makensis||process.env.MAKENSIS||"makensis",[process.platform==="win32"?"/V2":"-V2",input],{timeout:60000,maxBuffer:1024*1024});
+  await requireIcon(artifact,icon);
  }else{
   if(process.platform!=="darwin")throw Error("macOS package requires Apple's native toolchain");
   const arch=platform.endsWith("arm64")?"arm64":"x86_64";
@@ -193,8 +217,13 @@ export async function buildInstaller(options){
   const setup=renderTemplate(await readFile(path.join(root,"scripts/desktop/BezSetup.swift.in"),"utf8"),values);
   const input=path.join(work,"BezSetup.swift");await writeFile(input,setup);
   await run("xcrun",["swiftc","-target",arch+"-apple-macos12.0",input,"-o",path.join(app,"MacOS/Bez")],{timeout:180000,maxBuffer:1024*1024});
-  const plist='<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.bezrabotnyi.bez.setup</string><key>CFBundleName</key><string>Bez</string><key>CFBundleExecutable</key><string>Bez</string><key>CFBundleShortVersionString</key><string>'+version+'</string><key>CFBundleVersion</key><string>'+version+'</string><key>NSHighResolutionCapable</key><true/><key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Bez Activation</string><key>CFBundleTypeExtensions</key><array><string>bezactivation</string></array><key>CFBundleTypeRole</key><string>Viewer</string></dict></array></dict></plist>';
-  await writeFile(path.join(app,"Info.plist"),plist);
+  const iconset=path.join(work,"Bez.iconset");
+  await rm(iconset,{recursive:true,force:true});await mkdir(iconset);
+  for(const [name,drawing] of Object.entries(macosIconset))await copyFile(path.join(root,iconFolder,drawing),path.join(iconset,name));
+  await mkdir(path.join(app,"Resources"),{recursive:true});
+  // iconutil fails on a missing or wrong image, so a package cannot lose its icon.
+  await run("iconutil",["--convert","icns",iconset,"--output",path.join(app,"Resources/Bez.icns")],{timeout:60000});
+  await writeFile(path.join(app,"Info.plist"),macosAppPlist(version));
   const scripts=path.join(work,"package-scripts");await mkdir(scripts,{recursive:true});
   const {macosPackagePostinstall}=await import(pathToFileURL(path.join(root,"dist/macos-installer.js")).href);
   if(typeof macosPackagePostinstall!=="function")throw Error("Package privilege setup generator is missing");

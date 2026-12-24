@@ -7,7 +7,7 @@ import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {existsSync} from "node:fs";
 import {copyDesktopInstallers,installerPlatforms} from "../scripts/desktop-installer-artifacts.mjs";
-import {parseArgs,renderTemplate,verifyFile,macosNativeComponentSource,windowsInstallerSource,windowsArchiveExtractionSource} from "../scripts/build-desktop-installers.mjs";
+import {parseArgs,renderTemplate,verifyFile,macosNativeComponentSource,windowsInstallerSource,windowsArchiveExtractionSource,carriesIcon,macosIconset,macosAppPlist} from "../scripts/build-desktop-installers.mjs";
 const sha="a".repeat(40),version="1.3.0";
 test("release staging CLI parses installer selection without starting a build",()=>{
  const noInstallers=spawnSync(process.execPath,[
@@ -107,10 +107,11 @@ test("packaged Swift sources match the exact generated CLI heredoc bytes", () =>
 
 
 test("Windows installer embeds the complete shared native client and pinned engine without personal files", () => {
- const source=windowsInstallerSource({artifact:"out/Bez.exe",script:"work/setup.ps1",core:"scripts/desktop/bez-native-install.ps1",payload:"work/native"});
+ const source=windowsInstallerSource({artifact:"out/Bez.exe",script:"work/setup.ps1",core:"scripts/desktop/bez-native-install.ps1",payload:"work/native",icon:"icon/app.ico"});
  for(const name of ["bez.exe","bez-tray.exe","bez-native-xray.exe","bez-native-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json"]){
   assert.ok(source.includes("File /oname="+name+" "), "missing complete payload component "+name);
  }
+ assert.ok(source.includes('Icon "icon/app.ico"'));
  assert.match(source,/RequestExecutionLevel user/);
  assert.match(source,/File \/oname=bez-native-install.ps1/);
  assert.doesNotMatch(source,/File \/r|File \/oname=(?:native-client|config|state|activation)\./);
@@ -140,7 +141,7 @@ test("NSIS compile-time paths retain Windows separators and literal dollars",()=
  const artifact=String.raw`D:\native space Ω $TEMP $$\Bez.exe`;
  const script=String.raw`D:\native space Ω $TEMP $$\setup.ps1`;
  const core=String.raw`D:\native space Ω $TEMP $$\core.ps1`;
- const source=windowsInstallerSource({artifact,script,core,payload:"fixture/native"});
+ const source=windowsInstallerSource({artifact,script,core,payload:"fixture/native",icon:"fixture/app.ico"});
  assert.ok(source.includes('OutFile "'+artifact+'"'));
  assert.ok(source.includes('File /oname=setup.ps1 "'+script+'"'));
  assert.ok(source.includes('File /oname=bez-native-install.ps1 "'+core+'"'));
@@ -156,4 +157,27 @@ test("NSIS compiles the generated installer with native literal paths",{skip:!na
   assert.equal(result.embeddedFiles,13);assert.equal(result.missingSourceRejected,true);
  }
  t.diagnostic(JSON.stringify(receipt));
+});
+
+const iconFolder=path.resolve("rust/bez-autoheal/assets/icon");
+const pngSize=(png:Buffer)=>[png.readUInt32BE(16),png.readUInt32BE(20)];
+test("a Windows program without every image of the icon is refused",async()=>{
+ const ico=await readFile(path.join(iconFolder,"app.ico"));
+ const last=6+16*(ico.readUInt16LE(4)-1),start=ico.readUInt32LE(last+12);
+ assert.equal(carriesIcon(Buffer.concat([Buffer.from("MZ"),ico]),ico),true);
+ assert.equal(carriesIcon(Buffer.from("MZ program"),ico),false);
+ assert.equal(carriesIcon(ico.subarray(0,start+100),ico),false);
+ // The small sizes for lists and the tray, and the large one for the desktop.
+ const sizes=Array.from({length:ico.readUInt16LE(4)},(_,index)=>ico[6+16*index]||256);
+ for(const size of [16,20,24,32,48,256])assert.ok(sizes.includes(size),"no icon of size "+size);
+});
+test("the macOS application names its icon and every drawing has the size that iconutil expects",async()=>{
+ assert.match(macosAppPlist("1.5.0"),/<key>CFBundleIconFile<\/key><string>Bez<\/string>/);
+ assert.match(macosAppPlist("1.5.0"),/<key>CFBundleShortVersionString<\/key><string>1\.5\.0<\/string>/);
+ assert.equal(Object.keys(macosIconset).length,10);
+ for(const [name,drawing] of Object.entries(macosIconset)){
+  const [,points,double]=/^icon_(\d+)x\d+(@2x)?\.png$/.exec(name)!;
+  const pixels=Number(points)*(double?2:1);
+  assert.deepEqual(pngSize(await readFile(path.join(iconFolder,drawing))),[pixels,pixels],name);
+ }
 });

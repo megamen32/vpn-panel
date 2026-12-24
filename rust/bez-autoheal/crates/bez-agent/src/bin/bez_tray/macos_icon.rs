@@ -100,7 +100,54 @@ impl Drop for NativeImage {
     }
 }
 
+/// The drawing of a sign that belongs to Bez and not to the system set.
+fn own_drawing(symbol: &str) -> Option<&'static [u8]> {
+    match symbol {
+        "bez.grave" => Some(include_bytes!("../../../../../assets/icon/tray-off.png")),
+        "bez.grave.half" => Some(include_bytes!("../../../../../assets/icon/tray-smart.png")),
+        "bez.grave.fill" => Some(include_bytes!("../../../../../assets/icon/tray-full.png")),
+        _ => None,
+    }
+}
+
+unsafe fn own_image(symbol: &str, png: &'static [u8]) -> Result<NativeImage, String> {
+    let with_bytes: unsafe extern "C" fn(Id, Sel, *const u8, usize) -> Id =
+        transmute(objc_msgSend as *const ());
+    let data = with_bytes(
+        class("NSData"),
+        selector("dataWithBytes:length:"),
+        png.as_ptr(),
+        png.len(),
+    );
+    let image: Id = send_id(
+        send0(class("NSImage"), selector("alloc")),
+        selector("initWithData:"),
+        data,
+    );
+    if image.is_null() {
+        return Err("AppKit не прочитал знак Bez".into());
+    }
+    let set_size: unsafe extern "C" fn(Id, Sel, Size) = transmute(objc_msgSend as *const ());
+    // Drawn at double density: 36 pixels for 18 points.
+    set_size(
+        image,
+        selector("setSize:"),
+        Size {
+            width: 18.0,
+            height: 18.0,
+        },
+    );
+    send_bool(image, selector("setTemplate:"), true);
+    Ok(NativeImage {
+        image,
+        rendered_symbols: vec![symbol.into()],
+    })
+}
+
 unsafe fn symbol_image(requested: &str) -> Result<NativeImage, String> {
+    if let Some(png) = own_drawing(requested) {
+        return own_image(requested, png);
+    }
     let image_class = class("NSImage");
     let action = selector("imageWithSystemSymbolName:accessibilityDescription:");
     let supports = send_id::<bool>(image_class, selector("respondsToSelector:"), action);

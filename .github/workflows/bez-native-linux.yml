@@ -77,9 +77,12 @@ jobs:
             "$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA/runtime-manifest.json")
           name="Bez-$version-${{ matrix.platform }}"
           mkdir "$RUNNER_TEMP/package"
+          runtime="$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA"
+          cp rust/bez-autoheal/assets/icon/app-256.png "$runtime/bez.png"
           tar --create --gzip --owner=0 --group=0 --sort=name --mtime="@$(git log -1 --format=%ct)" \
             --file "$RUNNER_TEMP/package/$name.tar.gz" \
-            --directory "$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA" .
+            --directory "$runtime" .
+          tar --list --file "$RUNNER_TEMP/package/$name.tar.gz" ./bez.png
           cd "$RUNNER_TEMP/package"
           sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256"
 

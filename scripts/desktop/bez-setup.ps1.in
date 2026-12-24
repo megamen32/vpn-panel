@@ -113,6 +113,8 @@ function Install-Client([string]$Grant){
 $form=New-Object Windows.Forms.Form
 $form.Text=$Ui.title;$form.Size=New-Object Drawing.Size(430,330)
 $form.StartPosition='CenterScreen';$form.FormBorderStyle='FixedDialog';$form.MaximizeBox=$false
+# A window without the icon still installs the client.
+try{$form.Icon=[Drawing.Icon]::ExtractAssociatedIcon((Join-Path $PayloadDir 'bez-tray.exe'))}catch{}
 $heading=New-Object Windows.Forms.Label
 $heading.Text=$Ui.heading;$heading.Location=New-Object Drawing.Point(24,20);$heading.Size=New-Object Drawing.Size(370,38)
 $heading.Font=New-Object Drawing.Font('Segoe UI',14,[Drawing.FontStyle]::Bold)

@@ -404,7 +404,7 @@ fn malformed_or_unbounded_observations_fail_closed_before_rendering() {
 
 #[test]
 fn compact_view_retains_independent_icons_and_metrics_during_actions() {
-    for (routing, left) in [("smart", "circle.lefthalf.filled"), ("full", "circle.fill")] {
+    for (routing, left) in [("smart", "bez.grave.half"), ("full", "bez.grave.fill")] {
         for (connection, right) in [
             ("smart-dns", "network"),
             ("vpn", "shield"),

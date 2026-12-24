@@ -175,6 +175,10 @@ fn register_startup() -> Result<()> {
         10,
     )?;
     let root = native_cli::state_dir()?;
+    // The programs live in a folder that changes with every version, so the
+    // shortcut takes its icon from a file with a constant place.
+    let icon = root.join("bez.ico");
+    write_private(&icon, include_bytes!("../../../../assets/icon/app.ico"))?;
     let script = format!(
         r#"$ErrorActionPreference='Stop'
 $Bin='{}'
@@ -195,6 +199,7 @@ $Launcher=[IO.Path]::GetFullPath('{}')
 $Shortcut.Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{{0}}" web' -f $Launcher
 $Shortcut.WorkingDirectory=[IO.Path]::GetFullPath('{}')
 $Shortcut.ShowCommand=7
+$Shortcut.SetIconLocation([IO.Path]::GetFullPath('{}'),0)
 $Shortcut.Save()
 Move-Item -LiteralPath $Draft -Destination (Join-Path $Directory 'Bez.lnk') -Force
 $Existing=[Environment]::GetEnvironmentVariable('Path','User')
@@ -204,7 +209,8 @@ $Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.Tr
         quote_ps(&root.join("bin")),
         quote_ps(&powershell()?),
         quote_ps(&launcher()?),
-        quote_ps(&root)
+        quote_ps(&root),
+        quote_ps(&icon)
     );
     // A BOM-bearing file preserves Unicode profiles even with PowerShell 5's
     // legacy console input codepage. No credential is embedded in this helper.

@@ -608,6 +608,26 @@ fn v1_contract() -> serde_json::Value {
     contract
 }
 
+/// The application icon as an address that needs no second request.
+fn icon_address() -> String {
+    include_str!("../../../assets/icon/app-small.svg")
+        .chars()
+        .fold(
+            String::from("data:image/svg+xml,"),
+            |mut address, letter| {
+                if letter.is_ascii_alphanumeric() || "-_.~/:=,;() ".contains(letter) {
+                    address.push(letter);
+                } else {
+                    let mut bytes = [0; 4];
+                    for byte in letter.encode_utf8(&mut bytes).bytes() {
+                        let _ = write!(address, "%{byte:02X}");
+                    }
+                }
+                address
+            },
+        )
+}
+
 /// The single Bez web page. `/advanced` is kept as an alias so old bookmarks
 /// and tray builds that still link there open the same page.
 fn interactive_page(csrf_token: &str) -> WebResponse {
@@ -619,7 +639,9 @@ fn interactive_page(csrf_token: &str) -> WebResponse {
     WebResponse::new(
         StatusCode::Ok,
         ContentType::Html,
-        include_str!("web/assets/advanced.html").replace("\"__BEZ_CSRF__\"", &token),
+        include_str!("web/assets/advanced.html")
+            .replace("\"__BEZ_CSRF__\"", &token)
+            .replace("__BEZ_ICON__", &icon_address()),
     )
 }
 
@@ -2535,6 +2557,9 @@ mod tests {
             }
             assert!(response.body.contains("safe-token"));
             assert!(!response.body.contains("__BEZ_CSRF__"));
+            assert!(response
+                .body
+                .contains("href=\"data:image/svg+xml,%3Csvg xmlns=%22http://"));
             bodies.push(response.body);
         }
         assert_eq!(bodies[0], bodies[1], "there is one web page, not two");

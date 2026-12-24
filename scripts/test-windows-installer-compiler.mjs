@@ -4,11 +4,12 @@ import {mkdtemp,mkdir,readFile,writeFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {spawnSync} from "node:child_process";
-import {pathToFileURL} from "node:url";
-import {windowsInstallerSource} from "./build-desktop-installers.mjs";
+import {fileURLToPath,pathToFileURL} from "node:url";
+import {windowsInstallerSource,carriesIcon} from "./build-desktop-installers.mjs";
 
 // Compile the actual generator against tiny local files before expensive native
 // builds. The resulting fixture is never executed or used as a release artifact.
+const applicationIcon=fileURLToPath(new URL("../rust/bez-autoheal/assets/icon/app.ico",import.meta.url));
 export async function verifyWindowsInstallerCompiler(makensis){
  const root=await mkdtemp(path.join(tmpdir(),"bez-nsis space Ω $TEMP $$-"));
  const cases=[];
@@ -25,7 +26,7 @@ export async function verifyWindowsInstallerCompiler(makensis){
    await writeFile(script,"# compiler fixture only\n");
    await writeFile(core,"# compiler fixture only\n");
    for(const name of names)await writeFile(path.join(payload,name),Buffer.from("fixture "+name+"\u0000\u00ff"));
-   await writeFile(input,windowsInstallerSource({artifact,script,core,payload,includeLicense:true}));
+   await writeFile(input,windowsInstallerSource({artifact,script,core,payload,icon:applicationIcon,includeLicense:true}));
    // Reproduce a Windows ANSI fallback even on UTF-8 development hosts.
    // The generated source BOM must override it without changing literal paths.
    const flag=process.platform==="win32"?"/":"-";
@@ -37,6 +38,7 @@ export async function verifyWindowsInstallerCompiler(makensis){
    const bytes=await readFile(artifact);
    assert.equal(bytes.subarray(0,2).toString("ascii"),"MZ","exact output path must contain an installer");
    assert.ok(bytes.length>2,"compiler output is empty");
+   assert.ok(carriesIcon(bytes,await readFile(applicationIcon)),"the installer has no application icon");
    // A missing source must fail compilation, not silently produce a partial package.
    await rm(script);await rm(artifact);
    const missing=compile();

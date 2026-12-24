@@ -35,8 +35,8 @@ enum Event {
 }
 struct State {
     hwnd: Hwnd,
-    icon: Icon,
-    custom_icon: bool,
+    icon_on: Icon,
+    icon_off: Icon,
     registered: bool,
     notification_operation: Value,
     notification_first_operation: Value,
@@ -187,7 +187,18 @@ unsafe fn icon_data(state: &State) -> NotifyIconData {
     data.id = 1;
     data.flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.callback = ICON_EVENT;
-    data.icon = state.icon;
+    // Colour means that traffic goes through Bez right now. Off and "no answer"
+    // are grey, and the tooltip tells which of the two it is.
+    let working = state.api_error.is_none()
+        && state
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.connection != "off");
+    data.icon = if working {
+        state.icon_on
+    } else {
+        state.icon_off
+    };
     set_text(&mut data.tip, &tooltip(state));
     data
 }
@@ -493,9 +504,8 @@ unsafe extern "system" fn window_proc(
                 if let Some(s) = slot.borrow_mut().take() {
                     let _ = s.sender.send(Work::Stop);
                     Shell_NotifyIconW(NIM_DELETE, &icon_data(&s));
-                    if s.custom_icon {
-                        DestroyIcon(s.icon);
-                    }
+                    DestroyIcon(s.icon_on);
+                    DestroyIcon(s.icon_off);
                 }
             });
             PostQuitMessage(0);
@@ -504,31 +514,22 @@ unsafe extern "system" fn window_proc(
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
     }
 }
-unsafe fn bez_icon(instance: Handle) -> (Icon, bool) {
-    let mut pixels = [0u8; 32 * 32 * 4];
-    let mut mask = [0xffu8; 32 * 32 / 8];
-    for y in 0..32usize {
-        for x in 0..32usize {
-            if (3..29).contains(&x) && (3..29).contains(&y) {
-                let i = (y * 32 + x) * 4;
-                let white = (10..13).contains(&x) && (8..25).contains(&y)
-                    || ((8..11).contains(&y) || (15..18).contains(&y) || (22..25).contains(&y))
-                        && (10..21).contains(&x)
-                    || (19..23).contains(&x) && ((10..15).contains(&y) || (18..22).contains(&y));
-                pixels[i..i + 4].copy_from_slice(if white {
-                    &[255, 255, 255, 255]
-                } else {
-                    &[215, 100, 35, 255]
-                });
-                mask[y * 4 + x / 8] &= !(0x80 >> (x % 8));
-            }
-        }
-    }
-    let icon = CreateIcon(instance, 32, 32, 1, 32, mask.as_ptr(), pixels.as_ptr());
+/// An icon that the build puts into this program, in the size the notification
+/// area asks for: 1 is the application icon, 2 is the same one in grey.
+unsafe fn bez_icon(instance: Handle, id: u16) -> Icon {
+    let icon = LoadImageW(
+        instance,
+        usize::from(id) as *const u16,
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        0,
+    );
     if icon.is_null() {
-        (LoadIconW(ptr::null_mut(), 32512usize as *const u16), false)
+        // A shared system icon: destroying it later changes nothing.
+        LoadIconW(ptr::null_mut(), 32512usize as *const u16)
     } else {
-        (icon, true)
+        icon
     }
 }
 pub fn run(client: Client) -> Result<(), String> {
@@ -591,13 +592,12 @@ pub fn run(client: Client) -> Result<(), String> {
         if hwnd.is_null() {
             return Err("cannot create tray message window".into());
         }
-        let (icon, custom_icon) = bez_icon(instance);
         let (work_tx, work_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let mut state = State {
             hwnd,
-            icon,
-            custom_icon,
+            icon_on: bez_icon(instance, 1),
+            icon_off: bez_icon(instance, 2),
             registered: false,
             notification_operation: Value::Null,
             notification_first_operation: Value::Null,

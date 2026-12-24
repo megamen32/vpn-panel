@@ -1,4 +1,6 @@
 //! Pure two-axis macOS icon plan. No routing or connection settings are changed.
+//! The left sign is the tombstone of the application icon: empty when Bez is
+//! off, half filled for smart routing, filled when all traffic goes through it.
 use super::DesktopTraySnapshot;
 use serde::Serialize;
 
@@ -38,8 +40,8 @@ impl RoutingPolicy {
 
     fn symbol(&self) -> &'static str {
         match self {
-            Self::Smart => "circle.lefthalf.filled",
-            Self::Full => "circle.fill",
+            Self::Smart => "bez.grave.half",
+            Self::Full => "bez.grave.fill",
             Self::Other(_) | Self::Unknown => "questionmark.circle",
         }
     }
@@ -82,7 +84,7 @@ impl ObservedConnection {
 
     fn symbol(self) -> &'static str {
         match self {
-            Self::Off => "circle",
+            Self::Off => "bez.grave",
             Self::Type(ConnectionType::SmartDns) => "network",
             Self::Type(ConnectionType::Vpn) => "shield",
             Self::Type(ConnectionType::Proxy) => "arrow.left.arrow.right",
@@ -140,9 +142,9 @@ pub fn icon_plan(state: &IconState) -> IconPlan {
     let routing_label = format!("Маршрутизация: {}", state.routing.label());
     let connection_label = format!("Подключение: {}", state.connection.label());
     let glyphs = if state.connection == ObservedConnection::Off {
-        // Off is one empty circle; there is no invented remembered type.
+        // Off is one empty tombstone; there is no invented remembered type.
         vec![TemplateGlyph {
-            symbol: "circle",
+            symbol: "bez.grave",
             x: 6,
             y: 0,
             width: 18,
@@ -202,7 +204,7 @@ mod tests {
 
     #[test]
     fn all_six_combinations_keep_both_axes_independent() {
-        for (routing, left) in [("smart", "circle.lefthalf.filled"), ("full", "circle.fill")] {
+        for (routing, left) in [("smart", "bez.grave.half"), ("full", "bez.grave.fill")] {
             for (connection, right) in [
                 ("smart-dns", "network"),
                 ("vpn", "shield"),
@@ -242,11 +244,11 @@ mod tests {
     }
 
     #[test]
-    fn off_has_one_empty_circle_and_no_remembered_type() {
+    fn off_has_one_empty_tombstone_and_no_remembered_type() {
         let snapshot = snapshot(Some("full"), "off");
         let plan = icon_plan(&IconState::observe(Some(&snapshot), false, false));
         assert_eq!(plan.glyphs.len(), 1);
-        assert_eq!(plan.glyphs[0].symbol, "circle");
+        assert_eq!(plan.glyphs[0].symbol, "bez.grave");
         assert_eq!(plan.connection_label, "Подключение: выключено");
         assert_eq!(plan.routing_label, "Маршрутизация: Полная");
     }
@@ -274,7 +276,7 @@ mod tests {
     fn unknown_connection_preserves_known_routing() {
         let snapshot = snapshot(Some("smart"), "unknown");
         let plan = icon_plan(&IconState::observe(Some(&snapshot), false, false));
-        assert_eq!(plan.glyphs[0].symbol, "circle.lefthalf.filled");
+        assert_eq!(plan.glyphs[0].symbol, "bez.grave.half");
         assert_eq!(plan.glyphs[1].symbol, "questionmark.circle");
         assert!(plan.connection_label.ends_with("неизвестно"));
     }
