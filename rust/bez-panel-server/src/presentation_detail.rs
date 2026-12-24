@@ -27,14 +27,14 @@ fn dns(u: &Value, api: &str, base: &str) -> String {
                 "{base}/sub/{}/smart-dns.mobileconfig",
                 encoded(u["token"].as_str().unwrap_or_default(), false)
             );
+            // On a line of its own: the public copy has a shorter domain, and the
+            // formatter would lay the call out differently there.
+            let doh = format!("https://dns.example.com/dns-query/{id}");
             format!(
                 "<p>{}</p>{}{}{}{}{}",
                 escape(id),
                 copy("Copy client ID", id),
-                copy(
-                    "DoH",
-                    &format!("https://dns.example.com/dns-query/{id}")
-                ),
+                copy("DoH", &doh),
                 copy("DoT", &format!("{id}.dns.example.com")),
                 if u["token"].is_string() {
                     format!(
