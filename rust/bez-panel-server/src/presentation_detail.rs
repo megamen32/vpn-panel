@@ -114,9 +114,9 @@ fn settings(v: &Value) -> String {
         ("per-app-proxy-mode", "Per-app proxy mode", "off on bypass"),
     ];
     OPTIONS.iter().map(|&(key,label,values)|{
-        let options=values.split_whitespace().map(|s|format!("<option{}>{s}</option>",if v[key]==s||v[key].as_bool().is_some_and(|b|b.to_string()==s){" selected"}else{""})).collect::<String>();
+        let options=values.split_whitespace().map(|s|format!("<option{}>{s}</option>",if v[key]==s||v[key].as_bool().is_some_and(|b|b.to_string()==s){" selected"}else{""})).collect::<Vec<_>>().concat();
         format!(r#"<label class="happ-setting-row">{label}<select name="happ_{key}">{options}</select></label>"#)
-    }).collect()
+    }).collect::<Vec<_>>().concat()
 }
 fn happ(data: &Value, api: &str, provider: &str) -> String {
     let install = &data["install"];
@@ -145,7 +145,8 @@ fn happ(data: &Value, api: &str, provider: &str) -> String {
                 )
             )
         })
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .concat();
     let limit = count(install, "install_limit");
     format!(
         r#"<p>{} · {} / {limit} devices · {}</p>{}{}{}{}{}<ul>{rows}</ul><form method="post" action="{api}/happ/settings">{}<button class="btn btn-primary">Save Happ settings</button></form>{}{}"#,
@@ -196,7 +197,8 @@ fn support(row: &Value, api: &str) -> String {
             .iter()
             .take(if mac { 12 } else { 6 })
             .map(|s| format!("<option>{s}</option>"))
-            .collect::<String>();
+            .collect::<Vec<_>>()
+            .concat();
         format!(
             r#"Allowed until {}<form method="post" action="{api}/bez-support/{device}"><select name="action">{choices}</select><button class="btn btn-primary">Send action</button></form>"#,
             text(row, "consent_until")
@@ -223,7 +225,8 @@ fn diagnostics(v: &Value, api: &str) -> String {
             let routes = items(&state["activeRoutes"])
                 .iter()
                 .map(|r| format!("<li>{}: {}</li>", text(r, "group"), text(r, "endpoint")))
-                .collect::<String>();
+                .collect::<Vec<_>>()
+                .concat();
             format!(
                 "<p>{} · {description} · {} · {} · {}</p><ul>{routes}</ul>",
                 text(d, "installation"),
@@ -236,15 +239,17 @@ fn diagnostics(v: &Value, api: &str) -> String {
                 text(&state["lastError"], "code")
             )
         })
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .concat();
     let reports=items(&v["reports"]).iter().map(|r|{
-        let samples=items(&r["samples"]).iter().take(128).map(|s|format!("<tr><td>{} / {}</td><td>{}</td><td>{}</td><td>{}</td></tr>",text(s,"group"),text(s,"endpoint"),escape(&s["latencyMs"].to_string()),escape(&s["speedMbps"].to_string()),s["reachable"]==true)).collect::<String>();
+        let samples=items(&r["samples"]).iter().take(128).map(|s|format!("<tr><td>{} / {}</td><td>{}</td><td>{}</td><td>{}</td></tr>",text(s,"group"),text(s,"endpoint"),escape(&s["latencyMs"].to_string()),escape(&s["speedMbps"].to_string()),s["reachable"]==true)).collect::<Vec<_>>().concat();
         format!("<details><summary>{} · {} · {}</summary><table><tr><th>Route</th><th>ms</th><th>Mbps</th><th>Reachable</th></tr>{samples}</table></details>",text(r,"installation"),text(r,"checked_at"),text(r,"strategy"))
-    }).collect::<String>();
+    }).collect::<Vec<_>>().concat();
     let sessions = items(&v["support"])
         .iter()
         .map(|d| support(d, api))
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .concat();
     format!(
         r#"<section class="card"><h3>Bez diagnostics and support</h3>{devices}{reports}<h4>Remote support</h4><p>Requires local consent from the device owner.</p>{sessions}</section>"#
     )
@@ -264,7 +269,7 @@ pub fn detail(
     let choices=endpoints.iter().map(|e|{
         let checked=if items(&u["profiles"]).contains(&e["id"]){"checked"}else{""};
         format!(r#"<label class="endpoint-check"><input type="checkbox" name="endpointIds" value="{}" {checked}> {} · {} · {} · {} ms</label>"#,text(e,"id"),text(e,"label"),if e["enabled"]==true{"ON"}else{"OFF"},text(e,"checked"),escape(&e["latency_ms"].to_string()))
-    }).collect::<String>();
+    }).collect::<Vec<_>>().concat();
     let imports = u["token"]
         .as_str()
         .map(|token| {

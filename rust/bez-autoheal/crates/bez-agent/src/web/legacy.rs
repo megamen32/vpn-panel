@@ -4,7 +4,6 @@ use bez_platform::policy::exit_country as country;
 use bez_platform::ui::desktop_status;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn reply(value: Value) -> WebResponse {
@@ -107,9 +106,12 @@ pub(super) fn status(mut snapshot: Value) -> Value {
     let vpn = crate::native_cli::vpn_status();
     state["vpn"] = vpn_projection(
         vpn.as_ref().ok(),
-        Path::new("/Library/PrivilegedHelperTools/com.bezrabotnyi.bez").is_file(),
+        crate::native_cli::vpn_installed(),
         crate::native_cli::native_runner().is_ok_and(|runner| runner.is_file()),
     );
+    let (kill_switch, setup) = crate::native_cli::vpn_offer();
+    state["vpn"]["killSwitch"] = json!(kill_switch);
+    state["vpn"]["setup"] = json!(setup);
     state["routeHistory"] = history_view(&state["network"], &config);
     state
 }

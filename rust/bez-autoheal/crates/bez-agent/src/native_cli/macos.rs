@@ -1609,6 +1609,21 @@ pub(super) fn base_dir() -> Result<PathBuf> {
 pub(super) fn log_file(_root: &Path) -> Result<PathBuf> {
     Ok(home()?.join("Library/Logs/BezVPN.log"))
 }
+pub(crate) fn vpn_installed() -> bool {
+    Path::new("/Library/PrivilegedHelperTools/com.bezrabotnyi.bez").is_file()
+}
+pub(super) fn vpn_setup(_root: &Path) -> Result<()> {
+    Err("на Mac полный VPN разрешает команда bez setup-privileges".into())
+}
+pub(super) fn kill_switch(_root: &Path) -> bool {
+    false
+}
+pub(super) fn guarded(_root: &Path) -> bool {
+    false
+}
+pub(super) fn set_kill_switch(_root: &Path, _on: bool) -> Result<()> {
+    Err("на Mac kill switch пока недоступен".into())
+}
 pub(super) fn refusal(_words: &[&str]) -> Option<&'static str> {
     None
 }

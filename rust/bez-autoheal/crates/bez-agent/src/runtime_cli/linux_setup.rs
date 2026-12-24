@@ -10,6 +10,8 @@ const ENGINE: [(&str, u32); 3] = [
     ("geoip.dat", 0o600),
     ("geosite.dat", 0o600),
 ];
+/// Carries the full VPN. An archive without it still gives a proxy.
+const TUNNEL: &str = "sing-box";
 /// What a new installation starts with.
 const FIRST_SETTINGS: [(&str, &str); 5] = [
     ("auto-update", "enabled=1\n"),
@@ -67,6 +69,9 @@ pub(super) fn setup(link: Option<&str>) -> Result<String> {
     for (name, mode) in ENGINE {
         place(&engine.join(name), &root.join("bin").join(name), mode)?;
     }
+    if engine.join(TUNNEL).is_file() {
+        place(&engine.join(TUNNEL), &root.join("bin").join(TUNNEL), 0o700)?;
+    }
     let command = |words: &[&str]| {
         native_cli::execute(&words.iter().map(|word| (*word).into()).collect::<Vec<_>>())
     };
@@ -76,14 +81,20 @@ pub(super) fn setup(link: Option<&str>) -> Result<String> {
     if native_cli::client_configuration().is_ok() && update_enabled()? {
         ensure_service(UPDATE_LABEL, false)?;
     }
+    let everything = if native_cli::vpn_installed() {
+        ""
+    } else {
+        "Весь компьютер через VPN: один раз выполните bezvpn vpn setup, нужен пароль администратора\n"
+    };
     Ok(format!(
-        "{added}{started}BezVPN установлен. Страница управления: http://127.0.0.1:28110/\nВ терминале: bezvpn on, bezvpn off, bezvpn status\n"
+        "{added}{started}BezVPN установлен. Страница управления: http://127.0.0.1:28110/\nВ терминале: bezvpn on, bezvpn off, bezvpn status\n{everything}"
     ))
 }
 
 /// Stops everything and removes the programs. Settings stay unless asked for.
 pub(super) fn remove(settings_too: bool) -> Result<String> {
     native_cli::execute(&["off".into()])?;
+    native_cli::linux_tunnel::uninstall()?;
     for label in [UPDATE_LABEL, WEB_LABEL] {
         stop_service(label)?;
     }

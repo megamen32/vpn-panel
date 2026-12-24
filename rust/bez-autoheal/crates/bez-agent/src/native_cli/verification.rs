@@ -2,7 +2,7 @@
 //! `bez_platform::policy::connection_check` decides. No decision lives here.
 use super::*;
 use bez_platform::policy::connection_check::{
-    self as policy, Check, Evidence, Exit, Problem, Status, Step,
+    self as policy, Check, Choice, Evidence, Exit, Problem, Status, Step,
 };
 use bez_platform::policy::connection_pulse::{self as pulse, Identity, Pulse};
 use std::collections::BTreeSet;
@@ -69,15 +69,55 @@ fn automatic(root: &Path) -> bool {
 }
 
 fn connect(address: SocketAddr, interface: Option<&str>, timeout: Duration) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     if let Some(interface) = interface {
         return bound_connect(address, interface, timeout).unwrap_or(false);
     }
+    #[cfg(not(unix))]
     let _ = interface;
     TcpStream::connect_timeout(&address, timeout).is_ok()
 }
-/// Opens a connection past our own tunnel, through the physical interface.
+/// Keeps a socket on one network card.
 #[cfg(target_os = "macos")]
+fn bind_to_card(socket: libc::c_int, card: &std::ffi::CStr) -> io::Result<()> {
+    // SAFETY: the pointers refer to live values of the stated size.
+    unsafe {
+        let index = libc::if_nametoindex(card.as_ptr());
+        if index == 0
+            || libc::setsockopt(
+                socket,
+                libc::IPPROTO_IP,
+                libc::IP_BOUND_IF,
+                (&index as *const libc::c_uint).cast(),
+                std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
+            ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+fn bind_to_card(socket: libc::c_int, card: &std::ffi::CStr) -> io::Result<()> {
+    let name = card.to_bytes_with_nul();
+    // SAFETY: the pointer refers to a live value of the stated size.
+    let done = unsafe {
+        libc::setsockopt(
+            socket,
+            libc::SOL_SOCKET,
+            libc::SO_BINDTODEVICE,
+            name.as_ptr().cast(),
+            name.len() as libc::socklen_t,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+/// Opens a connection past our own tunnel, through the physical interface.
+#[cfg(unix)]
 fn bound_connect(address: SocketAddr, interface: &str, timeout: Duration) -> io::Result<bool> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let SocketAddr::V4(address) = address else {
@@ -87,28 +127,20 @@ fn bound_connect(address: SocketAddr, interface: &str, timeout: Duration) -> io:
     // SAFETY: every pointer refers to a live value of the stated size, and the
     // descriptor is owned from the moment it exists.
     unsafe {
-        let index = libc::if_nametoindex(name.as_ptr());
-        if index == 0 {
-            return Err(io::Error::last_os_error());
-        }
         let raw = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
         let socket = OwnedFd::from_raw_fd(raw);
-        if libc::setsockopt(
-            socket.as_raw_fd(),
-            libc::IPPROTO_IP,
-            libc::IP_BOUND_IF,
-            (&index as *const libc::c_uint).cast(),
-            std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
-        ) != 0
-            || libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) != 0
-        {
+        bind_to_card(socket.as_raw_fd(), &name)?;
+        if libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) != 0 {
             return Err(io::Error::last_os_error());
         }
         let mut target: libc::sockaddr_in = std::mem::zeroed();
-        target.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8;
+        #[cfg(target_os = "macos")]
+        {
+            target.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8;
+        }
         target.sin_family = libc::AF_INET as libc::sa_family_t;
         target.sin_port = address.port().to_be();
         target.sin_addr.s_addr = u32::from_ne_bytes(address.ip().octets());
@@ -158,7 +190,7 @@ fn direct_reachable(mode: &str) -> bool {
     let interface = network
         .as_ref()
         .and_then(|value| value["interface"].as_str())
-        .filter(|_| cfg!(target_os = "macos"));
+        .filter(|_| cfg!(unix));
     any_parallel(&DIRECT, |target| {
         connect(SocketAddr::from(target), interface, Duration::from_secs(4))
     })
@@ -382,6 +414,14 @@ pub(super) fn round_urgent(root: &Path, last_round: Option<u64>) -> bool {
     pulse::urgent(latest(root).as_ref(), last_round, now_ms())
 }
 
+/// What a failure may do, by the wish of the person.
+fn choice(root: &Path) -> Choice {
+    Choice {
+        automatic: automatic(root),
+        guarded: guarded(root),
+    }
+}
+
 /// Called right after a mode was applied, under the runtime lock.
 pub(super) fn settle(root: &Path, mode: &str, previous: &str) -> Result<()> {
     let mut check = policy::begin(mode, previous, read(root), now_ms());
@@ -394,11 +434,16 @@ pub(super) fn settle(root: &Path, mode: &str, previous: &str) -> Result<()> {
     loop {
         check_stop()?;
         let evidence = measure_and_keep(root, mode);
-        match policy::decide(&check, automatic(root), evidence, now_ms()) {
+        match policy::decide(&check, choice(root), evidence, now_ms()) {
             Step::Confirm => return write(root, &policy::confirmed(check)),
             Step::Hold => return write(root, &policy::held(check, now_ms())),
             Step::Restore(problem) => {
                 check = restore(root, check, problem)?;
+                return Err(check.message.unwrap_or_default().into());
+            }
+            Step::Close(problem) => {
+                let check = policy::closed(check, problem, now_ms());
+                write(root, &check)?;
                 return Err(check.message.unwrap_or_default().into());
             }
             Step::Wait if Instant::now() >= deadline => return Ok(()),
@@ -480,11 +525,12 @@ pub(super) fn watch(root: &Path, watcher: &mut Watcher) -> Result<()> {
         return write(root, &policy::confirmed(check));
     }
     let check = Check { mode, ..check };
-    match policy::decide(&check, automatic(root), evidence, now_ms()) {
+    match policy::decide(&check, choice(root), evidence, now_ms()) {
         Step::Confirm => write(root, &policy::confirmed(check)),
         Step::Hold => write(root, &policy::held(check, now_ms())),
         Step::Wait => write(root, &policy::waiting(check)),
         Step::Restore(problem) => restore(root, check, problem).map(|_| ()),
+        Step::Close(problem) => write(root, &policy::closed(check, problem, now_ms())),
     }
 }
 pub(super) fn view(root: &Path) -> Option<Value> {

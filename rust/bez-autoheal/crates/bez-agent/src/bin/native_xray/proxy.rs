@@ -119,22 +119,20 @@ impl Drop for RunningProxy {
         }
     }
 }
-fn write_state(path: &Path, child: u32, revision: &str) -> Result<(), String> {
+/// Replaces a private file as a whole.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path) {
         if !meta.is_file() || meta.file_type().is_symlink() {
-            return Err("unsafe proxy supervisor state".into());
+            return Err("unsafe proxy supervisor file".into());
         }
     }
     let root = path.parent().ok_or("missing proxy state directory")?;
-    let time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?;
     let temporary = root.join(format!(
         ".native-proxy-{}-{}.json",
         std::process::id(),
-        time.as_nanos()
+        now()?.as_nanos()
     ));
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> std::io::Result<()> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -142,21 +140,26 @@ fn write_state(path: &Path, child: u32, revision: &str) -> Result<(), String> {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options
-            .open(&temporary)
-            .map_err(|error| error.to_string())?;
-        let bytes = serde_json::to_vec(
-            &json!({"schema":1,"backend":"native-proxy","pid":std::process::id(),
-            "childPid":child,"configRevision":revision,"startedAtUnixMs":time.as_millis()}),
-        )
-        .map_err(|error| error.to_string())?;
-        file.write_all(&bytes).map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())?;
-        fs::rename(&temporary, path).map_err(|error| error.to_string())?;
-        Ok(())
+        let mut file = options.open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)
     })();
     let _ = fs::remove_file(temporary);
-    result
+    result.map_err(|error| error.to_string())
+}
+fn now() -> Result<Duration, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())
+}
+fn write_state(path: &Path, child: u32, revision: &str) -> Result<(), String> {
+    let bytes = serde_json::to_vec(
+        &json!({"schema":1,"backend":"native-proxy","pid":std::process::id(),
+        "childPid":child,"configRevision":revision,"startedAtUnixMs":now()?.as_millis()}),
+    )
+    .map_err(|error| error.to_string())?;
+    write_private(path, &bytes)
 }
 /// macOS keeps the mark next to the client's folder, the other systems in it.
 fn stop_mark(root: &Path) -> Option<PathBuf> {
@@ -172,7 +175,40 @@ fn stop_latch(root: &Path) -> bool {
         !fs::symlink_metadata(mark).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     })
 }
-pub(super) fn run(binary: &Path, config: &Path) -> Result<i32, String> {
+/// The network card with the internet, not counting anybody's tunnel.
+#[cfg(target_os = "linux")]
+fn card() -> Option<String> {
+    let network = bez_platform::adapters::linux_network::observe();
+    network["interface"].as_str().map(str::to_owned)
+}
+#[cfg(not(target_os = "linux"))]
+fn card() -> Option<String> {
+    None
+}
+/// Waits for the internet: without a card the engine's traffic would return
+/// into the tunnel it carries.
+fn wait_for_card(root: &Path) -> Option<String> {
+    loop {
+        if STOP.load(Ordering::Relaxed) || stop_latch(root) {
+            return None;
+        }
+        if let Some(card) = card() {
+            return Some(card);
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+/// The copy the engine reads while the full VPN is on.
+fn tunnel_copy(root: &Path, source: &Value, card: &str) -> Result<PathBuf, String> {
+    let path = root.join("config-tunnel.json");
+    let bytes = serde_json::to_vec(&bez_core::policy::full_tunnel::engine(source, card)?)
+        .map_err(|error| error.to_string())?;
+    write_private(&path, &bytes)?;
+    Ok(path)
+}
+/// `past_tunnels` ties the engine to the network card: the full VPN sends
+/// everything else on this computer into the engine.
+pub(super) fn run(binary: &Path, config: &Path, past_tunnels: bool) -> Result<i32, String> {
     #[cfg(unix)]
     {
         let uid = unsafe { libc::getuid() };
@@ -196,6 +232,15 @@ pub(super) fn run(binary: &Path, config: &Path) -> Result<i32, String> {
     let revision = hash_bytes(&source);
     let runtime: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
     signals()?;
+    let mut bound = None;
+    let mut effective = config.to_owned();
+    if past_tunnels {
+        let Some(card) = wait_for_card(root) else {
+            return Ok(0);
+        };
+        effective = tunnel_copy(root, &runtime, &card)?;
+        bound = Some(card);
+    }
     let mut command = Command::new(binary);
     #[cfg(windows)]
     {
@@ -204,7 +249,7 @@ pub(super) fn run(binary: &Path, config: &Path) -> Result<i32, String> {
     }
     command
         .args(["run", "-config"])
-        .arg(config)
+        .arg(&effective)
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -250,6 +295,12 @@ pub(super) fn run(binary: &Path, config: &Path) -> Result<i32, String> {
         if guard_checked.elapsed() >= Duration::from_secs(1) {
             guard.tick(binary, config, Some(&runtime), owned.child.id())?;
             guard_checked = Instant::now();
+            // From Wi-Fi to a cable the engine has to follow; without any
+            // network it waits for one to return.
+            let now = bound.as_ref().and_then(|_| card());
+            if now.is_some() && now != bound {
+                return Err("the network card has changed; restart required".into());
+            }
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -380,7 +431,7 @@ mod tests {
             }
             None
         });
-        let result = run(&binary, &config);
+        let result = run(&binary, &config, false);
         let child = mutator.join().unwrap();
         let state_remains = state.exists();
         let cleanup = fs::remove_dir_all(&root);

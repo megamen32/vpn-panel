@@ -11,8 +11,8 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name/engine" "$out"
 cp -R "$runtime" "$stage/$name/client"
-install -m 755 "$engine/xray" "$stage/$name/engine/xray"
-install -m 644 "$engine/geoip.dat" "$engine/geosite.dat" "$engine/LICENSE" "$stage/$name/engine/"
+install -m 755 "$engine/xray" "$engine/sing-box" "$stage/$name/engine/"
+install -m 644 "$engine/geoip.dat" "$engine/geosite.dat" "$engine/LICENSE" "$engine/LICENSE-sing-box" "$stage/$name/engine/"
 install -m 644 "$source/rust/bez-autoheal/assets/icon/app-256.png" "$stage/$name/bezvpn.png"
 cat > "$stage/$name/setup" <<'SETUP'
 #!/bin/sh
@@ -30,6 +30,10 @@ BezVPN для Linux
                          bezvpn remove --settings
 
 Права администратора не нужны. Нужны systemd и curl.
+
+Весь компьютер через VPN: bezvpn vpn setup    (один раз, спросит пароль)
+                         bezvpn connection vpn
+Для этого нужны sudo, nftables и iproute2.
 TEXT
 tar --create --gzip --owner=0 --group=0 --numeric-owner --sort=name \
   --mtime="@${SOURCE_DATE_EPOCH:-0}" --file "$out/$name.tar.gz" --directory "$stage" "$name"

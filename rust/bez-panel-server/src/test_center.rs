@@ -97,7 +97,8 @@ fn table(head: &str, rows: String) -> String {
     let titles = head
         .split('|')
         .map(|s| format!("<th>{s}</th>"))
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .concat();
     format!(
         r#"<div class="table-scroll"><table class="endpoint-table"><thead><tr>{titles}</tr></thead><tbody>{rows}</tbody></table></div>"#
     )

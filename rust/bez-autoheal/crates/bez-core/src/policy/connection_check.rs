@@ -114,6 +114,16 @@ pub enum Step {
     /// There is no internet at all: keep the mode and look again later.
     Hold,
     Restore(Problem),
+    /// The person asked for a kill switch: a failure keeps the internet closed.
+    Close(Problem),
+}
+/// What the person chose, as far as it decides what a failure may do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Choice {
+    /// The client may move to another server by itself.
+    pub automatic: bool,
+    /// The kill switch holds the full VPN: nothing may go around it.
+    pub guarded: bool,
 }
 
 pub fn begin(mode: &str, previous: &str, earlier: Option<Check>, now: u64) -> Check {
@@ -129,7 +139,8 @@ pub fn begin(mode: &str, previous: &str, earlier: Option<Check>, now: u64) -> Ch
     }
 }
 
-pub fn decide(check: &Check, automatic: bool, evidence: Evidence, now: u64) -> Step {
+pub fn decide(check: &Check, choice: Choice, evidence: Evidence, now: u64) -> Step {
+    let Choice { automatic, guarded } = choice;
     let elapsed = now.saturating_sub(check.since_unix_ms);
     let answers = matches!(evidence.exit, Exit::Active | Exit::Unknown);
     if evidence.engine && evidence.path && answers {
@@ -142,13 +153,18 @@ pub fn decide(check: &Check, automatic: bool, evidence: Evidence, now: u64) -> S
     if elapsed < SETTLE_MS || (evidence.engine && can_heal && elapsed < HEAL_GRACE_MS) {
         return Step::Wait;
     }
-    Step::Restore(match (evidence.engine, evidence.exit) {
+    let problem = match (evidence.engine, evidence.exit) {
         (false, _) => Problem::Engine,
         (_, Exit::None) => Problem::NoExit,
         (_, Exit::Other) if !automatic => Problem::ChosenExit,
         (_, Exit::Other) => Problem::NoExit,
         (_, Exit::Active | Exit::Unknown) => Problem::Path,
-    })
+    };
+    if guarded {
+        Step::Close(problem)
+    } else {
+        Step::Restore(problem)
+    }
 }
 
 /// The mode to return to. Only a failure of the mode itself leaves the
@@ -223,6 +239,28 @@ pub fn held(check: Check, now: u64) -> Check {
     }
 }
 
+/// The kill switch keeps the internet closed until the VPN works again.
+pub fn closed(check: Check, problem: Problem, now: u64) -> Check {
+    Check {
+        problem: Some(problem),
+        message: Some(format!(
+            "{}. Интернет закрыт, потому что включён kill switch.",
+            problem.reason()
+        )),
+        // Looked at again and again: the report keeps when it began.
+        last_incident: if check.problem == Some(problem) {
+            check.last_incident
+        } else {
+            Some(Incident {
+                problem,
+                mode: check.mode.clone(),
+                at_unix_ms: now,
+            })
+        },
+        ..check
+    }
+}
+
 pub fn waiting(check: Check) -> Check {
     Check {
         problem: None,
@@ -258,6 +296,14 @@ mod tests {
         exit: Exit::Active,
         direct: true,
     };
+    const AUTOMATIC: Choice = Choice {
+        automatic: true,
+        guarded: false,
+    };
+    const MANUAL: Choice = Choice {
+        automatic: false,
+        guarded: false,
+    };
     fn check() -> Check {
         begin("global", "off", None, 1_000)
     }
@@ -267,12 +313,12 @@ mod tests {
 
     #[test]
     fn a_working_server_and_path_confirm_at_once() {
-        assert_eq!(decide(&check(), true, GOOD, at(0)), Step::Confirm);
+        assert_eq!(decide(&check(), AUTOMATIC, GOOD, at(0)), Step::Confirm);
         let imported = Evidence {
             exit: Exit::Unknown,
             ..GOOD
         };
-        assert_eq!(decide(&check(), false, imported, at(0)), Step::Confirm);
+        assert_eq!(decide(&check(), MANUAL, imported, at(0)), Step::Confirm);
     }
 
     #[test]
@@ -282,11 +328,35 @@ mod tests {
             exit: Exit::None,
             ..GOOD
         };
-        assert_eq!(decide(&check(), true, dead, at(0)), Step::Wait);
+        assert_eq!(decide(&check(), AUTOMATIC, dead, at(0)), Step::Wait);
         assert_eq!(
-            decide(&check(), true, dead, at(SETTLE_MS)),
+            decide(&check(), AUTOMATIC, dead, at(SETTLE_MS)),
             Step::Restore(Problem::NoExit)
         );
+    }
+
+    // Protects: with the kill switch a dead server never opens the internet.
+    #[test]
+    fn the_kill_switch_keeps_the_internet_closed_until_the_vpn_works() {
+        let guarded = Choice {
+            guarded: true,
+            ..AUTOMATIC
+        };
+        let dead = Evidence {
+            path: false,
+            exit: Exit::None,
+            ..GOOD
+        };
+        let check = begin("vpn", "global", None, 1_000);
+        let late = at(10 * HEAL_GRACE_MS);
+        assert_eq!(
+            decide(&check, guarded, dead, late),
+            Step::Close(Problem::NoExit)
+        );
+        let check = closed(check, Problem::NoExit, late);
+        assert_eq!(check.status, Status::Pending);
+        assert!(check.message.as_deref().unwrap().contains("kill switch"));
+        assert_eq!(decide(&check, guarded, GOOD, late), Step::Confirm);
     }
 
     #[test]
@@ -298,7 +368,7 @@ mod tests {
             ..GOOD
         };
         assert_eq!(
-            decide(&check(), true, offline, at(10 * HEAL_GRACE_MS)),
+            decide(&check(), AUTOMATIC, offline, at(10 * HEAL_GRACE_MS)),
             Step::Hold
         );
         let held = held(check(), at(500_000));
@@ -308,7 +378,7 @@ mod tests {
             direct: true,
             ..offline
         };
-        assert_eq!(decide(&held, true, back, at(500_001)), Step::Wait);
+        assert_eq!(decide(&held, AUTOMATIC, back, at(500_001)), Step::Wait);
     }
 
     #[test]
@@ -318,13 +388,13 @@ mod tests {
             exit: Exit::Other,
             ..GOOD
         };
-        assert_eq!(decide(&check(), true, other, at(60_000)), Step::Wait);
+        assert_eq!(decide(&check(), AUTOMATIC, other, at(60_000)), Step::Wait);
         assert_eq!(
-            decide(&check(), true, other, at(HEAL_GRACE_MS)),
+            decide(&check(), AUTOMATIC, other, at(HEAL_GRACE_MS)),
             Step::Restore(Problem::NoExit)
         );
         assert_eq!(
-            decide(&check(), false, other, at(SETTLE_MS)),
+            decide(&check(), MANUAL, other, at(SETTLE_MS)),
             Step::Restore(Problem::ChosenExit)
         );
     }
@@ -338,7 +408,7 @@ mod tests {
             direct: true,
         };
         assert_eq!(
-            decide(&check(), true, dead, at(SETTLE_MS)),
+            decide(&check(), AUTOMATIC, dead, at(SETTLE_MS)),
             Step::Restore(Problem::Engine)
         );
     }

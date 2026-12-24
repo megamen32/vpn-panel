@@ -33,6 +33,8 @@ mod linux;
 mod linux_proxy;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_services;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_tunnel;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;
@@ -57,11 +59,12 @@ mod windows;
 use linux as system;
 #[cfg(target_os = "macos")]
 use macos as system;
-pub(crate) use system::vpn_status;
 use system::{
-    apply_proxy, change_network_service, dns_off, ensure_daemon, health_settings, hosts_apply,
-    loaded, network_status, restore_proxy, smart_dns_on, stop_daemon, vpn_off_mode, vpn_on,
+    apply_proxy, change_network_service, dns_off, ensure_daemon, guarded, health_settings,
+    hosts_apply, loaded, network_status, restore_proxy, smart_dns_on, stop_daemon, vpn_off_mode,
+    vpn_on,
 };
+pub(crate) use system::{vpn_installed, vpn_status};
 #[cfg(windows)]
 use windows as system;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -367,7 +370,7 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["hosts", "status"]
             | ["smart-dns-health", "get" | "verify"]
             | ["vpn"]
-            | ["vpn", "status"]
+            | ["vpn", "status" | "kill-switch"]
             | ["route-check", _]
             | ["custom", "show" | "path"]
             | ["heal"]
@@ -530,6 +533,27 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             verification::dismiss(&root);
             Ok("bez: VPN tunnel disabled\n".into())
         }
+        ["vpn", "setup"] => {
+            system::vpn_setup(&root)?;
+            Ok("Полный VPN разрешён. Включить: bezvpn connection vpn\n".into())
+        }
+        ["vpn", "kill-switch"] => Ok(format!(
+            "Kill switch: {}\n",
+            if system::kill_switch(&root) {
+                "включён"
+            } else {
+                "выключен"
+            }
+        )),
+        ["vpn", "kill-switch", value @ ("on" | "off")] => {
+            system::set_kill_switch(&root, *value == "on")?;
+            Ok(if *value == "on" {
+                "Kill switch включён: если полный VPN пропадёт, интернет закроется.\n"
+            } else {
+                "Kill switch выключен: если полный VPN пропадёт, вернётся обычный интернет.\n"
+            }
+            .into())
+        }
         ["vpn", "on"] => {
             verified(&root, "vpn", || vpn_on(&root, "auto"))?;
             Ok(format!("VPN tunnel: {}\n", vpn_status()?))
@@ -637,7 +661,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     }
 }
 fn help() -> &'static str {
-    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  on                      Подключить так, как эта система умеет лучше всего\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
+    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  on                      Подключить так, как эта система умеет лучше всего\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  vpn setup                Один раз разрешить полный VPN (Linux)\n  vpn kill-switch on|off   Без VPN интернет остаётся закрыт (Linux)\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -1284,6 +1308,16 @@ pub(crate) fn other_vpn_name() -> String {
     }
     String::new()
 }
+/// What the page offers for the full VPN: the kill switch once the VPN is
+/// allowed here, before that the command that allows it.
+pub(crate) fn vpn_offer() -> (Option<bool>, Option<&'static str>) {
+    let root = state_dir().ok().filter(|_| cfg!(target_os = "linux"));
+    match root {
+        Some(root) if vpn_installed() => (Some(system::kill_switch(&root)), None),
+        Some(root) if root.join("bin/sing-box").is_file() => (None, Some("bezvpn vpn setup")),
+        _ => (None, None),
+    }
+}
 /// One answer for the page and the tray about a state read a moment ago.
 pub(crate) fn main_status(state: &Value) -> Value {
     use bez_platform::policy::main_status::{main_status, Facts};
@@ -1316,6 +1350,7 @@ pub(crate) fn main_status(state: &Value) -> Value {
         evidence,
         message: state["connectionCheck"]["message"].as_str(),
         other_vpn: state["network"]["otherVpn"].as_str(),
+        guarded: state_dir().is_ok_and(|root| guarded(&root)),
     }))
 }
 pub(crate) use verification::Watcher as ConnectionWatcher;
@@ -1350,7 +1385,7 @@ fn native_runner_at(executable: &Path) -> Result<PathBuf> {
         }))
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-// Each system reports only some of these: the full tunnel is macOS-only so far.
+// Each system reports only some of these.
 #[allow(dead_code)]
 pub(crate) enum VpnStatus {
     NativeXray { interface: String },
@@ -1417,6 +1452,8 @@ fn vpn_off(root: &Path) -> Result<()> {
 fn everyday_mode() -> &'static str {
     if system::refusal(&["connection", "global"]).is_none() {
         "global"
+    } else if system::refusal(&["connection", "vpn"]).is_none() {
+        "vpn"
     } else {
         "local"
     }

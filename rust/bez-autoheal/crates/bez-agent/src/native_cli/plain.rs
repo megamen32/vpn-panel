@@ -1,10 +1,10 @@
-//! Answers of a system that has no full tunnel, Smart DNS or per-service
-//! network settings in BezVPN yet. Turning them off always succeeds, so a
+//! Answers of a system that has no Smart DNS or per-service network settings
+//! in BezVPN yet. Turning them off always succeeds, so a
 //! shutdown stays the same everywhere; turning them on says it is not there.
 use super::*;
 
 const NO_SMART_DNS: &str = "Smart DNS на этой системе пока недоступен";
-const NO_VPN: &str = "Полный VPN на этой системе пока недоступен";
+pub(super) const NO_VPN: &str = "Полный VPN на этой системе пока недоступен";
 const NO_HOSTS: &str = "Правка hosts на этой системе пока недоступна";
 const NO_SERVICES: &str = "Настройки отдельных сетевых служб есть только на macOS";
 
@@ -65,15 +65,6 @@ pub(super) fn change_network_service(_root: &Path, _request: &Value) -> Result<S
 }
 pub(super) fn hosts_apply(_root: &Path, _action: &str, _confirmed: bool) -> Result<String> {
     Err(NO_HOSTS.into())
-}
-pub(crate) fn vpn_status() -> Result<VpnStatus> {
-    Ok(VpnStatus::Unavailable)
-}
-pub(super) fn vpn_on(_root: &Path, _requested: &str) -> Result<()> {
-    Err(NO_VPN.into())
-}
-pub(super) fn vpn_off_mode(_root: &Path, _resume_local: bool) -> Result<()> {
-    Ok(())
 }
 pub(super) fn legacy_vpn_state_present() -> bool {
     false

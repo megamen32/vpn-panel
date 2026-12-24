@@ -79,10 +79,18 @@ jobs:
       # has to open through every protocol that other subscriptions may bring.
       - name: Open a page through a server of every protocol
         run: |
-          pin() { node -p 'JSON.parse(require("fs").readFileSync("scripts/desktop/dependencies.json")).linux[process.argv[1]].xray[process.argv[2]]' "${BEZ_PLATFORM#linux-}" "$1"; }
-          curl --fail --silent --show-error --location --retry 2 --output "$RUNNER_TEMP/xray.zip" "$(pin url)"
-          echo "$(pin sha256)  $RUNNER_TEMP/xray.zip" | sha256sum --check
+          pin() { node -p 'JSON.parse(require("fs").readFileSync("scripts/desktop/dependencies.json")).linux[process.argv[1]][process.argv[2]][process.argv[3]]' "${BEZ_PLATFORM#linux-}" "$1" "$2"; }
+          fetch() {
+            curl --fail --silent --show-error --location --retry 2 --output "$2" "$(pin "$1" url)"
+            echo "$(pin "$1" sha256)  $2" | sha256sum --check
+          }
+          fetch xray "$RUNNER_TEMP/xray.zip"
           unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
+          fetch singbox "$RUNNER_TEMP/sing-box.tar.gz"
+          mkdir "$RUNNER_TEMP/sing-box"
+          tar --extract --gzip --strip-components 1 --file "$RUNNER_TEMP/sing-box.tar.gz" --directory "$RUNNER_TEMP/sing-box"
+          cp "$RUNNER_TEMP/sing-box/sing-box" "$RUNNER_TEMP/xray/sing-box"
+          cp "$RUNNER_TEMP/sing-box/LICENSE" "$RUNNER_TEMP/xray/LICENSE-sing-box"
           export BEZ_XRAY="$RUNNER_TEMP/xray/xray"
           cd rust/bez-autoheal
           cargo test --locked -p bez-import --test real_engine -- --ignored
@@ -106,12 +114,22 @@ jobs:
           sudo apt-get update --quiet
           sudo apt-get install --yes --quiet --no-install-recommends \
             dbus-user-session gsettings-desktop-schemas dconf-gsettings-backend dconf-service \
-            libglib2.0-bin libkf5config-bin
+            libglib2.0-bin libkf5config-bin dnsmasq-base tcpdump
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           systemctl --user start dbus.socket
           scripts/test-linux-client.sh "$RUNNER_TEMP"/package/BezVPN-*.tar.gz
+
+      # A home router that lies about names, a VPN server and sites, all inside
+      # this machine: no name of a site may reach that router.
+      - name: Send the whole computer through the VPN and break it
+        run: |
+          runtime="$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA"
+          engine="$RUNNER_TEMP/xray"
+          chmod -R a+rX "$engine"
+          sudo scripts/test-full-tunnel.sh "$runtime/bez-native-xray" "$engine/xray" "$engine/sing-box" "$USER"
+          sudo xray="$engine/xray" scripts/test-linux-vpn.sh "$RUNNER_TEMP"/package/BezVPN-*.tar.gz "$USER"
 
       - name: Keep the package
         uses: actions/upload-artifact@v4

@@ -8,6 +8,9 @@ mod macos;
 mod policy;
 #[path = "native_xray/proxy.rs"]
 mod proxy;
+#[cfg(target_os = "linux")]
+#[path = "native_xray/tunnel.rs"]
+mod tunnel;
 
 fn main() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
@@ -38,9 +41,20 @@ fn main() {
         }
         return;
     }
-    if let [mode, binary, config] = arguments.as_slice() {
-        if mode == "proxy" {
-            match proxy::run(std::path::Path::new(binary), std::path::Path::new(config)) {
+    let words = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    if let ["tunnel", rest @ ..] = words.as_slice() {
+        if let Err(error) = tunnel::execute(rest) {
+            eprintln!("BezVPN: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let past_tunnels = words.get(3) == Some(&"past-tunnels");
+    if let [mode, binary, config] = &words[..words.len() - usize::from(past_tunnels)] {
+        if *mode == "proxy" {
+            let binary = std::path::Path::new(binary);
+            match proxy::run(binary, std::path::Path::new(config), past_tunnels) {
                 Ok(code) => std::process::exit(code),
                 Err(error) => {
                     eprintln!("bez-native-xray: {error}");

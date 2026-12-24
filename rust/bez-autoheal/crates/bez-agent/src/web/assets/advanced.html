@@ -740,6 +740,17 @@
         <div class="status-line"><span class="dot" id="vpn-dot"></span><span id="vpn-text">Загрузка…</span></div>
         <div class="notice" id="vpn-notice" role="status"></div>
       </div>
+      <div class="update-panel" id="vpn-setup" hidden>
+        <strong>Полный VPN для всех программ</strong>
+        <p class="hint">Один раз нужен пароль администратора. Выполните команду в терминале, потом здесь появится режим VPN.</p>
+        <div class="smart-actions"><code id="vpn-setup-command"></code><button class="secondary" id="vpn-setup-copy" type="button">Скопировать</button></div>
+        <div class="notice" id="vpn-setup-notice" role="status"></div>
+      </div>
+      <div class="update-panel" id="kill-switch-panel" hidden>
+        <div class="section-bar"><strong>Не пускать программы мимо VPN (kill switch)</strong><button class="toggle-control" id="kill-switch" type="button" aria-pressed="false" aria-label="Kill switch"><span class="toggle-track" aria-hidden="true"></span><span id="kill-switch-label">Выключено</span></button></div>
+        <p class="hint">Работает в режиме VPN. Если VPN пропадёт, интернет закроется, пока BezVPN не подключится снова или вы его не выключите.</p>
+        <div class="notice" id="kill-switch-notice" role="status"></div>
+      </div>
       <div class="update-panel" id="update-panel" hidden>
         <strong>Обновление конфигурации Bez</strong>
         <div class="notice" id="update-notice" role="status">Проверяем состояние обновления…</div>
@@ -969,6 +980,7 @@ const mainHints = {
   "for-browser": "Включим системный прокси. Вернуть как было можно в настройках.",
   repair: "Проверим подключение и найдём сервер, который отвечает.",
   automatic: "BezVPN сам перейдёт на сервер, который отвечает.",
+  release: "Выключим BezVPN. Программы пойдут в интернет без VPN.",
 };
 /** One answer to "does it work?": the client decides, the page only shows it. */
 function renderMainStatus(status, running) {
@@ -1963,6 +1975,11 @@ function render(data) {
   document.getElementById("fact-vpn").textContent = vpnUnknown ? "Состояние неизвестно" : vpn.installed ? (vpnRunning ? (vpn.backend === "xray" ? "Xray TUN" : "sing-box TUN") : "Выключен") : "Не установлен";
   document.getElementById("vpn-on").hidden = vpnRunning || vpnUnknown;
   document.getElementById("vpn-off").hidden = !vpnRunning && !vpnUnknown;
+  document.getElementById("vpn-setup").hidden = updateView || !vpn.setup;
+  document.getElementById("vpn-setup-command").textContent = vpn.setup || "";
+  document.getElementById("kill-switch-panel").hidden = updateView || typeof vpn.killSwitch !== "boolean";
+  document.getElementById("kill-switch").setAttribute("aria-pressed", vpn.killSwitch === true ? "true" : "false");
+  document.getElementById("kill-switch-label").textContent = vpn.killSwitch === true ? "Включено" : "Выключено";
   const vpnSwitch = document.getElementById("vpn-switch");
   vpnSwitch.hidden = !vpnRunning || !vpn.nativeAvailable;
   vpnSwitch.textContent = vpnRunning && vpn.backend === "xray" ? "Переключить на sing-box" : "Переключить на Xray";
@@ -2704,6 +2721,20 @@ document.getElementById("vpn-on").addEventListener("click", function () { vpnTog
 document.getElementById("vpn-switch").addEventListener("click", function () { if (current && current.vpn) vpnToggle(true, current.vpn.backend === "xray" ? "sing-box" : "xray"); });
 document.getElementById("vpn-off").addEventListener("click", function () { vpnToggle(false); });
 document.getElementById("vpn-refresh").addEventListener("click", refresh);
+document.getElementById("vpn-setup-copy").addEventListener("click", async function () {
+  try { await navigator.clipboard.writeText(document.getElementById("vpn-setup-command").textContent); sectionNotice("vpn-setup-notice", "Скопировано.", false); }
+  catch (_) { sectionNotice("vpn-setup-notice", "Не удалось скопировать, выделите команду сами.", true); }
+});
+document.getElementById("kill-switch").addEventListener("click", async function () {
+  const on = this.getAttribute("aria-pressed") !== "true";
+  setBusy(true); sectionNotice("kill-switch-notice", on ? "Включаю kill switch…" : "Выключаю kill switch…", false);
+  try {
+    const data = await request("/api/vpn", {killSwitch: on});
+    if (data.status) render(data.status);
+    sectionNotice("kill-switch-notice", data.message, false);
+  } catch (error) { sectionNotice("kill-switch-notice", error.message, true); refresh(); }
+  finally { setBusy(false); }
+});
 document.getElementById("refresh").addEventListener("click", refresh);
 let activePage = "dashboard";
 let quickBusy = false;
@@ -2712,6 +2743,7 @@ let quickRequestId = null;
 document.getElementById("quick-setup").addEventListener("click", async function () {
   if (quickBusy || changingConnection) return;
   if (this.dataset.action === "for-browser") { mutate("/api/connection", {mode: "global"}, "Включаем для браузера…"); return; }
+  if (this.dataset.action === "release") { mutate("/api/connection", {mode: "off"}, "Возвращаем обычный интернет…"); return; }
   if (this.dataset.action === "automatic") { mutate("/api/endpoint", {endpoint: "auto", strategy: "balanced"}, "Выбираем рабочий сервер…"); return; }
   quickBusy = true; quickCheckAt = null; this.disabled = true;
   // Reuse the operation ID after a lost response, even if the tab reloads.

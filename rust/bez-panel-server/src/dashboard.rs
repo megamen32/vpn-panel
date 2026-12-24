@@ -45,9 +45,10 @@ pub(super) async fn detail(
 ) -> Result<Response, StatusCode> {
     let records: Value =
         serde_json::from_str(&accounts::users(&s).await?).map_err(|_| UNAVAILABLE)?;
+    let wanted = id.to_string();
     let account = records["users"]
         .as_array()
-        .and_then(|rows| rows.iter().find(|r| r["account_id"] == id.to_string()))
+        .and_then(|rows| rows.iter().find(|r| r["account_id"] == wanted))
         .ok_or(StatusCode::NOT_FOUND)?;
     let (endpoints, details, provider) = tokio::join!(
         routes(&s),

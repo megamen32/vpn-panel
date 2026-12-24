@@ -27,6 +27,8 @@ pub enum Action {
     Repair,
     /// Lets the client choose the server again.
     Automatic,
+    /// Takes the kill switch's closed door away: BezVPN goes off.
+    Release,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +55,8 @@ pub struct Facts<'a> {
     pub message: Option<&'a str>,
     /// Another VPN carries all the traffic of the computer, by its name.
     pub other_vpn: Option<&'a str>,
+    /// The full VPN is asked for and its kill switch lets nothing around it.
+    pub guarded: bool,
 }
 
 fn answer(
@@ -71,6 +75,7 @@ fn answer(
             Action::ForBrowser => "Включить для браузера",
             Action::Repair => "Починить",
             Action::Automatic => "Выбрать рабочий сервер",
+            Action::Release => "Вернуть обычный интернет",
         }),
     }
 }
@@ -99,7 +104,36 @@ fn share(profile: &str) -> &'static str {
     }
 }
 
+/// The kill switch holds the internet closed: says why and how to open it.
+fn closed(facts: &Facts<'_>) -> Option<MainStatus> {
+    if !facts.guarded {
+        return None;
+    }
+    let (why, action) = match (facts.running, facts.evidence) {
+        (false, _) => ("Служба BezVPN не отвечает", Action::Release),
+        // Still measuring, or no internet at all: the ordinary answer is right.
+        (true, None) => return None,
+        (true, Some(evidence)) if evidence.path || !evidence.direct => return None,
+        (true, Some(evidence)) => match evidence.exit {
+            _ if !evidence.engine => ("Служба BezVPN не отвечает", Action::Release),
+            Exit::None => ("Ни один сервер VPN не отвечает", Action::Release),
+            Exit::Other if facts.automatic => ("Текущий сервер не отвечает", Action::Release),
+            Exit::Other => ("Выбранный вами сервер не отвечает", Action::Automatic),
+            Exit::Active | Exit::Unknown => ("Сайты через BezVPN не открываются", Action::Release),
+        },
+    };
+    Some(answer(
+        Tone::Problem,
+        "Интернет закрыт",
+        format!("{why}, а kill switch не пускает программы мимо VPN. BezVPN продолжает пробовать."),
+        Some(action),
+    ))
+}
+
 pub fn main_status(facts: &Facts<'_>) -> MainStatus {
+    if let Some(status) = closed(facts) {
+        return status;
+    }
     if !facts.running || facts.connection == "off" {
         let detail = facts
             .message
@@ -249,7 +283,47 @@ mod tests {
             evidence,
             message: None,
             other_vpn: None,
+            guarded: false,
         }
+    }
+
+    // Protects: a closed internet is never explained as an ordinary "off", and
+    // the page always offers the way back.
+    #[test]
+    fn the_kill_switch_says_that_the_internet_is_closed() {
+        let dead = Evidence {
+            path: false,
+            exit: Exit::None,
+            ..HEALTHY
+        };
+        let guarded = |connection, evidence| Facts {
+            guarded: true,
+            ..facts(connection, evidence)
+        };
+        let status = main_status(&guarded("unknown", Some(dead)));
+        assert_eq!(status.title, "Интернет закрыт");
+        assert_eq!(status.action, Some(Action::Release));
+        let status = main_status(&Facts {
+            running: false,
+            ..guarded("unknown", None)
+        });
+        assert_eq!(status.action, Some(Action::Release));
+        let status = main_status(&Facts {
+            automatic: false,
+            ..guarded(
+                "vpn",
+                Some(Evidence {
+                    exit: Exit::Other,
+                    ..dead
+                }),
+            )
+        });
+        assert_eq!(status.action, Some(Action::Automatic));
+        assert_eq!(
+            main_status(&guarded("vpn", Some(HEALTHY))).tone,
+            Tone::Works
+        );
+        assert_eq!(main_status(&guarded("vpn", None)).tone, Tone::Checking);
     }
 
     #[test]

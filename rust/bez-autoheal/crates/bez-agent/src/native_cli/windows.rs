@@ -1,6 +1,6 @@
 //! Windows implementation of the existing native CLI effects. Policy,
 //! selection, probing, leases and HTTP actions remain in their shared owners.
-pub(crate) use super::plain::*;
+pub(super) use super::plain::*;
 use super::*;
 use bez_platform::adapters::{windows_native as os, windows_network, windows_proxy};
 use bez_platform::runtime_update::hash_bytes;
@@ -194,6 +194,30 @@ pub(super) fn restore_proxy(root: &Path) -> Result<()> {
     }
     remove_if_exists(&root.join("proxy-state"))?;
     Ok(())
+}
+pub(crate) fn vpn_status() -> Result<VpnStatus> {
+    Ok(VpnStatus::Unavailable)
+}
+pub(super) fn vpn_on(_root: &Path, _requested: &str) -> Result<()> {
+    Err(NO_VPN.into())
+}
+pub(super) fn vpn_off_mode(_root: &Path, _resume_local: bool) -> Result<()> {
+    Ok(())
+}
+pub(crate) fn vpn_installed() -> bool {
+    false
+}
+pub(super) fn vpn_setup(_root: &Path) -> Result<()> {
+    Err(NO_VPN.into())
+}
+pub(super) fn kill_switch(_root: &Path) -> bool {
+    false
+}
+pub(super) fn guarded(_root: &Path) -> bool {
+    false
+}
+pub(super) fn set_kill_switch(_root: &Path, _on: bool) -> Result<()> {
+    Err(NO_VPN.into())
 }
 pub(super) fn network_context() -> Option<Value> {
     Some(observed_network())

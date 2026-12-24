@@ -1372,6 +1372,14 @@ async fn handle_native_legacy(
             "proxy-mode".into(),
             payload["mode"].as_str().unwrap_or("").into(),
         ],
+        "/api/vpn" if payload["killSwitch"].is_boolean() => {
+            let value = if payload["killSwitch"] == true {
+                "on"
+            } else {
+                "off"
+            };
+            vec!["vpn".into(), "kill-switch".into(), value.into()]
+        }
         "/api/vpn" => {
             if !payload["enabled"].is_boolean() {
                 return Some(action_error_response("invalid_value"));
