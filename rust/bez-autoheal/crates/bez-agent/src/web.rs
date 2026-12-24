@@ -10,6 +10,7 @@ mod native;
 mod operations;
 mod policy;
 mod quick;
+mod report;
 mod scheduler;
 mod support;
 mod tailscale;
@@ -1187,6 +1188,10 @@ async fn handle_native_legacy(
                 scheduler::payload().to_string(),
             ),
             "/api/update" => operations::read_state_json("update-state.json"),
+            "/api/report" => match desktop_state(state, csrf_token).await {
+                Ok(snapshot) => report::read(snapshot).await,
+                Err(response) => response,
+            },
             "/api/support-settings" => match desktop_state(state, csrf_token).await {
                 Ok(snapshot) => WebResponse::new(
                     StatusCode::Ok,

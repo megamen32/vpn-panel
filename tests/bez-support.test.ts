@@ -4,7 +4,7 @@ import test from "node:test";
 import Fastify from "fastify";
 import { macosBezWebUiPython } from "../src/macos-installer.js";
 import { BEZ_SUPPORT, supportActionsFor } from "../src/bez-support-contract.js";
-import { deviceStateSchema, supportPollSchema, supportDeviceId, registerBezSupportRoutes, bezDeviceReportsCard } from "../src/bez-support.js";
+import { deviceStateSchema, supportPollSchema, supportDeviceId, registerBezSupportRoutes, bezDeviceReportsCard, deviceSummary, olderVersion } from "../src/bez-support.js";
 import type { DbPool } from "../src/db.js";
 
 test("support shares only the bounded product vocabulary and minimized status",()=>{
@@ -120,4 +120,30 @@ test("admin device reports localize every state and support action without chang
   assert.match(russian,/Диагностика и помощь Bez/);assert.match(russian,/Проверить маршруты/);assert.match(russian,/Сделать хорошо/);
   const empty=bezDeviceReportsCard("1",{devices:[],reports:[],support:[]},"en");
   assert.doesNotMatch(empty,/[а-яА-ЯёЁ]/);assert.match(empty,/No recent device status/);assert.match(empty,/No active support sessions/);
+});
+
+// Protects: the panel must accept the last failure only as a code, and show a
+// person which system, version and failure a device has.
+test("a device names its last failure by code only and the panel explains it in words",()=>{
+  const state={platform:"windows" as const,arch:"arm64" as const,version:"1.4.0",running:true,profile:"smart" as const,connection:"global" as const,
+    lastError:{code:"no-exit" as const,mode:"global" as const,at:"2026-12-24T14:20:00.000Z"}};
+  assert.ok(deviceStateSchema.safeParse(state).success);
+  assert.ok(deviceStateSchema.safeParse({...state,platform:"linux"}).success);
+  assert.ok(!deviceStateSchema.safeParse({...state,lastError:{...state.lastError,code:"example.com"}}).success);
+  assert.ok(!deviceStateSchema.safeParse({...state,lastError:{...state.lastError,message:"free text"}}).success);
+  const shown=deviceSummary(state,new Date("2026-12-24T14:25:00.000Z"),"ru","1.4.4");
+  assert.equal(shown.system,"Windows ARM64");
+  assert.equal(shown.version,"Версия 1.4.0 (отстаёт, вышла 1.4.4)");
+  assert.match(shown.seen,/^Последняя связь: 24\.12\.2026, 17:25 МСК$/);
+  assert.match(shown.error,/^Последняя ошибка: серверы VPN не отвечали, режим global, 24\.12\.2026, 17:20 МСК$/);
+  const {lastError:_,...healthy}=state;
+  assert.equal(deviceSummary({...healthy,version:"1.4.4"},new Date(0),"ru","1.4.4").version,"Версия 1.4.4");
+  assert.equal(deviceSummary(healthy,new Date(0),"ru","1.4.4").error,"Ошибок не было");
+  const {arch:__,...older}=healthy;
+  assert.equal(deviceSummary(older,new Date(0),"ru","1.4.4").error,"Об ошибках эта версия не сообщает");
+});
+
+test("only a lower version counts as outdated",()=>{
+  assert.ok(olderVersion("1.4.4","1.5.0"));assert.ok(olderVersion("1.4","1.4.1"));assert.ok(olderVersion("1.9.0","1.10.0"));
+  assert.ok(!olderVersion("1.5.0","1.4.4"));assert.ok(!olderVersion("1.4.0","1.4"));
 });

@@ -231,6 +231,13 @@ try {
  Assert-True ($state.runtimeEngine -ceq 'rust' -and $state.connection -ceq 'off') 'Native desktop did not remain disconnected'
  Assert-True ($state.sourceCommit -ceq $ExpectedCommit -and $state.clientVersion -ceq $ExpectedVersion) 'Native API is serving a different release'
  $report.nativeWebPassed=$true
+ # A person is asked about sending the state, nothing is chosen for them, and a
+ # report saved on Windows names this system without the account key or home folder.
+ Assert-True ($state.support.telemetryAsked -eq $false -and $state.support.telemetryEnabled -eq $false) 'Native API answered the telemetry question for the person'
+ $supportReport=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/report' -TimeoutSec 20 -NoProxy
+ Assert-True ($supportReport.text -cmatch 'windows (x64|arm64)' -and $supportReport.text.Contains($ExpectedVersion)) 'Support report does not name this system and version'
+ Assert-True (-not $supportReport.text.Contains('fixture-token') -and -not $supportReport.text.Contains($env:USERPROFILE)) 'Support report reveals the account key or the home folder'
+ $report.supportReportPassed=$true
  $snapshot=(Invoke-Bounded -File (Join-Path $PayloadDir 'bez-tray.exe') -Arguments @('--snapshot')).Stdout|ConvertFrom-Json
  Assert-True (@($snapshot.menu).Count -gt 0) 'Native tray did not consume the shared API/menu'
  $report.traySnapshotPassed=$true

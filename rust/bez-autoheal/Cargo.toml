@@ -8,6 +8,7 @@ members = [
     "crates/bez-dispatch",
     "crates/bez-platform",
     "crates/bez-plan",
+    "crates/bez-release",
 ]
 resolver = "2"
 

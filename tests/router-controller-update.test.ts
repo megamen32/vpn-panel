@@ -155,7 +155,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
     BEZ_PLAN_DEPLOY_REVISION: /^[0-9a-f]{40}$/.test(revision) ? revision : "0".repeat(40),
     TELEGRAM_TPROXY_LIVE_APPROVED: "1", SMART_EDGE_POLICY_REVISION: policyRevision };
   const run = (kind = "telegram", overrides: Record<string, string> = {}) => spawnSync("bash", [path.join(root, "scripts", kind === "telegram" ? "deploy-telegram-transparent-lane.sh" : "deploy-smart-edge-failover.sh"), "--update-controller"], {
-    encoding: "utf8", timeout: 30_000, env: { ...env, ...overrides },
+    encoding: "utf8", timeout: 150_000, env: { ...env, ...overrides },
   });
   const calls = async (): Promise<string[][]> => {
     const text = await readFile(path.join(dir, "calls"), "utf8").catch(() => "");

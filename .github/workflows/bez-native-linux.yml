@@ -1,0 +1,88 @@
+name: Bez native Linux
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/bez-autoheal/**"
+      - "config/**"
+      - "src/bez-version.ts"
+      - "scripts/build-native-runtime.mjs"
+      - ".github/workflows/bez-native-linux.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust/bez-autoheal/**"
+      - "config/**"
+      - "src/bez-version.ts"
+      - "scripts/build-native-runtime.mjs"
+      - ".github/workflows/bez-native-linux.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.82.0"
+
+jobs:
+  native:
+    if: ${{ github.event.repository.private == false }}
+    name: ${{ matrix.platform }}
+    # The older system on purpose: its C library is the oldest one supported.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-22.04
+          - platform: linux-arm64
+            runner: ubuntu-22.04-arm
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the supported Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked --manifest-path rust/bez-autoheal/Cargo.toml
+
+      # The build itself runs offline from the exact commit, then starts the
+      # built program and compares what it reports with the package receipt.
+      - name: Build and verify the client
+        run: |
+          node scripts/build-native-runtime.mjs --out "$RUNNER_TEMP/runtime" \
+            --commit "$GITHUB_SHA" --platform "${{ matrix.platform }}" \
+            --cargo-target-dir "$RUNNER_TEMP/target"
+
+      - name: Pack one archive with its checksum
+        run: |
+          version=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).version' \
+            "$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA/runtime-manifest.json")
+          name="Bez-$version-${{ matrix.platform }}"
+          mkdir "$RUNNER_TEMP/package"
+          tar --create --gzip --owner=0 --group=0 --sort=name --mtime="@$(git log -1 --format=%ct)" \
+            --file "$RUNNER_TEMP/package/$name.tar.gz" \
+            --directory "$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA" .
+          cd "$RUNNER_TEMP/package"
+          sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256"
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: bez-${{ matrix.platform }}
+          path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
+          retention-days: 14

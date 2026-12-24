@@ -7,6 +7,7 @@ pub mod hosts;
 pub mod routing;
 pub mod site_rules;
 pub mod smart_dns;
+pub mod support_report;
 pub mod system_route;
 
 pub use exit_country::{AiCountry, ExitCountry, ExitCountrySettings};

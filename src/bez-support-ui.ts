@@ -1,10 +1,13 @@
 /** Identical consent controls and visible stop button on both desktop clients. */
-export const BEZ_SUPPORT_BANNER_HTML = String.raw`<div id="connection-problem" hidden style="padding:12px;margin:8px 18px;border:1px solid #d9636b;border-radius:10px" role="alert"></div>`+String.raw`<div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>`;
+/** Asked once on the first visit after installation, never answered for the person. */
+const BEZ_TELEMETRY_QUESTION_HTML = String.raw`<div id="telemetry-question" hidden style="padding:12px;margin:8px 18px;border:1px solid #6b93d9;border-radius:10px" role="region" aria-label="Отправка состояния"><p style="margin:0 0 8px">Можно отправлять состояние BezVPN, чтобы поломки чинили быстрее? Уходят версия, система, режим, код последней ошибки и результаты проверки серверов. Адреса сайтов, трафик и ключи не уходят. Передумать можно в настройках.</p><button type="button" class="secondary" id="telemetry-accept">Отправлять</button> <button type="button" class="secondary" id="telemetry-decline">Не отправлять</button></div>`;
+export const BEZ_SUPPORT_BANNER_HTML = BEZ_TELEMETRY_QUESTION_HTML+String.raw`<div id="connection-problem" hidden style="padding:12px;margin:8px 18px;border:1px solid #d9636b;border-radius:10px" role="alert"></div>`+String.raw`<div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>`;
 export const BEZ_SUPPORT_HTML = String.raw`<section id="support-settings"><h2>Телеметрия и удалённая помощь</h2>
-<p class="hint">Телеметрия передаёт версию Bez, режим подключения и результаты сетевых проверок. История сайтов, содержимое файлов и ключи доступа не передаются.</p>
+<p class="hint">Телеметрия передаёт версию Bez, систему, режим подключения, код последней ошибки и результаты сетевых проверок. История сайтов, содержимое файлов и ключи доступа не передаются.</p>
 <div class="actions"><button type="button" class="secondary" id="support-telemetry">Телеметрия</button><span id="support-telemetry-state" role="status"></span></div>
 <p class="hint">На один час можно разрешить администратору проверять подключение и менять настройки VPN Bez на этом устройстве. Доступ прекращается после отключения помощи или перезапуска Bez.</p>
 <div class="actions"><button type="button" class="secondary" id="support-enable">Разрешить помощь на 1 час</button><span id="support-state" role="status"></span></div>
+<div class="actions" id="support-report-row" hidden><button type="button" class="secondary" id="support-report">Собрать отчёт</button><span class="hint">Сохранит журнал в один файл. Адреса сайтов, ключи и имя пользователя из него убраны, сам он никуда не отправляется.</span></div>
 <p class="hint" id="support-last-action"></p><p class="notice" id="support-notice" role="status"></p></section>`;
 export const BEZ_SUPPORT_JS = String.raw`
 let bezSupportView=null;
@@ -19,6 +22,9 @@ function renderSupport(settings){
   if(!settings)return;
   bezSupportView=settings;
   const el=id=>document.getElementById(id);
+  // Only the native client reports whether the question was answered.
+  el("telemetry-question").hidden=settings.telemetryAsked!==false;
+  el("support-report-row").hidden=settings.telemetryAsked===undefined;
   el("support-telemetry").textContent=settings.telemetryEnabled?"Выключить телеметрию":"Включить телеметрию";
   el("support-telemetry").setAttribute("aria-pressed",String(!!settings.telemetryEnabled));
   el("support-telemetry-state").textContent=settings.telemetryEnabled?"Включена":"Выключена";
@@ -39,6 +45,21 @@ async function setSupportSetting(body){
     refresh();
   }catch(error){output.textContent=error.message}
 }
+for(const [id,enabled] of [["telemetry-accept",true],["telemetry-decline",false]])
+  document.getElementById(id).addEventListener("click",()=>setSupportSetting({telemetryEnabled:enabled}));
+document.getElementById("support-report").addEventListener("click",async()=>{
+  const output=document.getElementById("support-notice");
+  output.textContent="Собираю отчёт";
+  try{
+    const report=await request("/api/report");
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(new Blob([report.text],{type:"text/plain;charset=utf-8"}));
+    link.download=report.name;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+    output.textContent="Отчёт сохранён в загрузки: "+report.name;
+  }catch(error){output.textContent=error.message}
+});
 document.getElementById("support-telemetry").addEventListener("click",()=>{if(bezSupportView)setSupportSetting({telemetryEnabled:!bezSupportView.telemetryEnabled})});
 document.getElementById("support-enable").addEventListener("click",()=>{
   if(!bezSupportView)return;

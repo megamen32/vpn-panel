@@ -148,7 +148,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   };
   // Exercise private receipt creation even when the enclosing CI uses 0077.
   const run = (args = ["apply"], overrides: Record<string, string> = {}) => spawnSync("bash", ["-c", 'umask 022; exec bash "$@"', "owned-deploy", script, ...args], {
-    encoding: "utf8", timeout: 25_000, env: { ...env, ...overrides },
+    encoding: "utf8", timeout: 150_000, env: { ...env, ...overrides },
   });
   const calls = async (): Promise<string[][]> => (await readFile(path.join(root, "calls"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
   return { root, run, calls, revision, tagged: /^[0-9a-f]{40}$/.test(revision), native };

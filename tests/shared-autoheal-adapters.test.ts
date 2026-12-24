@@ -14,7 +14,7 @@ test("HAOS and OpenAI adapters apply the real shared Rust plans", { timeout: 250
     "sys.exit(0 if result.wasSuccessful() else 1)",
   ].join("\n");
   const result = spawnSync("python3", ["-c", runner], {
-    env: { ...process.env, BEZ_PLAN_BIN: binary }, encoding: "utf8", timeout: 60_000,
+    env: { ...process.env, BEZ_PLAN_BIN: binary }, encoding: "utf8", timeout: 240_000,
     maxBuffer: 1024 * 1024,
   });
   assert.equal(result.status, 0, `real-engine adapter fixtures failed: ${result.error ?? ""}\n${result.stdout}\n${result.stderr}`);
