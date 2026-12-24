@@ -43,5 +43,19 @@
         "sha256": "b990d739e635c0c3f6fe0ac6d33ebae16d27576816c0bd469706af4f0f5a58b2"
       }
     }
+  },
+  "linux": {
+    "x64": {
+      "xray": {
+        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-linux-64.zip",
+        "sha256": "136e822e99e616692550723e8b607cd8858c62a390aea5704938bc27930904ba"
+      }
+    },
+    "arm64": {
+      "xray": {
+        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-linux-arm64-v8a.zip",
+        "sha256": "5c0f397b2605a853e5b308ae6485ad2ec395ca11ed7ae0fd023c480c7fdb279d"
+      }
+    }
   }
 }

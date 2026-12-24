@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
-const PROBE_PROTOCOLS: [&str; 3] = ["vless", "hysteria", "hysteria2"];
 const COUNTRY_POLICY_GROUPS: [&str; 2] = ["bez-all", "bez-de"];
 const MAX_XRAY_LABEL_LENGTH: usize = 128;
 
@@ -152,7 +151,9 @@ pub fn probe_endpoints(config: &SelectorConfigInput) -> Vec<OutboundTag> {
             let tag = outbound.tag.as_ref()?;
             let protocol = outbound.protocol.as_deref()?;
             let system = tag == "bez-system" && protocol == "freedom";
-            if (!PROBE_PROTOCOLS.contains(&protocol) && !system) || !seen.insert(tag.clone()) {
+            if (!bez_domain::is_server_protocol(Some(protocol)) && !system)
+                || !seen.insert(tag.clone())
+            {
                 return None;
             }
             Some(tag.clone())

@@ -24,6 +24,7 @@ path = "src/bin/bez-native-dns.rs"
 [dependencies]
 libc = "0.2"
 bez-domain = { path = "../bez-domain" }
+bez-import = { path = "../bez-import" }
 bez-plan = { path = "../bez-plan" }
 bez-probes = { path = "../bez-probes" }
 bez-runtime = { path = "../bez-runtime" }

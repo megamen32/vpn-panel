@@ -28,7 +28,7 @@ fn config() -> Value {
 fn base_config() -> Value {
     crate::native_cli::state_dir()
         .ok()
-        .and_then(|root| operations::read_json(&root.join("config-base.json")).ok())
+        .and_then(|_| crate::native_cli::base_configuration().ok())
         .unwrap_or_else(config)
 }
 fn country_model(base: &Value, profile: &str, manual: bool) -> Value {
@@ -386,12 +386,7 @@ pub(super) fn diagnostics(target: &str) -> WebResponse {
 fn groups(config: &Value) -> BTreeMap<String, BTreeSet<String>> {
     let nodes = array(&config["outbounds"])
         .into_iter()
-        .filter(|row| {
-            matches!(
-                row["protocol"].as_str(),
-                Some("vless" | "hysteria" | "hysteria2")
-            )
-        })
+        .filter(|row| bez_domain::is_server_protocol(row["protocol"].as_str()))
         .filter_map(|row| row["tag"].as_str().map(str::to_owned))
         .collect::<Vec<_>>();
     array(&config["routing"]["balancers"])

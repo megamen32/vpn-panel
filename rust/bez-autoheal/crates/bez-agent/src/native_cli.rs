@@ -30,6 +30,7 @@ mod macos_runtime;
 mod process_capture;
 pub(crate) mod progress;
 mod route_catalog;
+mod sources;
 mod tailscale;
 mod traffic;
 mod verification;
@@ -203,8 +204,7 @@ pub(crate) fn egress_guard_tick() -> Result<Value> {
         return Ok(json!({"enabled":false}));
     }
     check_stop()?;
-    let _lock = RuntimeLock::acquire(&root)?;
-    egress::reconcile(&root)
+    egress::reconcile_committing_under_runtime_lock(&root)
 }
 pub(crate) fn tailscale_smart_status() -> Result<Value> {
     tailscale::status(&state_dir()?)
@@ -281,6 +281,7 @@ pub fn supports(args: &[String]) -> bool {
             | "custom-policy"
             | "update"
             | "policy-sync"
+            | "source"
             | "heal"
             | "browser",
         ) => true,
@@ -346,6 +347,9 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["custom", "show" | "path"]
             | ["heal"]
             | ["heal", "status" | "list"]
+            | ["source"]
+            | ["source", "list"]
+            | ["source", "list", "--json"]
             | ["browser", "status"]
     );
     let cleanup = matches!(
@@ -385,6 +389,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     match parts {
         ["help" | "--help" | "-h"] => Ok(help().into()),
         ["heal", rest @ ..] => healing::execute(&root, rest),
+        ["source", rest @ ..] => sources::execute(&root, rest),
         ["browser", rest @ ..] => {
             browser::registration(&rest.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
         }
@@ -628,7 +633,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     }
 }
 fn help() -> &'static str {
-    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
+    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -2479,25 +2484,27 @@ fn apply_connection(root: &Path, mode: &str) -> Result<String> {
     )?;
     Ok(format!("bez: connection {mode}\n"))
 }
+/// The panel's configuration with the other subscriptions, for the page.
+pub fn base_configuration() -> Result<Value> {
+    base_config(&state_dir()?)
+}
 fn base_config(root: &Path) -> Result<Value> {
     let p = if root.join("config-base.json").exists() {
         root.join("config-base.json")
     } else {
         root.join("config.json")
     };
-    Ok(serde_json::from_slice(&read_file(&p, MAX_FILE, false)?)?)
+    sources::mixed(
+        root,
+        &serde_json::from_slice(&read_file(&p, MAX_FILE, false)?)?,
+    )
 }
 fn candidates(config: &Value) -> Vec<String> {
     config["outbounds"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|o| {
-            matches!(
-                o["protocol"].as_str(),
-                Some("vless" | "hysteria" | "hysteria2")
-            )
-        })
+        .filter(|o| bez_domain::is_server_protocol(o["protocol"].as_str()))
         .filter_map(|o| o["tag"].as_str().map(str::to_owned))
         .collect()
 }

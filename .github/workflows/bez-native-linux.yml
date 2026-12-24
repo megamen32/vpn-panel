@@ -8,6 +8,7 @@ on:
       - "config/**"
       - "src/bez-version.ts"
       - "scripts/build-native-runtime.mjs"
+      - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-linux.yml"
   pull_request:
     branches: [main]
@@ -16,6 +17,7 @@ on:
       - "config/**"
       - "src/bez-version.ts"
       - "scripts/build-native-runtime.mjs"
+      - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-linux.yml"
   workflow_dispatch:
 
@@ -70,6 +72,21 @@ jobs:
           node scripts/build-native-runtime.mjs --out "$RUNNER_TEMP/runtime" \
             --commit "$GITHUB_SHA" --platform "${{ matrix.platform }}" \
             --cargo-target-dir "$RUNNER_TEMP/target"
+
+      # The servers and the client are the same engine on this machine: a page
+      # has to open through every protocol that other subscriptions may bring.
+      - name: Open a page through a server of every protocol
+        run: |
+          pin() { node -p 'JSON.parse(require("fs").readFileSync("scripts/desktop/dependencies.json")).linux[process.argv[1]].xray[process.argv[2]]' "${BEZ_PLATFORM#linux-}" "$1"; }
+          curl --fail --silent --show-error --location --retry 2 --output "$RUNNER_TEMP/xray.zip" "$(pin url)"
+          echo "$(pin sha256)  $RUNNER_TEMP/xray.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
+          export BEZ_XRAY="$RUNNER_TEMP/xray/xray"
+          cd rust/bez-autoheal
+          cargo test --locked -p bez-import --test real_engine -- --ignored
+          cargo test --locked -p bez-agent --bin bez the_engine_accepts -- --ignored
+        env:
+          BEZ_PLATFORM: ${{ matrix.platform }}
 
       - name: Pack one archive with its checksum
         run: |

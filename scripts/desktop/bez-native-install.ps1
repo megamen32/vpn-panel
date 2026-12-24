@@ -40,11 +40,19 @@ function Initialize-Private([string]$Name,[string]$Content) {
  $path=Join-Path $AppDir $Name
  if(-not (Test-Path -LiteralPath $path)){Write-Private $path $Content}
 }
+# Get-FileHash comes from a module that Windows PowerShell cannot find when it is
+# started from PowerShell 7, so the digest is counted by .NET itself.
+function Get-Digest([string]$Path) {
+ $sha=[Security.Cryptography.SHA256]::Create()
+ $stream=[IO.File]::OpenRead($Path)
+ try{return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}
+ finally{$stream.Dispose();$sha.Dispose()}
+}
 function Assert-Artifact([string]$Name,$Expected) {
  $path=Join-Path $PayloadDir $Name
  $item=Assert-Regular $path
  if([long]$Expected.bytes -le 0 -or [long]$Expected.bytes -gt 268435456 -or $item.Length -ne [long]$Expected.bytes -or [string]$Expected.sha256 -cnotmatch '^[0-9a-f]{64}$'){throw 'Invalid installer artifact receipt'}
- if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$Expected.sha256){throw 'Installer artifact digest mismatch'}
+ if((Get-Digest $path) -cne [string]$Expected.sha256){throw 'Installer artifact digest mismatch'}
 }
 if($ExpectedCommit -cnotmatch '^[0-9a-f]{40}$' -or $ExpectedVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $ExpectedPlatform -cnotmatch '^windows-(x64|arm64)$'){throw 'Invalid installer release identity'}
 $PayloadDir=[IO.Path]::GetFullPath($PayloadDir)

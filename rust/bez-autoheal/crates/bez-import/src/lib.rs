@@ -9,6 +9,7 @@ mod fields;
 mod json;
 mod link;
 mod render;
+pub mod sources;
 mod yaml;
 
 use base64::Engine as _;
@@ -111,7 +112,7 @@ pub struct Server {
 }
 
 /// One entry that is not taken, with the reason shown to the person.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Skipped {
     pub name: String,
     pub reason: String,

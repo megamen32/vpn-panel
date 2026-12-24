@@ -67,6 +67,9 @@ fn site_config(root: &Path, config: &Value) -> Result<sites::SiteRoutingConfig> 
                 Some("vless") => sites::SiteOutboundProtocol::Vless,
                 Some("hysteria") => sites::SiteOutboundProtocol::Hysteria,
                 Some("hysteria2") => sites::SiteOutboundProtocol::Hysteria2,
+                other if bez_domain::is_server_protocol(other) => {
+                    sites::SiteOutboundProtocol::OtherServer
+                }
                 _ => sites::SiteOutboundProtocol::Other,
             };
             Some(sites::SiteOutboundInput { tag, protocol })
@@ -429,7 +432,7 @@ pub(super) fn materialize(
     super::egress::materialize_guards(&mut config, &effective)?;
     Ok(config)
 }
-fn validate_config(root: &Path, value: &Value) -> Result<()> {
+pub(super) fn validate_config(root: &Path, value: &Value) -> Result<()> {
     platform_required()?;
     let stage = root.join(format!(".native-validate-{}.json", secure_token()?));
     atomic_write(&stage, &serde_json::to_vec(value)?)?;
@@ -447,14 +450,17 @@ fn validate_config(root: &Path, value: &Value) -> Result<()> {
     remove_if_exists(&stage)?;
     r.map(|_| ())
 }
-struct SavedFiles {
+pub(super) struct SavedFiles {
     root: PathBuf,
     backup: PathBuf,
     files: BTreeMap<String, Option<Vec<u8>>>,
     was_loaded: bool,
 }
 impl SavedFiles {
-    fn take(root: &Path, names: &[&str]) -> Result<Self> {
+    pub(super) fn is_running(&self) -> bool {
+        self.was_loaded
+    }
+    pub(super) fn take(root: &Path, names: &[&str]) -> Result<Self> {
         Self::capture(root, names, loaded()?)
     }
     fn capture(root: &Path, names: &[&str], was_loaded: bool) -> Result<Self> {
@@ -487,7 +493,7 @@ impl SavedFiles {
             was_loaded,
         })
     }
-    fn finish(self, result: Result<String>) -> Result<String> {
+    pub(super) fn finish(self, result: Result<String>) -> Result<String> {
         self.finish_with(result, || Ok(()))
     }
     fn finish_with(
@@ -1017,8 +1023,15 @@ pub(super) fn change_profile(root: &Path, name: &str, offline: bool) -> Result<S
     } else {
         profile
     };
-    let cache = cache_path(root, request)?;
-    let base = if offline {
+    let account = !super::sources::without_panel(root)?;
+    let cache = if account {
+        cache_path(root, request)?
+    } else {
+        root.join(format!("profile-cache-own-{request}.json"))
+    };
+    let base = if !account {
+        bez_import::sources::own_base(request)
+    } else if offline {
         let bundled = root.join(format!("config-{request}.json"));
         let path = if bundled.exists() {
             bundled
@@ -1042,19 +1055,20 @@ pub(super) fn change_profile(root: &Path, name: &str, offline: bool) -> Result<S
             }
         }
     };
-    let assets = if profile == "ru" && !offline {
+    let assets = if profile == "ru" && !offline && account {
         download_geo_assets(root)?
     } else {
         BTreeMap::new()
     };
     if profile == "ru"
-        && offline
+        && (offline || !account)
         && (!root.join("bin/geoip.dat").exists() || !root.join("bin/geosite.dat").exists())
     {
         return Err("Except RU requires installed verified geo assets".into());
     }
     let endpoint = text(&root.join("endpoint"))?.trim().to_string();
-    let config = materialize(root, &base, profile, &endpoint)?;
+    let mixed = super::sources::mixed(root, &base)?;
+    let config = materialize(root, &mixed, profile, &endpoint)?;
     let saved = SavedFiles::take(root, &profile_saved_paths(&assets))?;
     let running = saved.was_loaded;
     let action = (|| -> Result<String> {
@@ -1630,6 +1644,9 @@ pub(super) fn write_custom_policy(root: &Path, desired: &Value, apply: bool) -> 
 pub(super) fn policy_sync(root: &Path) -> Result<String> {
     if root.join("bundle-offline").exists() {
         return Ok("bez: offline recommendations preserved\n".into());
+    }
+    if super::sources::without_panel(root)? {
+        return Ok("bez: рекомендации приходят с панелью, аккаунта на ней нет\n".into());
     }
     let conf = client_configuration()?;
     let auth = format!(

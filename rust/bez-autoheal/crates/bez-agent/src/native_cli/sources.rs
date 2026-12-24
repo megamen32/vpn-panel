@@ -1,0 +1,554 @@
+//! Subscriptions of other VPNs: downloads them, keeps them beside the panel's
+//! own configuration and puts the change into the running client. What a change
+//! means is decided in `bez_import::sources`; this file only does it.
+use super::configuration::{materialize, validate_config, SavedFiles};
+use super::*;
+use bez_import::sources::{self, Change, Choice, Kept, Sources};
+
+const FILE: &str = "sources.json";
+const REFRESH_AFTER_MS: u64 = 12 * 60 * 60 * 1000;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
+
+pub(super) fn load(root: &Path) -> Result<Sources> {
+    let path = root.join(FILE);
+    if !path.exists() {
+        return Ok(Sources::default());
+    }
+    let state: Sources = serde_json::from_slice(&read_file(&path, MAX_FILE, true)?)?;
+    if state.schema != sources::SCHEMA {
+        return Err("список подписок записан другой версией Bez".into());
+    }
+    Ok(state)
+}
+
+/// The panel's configuration together with the other subscriptions.
+pub(super) fn mixed(root: &Path, base: &Value) -> Result<Value> {
+    Ok(sources::mix(base, &load(root)?))
+}
+
+/// A client without a panel account has no file of its own yet.
+fn panel_base(root: &Path) -> Result<Value> {
+    for name in ["config-base.json", "config.json"] {
+        let path = root.join(name);
+        if path.exists() {
+            return Ok(serde_json::from_slice(&read_file(&path, MAX_FILE, false)?)?);
+        }
+    }
+    Ok(sources::own_base(&DesktopSnapshot::read(root)?.profile))
+}
+
+/// The address carries the person's key, so it goes to curl through stdin and
+/// not through the arguments that every program on the computer can see.
+fn download(url: &str) -> std::result::Result<(Option<String>, bez_import::Imported), String> {
+    let config = format!("url = \"{}\"\n", checked_url(url)?);
+    let agent = format!("BezVPN/{}", release_version());
+    let response = checked(
+        Path::new("/usr/bin/curl"),
+        &[
+            "-q",
+            "--config",
+            "-",
+            "--proto",
+            "=https,http",
+            "--proto-redir",
+            "=https,http",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--include",
+            "--compressed",
+            "--user-agent",
+            &agent,
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "20",
+            "--max-filesize",
+            "4194304",
+        ],
+        Some(config.as_bytes()),
+        23,
+    )
+    // curl repeats the address in some of its messages.
+    .map_err(|error| failure(&error.to_string()))?;
+    let (title, body) = sources::answer(&response);
+    Ok((title, bez_import::read(body)?))
+}
+
+/// What a person can do about a failed download, without the address in it.
+fn failure(message: &str) -> String {
+    let status = message
+        .split("returned error: ")
+        .nth(1)
+        .map(|rest| {
+            rest.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .filter(|code| !code.is_empty());
+    match status.as_deref() {
+        Some("401" | "403") => {
+            "сервер подписки не пустил: проверьте, что ссылка ещё действует".into()
+        }
+        Some("404" | "410") => "по этой ссылке подписки больше нет".into(),
+        Some(code) => format!("сервер подписки ответил ошибкой {code}"),
+        None => "не удалось связаться с сервером подписки".into(),
+    }
+}
+
+fn checked_url(url: &str) -> std::result::Result<&str, String> {
+    let url = url.trim();
+    let host = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .unwrap_or("");
+    let plain = url
+        .chars()
+        .all(|c| !c.is_control() && !c.is_whitespace() && !matches!(c, '"' | '\\'));
+    if host.is_empty() || !plain || url.len() > 4096 {
+        return Err("Нужна ссылка на подписку, она начинается с https://".into());
+    }
+    Ok(url)
+}
+
+fn host(url: &str) -> &str {
+    url.split("://")
+        .nth(1)
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .map(|authority| authority.rsplit('@').next().unwrap_or(authority))
+        .unwrap_or("")
+}
+
+/// A link to a list, or the servers themselves as text.
+fn add(root: &Path, input: &str, name: Option<&str>) -> Result<String> {
+    let state = load(root)?;
+    let input = input.trim();
+    let is_address = input.starts_with("https://") || input.starts_with("http://");
+    let (url, title, imported) = if is_address && !input.contains(char::is_whitespace) {
+        let (title, imported) = download(input)?;
+        (Some(input.to_owned()), title, imported)
+    } else {
+        (None, None, bez_import::read(input)?)
+    };
+    let name = name
+        .map(str::to_owned)
+        .filter(|name| !name.trim().is_empty())
+        .or(title)
+        .or_else(|| url.as_deref().map(host).map(str::to_owned))
+        .unwrap_or_else(|| format!("Подписка {}", state.sources.len() + 1));
+    let next = sources::change(
+        &state,
+        Change::Add {
+            name,
+            url,
+            at_ms: now_ms(),
+            imported,
+        },
+    )?;
+    let id = next
+        .sources
+        .last()
+        .map(|source| source.id.clone())
+        .ok_or("source was not added")?;
+    let saved = save(root, &state, next)?;
+    let source = saved
+        .sources
+        .iter()
+        .find(|source| source.id == id)
+        .ok_or("source was not saved")?;
+    Ok(format!(
+        "Подписка «{}» добавлена: серверов {}, пропущено {}\n",
+        source.name,
+        source.servers.len(),
+        source.skipped.len()
+    ))
+}
+
+fn refresh(root: &Path, wanted: impl Fn(&sources::Source) -> bool) -> Result<String> {
+    let state = load(root)?;
+    let due = state
+        .sources
+        .iter()
+        .filter(|source| wanted(source))
+        .filter_map(|source| Some((source.id.clone(), source.url.clone()?)))
+        .collect::<Vec<_>>();
+    if due.is_empty() {
+        return Ok("Обновлять нечего\n".into());
+    }
+    let next = due.iter().try_fold(state.clone(), |state, (id, url)| {
+        let id = id.clone();
+        let change = match download(url) {
+            Ok((_, imported)) => Change::Refresh {
+                id,
+                at_ms: now_ms(),
+                imported,
+            },
+            Err(reason) => Change::RefreshFailed {
+                id,
+                at_ms: now_ms(),
+                reason,
+            },
+        };
+        sources::change(&state, change)
+    })?;
+    let saved = save(root, &state, next)?;
+    Ok(due
+        .iter()
+        .filter_map(|(id, _)| saved.sources.iter().find(|source| source.id == *id))
+        .map(|source| match &source.failure {
+            Some(reason) => format!("«{}»: {reason}\n", source.name),
+            None => format!("«{}»: серверов {}\n", source.name, source.servers.len()),
+        })
+        .collect::<Vec<_>>()
+        .concat())
+}
+
+/// Called every hour. A failure stays inside the source.
+fn refresh_due(root: &Path) -> Result<String> {
+    let now = now_ms();
+    refresh(root, |source| {
+        now.saturating_sub(source.checked_at_ms) >= REFRESH_AFTER_MS
+    })
+}
+
+/// Take out the servers this version of the engine cannot run, so that one of
+/// them does not stop the rest.
+fn without_refused(root: &Path, state: Sources) -> Result<Sources> {
+    let servers = state
+        .sources
+        .iter()
+        .flat_map(|source| source.servers.iter().cloned())
+        .collect::<Vec<Kept>>();
+    let refused = sources::refused(&servers, &mut |part: &[Kept]| {
+        let mut seen = std::collections::BTreeSet::new();
+        let outbounds = part
+            .iter()
+            .filter(|server| seen.insert(server.tag.clone()))
+            .map(|server| server.outbound.clone())
+            .collect::<Vec<_>>();
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+            validate_config(root, &json!({"outbounds": outbounds})).is_ok(),
+        )
+    })?;
+    if refused.is_empty() {
+        return Ok(state);
+    }
+    let reasons = refused
+        .into_iter()
+        .map(|server| (server.tag, "движок не принял настройки сервера".to_owned()))
+        .collect();
+    Ok(sources::change(&state, Change::Refuse(reasons))?)
+}
+
+/// Keep the new list and, when the servers in use changed, run with them. If
+/// the new set does not work, the old list and the old connection come back.
+fn save(root: &Path, state: &Sources, next: Sources) -> Result<Sources> {
+    let base = panel_base(root)?;
+    let next = if next.sources == state.sources {
+        next
+    } else {
+        sources::keep_working(state, without_refused(root, next)?)?
+    };
+    let bytes = serde_json::to_vec(&next)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err("Список серверов получился слишком большим. Удалите ненужную подписку".into());
+    }
+    let config = sources::mix(&base, &next);
+    if config == sources::mix(&base, state) && root.join("config.json").exists() {
+        atomic_write(&root.join(FILE), &bytes)?;
+        return Ok(next);
+    }
+    let desktop = DesktopSnapshot::read(root)?;
+    if candidates(&config).is_empty() && !has_account(root) {
+        // The last subscription of a client without an account leaves.
+        if desktop.socks_listening {
+            return Err(
+                "Это единственная подписка. Сначала выключите Bez, потом удалите её".into(),
+            );
+        }
+        atomic_write(&root.join(FILE), &bytes)?;
+        for name in ["config.json", "config-base.json"] {
+            remove_if_exists(&root.join(name))?;
+        }
+        return Ok(next);
+    }
+    let endpoint = still_there(&desktop.selected_endpoint, &config);
+    // The groups read the list of servers from the file, so the new one is in
+    // place before the configuration is built. A failure puts the old one back.
+    let saved = SavedFiles::take(root, &[FILE, "config-base.json", "config.json", "endpoint"])?;
+    let running = saved.is_running();
+    let action = (|| -> Result<String> {
+        atomic_write(&root.join(FILE), &bytes)?;
+        atomic_write(&root.join("config-base.json"), &serde_json::to_vec(&base)?)?;
+        let ready = materialize(root, &config, &desktop.profile, &endpoint)?;
+        validate_config(root, &ready)?;
+        check_stop()?;
+        atomic_write(&root.join("config.json"), &serde_json::to_vec(&ready)?)?;
+        atomic_write(&root.join("endpoint"), format!("{endpoint}\n").as_bytes())?;
+        if running {
+            restart_daemon(root)?;
+            check_traffic(root)?;
+        }
+        Ok(String::new())
+    })();
+    saved.finish(action)?;
+    Ok(next)
+}
+
+/// A server that was picked by hand may leave with its subscription.
+fn still_there(endpoint: &str, config: &Value) -> String {
+    let automatic = matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced");
+    if automatic || candidates(config).iter().any(|tag| tag == endpoint) {
+        endpoint.to_owned()
+    } else {
+        "auto-balanced".to_owned()
+    }
+}
+
+/// For the page: everything but the addresses and the keys.
+fn view(state: &Sources, account: bool) -> Value {
+    let used = sources::in_use(state)
+        .iter()
+        .map(|server| server.tag.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    json!({
+        "account": account,
+        "choice": state.choice,
+        "sources": state.sources.iter().map(|source| json!({
+            "id": source.id,
+            "name": source.name,
+            "host": source.url.as_deref().map(host),
+            "encrypted": source.url.as_deref().is_none_or(|url| url.starts_with("https://")),
+            "updatedAtMs": source.updated_at_ms,
+            "checkedAtMs": source.checked_at_ms,
+            "failure": source.failure,
+            "inUse": source.servers.iter().filter(|server| used.contains(&server.tag)).count(),
+            "servers": source.servers.iter().map(|server| json!({
+                "tag": server.tag, "name": server.name, "protocol": server.protocol, "note": server.note
+            })).collect::<Vec<_>>(),
+            "skipped": source.skipped,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+pub(super) fn execute(root: &Path, parts: &[&str]) -> Result<String> {
+    let done = |text: &str| Ok(format!("{text}\n"));
+    let apply = |change: Change| -> Result<Sources> {
+        let state = load(root)?;
+        let next = sources::change(&state, change)?;
+        save(root, &state, next)
+    };
+    match parts {
+        ["list", "--json"] => Ok(format!("{}\n", view(&load(root)?, has_account(root)))),
+        [] | ["list"] => {
+            let state = load(root)?;
+            if state.sources.is_empty() {
+                return done("Чужих подписок нет. Добавить: bez source add <ссылка>");
+            }
+            Ok(state
+                .sources
+                .iter()
+                .map(|source| {
+                    format!(
+                        "{}  {}: серверов {}, пропущено {}{}\n",
+                        source.id,
+                        source.name,
+                        source.servers.len(),
+                        source.skipped.len(),
+                        source
+                            .failure
+                            .as_ref()
+                            .map(|reason| format!(", {reason}"))
+                            .unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .concat())
+        }
+        ["add", input] => add(root, input, None),
+        ["add", input, name] => add(root, input, Some(name)),
+        ["refresh"] => refresh(root, |_| true),
+        ["refresh-due"] => refresh_due(root),
+        ["refresh", id] => refresh(root, |source| source.id == *id),
+        ["rename", id, name] => {
+            apply(Change::Rename {
+                id: (*id).into(),
+                name: (*name).into(),
+            })?;
+            done("Название изменено")
+        }
+        ["remove", id] => {
+            apply(Change::Remove { id: (*id).into() })?;
+            done("Подписка удалена")
+        }
+        ["use", choice] => {
+            apply(Change::Choose(Choice::from((*choice).to_owned())))?;
+            done("Выбор сохранён")
+        }
+        _ => Err("bez source list|add <ссылка> [название]|refresh [id]|rename <id> <название>|remove <id>|use all|own|<id>".into()),
+    }
+}
+
+/// Whether this client is signed in to the panel at all.
+pub(super) fn has_account(root: &Path) -> bool {
+    root.join("native-client.json").exists()
+}
+
+/// The client works on foreign subscriptions alone.
+pub(super) fn without_panel(root: &Path) -> Result<bool> {
+    Ok(!has_account(root) && !load(root)?.sources.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = "trojan://one@a.example.org:443?sni=a.example.org#A\n\
+        vless://5f6f3c43-0f38-4a16-9e8b-2ad0a6b0c001@b.example.org:443?security=tls&sni=b.example.org#B";
+
+    fn fixture(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bez-sources-{name}-{}-{}",
+            std::process::id(),
+            secure_token().unwrap()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        for (name, value) in [
+            ("state", "mode=smart\n"),
+            ("endpoint", "auto-balanced\n"),
+            ("proxy-mode", "mode=http\n"),
+            ("ports", "socks=28108\nhttp=28109\n"),
+        ] {
+            fs::write(root.join(name), value).unwrap();
+        }
+        root
+    }
+    fn state() -> Sources {
+        sources::change(
+            &Sources::default(),
+            Change::Add {
+                name: "Друг".into(),
+                url: Some("https://sub.example/secret-key".into()),
+                at_ms: 1,
+                imported: bez_import::read(LIST).unwrap(),
+            },
+        )
+        .unwrap()
+    }
+
+    /// Protects item 4 of the 1.5.0 plan: without a panel account the client
+    /// builds a complete configuration in every profile from a foreign list.
+    #[test]
+    fn a_foreign_list_alone_gives_a_complete_configuration() {
+        for profile in ["smart", "all", "ru"] {
+            let root = fixture(profile);
+            fs::write(root.join("state"), format!("mode={profile}\n")).unwrap();
+            atomic_write(&root.join(FILE), &serde_json::to_vec(&state()).unwrap()).unwrap();
+            let base = mixed(&root, &panel_base(&root).unwrap()).unwrap();
+            let config = materialize(&root, &base, profile, "auto-balanced").unwrap();
+            assert_eq!(candidates(&config).len(), 2);
+            let main = config["routing"]["balancers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|balancer| matches!(balancer["tag"].as_str(), Some("bez-de" | "bez-all")))
+                .unwrap()
+                .clone();
+            assert_eq!(main["selector"].as_array().unwrap().len(), 2);
+            assert!(candidates(&config).contains(&main["fallbackTag"].as_str().unwrap().to_owned()));
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// The engine reads the whole configuration of such a client.
+    /// `BEZ_XRAY=/path/to/xray cargo test -p bez-agent the_engine -- --ignored`
+    #[test]
+    #[ignore = "needs the Xray engine in BEZ_XRAY"]
+    fn the_engine_accepts_the_configuration_of_a_foreign_list() {
+        let engine = std::env::var_os("BEZ_XRAY").expect("BEZ_XRAY names the engine");
+        for choice in ["all", "one"] {
+            let root = fixture(choice);
+            let mut state = state();
+            if choice == "one" {
+                state.choice = Choice::One(state.sources[0].id.clone());
+            }
+            atomic_write(&root.join(FILE), &serde_json::to_vec(&state).unwrap()).unwrap();
+            let base = mixed(&root, &panel_base(&root).unwrap()).unwrap();
+            let config = materialize(&root, &base, "smart", "auto-balanced").unwrap();
+            let file = root.join("ready.json");
+            fs::write(&file, config.to_string()).unwrap();
+            let result = std::process::Command::new(&engine)
+                .args(["run", "-test", "-config"])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Protects the key inside the address: the page never receives it.
+    #[test]
+    fn the_page_sees_the_host_but_not_the_key() {
+        let shown = view(&state(), true).to_string();
+        assert!(shown.contains("sub.example"));
+        for secret in ["secret-key", "one@", "5f6f3c43", "outbound"] {
+            assert!(!shown.contains(secret), "{secret}");
+        }
+        assert_eq!(
+            host("https://user:pass@sub.example:8443/x"),
+            "sub.example:8443"
+        );
+    }
+
+    #[test]
+    fn only_a_plain_web_address_reaches_curl() {
+        assert!(checked_url(" https://sub.example/a?b=c ").is_ok());
+        for bad in [
+            "",
+            "https://",
+            "file:///etc/passwd",
+            "https://a.example/\"\noutput = \"/tmp/x",
+            "https://a.example/ --output",
+        ] {
+            assert!(checked_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_failure_tells_what_to_do_and_hides_the_address() {
+        let text = failure("curl: (22) The requested URL returned error: 403");
+        assert!(text.contains("действует"));
+        assert_eq!(
+            failure("curl: (6) Could not resolve host: secret.example"),
+            "не удалось связаться с сервером подписки"
+        );
+    }
+
+    #[test]
+    fn a_server_picked_by_hand_gives_way_when_its_subscription_leaves() {
+        let base = sources::mix(&sources::own_base("smart"), &state());
+        let tag = candidates(&base)[0].clone();
+        assert_eq!(still_there(&tag, &base), tag);
+        assert_eq!(
+            still_there(&tag, &sources::own_base("smart")),
+            "auto-balanced"
+        );
+        assert_eq!(still_there("auto", &sources::own_base("smart")), "auto");
+    }
+}

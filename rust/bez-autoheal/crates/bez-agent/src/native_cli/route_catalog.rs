@@ -215,10 +215,13 @@ pub(super) fn candidate_rows(root: &Path, config: &Value, ids: Vec<String>) -> V
         .and_then(|value| validated_endpoint_labels(&value))
         .unwrap_or_default();
     let inventory = load_bound(root, config).ok().flatten();
+    let foreign = super::sources::load(root).unwrap_or_default();
     ids.into_iter().map(|id| {
+        let imported = bez_import::sources::label(&foreign, &id);
         let label = labels.get(&id).map(String::as_str)
             .or_else(|| inventory.as_ref().filter(|bound| bound.is_bound(&id))
                 .and_then(|bound| bound.catalog.route(&id)).map(|route| route.label.as_str()))
+            .or(imported.as_deref())
             .unwrap_or(&id);
         json!({"id":id,"tag":id,"label":label,"eligible":true,"latencyMs":null,"speedMbps":null})
     }).collect()

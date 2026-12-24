@@ -18,12 +18,15 @@ pub fn identity(server: &Server) -> String {
 /// Stays the same between downloads while the server itself does not change,
 /// so the person's own pick and the health history survive a refresh.
 pub fn tag(server: &Server) -> String {
-    let hash = identity(server)
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-    format!("import-{hash:016x}")
+    format!("import-{}", fingerprint(&identity(server)))
+}
+
+/// FNV-1a: short, stable between versions and enough to tell entries apart.
+pub(crate) fn fingerprint(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
 }
 
 fn object(pairs: impl IntoIterator<Item = (&'static str, Value)>) -> Value {

@@ -14,7 +14,6 @@ use thiserror::Error;
 pub const AUTO_NEUTRAL_URL: &str = "https://www.gstatic.com/generate_204";
 pub const LEGACY_WITNESS_URL: &str = "https://t.me/";
 
-const PROBE_PROTOCOLS: [&str; 3] = ["vless", "hysteria", "hysteria2"];
 const LEGACY_WITNESS_STATUS_CODES: [u16; 6] = [200, 301, 302, 303, 307, 308];
 
 /// The subset of an Xray outbound needed to decide whether it can be probed.
@@ -53,7 +52,9 @@ pub fn probe_endpoints(config: &MacosProbeConfig) -> Vec<CandidateId> {
             let tag = outbound.tag.as_ref()?;
             let protocol = outbound.protocol.as_deref()?;
             let system = tag == "bez-system" && protocol == "freedom";
-            if (!PROBE_PROTOCOLS.contains(&protocol) && !system) || !seen.insert(tag.clone()) {
+            if (!bez_domain::is_server_protocol(Some(protocol)) && !system)
+                || !seen.insert(tag.clone())
+            {
                 return None;
             }
             Some(tag.clone())

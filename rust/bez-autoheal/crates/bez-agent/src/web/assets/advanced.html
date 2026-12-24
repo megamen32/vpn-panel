@@ -464,6 +464,9 @@
     #exit-country-limits { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
     #exit-country-form select,#exit-country-form input { width:100%; }
     #exit-country-form .hint { grid-column:1/-1; margin:0; }
+    .source-card { padding:12px 0; border-bottom:1px solid var(--line); }
+    .source-card ul { margin:6px 0; padding-left:20px; max-height:220px; overflow:auto; font-size:13px; overflow-wrap:anywhere; }
+    #source-form { margin-top:14px; } #source-form textarea { width:100%; box-sizing:border-box; }
     #exit-country-form button { justify-self:start; }
     #exit-country-status { color:var(--muted); font-size:13px; margin:8px 0 0; }
     @media(max-width:520px){#exit-country-form,#exit-country-limits{grid-template-columns:minmax(0,1fr);}}
@@ -584,6 +587,14 @@
 <textarea id="site-portable-json" rows="5" aria-label="Переносимые правила Bez" placeholder="JSON правил сайтов и групп"></textarea>
 <div class="controls"><button type="button" class="secondary" id="site-portable-export">Экспорт</button><button type="button" class="secondary" id="site-portable-import">Импорт</button><button type="button" class="secondary" id="site-portable-reset">Вернуть рекомендации</button><button type="button" class="secondary" id="site-portable-sync">Обновить рекомендации</button></div>
 <p id="site-portable-status" class="notice" role="status"></p></details></section>
+    <section class="panel" id="sources"><h2>Подписки</h2>
+<p class="hint">Сюда можно добавить подписку другого VPN. Её серверы встанут рядом с вашими, и Bez сам выберет лучший.</p>
+<div id="source-list"></div>
+<label class="row" for="source-choice" id="source-choice-row" hidden><span>Откуда брать серверы</span><select id="source-choice"></select></label>
+<form id="source-form"><label for="source-input">Ссылка на подписку</label>
+<textarea id="source-input" rows="2" required spellcheck="false" autocomplete="off" placeholder="https://… или сами серверы: vless://…, по одному в строке"></textarea>
+<div class="controls"><input type="text" id="source-name" maxlength="80" placeholder="Название, если хотите" aria-label="Название подписки"><button class="secondary" type="submit">Добавить</button></div></form>
+<p id="source-notice" class="notice" role="status" aria-live="polite"></p></section>
     <section class="panel" id="exit-country-settings">
       <h2>Страна выхода</h2>
       <form id="exit-country-form">
@@ -1771,6 +1782,78 @@ document.getElementById("support-enable").addEventListener("click",()=>{
 });
 document.getElementById("support-stop").addEventListener("click",()=>setSupportSetting({supportEnabled:false}));
 
+function sourceButton(label,source,action){
+  const button=document.createElement("button");
+  button.type="button";button.className=action==="remove"?"danger":"secondary";
+  button.textContent=label;button.dataset.sourceId=source.id;button.dataset.sourceName=source.name;button.dataset.sourceAction=action;
+  return button;
+}
+function sourceRows(items,text){
+  const list=document.createElement("ul");
+  list.replaceChildren(...items.map(item=>{const row=document.createElement("li");row.textContent=text(item);return row}));
+  return list;
+}
+function sourceDetails(title,items,text){
+  const block=document.createElement("details"),caption=document.createElement("summary");
+  caption.textContent=title+": "+items.length;
+  block.append(caption,sourceRows(items,text));
+  return block;
+}
+function sourceCard(source){
+  const card=document.createElement("article"),title=document.createElement("strong"),facts=document.createElement("p"),buttons=document.createElement("div");
+  card.className="source-card";title.textContent=source.name;facts.className="hint";buttons.className="controls";
+  facts.textContent=[
+    source.host||"добавлена текстом",
+    "используется "+source.inUse+" из "+source.servers.length,
+    "обновлена "+new Date(source.updatedAtMs).toLocaleString("ru-RU",{day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"}),
+  ].join(" · ");
+  card.append(title,facts);
+  if(source.failure){const failure=document.createElement("p");failure.className="notice error";failure.textContent="Обновить не получилось: "+source.failure+". Работают прежние серверы.";card.append(failure)}
+  if(!source.encrypted){const plain=document.createElement("p");plain.className="hint";plain.textContent="Ссылка без шифрования (http): список серверов могут увидеть по дороге.";card.append(plain)}
+  card.append(sourceDetails("Серверы",source.servers,server=>server.name+" · "+server.protocol+(server.note?" · "+server.note:"")));
+  if(source.skipped.length)card.append(sourceDetails("Пропущено",source.skipped,entry=>entry.name+": "+entry.reason));
+  if(source.host)buttons.append(sourceButton("Обновить",source,"refresh"));
+  buttons.append(sourceButton("Переименовать",source,"rename"),sourceButton("Удалить",source,"remove"));
+  card.append(buttons);
+  return card;
+}
+function renderSources(data){
+  document.getElementById("source-list").replaceChildren(...data.sources.map(sourceCard));
+  document.getElementById("source-choice-row").hidden=!data.sources.length;
+  const choices=[["all","Из всех подписок"],...(data.account?[["own","Только из моей"]]:[]),...data.sources.map(source=>[source.id,"Только «"+source.name+"»"])];
+  const select=document.getElementById("source-choice");
+  select.replaceChildren(...choices.map(([value,label])=>new Option(label,value)));
+  select.value=data.choice;
+}
+async function loadSources(){
+  try{renderSources(await request("/api/sources"))}
+  catch(error){document.getElementById("source-notice").textContent=error.message}
+}
+async function changeSources(body,busy){
+  const output=document.getElementById("source-notice"),controls=document.querySelectorAll("#sources button,#sources select");
+  output.textContent=busy;controls.forEach(control=>control.disabled=true);
+  try{
+    const data=await request("/api/sources",body);
+    renderSources(data.list);output.textContent=data.message;refresh();
+    return true;
+  }catch(error){await loadSources();output.textContent=error.message;return false}
+  finally{document.querySelectorAll("#sources button,#sources select").forEach(control=>control.disabled=false)}
+}
+document.getElementById("source-form").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const input=document.getElementById("source-input"),name=document.getElementById("source-name");
+  if(await changeSources({action:"add",input:input.value,name:name.value},"Скачиваю подписку и проверяю серверы…")){input.value="";name.value=""}
+});
+document.getElementById("source-choice").addEventListener("change",event=>changeSources({action:"use",choice:event.target.value},"Переключаю серверы…"));
+document.getElementById("source-list").addEventListener("click",event=>{
+  const button=event.target.closest("[data-source-action]");
+  if(!button)return;
+  const {sourceId:id,sourceAction:action,sourceName:current}=button.dataset;
+  if(action==="refresh")changeSources({action,id},"Обновляю подписку…");
+  if(action==="remove"&&window.confirm("Удалить подписку «"+current+"»? Её серверы перестанут использоваться."))changeSources({action,id},"Удаляю подписку…");
+  if(action==="rename"){const name=window.prompt("Новое название",current);if(name&&name.trim())changeSources({action,id,name},"Сохраняю…")}
+});
+
 function render(data) {
   renderSupport(data.support);
   renderConnectionProblem(data.connectionCheck);
@@ -2667,7 +2750,7 @@ function showPage(scroll) {
     else window.scrollTo(0,0);
   }
   if (switched) { dashboardHistory.request++; dashboardHistory.trendKey = ""; }
-  if (switched && next === "settings") { loadGroups(); loadTailscaleSmart(); }
+  if (switched && next === "settings") { loadGroups(); loadTailscaleSmart(); loadSources(); }
   if (switched && next === "dashboard" && current) renderDashboardQuality(current);
   if (switched && advanced) {
     if (current) renderRouteHistory(current);

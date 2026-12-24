@@ -99,8 +99,8 @@ impl ExitOutboundProtocol {
         }
     }
 
-    const fn is_country_exit(&self) -> bool {
-        matches!(self, Self::Hysteria | Self::Hysteria2 | Self::Vless)
+    fn is_country_exit(&self) -> bool {
+        bez_domain::is_server_protocol(Some(self.as_wire()))
     }
 }
 

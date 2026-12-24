@@ -820,10 +820,44 @@ fn guard_outcome(verdicts: &[(String, egress::Admission)], selected: Option<&str
         },
     }
 }
+/// A commit that could not take the runtime lock. The tick is skipped and the
+/// previous lease stays: that is what the tick did before its probes ran
+/// outside the lock, when it waited for the lock before probing.
+const COMMIT_DEFERRED: &str = "egress commit deferred: another Bez operation owns the runtime lock";
+
+/// The CLI check: probes and commit run without the runtime lock, as before.
 pub(super) fn reconcile(root: &Path) -> Result<Value> {
-    finish_reconcile(root, reconcile_inner(root))
+    reconcile_with(root, || reconcile_inner(root, &|| Ok(None)))
 }
-fn reconcile_inner(root: &Path) -> Result<Value> {
+
+/// The scheduler's tick and auto-heal. Trace probes take up to 6 s each and
+/// run without the runtime lock: probe() rechecks the config, engine and
+/// network under its own store lock. Only the lease commit takes the runtime
+/// lock, after the same recheck. Holding it for the probes kept stop, start,
+/// web and runtime updates locked out for as long as routes kept failing.
+pub(super) fn reconcile_committing_under_runtime_lock(root: &Path) -> Result<Value> {
+    reconcile_with(root, || {
+        reconcile_inner(root, &|| match RuntimeLock::acquire(root) {
+            Ok(lock) => Ok(Some(lock)),
+            Err(error) if error.to_string() == "another Bez operation owns the runtime lock" => {
+                Err(COMMIT_DEFERRED.into())
+            }
+            Err(error) => Err(error),
+        })
+    })
+}
+
+fn reconcile_with(root: &Path, inner: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    match inner() {
+        Err(error) if error.to_string() == COMMIT_DEFERRED => Err(error),
+        result => finish_reconcile(root, result),
+    }
+}
+
+fn reconcile_inner(
+    root: &Path,
+    commit_lock: &dyn Fn() -> Result<Option<RuntimeLock>>,
+) -> Result<Value> {
     use bez_platform::adapters::egress_guard;
     let bytes = read_file(&root.join("config.json"), MAX_FILE, false)?;
     let config: Value = serde_json::from_slice(&bytes)?;
@@ -952,6 +986,7 @@ fn reconcile_inner(root: &Path) -> Result<Value> {
    "selected":selected,"site":site,"observation":observed,"checked":summary.iter().map(|(tag, admission)| json!({"route":tag,"admission":format!("{admission:?}").to_ascii_lowercase()})).collect::<Vec<_>>(),
    "scope":"TCP exit seen by the site; UDP blocked","denyCountries":guard.deny_countries,"denyIps":guard.deny_ips}));
     }
+    let _commit = commit_lock()?;
     let current = read_file(&root.join("config.json"), MAX_FILE, false)?;
     let network_now = crate::web::current_network_context();
     if hash_bytes(&current) != revision
@@ -1099,6 +1134,50 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn busy_runtime_lock_defers_the_commit_and_keeps_the_previous_grant() {
+        let root = std::env::temp_dir().join(format!("bez-egress-deferred-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let lease = root.join(bez_platform::adapters::egress_guard::LEASE_FILE);
+        let granted = br#"{"schema":1,"grants":{"bez-egress-guard-claude":{"outboundTag":"de"}}}"#;
+        fs::write(&lease, granted).unwrap();
+        let deferred = reconcile_with(&root, || Err(COMMIT_DEFERRED.into()));
+        assert_eq!(deferred.unwrap_err().to_string(), COMMIT_DEFERRED);
+        assert_eq!(
+            fs::read(&lease).unwrap(),
+            granted,
+            "a deferred tick must not revoke"
+        );
+        let failed = reconcile_with(&root, || Err("egress context changed during probe".into()));
+        assert!(failed.is_err(), "other failures still fail the tick");
+        let revoked: Value = serde_json::from_slice(&fs::read(&lease).unwrap()).unwrap();
+        assert_eq!(revoked["grants"], json!({}));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn probes_run_before_the_commit_takes_the_runtime_lock() {
+        // The only runtime lock in the reconcile is the commit's, and it is
+        // taken after the probe loop; the tick itself takes none.
+        let source = include_str!("egress.rs");
+        let inner = &source
+            [source.find("fn reconcile_inner(").unwrap()..source.find("#[cfg(test)]").unwrap()];
+        let commit = inner.find("let _commit = commit_lock()?;").unwrap();
+        assert!(inner.rfind("probe_route(").unwrap() < commit);
+        assert!(inner.rfind("probe_site(").unwrap() < commit);
+        assert!(!inner.contains("RuntimeLock::acquire"));
+        let cli = include_str!("../native_cli.rs");
+        let tick = &cli[cli.find("pub(crate) fn egress_guard_tick").unwrap()..];
+        let tick = &tick[..tick
+            .find(
+                "
+}
+",
+            )
+            .unwrap()];
+        assert!(tick.contains("reconcile_committing_under_runtime_lock"));
+        assert!(!tick.contains("RuntimeLock::acquire"));
+    }
     #[test]
     fn failed_reconcile_invalidates_previous_grant_for_watchdog() {
         let root = std::env::temp_dir().join(format!(

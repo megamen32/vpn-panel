@@ -46,7 +46,12 @@ const MACOS_PRIVILEGE_DIRECT_ADDRESSES = [
 ];
 
 /** Installer postinstall binds the privileged helper only to the current console user. */
-export function macosPackagePostinstall(): string {
+/**
+ * openSetupApp is for the package's own postinstall only. The same script is
+ * also shipped as bez-setup-root, which the client runs to repair privileges;
+ * that path must not reopen the setup app.
+ */
+export function macosPackagePostinstall(options: { openSetupApp?: boolean } = {}): string {
   const payload = macosPrivilegeRootSetupShell(macHostsScript(), MACOS_PRIVILEGE_DIRECT_ADDRESSES);
   return `#!/bin/bash
 set -euo pipefail
@@ -62,6 +67,32 @@ fi
 /bin/bash -s -- "$console_user" <<'BEZ_PACKAGE_PRIVILEGES'
 ${payload}
 BEZ_PACKAGE_PRIVILEGES
+${options.openSetupApp ? macosPackageUpgradeOpenShell() : ""}`;
+}
+
+/** Tools the upgrade hand-off runs; tests substitute recording fakes. */
+export type MacosUpgradeOpenTools = { dscl: string; launchctl: string; sudo: string; open: string; app: string };
+const MACOS_UPGRADE_OPEN_TOOLS: MacosUpgradeOpenTools = {
+  dscl: "/usr/bin/dscl",
+  launchctl: "/bin/launchctl",
+  sudo: "/usr/bin/sudo",
+  open: "/usr/bin/open",
+  app: "/Applications/Bez.app",
+};
+
+/**
+ * The package replaces only the root-owned runtime. A user who already runs
+ * Bez keeps the old user runtime until the setup app adopts the packaged build,
+ * so the postinstall opens that app in the user's session without waiting for
+ * it. A fresh install is left alone: the user opens the app to sign in.
+ * Expects console_user and console_uid from the postinstall.
+ */
+export function macosPackageUpgradeOpenShell(tools: MacosUpgradeOpenTools = MACOS_UPGRADE_OPEN_TOOLS): string {
+  const q = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  return `bez_home="$(${q(tools.dscl)} . -read "/Users/$console_user" NFSHomeDirectory 2>/dev/null | /usr/bin/awk 'NR==1{print $2}' || true)"
+if [[ "$bez_home" == /* && -x "$bez_home/.local/bin/bez" && -f "$bez_home/Library/Application Support/BezVPN/config.json" ]]; then
+  ${q(tools.launchctl)} asuser "$console_uid" ${q(tools.sudo)} -u "$console_user" ${q(tools.open)} -g -a ${q(tools.app)} || echo "Bez: open Bez to finish the update"
+fi
 `;
 }
 

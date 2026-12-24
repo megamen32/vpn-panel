@@ -12,7 +12,7 @@ fn source_config(root: &Path) -> Result<Value> {
     } else {
         root.join("config.json")
     };
-    optional_json(&path, json!({}))
+    super::super::sources::mixed(root, &optional_json(&path, json!({}))?)
 }
 
 fn selector_host(selector: &str) -> Option<sites::SiteHost> {

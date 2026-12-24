@@ -1035,6 +1035,8 @@ pub enum SiteOutboundProtocol {
     Vless,
     Hysteria,
     Hysteria2,
+    /// A server of another protocol, for example from a foreign subscription.
+    OtherServer,
     Other,
 }
 
@@ -1080,6 +1082,7 @@ fn is_allowed_protocol(protocol: SiteOutboundProtocol) -> bool {
         SiteOutboundProtocol::Vless
             | SiteOutboundProtocol::Hysteria
             | SiteOutboundProtocol::Hysteria2
+            | SiteOutboundProtocol::OtherServer
     )
 }
 

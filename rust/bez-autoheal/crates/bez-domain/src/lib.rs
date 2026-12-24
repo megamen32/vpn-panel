@@ -915,6 +915,15 @@ fn telemetry_stream(state: &State, event: &StreamEvent) -> TelemetryEvent {
     }
 }
 
+/// Outbounds that carry traffic to a VPN server, unlike `direct` or `block`.
+/// The one list for choosing, measuring and showing servers.
+pub fn is_server_protocol(protocol: Option<&str>) -> bool {
+    matches!(
+        protocol,
+        Some("vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria" | "hysteria2")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

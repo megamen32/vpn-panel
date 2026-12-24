@@ -142,6 +142,7 @@ name = "bez-agent"
 version = "0.1.0"
 dependencies = [
  "bez-domain",
+ "bez-import",
  "bez-plan",
  "bez-platform",
  "bez-probes",
@@ -179,6 +180,8 @@ name = "bez-import"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "bez-domain",
+ "serde",
  "serde_json",
  "yaml-rust2",
 ]
@@ -196,6 +199,7 @@ dependencies = [
 name = "bez-platform"
 version = "0.1.0"
 dependencies = [
+ "bez-domain",
  "libc",
  "ring",
  "serde",

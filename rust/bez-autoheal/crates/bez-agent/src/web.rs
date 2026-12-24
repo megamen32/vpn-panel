@@ -12,6 +12,7 @@ mod policy;
 mod quick;
 mod report;
 mod scheduler;
+mod sources;
 mod support;
 mod tailscale;
 mod tray_status;
@@ -219,6 +220,7 @@ pub enum GetRoute {
     Policy,
     SiteRules,
     SiteGroups,
+    Sources,
     XrayPolicy,
     ServerPolicy,
     Vpn,
@@ -241,6 +243,7 @@ impl GetRoute {
             Self::Policy => "/api/policy",
             Self::SiteRules => "/api/site-rules",
             Self::SiteGroups => "/api/site-groups",
+            Self::Sources => "/api/sources",
             Self::XrayPolicy => "/api/xray-policy",
             Self::ServerPolicy => "/api/server-policy",
             Self::Vpn => "/api/vpn",
@@ -263,6 +266,7 @@ impl GetRoute {
             Self::Policy,
             Self::SiteRules,
             Self::SiteGroups,
+            Self::Sources,
             Self::XrayPolicy,
             Self::ServerPolicy,
             Self::Vpn,
@@ -278,6 +282,7 @@ pub enum PostRoute {
     ExitCountry,
     SiteRule,
     SiteGroups,
+    Sources,
     ConnectionCompare,
     SmartDnsHealth,
     NetworkServices,
@@ -303,6 +308,7 @@ impl PostRoute {
             Self::ExitCountry => "/api/exit-country",
             Self::SiteRule => "/api/site-rule",
             Self::SiteGroups => "/api/site-groups",
+            Self::Sources => "/api/sources",
             Self::ConnectionCompare => "/api/connection-compare",
             Self::SmartDnsHealth => "/api/smart-dns-health",
             Self::NetworkServices => "/api/network-services",
@@ -328,6 +334,7 @@ impl PostRoute {
             Self::ExitCountry,
             Self::SiteRule,
             Self::SiteGroups,
+            Self::Sources,
             Self::ConnectionCompare,
             Self::SmartDnsHealth,
             Self::NetworkServices,
@@ -434,6 +441,8 @@ impl WebServer {
         } else {
             None
         };
+        let fresh_sources = (self.local_addr()?.port() == DEFAULT_WEB_PORT)
+            .then(|| tokio::spawn(sources::keep_fresh()));
         let support_worker = if self.local_addr()?.port() == DEFAULT_WEB_PORT {
             Some(tokio::spawn(support::run(
                 Arc::clone(&self.state),
@@ -462,6 +471,10 @@ impl WebServer {
         if let Some(background) = background {
             background.abort();
             let _ = background.await;
+        }
+        if let Some(worker) = fresh_sources {
+            worker.abort();
+            let _ = worker.await;
         }
         if let Some(worker) = support_worker {
             worker.abort();
@@ -1202,6 +1215,7 @@ async fn handle_native_legacy(
             "/api/route-history/trend" => legacy::trend(&request.target),
             "/api/policy" => operations::read_state_json("custom-policy.json"),
             "/api/site-rules" | "/api/site-groups" => policy::read().await,
+            "/api/sources" => sources::read().await,
             "/api/tailscale-smart" => tailscale::read().await,
             "/api/egress" => tailscale::egress().await,
             "/api/auto-heal" => WebResponse::new(
@@ -1270,6 +1284,9 @@ async fn handle_native_legacy(
             action["confirmation"] = confirmation.clone();
         }
         return Some(perform_desktop_action(action, state, csrf_token).await);
+    }
+    if path == "/api/sources" {
+        return Some(sources::apply(&payload).await);
     }
     if path == "/api/tailscale-smart" {
         return Some(tailscale::apply(&payload).await);

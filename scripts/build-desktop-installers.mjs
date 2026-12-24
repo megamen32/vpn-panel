@@ -12,7 +12,7 @@ const run=promisify(execFile);
 // plain runtime tree and must not contain them.
 process.env.COPYFILE_DISABLE="1";
 const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
-const ui={title:"Установка Bez",heading:"Bez для вашего компьютера",login:"Логин",password:"Пароль",status:"Статус установки",install:"Установить и подключить",hint:"Войдите в свой аккаунт VPN Panel. Телеметрия и удалённая поддержка включаются отдельно в настройках.",activationReady:"Персональная активация загружена. Можно установить Bez без ввода пароля.",invalidActivation:"Файл активации не подходит. Войдите по логину и паролю.",progress:"Устанавливаем Bez. Это может занять несколько минут.",complete:"Bez установлен. Открываем приложение.",failed:"Установка не завершилась. Проверьте логин, доступ к панели и повторите попытку. Диагностика доступна в Bez."};
+const ui={title:"Установка Bez",heading:"Bez для вашего компьютера",login:"Логин",password:"Пароль",status:"Статус установки",install:"Установить и подключить",hint:"Войдите в свой аккаунт VPN Panel. Телеметрия и удалённая поддержка включаются отдельно в настройках.",activationReady:"Персональная активация загружена. Можно установить Bez без ввода пароля.",invalidActivation:"Файл активации не подходит. Войдите по логину и паролю.",progress:"Устанавливаем Bez. Это может занять несколько минут.",complete:"Bez установлен. Открываем приложение.",upgrading:"Обновляем Bez до новой версии. Это может занять минуту.",upgradeFailed:"Не удалось обновить Bez: работает прежняя версия. Закройте окно и откройте Bez ещё раз.",failed:"Установка не завершилась. Проверьте логин, доступ к панели и повторите попытку. Диагностика доступна в Bez."};
 export function parseArgs(args){
  const out={root:sourceRoot,baseUrl:"https://vpn.example.com"};
  for(let i=0;i<args.length;i++){
@@ -227,9 +227,11 @@ export async function buildInstaller(options){
   const scripts=path.join(work,"package-scripts");await mkdir(scripts,{recursive:true});
   const {macosPackagePostinstall}=await import(pathToFileURL(path.join(root,"dist/macos-installer.js")).href);
   if(typeof macosPackagePostinstall!=="function")throw Error("Package privilege setup generator is missing");
-  const privilegedSetup=macosPackagePostinstall();
-  await writeFile(path.join(scripts,"postinstall"),privilegedSetup,{mode:0o755});
-  await writeFile(path.join(runtime,"bez-setup-root"),privilegedSetup,{mode:0o755});
+  // The package postinstall also hands an existing install over to the setup
+  // app, which adopts the packaged runtime; the client's own privilege repair
+  // (bez-setup-root) must not reopen that app.
+  await writeFile(path.join(scripts,"postinstall"),macosPackagePostinstall({openSetupApp:true}),{mode:0o755});
+  await writeFile(path.join(runtime,"bez-setup-root"),macosPackagePostinstall(),{mode:0o755});
   // The recommended ownership maps every system domain file to root:wheel, so
   // the installed runtime stays trusted. "preserve" would archive the ownership
   // of the builder and leave the package untrusted for the desktop user.
