@@ -90,14 +90,37 @@ at_home ip rule | diff "$work/rules-before" - || fail "routing rules are left"
 [[ -z $(at_home nft list tables | grep -v ' filter$') ]] || fail "firewall rules are left"
 
 say "A firewall that refuses incoming connections"
-at_home iptables -P INPUT DROP
-at_home iptables -A INPUT -i lo -j ACCEPT
-at_home iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+for wall in iptables ${six:+ip6tables}; do
+  at_home $wall -P INPUT DROP
+  at_home $wall -A INPUT -i lo -j ACCEPT
+  at_home $wall -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+done
 tunnel
 within 10 opens blocked.example site || fail "the firewall stops the VPN"
-grep -q gvisor "$run/sing-box.json" || fail "this firewall does not refuse what it should"
+within 5 grep -q gvisor "$run/sing-box.json" || fail "this firewall does not refuse what it should"
 stop
 at_home iptables -F INPUT; at_home iptables -P INPUT ACCEPT
+
+say "Hysteria 2, which speaks UDP and QUIC"
+cp "$folder/config.json" "$work/vless.json"
+python3 -I - "$folder/config.json" "$id" <<'PY'
+import json, sys
+path, password = sys.argv[1:]
+settings = json.load(open(path))
+settings["outbounds"][0] = {
+    "tag": "server", "protocol": "hysteria",
+    "settings": {"version": 2, "address": "server.example", "port": 4440},
+    "streamSettings": {"network": "hysteria", "security": "tls",
+        "hysteriaSettings": {"version": 2, "auth": password},
+        "tlsSettings": {"serverName": "server.example", "alpn": ["h3"]}}}
+json.dump(settings, open(path, "w"))
+PY
+of_ours "$own" | xargs -r kill; sleep 0.5
+export SSL_CERT_FILE="$work/world.pem"; engine; unset SSL_CERT_FILE; tunnel
+within 10 opens blocked.example site || fail "a site does not open through Hysteria 2"
+at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through Hysteria 2"
+stop; of_ours "$own" | xargs -r kill; sleep 0.5
+cat "$work/vless.json" > "$folder/config.json"; engine
 
 say "The kill switch"
 request true; tunnel

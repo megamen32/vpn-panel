@@ -9,10 +9,9 @@ mod administrator;
 #[cfg(windows)]
 #[path = "windows_administrator.rs"]
 mod administrator;
-use administrator::HAS_KILL_SWITCH;
 
 /// The version of the administrator's part this client can talk to.
-const PROTOCOL: &str = "1";
+const PROTOCOL: &str = "2";
 /// What this user asked for. While it is there the engine keeps out of the
 /// tunnel it carries.
 const REQUEST: &str = "full-tunnel.json";
@@ -116,16 +115,13 @@ pub(super) fn follow_servers(root: &Path) -> Result<()> {
 }
 
 pub(super) fn kill_switch(root: &Path) -> bool {
-    HAS_KILL_SWITCH && text(&root.join(KILL_SWITCH)).is_ok_and(|value| value.trim() == "enabled=1")
+    text(&root.join(KILL_SWITCH)).is_ok_and(|value| value.trim() == "enabled=1")
 }
 /// The tunnel was asked for and nothing may go around it.
 pub(super) fn guarded(root: &Path) -> bool {
     kill_switch(root) && observed(root).is_some()
 }
 pub(super) fn set_kill_switch(root: &Path, on: bool) -> Result<()> {
-    if !HAS_KILL_SWITCH {
-        return Err("kill switch на этой системе пока недоступен".into());
-    }
     let value = format!("enabled={}\n", u8::from(on));
     atomic_write(&root.join(KILL_SWITCH), value.as_bytes())?;
     follow_servers(root)
@@ -145,7 +141,7 @@ pub(super) fn tunnel_offer(root: &Path) -> VpnOffer {
     let engine = root.join("bin").join(administrator::SING_BOX_NAME);
     if vpn_installed() {
         VpnOffer {
-            kill_switch: HAS_KILL_SWITCH.then(|| kill_switch(root)),
+            kill_switch: Some(kill_switch(root)),
             ..VpnOffer::default()
         }
     } else if engine.is_file() {
@@ -163,7 +159,6 @@ pub(super) fn vpn_refusal() -> Option<&'static str> {
     (!vpn_installed()).then_some(administrator::NOT_SET_UP)
 }
 /// Takes the administrator's part away together with its rights.
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn uninstall() -> Result<()> {
     if vpn_installed() {
         administrator::uninstall()?;

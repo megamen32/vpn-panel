@@ -107,10 +107,14 @@ fn alias(luid: u64) -> Option<String> {
     let end = text.iter().position(|letter| *letter == 0)?;
     (code == 0 && end > 0).then(|| String::from_utf16_lossy(&text[..end]))
 }
-pub fn card_exists(name: &str) -> bool {
+/// The number Windows gave to the network card, `None` while there is none.
+pub fn card_number(name: &str) -> Option<u64> {
     let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
     let mut luid = 0;
-    unsafe { ConvertInterfaceAliasToLuid(name.as_ptr(), &mut luid) == 0 }
+    (unsafe { ConvertInterfaceAliasToLuid(name.as_ptr(), &mut luid) } == 0).then_some(luid)
+}
+pub fn card_exists(name: &str) -> bool {
+    card_number(name).is_some()
 }
 fn metric(luid: u64) -> Option<u32> {
     let mut row = Interface {

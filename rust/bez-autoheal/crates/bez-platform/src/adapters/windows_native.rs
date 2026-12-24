@@ -623,7 +623,8 @@ pub fn process_running(pid: u32) -> bool {
     let h = OwnedHandle(h);
     unsafe { WaitForSingleObject(h.0, 0) == 258 }
 }
-pub fn tcp_listeners_owned(pid: u32, ports: &[u16]) -> Result<bool> {
+/// Who listens on this computer's own address: the port and the process.
+fn local_listeners() -> Result<Vec<(u16, u32)>> {
     let mut needed = 0;
     unsafe {
         GetExtendedTcpTable(ptr::null_mut(), &mut needed, 0, 2, 5, 0);
@@ -642,14 +643,29 @@ pub fn tcp_listeners_owned(pid: u32, ports: &[u16]) -> Result<bool> {
     }
     let rows =
         unsafe { std::slice::from_raw_parts(buffer.as_ptr().add(1).cast::<TcpRow>(), count) };
-    Ok(ports.iter().all(|port| {
-        rows.iter().any(|row| {
-            row.pid == pid
-                && row.state == 2
-                && row.local_address.to_ne_bytes() == [127, 0, 0, 1]
-                && u16::from_be(row.local_port as u16) == *port
-        })
-    }))
+    Ok(rows
+        .iter()
+        .filter(|row| row.state == 2 && row.local_address.to_ne_bytes() == [127, 0, 0, 1])
+        .map(|row| (u16::from_be(row.local_port as u16), row.pid))
+        .collect())
+}
+pub fn tcp_listeners_owned(pid: u32, ports: &[u16]) -> Result<bool> {
+    let listeners = local_listeners()?;
+    Ok(ports.iter().all(|port| listeners.contains(&(*port, pid))))
+}
+/// The file of the program that answers on this local port.
+pub fn listening_program(port: u16) -> Result<Option<PathBuf>> {
+    let Some((_, pid)) = local_listeners()?
+        .into_iter()
+        .find(|(open, _)| *open == port)
+    else {
+        return Ok(None);
+    };
+    let handle = unsafe { OpenProcess(QUERY, 0, pid) };
+    if handle.is_null() {
+        return Err(failure("open the program behind a port"));
+    }
+    process_snapshot(OwnedHandle(handle).0, pid).map(|program| Some(program.executable))
 }
 /// Verify that the observed engine is still the actual child of our recorded
 /// supervisor. A state JSON or a matching process name is not sufficient.

@@ -3,6 +3,8 @@ use super::*;
 use bez_platform::adapters::windows_native as os;
 
 pub(super) const WITH_TRAY: bool = true;
+/// Where Windows keeps its list of the programs of this user.
+const PROGRAM_ENTRY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\BezVPN";
 pub(super) use super::plain_services::{capture, reload, restore, Backup};
 
 pub(super) fn authorize_components() -> Result<String> {
@@ -201,9 +203,53 @@ $Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.Tr
         quote_ps(&root),
         quote_ps(&icon)
     );
+    run_script(&script)?;
+    list_program()
+}
+/// Puts BezVPN into the list of installed programs in the settings of Windows.
+/// Also a client that has updated itself gets there, at its next start.
+pub(super) fn list_program() -> Result<()> {
+    let root = native_cli::state_dir()?;
+    if !launcher()?.is_file() {
+        return Ok(());
+    }
+    let remove = format!(
+        "\"{}\" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\" remove",
+        powershell()?.display(),
+        launcher()?.display()
+    );
+    let icon = root.join("bez.ico").display().to_string();
+    let folder = root.display().to_string();
+    let reg = os::system_executable("reg.exe")?;
+    [
+        ("DisplayName", "REG_SZ", "BezVPN"),
+        ("DisplayIcon", "REG_SZ", &icon),
+        ("InstallLocation", "REG_SZ", &folder),
+        ("UninstallString", "REG_SZ", &remove),
+        ("NoModify", "REG_DWORD", "1"),
+        ("NoRepair", "REG_DWORD", "1"),
+    ]
+    .iter()
+    .try_for_each(|(name, kind, value)| {
+        let words = [
+            "add",
+            PROGRAM_ENTRY,
+            "/v",
+            name,
+            "/t",
+            kind,
+            "/d",
+            value,
+            "/f",
+        ];
+        checked(&reg.to_string_lossy(), &words, None, 10).map(|_| ())
+    })
+}
+/// Runs a script of our own and waits for it.
+fn run_script(script: &str) -> Result<()> {
     // A BOM-bearing file preserves Unicode profiles even with PowerShell 5's
     // legacy console input codepage. No credential is embedded in this helper.
-    let registration = root.join(".desktop-registration.ps1");
+    let registration = native_cli::state_dir()?.join(".desktop-registration.ps1");
     let mut bytes = vec![0xef, 0xbb, 0xbf];
     bytes.extend_from_slice(script.as_bytes());
     write_private(&registration, &bytes)?;
@@ -224,6 +270,93 @@ $Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.Tr
     let _ = fs::remove_file(registration);
     registered?;
     Ok(())
+}
+/// Undoes `register_startup`, whatever is left of it.
+fn forget_startup() -> Result<()> {
+    run_script(&format!(
+        r#"$ErrorActionPreference='Stop'
+$Bin='{}'
+Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Bez' -ErrorAction SilentlyContinue
+$Directory=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) 'Bez'
+Remove-Item -LiteralPath (Join-Path $Directory 'Bez.lnk') -Force -ErrorAction SilentlyContinue
+if((Test-Path -LiteralPath $Directory) -and -not (Get-ChildItem -LiteralPath $Directory -Force)){{Remove-Item -LiteralPath $Directory}}
+$Existing=[Environment]::GetEnvironmentVariable('Path','User')
+$Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.TrimEnd('\')}})
+[Environment]::SetEnvironmentVariable('Path',($Rest -join ';'),'User')
+if(Test-Path -LiteralPath 'Registry::{}'){{Remove-Item -LiteralPath 'Registry::{}' -Recurse}}
+"#,
+        quote_ps(&native_cli::state_dir()?.join("bin")),
+        PROGRAM_ENTRY,
+        PROGRAM_ENTRY
+    ))
+}
+/// A program that works cannot delete its own file, so a script outside waits
+/// for its end and does it.
+fn delete_after_us(paths: &[PathBuf]) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    let list = paths
+        .iter()
+        .map(|path| format!("'{}'", quote_ps(path)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let own = std::process::id();
+    let script = format!(
+        r#"$ErrorActionPreference='SilentlyContinue'
+Wait-Process -Id {own} -Timeout 60
+foreach($Path in @({list})){{
+ foreach($Try in 1..40){{
+  if(-not (Test-Path -LiteralPath $Path)){{break}}
+  Remove-Item -LiteralPath $Path -Recurse -Force
+  Start-Sleep -Milliseconds 250
+ }}
+}}
+Remove-Item -LiteralPath $PSCommandPath -Force
+"#
+    );
+    let file = std::env::temp_dir().join(format!("bezvpn-remove-{own}.ps1"));
+    fs::write(&file, [&[0xef, 0xbb, 0xbf], script.as_bytes()].concat())?;
+    // Without a window, and it outlives the console it was started from.
+    std::process::Command::new(powershell()?)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&file)
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000 | 0x0000_0200)
+        .spawn()?;
+    Ok(())
+}
+/// Gives the network back and takes the client away. The administrator is asked
+/// only when they have installed the part of the full VPN.
+pub(super) fn remove(settings_too: bool) -> Result<String> {
+    let root = native_cli::state_dir()?;
+    let programs = runtime_root()?;
+    if !programs.join("current.json").is_file() {
+        return Err(format!("в {} нет установленного BezVPN", root.display()).into());
+    }
+    native_cli::execute(&["off".into()])?;
+    native_cli::full_tunnel::uninstall()?;
+    for label in [UPDATE_LABEL, TRAY_LABEL, WEB_LABEL] {
+        stop_service(label)?;
+    }
+    forget_startup()?;
+    if settings_too {
+        delete_after_us(&[programs, root])?;
+        return Ok("BezVPN удалён вместе с настройками.\n".into());
+    }
+    let left = root.display().to_string();
+    delete_after_us(&[programs, root.join("bin"), root.join("bez.ico")])?;
+    Ok(format!(
+        "BezVPN удалён. Настройки и подписки остались в {left}\n"
+    ))
 }
 pub(super) fn bootstrap(directory: &Path, start_desktop: bool) -> Result<String> {
     stop_latch()?;

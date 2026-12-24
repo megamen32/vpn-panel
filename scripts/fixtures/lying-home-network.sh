@@ -37,7 +37,7 @@ the_world() {
   names home-names 10.50.0.1 --address=/blocked.example/10.50.0.9 --address=/direct.example/93.184.0.20 --address=/server.example/93.184.0.5 --address=/nas.lan/10.50.0.9
   names far-names 1.1.1.1 --address=/blocked.example/93.184.0.10 --address=/direct.example/93.184.0.20
   echo FI > "$work/country"
-  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1 -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1,DNS:server.example -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
   cat > "$work/world.py" <<'PY'
 import http.server, pathlib, socket, socketserver, ssl, sys, threading
 here = pathlib.Path(sys.argv[1])
@@ -65,7 +65,9 @@ PY
   outside python3 -I "$work/world.py" "$work" $six &
   cat > "$work/server.json" <<JSON
 {"log":{"loglevel":"warning"},"dns":{"servers":["1.1.1.1"]},"outbounds":[{"protocol":"freedom","settings":{"domainStrategy":"UseIP"}}],
-"inbounds":[{"listen":"93.184.0.5","port":4430,"protocol":"vless","settings":{"clients":[{"id":"$id"}],"decryption":"none"}}]}
+"inbounds":[{"listen":"93.184.0.5","port":4430,"protocol":"vless","settings":{"clients":[{"id":"$id"}],"decryption":"none"}},
+{"listen":"93.184.0.5","port":4440,"protocol":"hysteria","settings":{"version":2,"clients":[{"auth":"$id"}]},
+"streamSettings":{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2,"auth":"$id"},"tlsSettings":{"alpn":["h3"],"certificates":[{"certificateFile":"$work/world.pem","keyFile":"$work/world.key"}]}}}]}
 JSON
   outside "$xray" run -config "$work/server.json" > "$work/server.log" 2>&1 &
 }

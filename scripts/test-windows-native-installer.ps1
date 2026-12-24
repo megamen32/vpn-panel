@@ -202,7 +202,7 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
  if($programsExisted){Assert-True (-not ((Get-Item -LiteralPath $programs).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Start Menu directory must not be a reparse point'}
  $shortcut=Join-Path $programs 'Bez.lnk'
  $shortcutBefore=if(Test-Path -LiteralPath $shortcut){[IO.File]::ReadAllBytes($shortcut)}else{$null}
- $result=[ordered]@{schema='bez.windows.nsis.acceptance.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;installerSha256=$installerHash;productionArtifactExecuted=$false;runtimePayloadUnchanged=$false;activationAccepted=$false;freshConfigurationDownloaded=$false;installedRuntimePassed=$false;installedTrayPassed=$false;desktopRegistrationPassed=$false;authenticatedHttpsPassed=$false;ownedProcessesStopped=$false;hostsRestored=$false;proxyRestored=$false;desktopRegistrationRestored=$false;temporaryTrustStore='LocalMachine\Root';temporaryTrustThumbprint=$null;temporaryTrustVerified=$false;temporaryTrustRemoved=$false;setupFailureDiagnosticCollected=$false;passed=$false}
+ $result=[ordered]@{schema='bez.windows.nsis.acceptance.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;installerSha256=$installerHash;productionArtifactExecuted=$false;runtimePayloadUnchanged=$false;removalPassed=$false;activationAccepted=$false;freshConfigurationDownloaded=$false;installedRuntimePassed=$false;installedTrayPassed=$false;desktopRegistrationPassed=$false;authenticatedHttpsPassed=$false;ownedProcessesStopped=$false;hostsRestored=$false;proxyRestored=$false;desktopRegistrationRestored=$false;temporaryTrustStore='LocalMachine\Root';temporaryTrustThumbprint=$null;temporaryTrustVerified=$false;temporaryTrustRemoved=$false;setupFailureDiagnosticCollected=$false;passed=$false}
  $errors=[Collections.Generic.List[string]]::new()
  $password=$null;$grant=$null;$token=$null
  $fixture=$null;$fixtureOut=$null;$fixtureError=$null;$certificate=$null;$key=$null;$store=$null;$trustAddAttempted=$false
@@ -391,6 +391,22 @@ try {
   $verifiedPayload=(Invoke-Bounded -File $bez -Arguments @('runtime','verify',$PayloadDir)).Stdout|ConvertFrom-Json
   Assert-True ($verifiedPayload.sourceCommit -ceq $ExpectedCommit -and $verifiedPayload.version -ceq $ExpectedVersion -and $verifiedPayload.platform -ceq $ExpectedPlatform) 'Acceptance changed the packaged runtime payload'
   $result.runtimePayloadUnchanged=$true
+  Write-SmokePhase 'installer-remove-begin'
+  $entry='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BezVPN'
+  $listed=Get-ItemProperty -LiteralPath $entry
+  $removal=Split-InstallerWindowsCommandLine $listed.UninstallString
+  Assert-True ($listed.DisplayName -ceq 'BezVPN' -and $removal[-1] -ceq 'remove' -and [StringComparer]::OrdinalIgnoreCase.Equals($removal[-2],$expectedLauncher)) 'BezVPN is not in the list of installed programs'
+  [void](Invoke-Bounded -File $removal[0] -Arguments $removal[1..($removal.Count-1)] -Seconds 60)
+  $runtimeStopped=$true
+  $gone=@((Join-Path $App 'runtime'),(Join-Path $App 'bin'),(Join-Path $App 'bez.ico'),$shortcut,$entry)
+  $deadline=[DateTime]::UtcNow.AddSeconds(30)
+  do{$left=@($gone|Where-Object {Test-Path -LiteralPath $_});if($left.Count -eq 0){break};Start-Sleep -Milliseconds 500}while([DateTime]::UtcNow -lt $deadline)
+  Assert-True ($left.Count -eq 0) ('The removal left '+($left -join ', '))
+  Assert-True (-not (Save-InstallerRegistryValue $startup.path $startup.name).present) 'The removal left the start with Windows'
+  Assert-True (-not (([string](Save-InstallerRegistryValue $userPath.path $userPath.name).value -split ';') -contains (Join-Path $App 'bin'))) 'The removal left the folder in Path'
+  Assert-True (Test-Path -LiteralPath (Join-Path $App 'native-client.json') -PathType Leaf) 'The removal took the settings away'
+  $result.removalPassed=$true
+  Write-SmokePhase 'installer-remove-end'
  }catch{$errors.Add($_.Exception.Message)}finally{
   Write-SmokePhase 'installer-cleanup-begin'
   try {

@@ -7,7 +7,6 @@ pub(super) const NOT_SET_UP: &str =
 pub(super) const SETUP: &str = "bezvpn vpn setup";
 /// `sudo` asks in the terminal.
 pub(super) const ASKS_IN_A_WINDOW: bool = false;
-pub(super) const HAS_KILL_SWITCH: bool = true;
 pub(super) const SING_BOX_NAME: &str = "sing-box";
 /// Installed by the administrator, belongs to root.
 const PROGRAMS: &str = "/usr/local/lib/bezvpn";

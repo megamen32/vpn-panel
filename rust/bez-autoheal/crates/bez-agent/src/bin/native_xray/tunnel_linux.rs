@@ -196,9 +196,10 @@ fn open_ways() {
     }
 }
 /// Leaves nothing of ours in the network settings.
-pub(super) fn clean() {
+pub(super) fn clean() -> Result<()> {
     let _ = call("nft", &["-f", "-"], rules::NO_GUARD);
     open_ways();
+    Ok(())
 }
 
 pub(super) fn hold_names(request: &Request) -> Result<()> {
@@ -217,7 +218,7 @@ fn outer_cards() -> BTreeSet<String> {
 #[derive(Default)]
 pub(super) struct Doors(Option<BTreeSet<String>>);
 impl Doors {
-    pub(super) fn keep_shut(&mut self) -> Result<()> {
+    pub(super) fn keep_shut(&mut self, _socks_port: u16) -> Result<()> {
         let cards = outer_cards();
         if self.0.as_ref() != Some(&cards) {
             shut(&cards)?;
@@ -276,7 +277,7 @@ fn guard() -> Result<()> {
 /// kill switch may keep the internet closed.
 fn settle() -> Result<()> {
     if !read_request().is_ok_and(|(request, _)| request.kill_switch) {
-        clean();
+        clean()?;
     }
     Ok(())
 }
@@ -331,7 +332,7 @@ fn off() -> Result<()> {
     if Path::new(UNIT).exists() {
         call("systemctl", &["disable", "--now", "--quiet", SERVICE], "")?;
     }
-    clean();
+    clean()?;
     forget(Path::new(REQUEST))
 }
 

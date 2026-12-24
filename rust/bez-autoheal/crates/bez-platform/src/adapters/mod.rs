@@ -26,6 +26,8 @@ pub mod linux_proxy;
 pub mod linux_service;
 
 #[cfg(windows)]
+pub mod windows_doors;
+#[cfg(windows)]
 pub mod windows_native;
 
 #[cfg(windows)]

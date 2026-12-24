@@ -36,8 +36,8 @@ pub fn supports(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
         Some("runtime" | "web" | "tray" | "upgrade" | "auto-update" | "setup-privileges")
-    ) || (cfg!(target_os = "linux")
-        && matches!(args.first().map(String::as_str), Some("setup" | "remove")))
+    ) || (cfg!(target_os = "linux") && args.first().is_some_and(|word| word == "setup"))
+        || (cfg!(not(target_os = "macos")) && args.first().is_some_and(|word| word == "remove"))
 }
 fn home() -> Result<PathBuf> {
     let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -96,6 +96,7 @@ pub fn execute(args: &[String]) -> Result<String> {
             ensure_service(WEB_LABEL,true)?;wait_web(None,Duration::from_secs(15))?;
             if system::WITH_TRAY{ensure_service(TRAY_LABEL,true)?;}
             #[cfg(windows)] native_cli::resume_requested_connection()?;
+            #[cfg(windows)] if let Err(error)=windows::list_program(){eprintln!("{error}");}
             ensure_service(UPDATE_LABEL,false)?;
             Ok("Bez: desktop services started\n".into())
         }
@@ -113,6 +114,10 @@ pub fn execute(args: &[String]) -> Result<String> {
         ["remove"]=>linux_setup::remove(false),
         #[cfg(target_os = "linux")]
         ["remove","--settings"]=>linux_setup::remove(true),
+        #[cfg(windows)]
+        ["remove"]=>windows::remove(false),
+        #[cfg(windows)]
+        ["remove","--settings"]=>windows::remove(true),
         ["setup-privileges"]=>system::authorize_components(),
         ["web"]=>{
             ensure_service(WEB_LABEL,true)?;

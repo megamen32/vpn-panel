@@ -2,7 +2,9 @@
 //! installed for may start and stop it and leave a wish in one folder.
 use super::{Result, PROTOCOL};
 use crate::windows_job::Job;
+use bez_core::policy::doors::doors;
 use bez_core::policy::full_tunnel::{Request, System, CARD};
+use bez_platform::adapters::windows_doors;
 use bez_platform::adapters::windows_native as os;
 use bez_platform::adapters::windows_network;
 use bez_platform::adapters::windows_service::{self as services, Service, Stop};
@@ -61,18 +63,40 @@ pub(super) fn ipv6() -> bool {
 pub(super) fn card_ready() -> bool {
     windows_network::card_exists(CARD)
 }
-/// The card and all its settings go away together with sing-box.
-pub(super) fn clean() {}
+/// The card and all its settings go away together with sing-box, only the kill
+/// switch stays until somebody opens it.
+pub(super) fn clean() -> Result<()> {
+    windows_doors::remove()
+}
 /// sing-box itself forbids the other cards to ask for names.
 pub(super) fn hold_names(_request: &Request) -> Result<()> {
     Ok(())
 }
 pub(super) fn release_names() {}
+/// Who may leave besides the home network: the tunnel's card and the engine.
 #[derive(Default)]
-pub(super) struct Doors;
+pub(super) struct Doors {
+    kept: Option<(Option<u64>, Option<PathBuf>)>,
+}
 impl Doors {
-    pub(super) fn keep_shut(&mut self) -> Result<()> {
-        Err("на Windows kill switch пока недоступен".into())
+    pub(super) fn keep_shut(&mut self, socks_port: u16) -> Result<()> {
+        // An engine that starts again is the same program.
+        let engine = os::listening_program(socks_port)
+            .ok()
+            .flatten()
+            .or_else(|| self.kept.as_ref().and_then(|(_, engine)| engine.clone()));
+        let now = (windows_network::card_number(CARD), engine);
+        if self.kept.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        let programs = [programs()?.join(SING_BOX_NAME)]
+            .into_iter()
+            .chain(now.1.clone())
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        windows_doors::keep(&doors(now.0, &programs))?;
+        self.kept = Some(now);
+        Ok(())
     }
 }
 /// Windows ends sing-box together with this process.
@@ -102,17 +126,17 @@ struct Part;
 impl Service for Part {
     const NAME: &'static str = files::SERVICE;
     fn run(stop: &Stop) -> bool {
-        // Without a wish the full VPN is off, also after a start of Windows.
-        if !files::wish().is_ok_and(|wish| wish.exists()) {
-            return true;
+        // Without a wish the full VPN is off, also after a start of Windows,
+        // and nothing may stay closed.
+        let done = if files::wish().is_ok_and(|wish| wish.exists()) {
+            super::serve(|time| stop.within(time))
+        } else {
+            clean().and_then(|()| super::report("", "off", None))
+        };
+        if let Err(reason) = &done {
+            let _ = super::report("", "waiting", Some(reason));
         }
-        match super::serve(|time| stop.within(time)) {
-            Ok(()) => true,
-            Err(reason) => {
-                let _ = super::report("", "waiting", Some(&reason));
-                false
-            }
-        }
+        done.is_ok()
     }
 }
 
@@ -214,6 +238,7 @@ fn install(sing_box: &str, user: &str) -> Result<()> {
 }
 fn uninstall() -> Result<()> {
     services::stop(files::SERVICE)?;
+    clean()?;
     if services::exists(files::SERVICE)? {
         call("sc.exe", &["delete", files::SERVICE])?;
     }

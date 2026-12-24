@@ -65,7 +65,12 @@ unsafe fn read_string(pointer: *mut u16) -> Result<String, String> {
     GlobalFree(pointer.cast());
     result
 }
+/// Reads what is set now. The page lives for days, and Windows would answer it
+/// from the memory of that process although another one has changed the proxy.
 pub fn read() -> Result<Settings, String> {
+    unsafe {
+        InternetSetOptionW(ptr::null_mut(), 37, ptr::null_mut(), 0);
+    }
     let mut options = [
         OptionEntry {
             kind: 10,

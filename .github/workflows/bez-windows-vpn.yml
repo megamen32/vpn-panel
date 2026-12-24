@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "rust/bez-autoheal/crates/bez-core/src/policy/full_tunnel.rs"
+      - "rust/bez-autoheal/crates/bez-core/src/policy/doors.rs"
       - "rust/bez-autoheal/crates/bez-platform/src/adapters/windows_*"
       - "rust/bez-autoheal/crates/bez-agent/src/bin/native_xray/**"
       - "rust/bez-autoheal/crates/bez-agent/src/native_cli/full_tunnel.rs"

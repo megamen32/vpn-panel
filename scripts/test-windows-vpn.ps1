@@ -65,15 +65,20 @@ try{
  Say 'A VPN server on the address of this computer'
  $serverSettings=Join-Path $Work 'server.json'
  Write-Settings $serverSettings ([ordered]@{
+  # Its own questions about names must not come back through the tunnel.
+  dns=@{servers=@('https://8.8.8.8/dns-query')}
   log=@{loglevel='warning';access=(Join-Path $Work 'server-access.log')}
   inbounds=@(@{listen=$address;port=24430;protocol='vless';settings=@{clients=@(@{id=$id});decryption='none'}})
   outbounds=@(@{protocol='freedom';tag='internet';settings=@{domainStrategy='UseIPv4'}},@{protocol='blackhole';tag='answer';settings=@{response=@{type='http'}}})
   routing=@{rules=@(@{type='field';domain=@('full:blocked.example');outboundTag='answer'})}
  })
  [void](New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Program (Join-Path $App 'bin\xray.exe'))
- Copy-Item -LiteralPath (Join-Path $App 'bin\xray.exe') -Destination (Join-Path $Work 'server.exe')
- [void](New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Program (Join-Path $Work 'server.exe'))
- $server=Start-Process -FilePath (Join-Path $Work 'server.exe') -ArgumentList @('run','-config',('"'+$serverSettings+'"')) -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Work 'server.log') -RedirectStandardError (Join-Path $Work 'server-error.log')
+ # The tunnel lets every xray.exe out directly, so the server does not go in circles.
+ $ServerProgram=Join-Path $Work 'server\xray.exe'
+ [void][IO.Directory]::CreateDirectory((Split-Path $ServerProgram))
+ Copy-Item -LiteralPath (Join-Path $App 'bin\xray.exe') -Destination $ServerProgram
+ [void](New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Program $ServerProgram)
+ $server=Start-Process -FilePath $ServerProgram -ArgumentList @('run','-config',('"'+$serverSettings+'"')) -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Work 'server.log') -RedirectStandardError (Join-Path $Work 'server-error.log')
  $settings=[ordered]@{
   log=@{loglevel='info'}
   api=@{tag='bez-api';services=@('RoutingService')}
@@ -123,6 +128,27 @@ try{
  [void](Client @('connection','vpn'))
  Within 10 {Blocked-Opens} 'the full VPN did not come back'
 
+ Say 'The kill switch'
+ [void](Client @('vpn','kill-switch','on'))
+ Within 20 {(Blocked-Opens) -and (Internet-Opens)} 'the VPN does not work with the kill switch'
+ # The machine stands without internet for a moment, so each look is short.
+ Get-Process -Name 'bez-native-xray'|Stop-Process -Force
+ Start-Sleep -Seconds 2
+ if(Internet-Opens){throw 'the internet opened without the engine'}
+ Get-Process -Name 'tunnel','sing-box' -ErrorAction SilentlyContinue|Stop-Process -Force
+ foreach($look in 1..4){if(Internet-Opens){throw 'the internet opened while the service starts again'}}
+ if(@(Resolve-DnsName -Name 'blocked.example' -Type A -Server '8.8.8.8' -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count){throw 'a name left the computer past the kill switch'}
+ [void](Client @('connection','vpn'))
+ Within 20 {(Blocked-Opens) -and (Internet-Opens)} 'the VPN did not return under the kill switch'
+ & sc.exe stop $Service|Out-Null
+ Within 20 {(Get-Service -Name $Service).Status -ceq 'Stopped'} 'the service does not stop'
+ if(Internet-Opens){throw 'the internet opened with the service stopped'}
+ [void](Client @('off'))
+ Within 15 {Internet-Opens} 'off did not open the internet'
+ [void](Client @('vpn','kill-switch','off'))
+ [void](Client @('connection','vpn'))
+ Within 10 {Blocked-Opens} 'the full VPN did not come back without the kill switch'
+
  Say 'Off leaves nothing behind'
  [void](Client @('off'))
  Within 15 {(-not (Card)) -and (Internet-Opens)} 'the ordinary internet did not return after off'
@@ -135,6 +161,7 @@ try{
  if($LASTEXITCODE -ne 0){throw 'the removal failed'}
  if(Get-Service -Name $Service -ErrorAction SilentlyContinue){throw 'the service is left'}
  if(Test-Path -LiteralPath $Installed){throw 'the folder is left'}
+ if(-not (Internet-Opens)){throw 'the internet is closed after the removal'}
  Say 'Everything passed'
 }catch{
  Write-Host ('FAILED: '+$_.Exception.Message+"`n"+$_.ScriptStackTrace)
@@ -157,5 +184,6 @@ try{
  & $Bez runtime stop 2>&1|Out-Null
  if($server -and -not $server.HasExited){Stop-Process -Id $server.Id -Force}
  Get-NetFirewallRule -DisplayName $Rule -ErrorAction SilentlyContinue|Remove-NetFirewallRule
+ & (Join-Path ([IO.Path]::GetFullPath($Programs)) 'bez-native-xray.exe') tunnel uninstall 2>&1|Out-Null
  if(Get-Service -Name $Service -ErrorAction SilentlyContinue){& sc.exe stop $Service|Out-Null;& sc.exe delete $Service|Out-Null}
 }

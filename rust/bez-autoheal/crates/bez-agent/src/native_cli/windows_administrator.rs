@@ -1,6 +1,7 @@
 //! The administrator's part of the full VPN on Windows: a service that this
 //! user may start and stop since the one confirmation at its installation.
 use super::super::*;
+use bez_core::policy::full_tunnel::Request;
 use bez_platform::adapters::{windows_native as os, windows_service as services};
 use bez_platform::runtime_update::hash_bytes;
 use bez_platform::tunnel_files as files;
@@ -9,7 +10,6 @@ pub(super) const NOT_SET_UP: &str =
     "Полному VPN один раз нужно разрешение администратора. Выполните: bez vpn setup";
 pub(super) const SETUP: &str = "bez vpn setup";
 pub(super) const ASKS_IN_A_WINDOW: bool = true;
-pub(super) const HAS_KILL_SWITCH: bool = false;
 pub(super) const SING_BOX_NAME: &str = "sing-box.exe";
 /// The very first start also installs the driver of the network card.
 const PATIENCE: Duration = Duration::from_secs(45);
@@ -43,12 +43,28 @@ pub(super) fn on(request: &[u8]) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    let asked = serde_json::from_slice::<Request>(request)?;
+    if asked.kill_switch {
+        return Err(format!("полный VPN не включился: {reason}. Интернет закрыт, потому что включён kill switch, BezVPN продолжает пробовать").into());
+    }
     off()?;
     Err(format!("полный VPN не включился: {reason}").into())
 }
+/// A service that finds no wish opens whatever the kill switch had closed and
+/// ends. It is asked every time: a crash may have left the doors shut.
 pub(super) fn off() -> Result<()> {
     remove_if_exists(&files::wish()?)?;
-    Ok(services::stop(files::SERVICE)?)
+    services::stop(files::SERVICE)?;
+    if !services::exists(files::SERVICE)? {
+        return Ok(());
+    }
+    services::start(files::SERVICE)?;
+    services::stop(files::SERVICE)?;
+    let left = text(&files::state()?.join("status.json"))
+        .ok()
+        .and_then(|status| serde_json::from_str::<Value>(&status).ok())
+        .and_then(|status| status["reason"].as_str().map(str::to_owned));
+    left.map_or(Ok(()), |reason| Err(reason.into()))
 }
 pub(super) fn uninstall() -> Result<()> {
     elevated(&["tunnel".into(), "uninstall".into()])

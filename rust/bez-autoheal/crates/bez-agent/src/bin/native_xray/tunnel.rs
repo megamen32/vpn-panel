@@ -22,7 +22,7 @@ pub use system::execute;
 type Result<T> = std::result::Result<T, String>;
 
 /// The client asks for a new installation only when this number has changed.
-const PROTOCOL: &str = "1";
+const PROTOCOL: &str = "2";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const SING_BOX: &str = "85f570b96754cd7c354d28e50f66e9340b374e06b5d77ec9e15e8d04f0c87a25";
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
@@ -69,15 +69,16 @@ struct Tunnel {
     _lifetime: system::Lifetime,
 }
 impl Tunnel {
-    fn open(request: &Request) -> Result<Self> {
-        let tunnel = Self::start(request, Stack::System)?;
+    fn open(request: &Request, doors: &mut system::Doors) -> Result<Self> {
+        let tunnel = Self::start(request, Stack::System, doors)?;
+
         if tunnel.passes()? {
             return Ok(tunnel);
         }
         drop(tunnel);
-        Self::start(request, Stack::Own)
+        Self::start(request, Stack::Own, doors)
     }
-    fn start(request: &Request, stack: Stack) -> Result<Self> {
+    fn start(request: &Request, stack: Stack, doors: &mut system::Doors) -> Result<Self> {
         // Without the guard a program tied to the network card could still ask
         // the local network, so the tunnel does not open without it.
         system::hold_names(request)?;
@@ -105,6 +106,10 @@ impl Tunnel {
                 return Err(system::NOT_OPENED.into());
             }
             thread::sleep(Duration::from_millis(50));
+        }
+        // A new card is a new way out, the kill switch has to know it.
+        if request.kill_switch {
+            doors.keep_shut(request.socks_port)?;
         }
         Ok(tunnel)
     }
@@ -154,12 +159,12 @@ fn serve(stop: impl Fn(Duration) -> bool) -> Result<()> {
     let mut retry = Instant::now();
     // What a crash left behind goes away, but never what the kill switch holds.
     if !request.kill_switch {
-        system::clean();
+        system::clean()?;
     }
     report(&asked, "waiting", None)?;
     loop {
         if request.kill_switch {
-            doors.keep_shut()?;
+            doors.keep_shut(request.socks_port)?;
         }
         silent_since = if answers(request.socks_port) {
             None
@@ -176,7 +181,7 @@ fn serve(stop: impl Fn(Duration) -> bool) -> Result<()> {
         }
         let silent = silent_since.map(|since| since.elapsed());
         match rules::act(tunnel.is_some(), silent, request.kill_switch) {
-            Act::Open if Instant::now() >= retry => match Tunnel::open(&request) {
+            Act::Open if Instant::now() >= retry => match Tunnel::open(&request, &mut doors) {
                 Ok(open) => {
                     tunnel = Some(open);
                     report(&asked, "open", None)?;
