@@ -100,7 +100,7 @@ try {
    $socks=$reservations[0].LocalEndpoint.Port;$http=$reservations[1].LocalEndpoint.Port
   } finally {foreach($listener in $reservations){$listener.Stop()}}
   $config=[ordered]@{
-   log=@{loglevel='warning'}
+   log=@{loglevel='info'}
    dns=@{hosts=@{'bez-transport.invalid'='127.0.0.1'};servers=@('localhost')}
    api=@{tag='bez-api';services=@('RoutingService')}
    inbounds=@(
@@ -188,7 +188,14 @@ public static class BezSystemProxyConsumer {
   Assert-True (-not [string]::IsNullOrWhiteSpace($after.connectionCheck.message) -and $after.statusLabel -clike ('*'+$after.connectionCheck.message)) 'The tray and page do not show the reason'
   Assert-True ($after.connection -ceq 'local' -and -not (Test-Path -LiteralPath (Join-Path $App 'windows-proxy.json'))) 'The system proxy still points at a dead connection'
   $result.deadExitRestoredNetwork=$true
- }catch{$errors.Add($_.Exception.Message)}finally{
+ }catch{
+  $errors.Add($_.Exception.Message)
+  # The run's artifacts are not always reachable, so the reason goes to its log.
+  # Everything here belongs to this fixture: no account, server or person.
+  foreach($path in @((Join-Path $Directory 'tls-errors.log'),(Join-Path $App 'native-xray-proxy-state.json'),(Join-Path $App 'config.json'))+@(Get-ChildItem -Path (Join-Path $App 'runtime-jobs\*.log')|ForEach-Object {$_.FullName})){
+   try{Write-Host ('== '+[IO.Path]::GetFileName($path));Get-Content -LiteralPath $path -Tail 40|Write-Host}catch{Write-Host 'absent'}
+  }
+ }finally{
   try {
    [void](Invoke-Bounded -File $Bez -Arguments @('connection','off') -Seconds 25)
    [void](Invoke-Bounded -File $Bez -Arguments @('runtime','stop') -Seconds 20)
