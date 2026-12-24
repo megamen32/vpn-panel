@@ -241,12 +241,7 @@ fn run(program: &str, args: &[&str], input: Option<&str>) -> String {
         .unwrap_or_default()
 }
 pub(super) fn access_network() -> Value {
-    #[cfg(windows)]
-    return crate::native_cli::windows_network_context();
-    if !cfg!(target_os = "macos") {
-        return json!({"key":"unknown","kind":"unknown","label":"Сеть не определена","evidence":"unknown","path":"unknown"});
-    }
-    access::observe()
+    crate::native_cli::network_context().unwrap_or_else(access::observe)
 }
 pub(super) fn config_revision() -> Option<String> {
     root()

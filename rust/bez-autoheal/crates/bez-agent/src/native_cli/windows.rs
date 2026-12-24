@@ -1,5 +1,6 @@
 //! Windows implementation of the existing native CLI effects. Policy,
 //! selection, probing, leases and HTTP actions remain in their shared owners.
+pub(crate) use super::plain::*;
 use super::*;
 use bez_platform::adapters::{windows_native as os, windows_network, windows_proxy};
 use bez_platform::runtime_update::hash_bytes;
@@ -62,6 +63,7 @@ fn engine_identity(root: &Path) -> Result<u32> {
     egress::owned_child_pid(root, &revision)
 }
 pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
+    progress::step(root, ProgressStage::Connecting);
     check_stop()?;
     let runner = native_runner()?;
     if loaded(root)? && !os::job_uses_executable(root, ENGINE_JOB, &runner)? {
@@ -184,7 +186,13 @@ pub(super) fn restore_proxy(root: &Path) -> Result<()> {
     remove_if_exists(&root.join("proxy-state"))?;
     Ok(())
 }
-pub(super) fn network_context() -> Value {
+pub(super) fn network_context() -> Option<Value> {
+    Some(observed_network())
+}
+pub(super) fn engine_pid(root: &Path) -> Result<u32> {
+    os::job_running(root, ENGINE_JOB)?.ok_or_else(|| "Xray supervisor is not observed".into())
+}
+fn observed_network() -> Value {
     windows_network::observe().unwrap_or_else(|error| json!({"key":"unknown","kind":"unknown","label":"Сеть не определена","evidence":"unknown","path":"unknown","error":error}))
 }
 pub(super) fn network_status(brief: bool) -> Result<String> {
@@ -199,17 +207,8 @@ pub(super) fn network_status(brief: bool) -> Result<String> {
         format!("{value}\n")
     })
 }
-pub(super) fn snapshot(root: &Path) -> Result<Value> {
-    let desktop = match DesktopSnapshot::read(root) {
-        Ok(value) => value,
-        Err(error) => {
-            return Ok(
-                json!({"platform":"windows","nativeRuntime":true,"clientVersion":release_version(),"running":null,"connection":"unknown","connectionStatus":"Требуется установка или восстановление","configuration":{"available":false,"error":error.to_string()},"network":{"available":false,"services":[]}}),
-            )
-        }
-    };
-    let process = engine_identity(root).ok();
-    let running = process.is_some_and(|pid| {
+pub(super) fn reading(root: &Path, desktop: &DesktopSnapshot) -> Result<SystemReading> {
+    let running = engine_identity(root).ok().is_some_and(|pid| {
         os::tcp_listeners_owned(pid, &[desktop.http_port, desktop.socks_port, 28111])
             .unwrap_or(false)
     });
@@ -228,35 +227,21 @@ pub(super) fn snapshot(root: &Path) -> Result<Value> {
     } else {
         "local"
     };
-    let (base, config_error) = match base_config(root) {
-        Ok(v) => (v, None),
-        Err(e) => (json!({}), Some(e.to_string())),
-    };
-    let (runtime, revision) = revisioned_json(&root.join("config.json"), base.clone())?;
-    let routes = active_routes(root, &runtime, revision.as_deref(), running);
-    let active = routes
-        .iter()
-        .find(|r| r["role"] == "Main")
-        .and_then(|r| r["tag"].as_str())
-        .map(str::to_owned);
-    let candidates = super::route_catalog::candidate_rows(root, &base, candidates(&base));
-    let telemetry = macos_user_cli::telemetry(root, TelemetryAction::Status).ok();
-    let mut network = network_context();
+    let mut network = observed_network();
     network["available"] = json!(false); // Per-service macOS network editing is not a Windows capability.
     network["services"] = json!([]);
-    Ok(json!({
-        "platform":"windows","nativeRuntime":true,"clientVersion":release_version(),"running":running,
-        "connection":connection,"transport":desktop.proxy_mode,"connectionStatus":match connection { "off"=>"Выключено","local"=>"Локальный прокси","global"=>"Системный прокси",_=>"Требуется проверка" },
-        "configuration":{"available":config_error.is_none(),"error":config_error},
-        "routing":{"mode":match desktop.profile.as_str(){"all"=>"full","ru"=>"except-ru",v=>v}},"profile":desktop.profile,
-        "endpoint":{"selected":desktop.selected_endpoint,"active":active,"activeVerified":active.is_some(),"routes":routes,"strategy":bez_domain::auto_route::endpoint_strategy_name(&desktop.selected_endpoint),"candidates":candidates},
-        "proxy":{"http":format!("http://127.0.0.1:{}",desktop.http_port),"socks":format!("socks5h://127.0.0.1:{}",desktop.socks_port),"readbackAvailable":proxy.is_ok(),"error":proxy.err()},
-        "proxyManaged":running&&applied,"network":network,"smartDns":{"configured":false,"active":false,"running":false,"state":"unsupported","scoped":false},
-        "telemetry":{"enabled":telemetry.map(|value|value=="on")}
-    }))
+    Ok(SystemReading {
+        running,
+        connection,
+        proxy_managed: running && applied,
+        proxy_error: proxy.err().map(|error| error.to_string()),
+        network,
+        smart_dns: no_smart_dns(),
+    })
 }
 
 pub(super) fn resume_requested(root: &Path) -> Result<bool> {
+    let _lock = RuntimeLock::acquire(root)?;
     let desired = match text(&root.join("connection-requested")) {
         Ok(value) => value.trim().to_owned(),
         Err(_) if !root.join("connection-requested").exists() => String::new(),
@@ -274,6 +259,7 @@ pub(super) fn resume_requested(root: &Path) -> Result<bool> {
     Ok(false)
 }
 
+pub(super) const TAILSCALE_HELPER: bool = true;
 pub(super) fn tailscale_invoke(
     action: &str,
     config: Option<&bez_platform::adapters::tailscale_smart::ClientConfig>,

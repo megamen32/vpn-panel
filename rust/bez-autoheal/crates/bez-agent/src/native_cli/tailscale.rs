@@ -88,6 +88,11 @@ fn validate_request(payload: &Value) -> Result<(String, Option<ClientConfig>)> {
     let config = input.config.as_ref().map(normalize).transpose()?;
     Ok((input.action, config))
 }
+// Exact pre-Tailscale native helper emitted by the installer, with owner UID
+// normalized. Only this positively identified trusted script is legacy; command
+// failures or unknown/new helper bodies can never prove absence of a journal.
+pub(super) const LEGACY_HELPER_SHA256: &str =
+    "d07760dea650c6a07339a4979463b70c6b5de21fd70c9221f5637c93c1bc53b5";
 fn verify_response(value: &Value, action: &str) -> Result<()> {
     #[cfg(windows)]
     let owner_matches = value["platform"] == "windows"
@@ -109,43 +114,6 @@ fn call(invoke: &mut Invoke<'_>, action: &str, config: Option<&ClientConfig>) ->
     let value = invoke(action, config)?;
     verify_response(&value, action)?;
     Ok(value)
-}
-// Exact pre-Tailscale native helper emitted by the installer, with owner UID
-// normalized. Only this positively identified trusted script is legacy; command
-// failures or unknown/new helper bodies can never prove absence of a journal.
-const LEGACY_HELPER_SHA256: &str =
-    "d07760dea650c6a07339a4979463b70c6b5de21fd70c9221f5637c93c1bc53b5";
-fn known_legacy_helper() -> Result<bool> {
-    let path = Path::new(HELPER);
-    trusted_root_executable(path)?;
-    if fs::metadata(path)?.len() > 131_072 {
-        return Ok(false);
-    }
-    let Ok(script) = String::from_utf8(read_file(path, 131_072, false)?) else {
-        return Ok(false);
-    };
-    let canonical = script.replace(
-        &format!("--owner-uid {}", uid()),
-        "--owner-uid __BEZ_PROXY_UID__",
-    );
-    Ok(
-        bez_platform::runtime_update::hash_bytes(format!("{}\n", canonical.trim_end()).as_bytes())
-            == LEGACY_HELPER_SHA256,
-    )
-}
-fn invoke(action: &str, config: Option<&ClientConfig>) -> Result<Value> {
-    #[cfg(windows)]
-    return windows::tailscale_invoke(action, config);
-    if action == "status" && known_legacy_helper()? {
-        return Ok(
-            json!({"schema":"bez.tailscale-smart.v1","action":"tailscale-smart-status",
-            "uid":uid(),"verified":true,"capability":"unsupported","legacyHelperSha256":LEGACY_HELPER_SHA256,
-            "configured":false,"active":false,"source":"trusted-root-helper-dispatch"}),
-        );
-    }
-    let input = config.map(serde_json::to_vec).transpose()?;
-    let result = privileged(&format!("tailscale-smart-{action}"), input.as_deref(), 60)?;
-    Ok(serde_json::from_str(&result.stdout)?)
 }
 fn conflicts(root: &Path) -> Result<Vec<String>> {
     let mut blockers = Vec::new();
@@ -325,17 +293,21 @@ fn system_dns_clear_with(root: &Path, invoke: &mut Invoke<'_>) -> bool {
     }
 }
 pub(super) fn system_dns_clear(root: &Path) -> bool {
-    system_dns_clear_with(root, &mut invoke)
+    // Without a helper nothing of ours can hold the system DNS.
+    !system::TAILSCALE_HELPER || system_dns_clear_with(root, &mut system::tailscale_invoke)
 }
 
 pub(super) fn status(root: &Path) -> Result<Value> {
-    status_with(root, &mut invoke)
+    status_with(root, &mut system::tailscale_invoke)
 }
 pub(super) fn command(root: &Path, payload: &Value) -> Result<Value> {
-    command_with(root, payload, &mut invoke)
+    command_with(root, payload, &mut system::tailscale_invoke)
 }
 pub(super) fn restore_if_configured(root: &Path) -> Result<()> {
-    restore_with(root, &mut invoke)
+    if !system::TAILSCALE_HELPER {
+        return Ok(());
+    }
+    restore_with(root, &mut system::tailscale_invoke)
 }
 
 #[cfg(test)]

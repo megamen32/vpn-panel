@@ -40,13 +40,13 @@ fn atomic(path: &Path, doc: &Value) -> io::Result<()> {
     }
     result
 }
-async fn save(path: PathBuf, doc: Value) -> Result<(), StatusCode> {
+pub(in crate::sessions) async fn save(path: PathBuf, doc: Value) -> Result<(), StatusCode> {
     tokio::task::spawn_blocking(move || atomic(&path, &doc))
         .await
         .map_err(|_| UNAVAILABLE)?
         .map_err(|_| UNAVAILABLE)
 }
-async fn lock(path: PathBuf) -> Result<File, StatusCode> {
+pub(in crate::sessions) async fn lock(path: PathBuf) -> Result<File, StatusCode> {
     tokio::task::spawn_blocking(move || -> io::Result<File> {
         let mut name = path.into_os_string();
         name.push(".lock");

@@ -18,7 +18,7 @@ pub(crate) use admin::export;
 pub(super) use admin::{check, delivery};
 #[path = "dns_delivery.rs"]
 mod worker;
-pub(super) use worker::{resume, write};
+pub(super) use worker::{lock, resume, save, write};
 
 #[derive(Serialize)]
 pub(super) struct Policy {

@@ -14,30 +14,6 @@ pub(super) struct Context {
     pub(super) group_sockets: BTreeMap<String, SocketAddr>,
 }
 
-pub(super) fn engine_pid() -> Result<u32> {
-    #[cfg(windows)]
-    return bez_platform::adapters::windows_native::job_running(&state_dir()?, "xray-supervisor")?
-        .ok_or_else(|| "Xray supervisor is not observed".into());
-    #[cfg(not(windows))]
-    {
-        let output = checked(
-            Path::new("/bin/launchctl"),
-            &["print", &format!("gui/{}/{LABEL}", uid())],
-            None,
-            3,
-        )?;
-        output
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("pid = ")
-                    .and_then(|value| value.parse::<u32>().ok())
-            })
-            .filter(|value| *value > 1)
-            .ok_or_else(|| "Xray launchd process is not observed".into())
-    }
-}
-
 pub(super) fn context(root: &Path, manual: bool) -> Result<Context> {
     read_context(root, manual, false)
 }
@@ -99,7 +75,7 @@ pub(super) fn read_context(root: &Path, manual: bool, permit_pin: bool) -> Resul
         network_path: path.into(),
         profile: desktop.profile,
         endpoint: desktop.selected_endpoint,
-        process_id: engine_pid()?,
+        process_id: crate::native_cli::system::engine_pid(root)?,
     };
     let mut groups = configured_groups(&config);
     groups.retain(|tag, _| {

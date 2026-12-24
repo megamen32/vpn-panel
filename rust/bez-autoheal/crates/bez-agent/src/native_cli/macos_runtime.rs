@@ -1,6 +1,10 @@
 //! Rebind only an already-running, owned native core. Settings and network
 //! selectors are outside this transaction; an inactive connection stays off.
+use super::macos::{
+    native_interface_with_timeout, stop_daemon, wait_native_interface, wait_ports, LABEL,
+};
 use super::*;
+use bez_platform::adapters::macos_xray::NATIVE_XRAY_READY_TIMEOUT;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Process {
@@ -304,29 +308,26 @@ fn service_present(output: &ProcessResult) -> Result<bool> {
     .into())
 }
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
 struct NativeControl {
     root: PathBuf,
     store: PathBuf,
     path: PathBuf,
 }
-#[cfg(any(target_os = "macos", all(test, unix)))]
 impl NativeControl {
     fn new() -> Result<Self> {
         Ok(Self {
             root: state_dir()?,
             store: crate::runtime_cli::runtime_root()?,
-            path: xray_job()?,
+            path: macos::xray_job()?,
         })
     }
     fn launch(&self, args: &[&str]) -> Result<String> {
         checked(Path::new("/bin/launchctl"), args, None, 8)
     }
     fn target(&self) -> String {
-        format!("gui/{}/{LABEL}", uid())
+        macos::launch_target()
     }
 }
-#[cfg(any(target_os = "macos", all(test, unix)))]
 impl Control for NativeControl {
     fn observe(&mut self) -> Result<Option<Job>> {
         let output = run(
@@ -415,7 +416,7 @@ impl Control for NativeControl {
         atomic_write(&self.path, bytes)
     }
     fn stop(&mut self) -> Result<()> {
-        stop_daemon()
+        stop_daemon(&self.root)
     }
     fn start(&mut self, disabled: bool) -> Result<()> {
         check_stop()?;
@@ -456,8 +457,18 @@ impl Control for NativeControl {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl Snapshot {
+    pub(super) fn capture(_root: &Path) -> Result<Self> {
+        let before = NativeControl::new()?.observe()?;
+        if let Some(job) = &before {
+            require_process(job, &arguments(&job.document)?)?;
+        }
+        Ok(Self {
+            before,
+            written: None,
+            next_arguments: None,
+        })
+    }
     /// The executable the native job ran from when it was captured.
     pub(super) fn program(&self) -> Option<PathBuf> {
         self.before
@@ -465,39 +476,23 @@ impl Snapshot {
             .and_then(|job| arguments(&job.document).ok())
             .and_then(|args| args.first().map(PathBuf::from))
     }
-}
-#[cfg(any(target_os = "macos", all(test, unix)))]
-pub(super) fn capture() -> Result<Snapshot> {
-    let before = NativeControl::new()?.observe()?;
-    if let Some(job) = &before {
-        require_process(job, &arguments(&job.document)?)?;
+    pub(super) fn reload(&mut self, _root: &Path) -> Result<()> {
+        let mut control = NativeControl::new()?;
+        let runner = native_runner()?;
+        let root = control.root.clone();
+        let store = control.store.clone();
+        apply(&mut control, self, &runner, &root, &store)?;
+        Ok(())
     }
-    Ok(Snapshot {
-        before,
-        written: None,
-        next_arguments: None,
-    })
-}
-#[cfg(any(target_os = "macos", all(test, unix)))]
-pub(super) fn reload(snapshot: &mut Snapshot) -> Result<()> {
-    let mut control = NativeControl::new()?;
-    let runner = native_runner()?;
-    let root = control.root.clone();
-    let store = control.store.clone();
-    apply(&mut control, snapshot, &runner, &root, &store)?;
-    Ok(())
-}
-#[cfg(any(target_os = "macos", all(test, unix)))]
-pub(super) fn restore(snapshot: &mut Snapshot) -> Result<()> {
-    rollback(&mut NativeControl::new()?, snapshot)
+    pub(super) fn restore(&mut self, _root: &Path) -> Result<()> {
+        rollback(&mut NativeControl::new()?, self)
+    }
 }
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
 struct Worker {
     pid: u32,
     identity: String,
 }
-#[cfg(any(target_os = "macos", all(test, unix)))]
 fn process_identity(pid: u32) -> Result<Option<String>> {
     let output = run(
         Path::new("/bin/ps"),
@@ -579,7 +574,6 @@ fn stale_pid_receipt(
     })
 }
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
 fn observe_worker(pid: u32, store: &Path, journal: &Value) -> Result<Option<Worker>> {
     if pid == 0 || pid == std::process::id() {
         return Err("invalid legacy updater PID".into());
@@ -615,7 +609,6 @@ fn observe_worker(pid: u32, store: &Path, journal: &Value) -> Result<Option<Work
 
 /// Captured before Web binds, while an older updater is still waiting for this
 /// API. No core mutation is allowed until that actual worker has exited.
-#[cfg(any(target_os = "macos", all(test, unix)))]
 pub struct Reconciler {
     worker: Option<Worker>,
     observed: Option<Job>,
@@ -624,7 +617,6 @@ pub struct Reconciler {
     done: bool,
     started: Instant,
 }
-#[cfg(any(target_os = "macos", all(test, unix)))]
 impl Reconciler {
     pub fn observe() -> Self {
         let mut value = Self {
@@ -658,7 +650,7 @@ impl Reconciler {
         if let Some(pid) = status["workerPid"].as_u64() {
             self.worker = observe_worker(u32::try_from(pid)?, &store, &journal)?;
         }
-        let snapshot = capture()?;
+        let snapshot = Snapshot::capture(&state_dir()?)?;
         let runner = native_runner()?;
         let pending = if let Some(job) = &snapshot.before {
             owned_arguments(&arguments(&job.document)?, &root, &store)?
@@ -755,7 +747,7 @@ impl Reconciler {
         let Some(_native_lock) = RuntimeLock::try_acquire(&state_dir()?)? else {
             return Ok(false);
         };
-        let mut snapshot = capture()?;
+        let mut snapshot = Snapshot::capture(&state_dir()?)?;
         if snapshot
             .before
             .as_ref()
@@ -794,8 +786,8 @@ impl Reconciler {
                 }
                 let manifest = bez_platform::runtime_update::verify_bundle(directory)?;
                 crate::runtime_cli::verify_privileged_runtime(&manifest, directory)?;
-                if let Err(error) = reload(&mut snapshot) {
-                    let restored = restore(&mut snapshot);
+                if let Err(error) = snapshot.reload(&state_dir()?) {
+                    let restored = snapshot.restore(&state_dir()?);
                     return Err(match restored {
                         Ok(()) => format!("native consumer adoption failed; previous owned consumer restored: {error}"),
                         Err(restore) => format!("native consumer adoption failed: {error}; rollback failed: {restore}"),

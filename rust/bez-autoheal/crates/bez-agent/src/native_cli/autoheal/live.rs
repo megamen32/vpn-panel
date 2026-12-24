@@ -12,7 +12,6 @@ use bez_probes::SocksProbeExecutor;
 use std::sync::{Mutex, OnceLock};
 
 pub(super) fn quick_group_probe_plan() -> Result<Value> {
-    platform_required()?;
     let root = state_dir()?;
     let ctx = read_context(&root, true, true)?;
     if ctx.groups.len() > 27 {
@@ -270,7 +269,7 @@ fn diagnostic_context(root: &Path, endpoint: &str) -> Result<DiagnosticContext> 
         network_path: path.into(),
         profile: desktop.profile,
         endpoint: desktop.selected_endpoint,
-        process_id: engine_pid()?,
+        process_id: crate::native_cli::system::engine_pid(root)?,
     };
     Ok(DiagnosticContext {
         identity,
@@ -280,7 +279,6 @@ fn diagnostic_context(root: &Path, endpoint: &str) -> Result<DiagnosticContext> 
     })
 }
 pub(super) fn diagnostic_speed(endpoint: &str) -> Result<Value> {
-    platform_required()?;
     if !valid_label(endpoint) {
         return Err("invalid speed probe endpoint".into());
     }

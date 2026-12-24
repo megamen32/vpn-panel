@@ -1,0 +1,98 @@
+use super::*;
+use bez_panel_server::presentation_dashboard::{render, User};
+use serde_json::Value;
+
+async fn routes(store: &Store) -> Result<Vec<Value>, StatusCode> {
+    sqlx::query_scalar::<_,String>("SELECT row_to_json(r)::text FROM (
+        SELECT e.id,e.label,e.enabled,e.kind,h.pass_count,h.fail_count,h.latency_ms,h.speed_mbps,h.exit_ip,h.sites,
+        to_char(h.checked_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI UTC') checked,
+        extract(epoch from h.checked_at)::bigint stamp
+        FROM endpoints e LEFT JOIN endpoint_health h ON h.endpoint_id=e.id ORDER BY e.sort_order,e.id) r")
+        .fetch_all(&store.db).await.map_err(|_|UNAVAILABLE)?.iter().map(|r|serde_json::from_str(r).map_err(|_|UNAVAILABLE)).collect()
+}
+async fn router_status() -> Value {
+    let path = std::env::var_os("VPN_PANEL_DESYNC_STATUS_CACHE")
+        .unwrap_or_else(|| "data/router-desync-status.json".into());
+    tokio::fs::read(path)
+        .await
+        .ok()
+        .and_then(|s| serde_json::from_slice(&s).ok())
+        .unwrap_or_default()
+}
+pub(super) async fn detail(
+    State(s): State<Store>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Result<Response, StatusCode> {
+    let records: Value =
+        serde_json::from_str(&accounts::users(&s).await?).map_err(|_| UNAVAILABLE)?;
+    let account = records["users"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r["account_id"] == id.to_string()))
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let (endpoints, details, provider) = tokio::join!(
+        routes(&s),
+        sqlx::query_scalar::<_, String>(include_str!("user_detail.sql"))
+            .bind(id)
+            .fetch_one(&s.db),
+        happ_admin::provider()
+    );
+    let data: Value =
+        serde_json::from_str(&details.map_err(|_| UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+    let html = bez_panel_server::presentation_dashboard::detail(
+        &s.base,
+        &with_grants(&s, account.clone())?,
+        &endpoints?,
+        &data,
+        &provider?,
+    );
+    Ok(([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response())
+}
+fn with_grants(store: &Store, v: Value) -> Result<User, StatusCode> {
+    let grants = v["token"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|token| {
+            let id = v["account_id"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or(UNAVAILABLE)?;
+            Ok::<_, StatusCode>((
+                bootstrap::issue_for(store, true, id, token)?,
+                bootstrap::issue_for(store, false, id, token)?,
+            ))
+        })
+        .transpose()?;
+    Ok(User { data: v, grants })
+}
+pub(super) async fn home(
+    State(store): State<Store>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let principal = read_session(&store, sid(&headers)).await?;
+    let body = if principal.is_some_and(|p| p.role == Role::Admin) {
+        let (records, endpoints, geo, router) = tokio::join!(
+            accounts::users(&store),
+            routes(&store),
+            geo_auto::snapshot(),
+            router_status()
+        );
+        #[derive(serde::Deserialize)]
+        struct List {
+            users: Vec<Value>,
+        }
+        let list: List = serde_json::from_str(&records?).map_err(|_| UNAVAILABLE)?;
+        let users = list
+            .users
+            .into_iter()
+            .map(|v| with_grants(&store, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        let now = std::time::UNIX_EPOCH
+            .elapsed()
+            .map_err(|_| UNAVAILABLE)?
+            .as_secs() as i64;
+        render(&store.base, &users, &endpoints?, &geo, &router, now)
+    } else {
+        login_page(LoginKind::Admin, None)
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], Html(body)).into_response())
+}

@@ -523,7 +523,7 @@ pub(super) fn system_route_allowed(root: &Path) -> bool {
             matches!(root.join(name).symlink_metadata(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         })
-        && !legacy_vpn_state_present()
+        && !system::legacy_vpn_state_present()
         && super::tailscale::system_dns_clear(root)
 }
 #[cfg(any(not(windows), test))]
@@ -639,37 +639,22 @@ fn current_engine_pid(root: &Path, revision: &str) -> Result<u32> {
     if let Ok(pid) = owned_child_pid(root, revision) {
         return Ok(pid);
     }
-    #[cfg(windows)]
-    return Err("Xray requires its owned Windows supervisor and child".into());
-    #[cfg(not(windows))]
-    {
-        let config: Value =
-            serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
-        if enabled(&config) {
-            return Err("guarded Xray requires its owned supervisor".into());
-        }
-        let job = checked(
-            Path::new("/bin/launchctl"),
-            &["print", &format!("gui/{}/{LABEL}", uid())],
-            None,
-            3,
-        )?;
-        let pid = job
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("pid = ")
-                    .and_then(|v| v.parse::<u32>().ok())
-            })
-            .filter(|v| *v > 1)
-            .ok_or("Xray launchd process is not observed")?;
-        let process = process_status(pid)?;
-        let record = process_record(&process).ok_or("Xray process identity is not observed")?;
-        if record.0 != pid || record.2 != uid() || record.3 != "xray" {
-            return Err("launchd process is not the owned Xray engine".into());
-        }
-        Ok(pid)
+    let config: Value =
+        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
+    if enabled(&config) {
+        return Err("guarded Xray requires its owned supervisor".into());
     }
+    system::unsupervised_engine_pid()
+}
+/// Refuses a process that is not this user's engine.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) fn owned_engine_process(pid: u32) -> Result<()> {
+    let process = process_status(pid)?;
+    let record = process_record(&process).ok_or("Xray process identity is not observed")?;
+    if record.0 != pid || record.2 != uid() || record.3 != "xray" {
+        return Err("launchd process is not the owned Xray engine".into());
+    }
+    Ok(())
 }
 fn finish_reconcile(root: &Path, result: Result<Value>) -> Result<Value> {
     match result {

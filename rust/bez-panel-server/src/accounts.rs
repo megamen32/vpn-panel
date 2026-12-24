@@ -157,7 +157,7 @@ async fn password_hash(store: &Store, password: String) -> Result<String, Status
     .await
     .map_err(|_| UNAVAILABLE)?
 }
-async fn list(State(store): State<Store>) -> Reply {
+pub(super) async fn users(store: &Store) -> Result<String, StatusCode> {
     let body:String=sqlx::query_scalar("SELECT json_build_object('users',coalesce(json_agg(u),'[]'))::text FROM (
         SELECT a.id::text account_id,a.login,a.display_name,a.enabled,a.routing_enabled,a.endpoint_scope,
         v.id::text client_id,v.xray_uuid::text,v.enabled client_enabled,
@@ -168,6 +168,10 @@ async fn list(State(store): State<Store>) -> Reply {
         d.client_id smart_dns_client_id,d.enabled smart_dns_enabled
         FROM accounts a JOIN vpn_clients v ON v.account_id=a.id LEFT JOIN smart_dns_clients d ON d.account_id=a.id
         WHERE a.role='user' ORDER BY a.created_at DESC) u").fetch_one(&store.db).await.map_err(db_error)?;
+    Ok(body)
+}
+async fn list(State(store): State<Store>) -> Reply {
+    let body = users(&store).await?;
     Ok((
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body,
@@ -411,7 +415,10 @@ async fn scope_actor(
     actor: &SessionPrincipal,
 ) -> Result<(), StatusCode> {
     sqlx::query("SELECT set_config('bez.scope_actor',$1,true)")
-        .bind(format!("admin-id:{} via bez-panel-server", actor.account_id))
+        .bind(format!(
+            "admin-id:{} via bez-panel-server",
+            actor.account_id
+        ))
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;

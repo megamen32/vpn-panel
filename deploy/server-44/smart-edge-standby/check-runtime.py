@@ -110,6 +110,11 @@ def command(argv, timeout=15, stdin=None):
     return subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
 
 
+def confirmed_absent(identity, result):
+    return (result.returncode == 1 and result.stdout.strip() == "[]"
+            and result.stderr.strip() == f"Error response from daemon: No such container: {identity}")
+
+
 class RuntimeGate:
     def __init__(self, args):
         self.args = args
@@ -326,9 +331,14 @@ class RuntimeGate:
 
     def cleanup(self):
         if self.owned:
-            result = command(["docker", "rm", "-f", self.container_id], timeout=20)
-            if result.returncode:
-                raise GateError("isolated candidate cleanup failed; inspect the owned check container")
+            try:
+                removed = command(["docker", "rm", "-f", self.container_id], timeout=20).returncode == 0
+            except subprocess.TimeoutExpired:
+                removed = False
+            if not removed:
+                check = command(["docker", "inspect", "--type", "container", self.container_id], timeout=10)
+                if not confirmed_absent(self.container_id, check):
+                    raise GateError("isolated candidate cleanup failed; inspect the owned check container")
         elif self.creation_attempted:
             # Keep candidate data and ownership evidence when Docker cannot
             # establish ownership. Never remove by a potentially foreign name.

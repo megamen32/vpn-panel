@@ -15,12 +15,15 @@ bez-telemetry = { path = "../bez-autoheal/crates/bez-telemetry" }
 axum = { version = "=0.7.9", default-features = false, features = ["http1", "tokio", "form", "json", "query"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 hmac = "0.12"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 percent-encoding = "2"
 zip = { version = "0.6.6", default-features = false }
 serde = { version = "1", features = ["derive"] }
 scrypt = { version = "0.11", default-features = false }
 rand = "0.8"
+url = "=2.4.1"
 base64 = "0.22"
 hex = "0.4"
 subtle = "2"

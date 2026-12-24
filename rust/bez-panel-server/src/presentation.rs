@@ -37,6 +37,15 @@ pub fn page_with_static_body(title: &str, template: &'static str) -> String {
     crate::presentation_shell::page(title, template)
 }
 
+pub use crate::presentation_shell::html_text;
+
+/// An admin page inside the shared menu. The caller escapes everything that
+/// people typed; the title is escaped here.
+pub fn admin_page(title: &str, path: &str, trusted_body: &str) -> String {
+    let layout = crate::presentation_admin::admin_layout(path, trusted_body);
+    crate::presentation_shell::page(title, &layout)
+}
+
 /// Fixed public content. Neither Host, Origin nor a configured base URL can
 /// become HTML input to the landing route.
 pub fn landing_page() -> &'static str {

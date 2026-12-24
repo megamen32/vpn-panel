@@ -6,6 +6,8 @@ After=network.target
 User=vpnuser
 Environment=BEZ_BOOTSTRAP_DIR=/etc/vpn-panel/desktop-templates
 Environment=VPN_PANEL_SECURE_CONFIG=/etc/vpn-panel/secure.json
+Environment=VPN_PANEL_DESYNC_STATUS_CACHE=/home/vpnuser/apps/vpn-panel/data/router-desync-status.json
+Environment=VPN_PANEL_TEST_PLAN=/home/vpnuser/apps/vpn-panel/vpn-testing/test-plan.json
 Environment=VPN_PANEL_HAOS_POLICY_SCRIPT=/usr/local/lib/vpn-panel/scripts/deploy-haos-transparent-smart-edge.sh
 Environment=BEZ_GREETINGS_FILE=/etc/vpn-panel/desktop-templates/1.4.0/greetings.json
 Environment=BEZ_CATALOG_FILE=/etc/vpn-panel/desktop-templates/1.4.0/desktop.json
@@ -14,6 +16,7 @@ EnvironmentFile=/etc/vpn-panel/panel-db.env
 EnvironmentFile=/etc/vpn-panel/runtime.env
 EnvironmentFile=/etc/vpn-panel/health.env
 EnvironmentFile=-/etc/vpn-panel/dns-sync.env
+EnvironmentFile=-/etc/vpn-panel/dns-gateway.env
 ExecStart=/usr/local/lib/vpn-panel/bez-panel-server /etc/vpn-panel/xray-geo-ru 30139 https://vpn.example.com
 Restart=on-failure
 

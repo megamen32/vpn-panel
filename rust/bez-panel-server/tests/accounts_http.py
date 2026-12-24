@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 import time
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from threading import Thread
 from urllib.parse import quote
 
 
@@ -31,9 +33,10 @@ def call(path, data=None, method=None, cookie='root', expected=200,key=''):
 env=os.environ
 assert 'pg_virtualenv.' in env['PGSYSCONFDIR'] and 'regress' in sql('show cluster_name')
 migrations=(Path(__file__).resolve().parents[3]/'src/migrations.ts').read_text()
-for table in ['accounts','vpn_clients','subscription_tokens','servers','endpoints','client_profiles','sessions','vpn_test_events','vpn_test_runs',
+for table in ['accounts','vpn_clients','subscription_tokens','servers','endpoints','client_profiles','sessions','vpn_test_events','vpn_test_runs','bez_endpoint_reports',
               'smart_dns_clients','endpoint_health','happ_installs','happ_hwids','bez_device_status','bez_support_devices','bez_support_requests']:
     sql(re.search(r'create table if not exists '+table+r' \(.*?\);',migrations,re.S).group())
+sql((Path(__file__).resolve().parents[1]/'src/endpoint_scope_audit.sql').read_text())
 sql("""insert into accounts(login,display_name,password_hash,role) values ('root','Admin','none','admin');
 insert into sessions(id,account_id,expires_at) values ('root',1,now()+interval '1 hour');
 insert into endpoints(id,label,kind,address,port,profile_id,enabled,sort_order,config)
@@ -41,6 +44,10 @@ values('active','a','vless','example.org',443,'a',true,1,'{}'),('extra','b','vle
 insert into endpoint_health(endpoint_id,pass_count) values('active',3);""")
 url=f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'],safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 secure=Path(env['PGSYSCONFDIR'])/'secure.json'
+plan=secure.with_name('test-plan.json')
+plan.write_text(json.dumps({'testTargets':[{'id':'qa','engine':'xray'},{'id':'other'}],'httpChecks':[]}))
+plan_link=secure.with_name('plan-link.json')
+plan_link.symlink_to(plan)
 catalog=secure.with_name('catalog.json')
 catalog.write_text(json.dumps(dict(order=[],addresses={},control='192.0.2.1/32',pinned=[],presets=[dict(id='bez-ai-us',domainSelectors=[],legacyTargets=['vusa'])],publication=dict(groups=[dict(id='bez-ai-us',domains=['example.org'],routingTag='bez-ai-us',country='us',enabled=True)]))))
 recommendations=secure.with_name('recommendations.json')
@@ -74,18 +81,79 @@ def subscription(token,fmt,device='first',expected=200):
         assert r.getheader('providerid')=='fixture' and r.getheader('profile-title')=='BezVPN'
         assert r.getheader('announce').startswith('base64:')
     return b,r.getheader('routing')
+gateway_calls=[]
+class Gateway(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def handle_request(self):
+        body=self.rfile.read(int(self.headers.get('Content-Length',0)))
+        gateway_calls.append((self.command,self.path,json.loads(body) if body else None))
+        if self.path.startswith(('/api/','/remote/')):
+            assert 'auth_key=sample' in self.path and 'provider_code=fixture' in self.path
+            self.send_response(200);self.end_headers()
+            self.wfile.write(json.dumps(dict(rc=1,id=123,install_code='fixture',data=[{'hwid':'device','device_name':'phone'}])).encode())
+            return
+        assert self.headers['X-Edge-Auth-Token']=='test-only'
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(ok=True,now=1000,ttlMs=10000,allowed=[dict(ip='203.0.113.1',until=11000,source='<test>')])).encode())
+    do_GET=do_POST=do_DELETE=handle_request
+gateway=HTTPServer(('127.0.0.1',0),Gateway)
+Thread(target=gateway.serve_forever,daemon=True).start()
 with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subprocess.PIPE,text=True,
                       env={**env,'BEZ_PANEL_DATABASE_URL':url,'VPN_PANEL_HEALTH_API_KEY':'synthetic','MACOS_CONFIG_TOKEN':'test-mac',
                            'VPN_PANEL_BEZ_RECOMMENDATIONS_PATH':str(recommendations),
                            'VPN_PANEL_SMART_DNS_POLICY':str(policy_alias),
+                           'VPN_PANEL_TEST_PLAN':str(plan_link),
                            'VPN_PANEL_HAOS_POLICY_SCRIPT':str(deploy),
+                           'SMART_DNS_TOKEN':'test-only','SMART_DNS_URL':'http://127.0.0.1:'+str(gateway.server_port),
                            'BEZ_BOOTSTRAP_DIR':str(secure.parent),'BEZ_CLIENT_VERSION':'1.4.0','BEZ_DESKTOP_INSTALLERS_DIR':str(secure.parent),
                            'BEZ_CATALOG_FILE':str(catalog),'VPN_PANEL_SECURE_CONFIG':str(secure),'BEZ_TEST_RESULTS_ROOT':env['PGSYSCONFDIR']}) as proc:
     try:
         address=proc.stdout.readline().strip()
         users='admin/users'
+        target='admin/endpoint-health/targets/'
+        call(target+'qa',{'enabled':False},'PATCH',cookie='absent',expected=401)
+        call(target+'qa',{'enabled':'false'},'PATCH',expected=400)
+        call(target+'unknown',{'enabled':False},'PATCH',expected=404)
+        assert call(target+'qa',{'enabled':False},'PATCH')=={'target':{'id':'qa','enabled':False}}
+        assert plan_link.is_symlink() and json.loads(plan.read_text())=={'testTargets':[{'id':'qa','engine':'xray','enabled':False},{'id':'other'}],'httpChecks':[]}
         call(users,cookie='absent',expected=401)
         assert call(users)=={'users':[]}
+        allow='admin/smart-dns/allowlist'
+        call(allow+'/add','ip=203.0.113.1',cookie='absent',expected=401)
+        assert not gateway_calls
+        assert call(allow+'/add','ip=203.0.113.1&ttlHours=2&source=auto',expected=302)=='/'+allow
+        assert gateway_calls[-1]==('POST','/edge-allowlist',dict(ip='203.0.113.1',ttlMs=7200000,source='auto'))
+        c=http.client.HTTPConnection(address,timeout=10)
+        c.request('GET','/'+allow,headers={'Cookie':'vpn_panel_sid=root'})
+        r=c.getresponse();html=r.read().decode();c.close()
+        assert r.status==200 and '203.0.113.1' in html and '&lt;test&gt;' in html and '<test>' not in html
+        assert call(allow+'/remove','ip=203.0.113.1',expected=302)=='/'+allow
+        assert gateway_calls[-1][:2]==('DELETE','/edge-allowlist?ip=203.0.113.1')
+        call('admin/geo-auto/status',cookie='absent',expected=401)
+        geo=call('admin/geo-auto/status')
+        assert [g['id'] for g in geo['groups']]==['US','DE','FI','WORLD']
+        assert all('candidates' in g and 'latency' in g for g in geo['groups'])
+        def page(path,cookie='root',expected=200):
+            c=http.client.HTTPConnection(address,timeout=10)
+            c.request('GET',path,headers={'Cookie':'vpn_panel_sid='+cookie,'Accept':'text/html'})
+            r=c.getresponse()
+            text=r.read().decode()
+            c.close()
+            assert r.status==expected,(path,r.status)
+            return text
+        # Which devices lag: only consenting ones by name, the others as a number.
+        page('/admin/devices',cookie='absent',expected=302)
+        sql("""insert into accounts(login,display_name,password_hash,role) values('lag','Отстающий <b>','none','user'),('silent','Молчащий','none','user'),('old','Давний','none','user');
+        insert into bez_device_status(account_id,installation,state,last_seen)
+          select id,'00000000-0000-4000-8000-000000000001'::uuid,'{"platform":"windows","arch":"x64","version":"1.3.0","lastError":{"code":"no-exit","mode":"vpn","at":"2026-12-24T10:00:00Z"}}'::jsonb,now() from accounts where login='lag'
+          union all select id,'00000000-0000-4000-8000-000000000002'::uuid,'{"platform":"macos","version":"1.4.0"}'::jsonb,now()-interval '40 days' from accounts where login='old'""")
+        versions=page('/admin/devices')
+        for text in ['Сейчас раздаётся 1.4.0','Отстают: 1','Обновлены: 0','Неизвестно: 2','Отстающий &lt;b&gt;','Windows x64','серверы VPN не отвечали']:
+            assert text in versions,text
+        assert 'Молчащий' not in versions and 'Давний' not in versions
+        # The next account of this test must still get number two.
+        sql("delete from accounts where login in ('lag','silent','old'); select setval(pg_get_serial_sequence('accounts','id'),1)")
         check='admin/smart-dns/check?url=https%3A%2F%2FQA.example.org%2Fpath'
         call(check,cookie='absent',expected=401)
         checked=call(check)
@@ -117,9 +185,50 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
         assert result['state']=='applied' and result['desiredRevision']==exported['revision']
         assert call(users,'login=guest&displayName=Guest&password=demo&endpointIds=active&endpointIds=extra',expected=302)=='/admin'
         guest,=call(users)['users']
+        def dashboard(cookie):
+            c=http.client.HTTPConnection(address,timeout=10)
+            c.request('GET','/admin',headers={'Cookie':'vpn_panel_sid='+cookie})
+            r=c.getresponse(); html=r.read().decode(); c.close()
+            assert r.status==200,r.status
+            assert 'no-store' in r.getheader('Cache-Control','')
+            return html
+        sql("insert into sessions(id,account_id,expires_at) values ('viewer',2,now()+interval '1 hour')")
+        for cookie in ('absent','viewer'):
+            login=dashboard(cookie)
+            assert '/api/admin/login' in login and guest['token'] not in login
+        sql("update accounts set display_name='<b>Guest</b>' where id=2")
+        home=dashboard('root')
+        page('/admin/users/2',cookie='viewer',expected=302)
+        page('/admin/users/1',expected=404)
+        detail=page('/admin/users/2')
+        assert all(k in detail for k in ['&lt;b&gt;Guest&lt;/b&gt;', '/api/admin/users/2/update','/smart-dns/generate','/routing/toggle','/endpoint-scope','/install/bez-windows','/happ/create-install','name="endpointIds"'])
+        assert '<b>Guest</b>' not in detail
+        assert '&lt;b&gt;Guest&lt;/b&gt;' in home and '<b>Guest</b>' not in home
+        assert all(k in home for k in ['/admin/users/2', '/sub/'+guest['token']+'/plain', '/install/bez-windows','name="endpointIds"','data-geo-group="WORLD"','DNS off','/api/admin/clients/grant-'])
+        sql("update accounts set display_name='Guest' where id=2")
         assert guest['profiles']==['active','extra'] and len(guest['token'])==43
         assert call('user/login',{'login':'guest','password':'demo'},expected=302)=='/account'
         path=users+'/'+guest['account_id']
+        happ=path+'/happ/'
+        call(happ+'create-install',{},cookie='viewer',expected=401)
+        call(happ+'create-install',{},expected=400)
+        config=json.loads(secure.read_text());config['happ'].update(auth_key='sample',base_url='http://127.0.0.1:'+str(gateway.server_port));secure.write_text(json.dumps(config))
+        assert call(happ+'create-install',{})['deeplink']=='happ://install/fixture/fixture'
+        call(happ+'create-install',{},expected=409)
+        assert call(happ+'sync-hwids',{})['hwid_count']==1
+        assert all(k in page('/admin/users/2') for k in ['happ://install/fixture/fixture','phone','/hwid/1/delete','happ_subscription-auto-update-enable'])
+        assert call('admin/happ/sync-all-hwids',{})==dict(ok=True,synced=1,errors=0,total_installs=1)
+        assert call(happ+'settings','happ_dns=true&happ_mode=smart',expected=302)=='/admin/users/2'
+        assert call(happ+'push-settings',{})['command_id']==123
+        assert gateway_calls[-1][2]['settings']==dict(dns=True,mode='smart')
+        assert call(happ+'push-subscription',{})['command_id']==123
+        assert gateway_calls[-1][2]['hwid']=='device'
+        call(happ+'update-limit',{'installLimit':101},expected=400)
+        assert call(happ+'update-limit',{'installLimit':3})['install_limit']==3
+        assert call(happ+'toggle-status',{})['new_status']==5
+        assert call(happ+'toggle-status',{})['new_status']==10
+        call('admin/users/1/happ/hwid/1/delete',{},expected=404)
+        assert call(happ+'hwid/1/delete',{})['ok'] and sql('select count(*) from happ_hwids')=='0'
         sql("insert into sessions(id,account_id,expires_at) values('guest',2,now()+interval '1 hour')")
         call(path+'/rotate-token',{},cookie='guest',expected=401)
         assert call(path+'/rotate-token',{})['token']!=guest['token']
@@ -135,6 +244,7 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
         call('user/login',{'login':'guest','password':'new'},expected=302)
         for action,n in [('grant-all',2),('grant-working',1)]:
             assert call('admin/clients/'+action,{})=={'ok':True,'granted':n,'users':1,'endpoints':n}
+        assert sql("select count(*) from endpoint_scope_events where application='bez-panel-server' and actor='admin-id:1 via bez-panel-server' and account_ids=array[2]::bigint[]")=='3'
         events='telemetry/vpn-tests/events'
         runs='admin/vpn-tests/runs'
         event=dict(schemaVersion=1,eventId='ev1',runId='qa',sequence=1,timestamp='2026-12-23T12:01:00.000Z',
@@ -190,21 +300,21 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
         assert links==call(path+'/links')
         assert links['subscription']=='https://example.org/sub/'+token+'/plain'
         assert links['links'][0]['url'].startswith('hysteria2://')
-        def page(cookie,status):
+        def account_page(cookie,status):
             c=http.client.HTTPConnection(address,timeout=10)
             c.request('GET','/account',headers={'Cookie':'vpn_panel_sid='+cookie,'Accept':'text/html'})
             r=c.getresponse()
             assert r.status==status and r.getheader('Cache-Control')=='no-store',r.status
             if status==302: assert r.getheader('Location')=='/login'
             return r.read().decode()
-        assert token not in page('root',302)
-        html=page('self',200)
+        assert token not in account_page('root',302)
+        html=account_page('self',200)
         assert links['subscription'] in html and 'hysteria2://' in html and 'Smart DNS' in html
         assert 'bezmac1.2.' in html and 'bezwin1.2.' in html and 'smart-dns.mobileconfig' not in html
         call(path+'/smart-dns/toggle','enabled=true',expected=302)
-        assert '/sub/'+token+'/smart-dns.mobileconfig' in page('self',200)
+        assert '/sub/'+token+'/smart-dns.mobileconfig' in account_page('self',200)
         sql("update sessions set expires_at=now() where id='self'")
-        assert token not in page('self',302)
+        assert token not in account_page('self',302)
         import hashlib,datetime
         installation='12345678-1234-4123-8123-123456789012'
         state=dict(platform='windows',version='1.4.2',running=True,profile='smart',connection='vpn')
@@ -218,6 +328,7 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
         data=dict(status,deviceKey=device,consentUntil=until)
         poll='user/bez-support/poll'
         assert call(poll,data,key=token)=={'request':None}
+        assert '/bez-support/' in page('/admin/users/2')
         def send(action,expected,origin='https://example.org',cookie='root'):
             c=http.client.HTTPConnection(address,timeout=10)
             c.request('POST','/api/'+path+'/bez-support/'+hashlib.sha256(device.encode()).hexdigest(),'action='+action,
@@ -236,6 +347,7 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
         send('update',302)
         call('user/bez-support/revoke',dict(deviceKey=device,installation=installation),expected=202,key=token)
         call(poll,data,key=token,expected=403)
+        assert '/bez-support/' not in page('/admin/users/2')
         assert sql("select result from bez_support_requests where action='update'")=='declined'
         doc=json.loads(subscription(token,'sing-box')[0])
         assert doc['outbounds'][1]['outbounds']==['active']

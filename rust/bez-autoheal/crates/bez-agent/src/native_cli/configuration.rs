@@ -433,7 +433,6 @@ pub(super) fn materialize(
     Ok(config)
 }
 pub(super) fn validate_config(root: &Path, value: &Value) -> Result<()> {
-    platform_required()?;
     let stage = root.join(format!(".native-validate-{}.json", secure_token()?));
     atomic_write(&stage, &serde_json::to_vec(value)?)?;
     let r = checked(
@@ -461,7 +460,7 @@ impl SavedFiles {
         self.was_loaded
     }
     pub(super) fn take(root: &Path, names: &[&str]) -> Result<Self> {
-        Self::capture(root, names, loaded()?)
+        Self::capture(root, names, loaded(root)?)
     }
     fn capture(root: &Path, names: &[&str], was_loaded: bool) -> Result<Self> {
         let backup = root.join(format!(".native-rollback-{}", secure_token()?));
@@ -1091,68 +1090,6 @@ pub(super) fn change_profile(root: &Path, name: &str, offline: bool) -> Result<S
     })();
     saved.finish(action)
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DnsScope {
-    global: bool,
-    services: Vec<String>,
-}
-fn dns_scope(root: &Path) -> Result<Option<DnsScope>> {
-    if !Path::new(SUPPORT).join("smart-dns-network.plist").exists() {
-        return Ok(None);
-    }
-    let payload = network_payload(root)?;
-    let mut services = payload["services"]
-        .as_array()
-        .ok_or("invalid services")?
-        .iter()
-        .filter(|r| r["dns"] == json!(["127.0.0.1"]) && r["dnsPort"] == 28153)
-        .map(|r| {
-            r["id"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| "invalid DNS service id".into())
-        })
-        .collect::<Result<Vec<_>>>()?;
-    for id in &services {
-        valid_service_id(id)?;
-    }
-    services.sort();
-    if services.is_empty() {
-        return Err("Smart DNS service ownership cannot be verified".into());
-    }
-    let global = Path::new(SUPPORT).join("smart-dns-global").exists();
-    if !global && !root.join("service-smart-dns").exists() {
-        return Err("Smart DNS scope cannot be verified".into());
-    }
-    Ok(Some(DnsScope { global, services }))
-}
-fn apply_dns_scope(root: &Path, scope: &DnsScope, policy: &Value) -> Result<()> {
-    if scope.global {
-        privileged("dns-on", Some(&serde_json::to_vec(policy)?), 45)?;
-        let observed = dns_scope(root)?.ok_or("Smart DNS missing after apply")?;
-        for id in observed.services {
-            if !scope.services.contains(&id) {
-                privileged(
-                    "dns-service-off",
-                    Some(&serde_json::to_vec(&json!({"service":id}))?),
-                    30,
-                )?;
-            }
-        }
-        remove_if_exists(&root.join("service-smart-dns"))?;
-    } else {
-        for id in &scope.services {
-            let mut request = policy.clone();
-            request["service"] = json!(id);
-            privileged("dns-service-on", Some(&serde_json::to_vec(&request)?), 45)?;
-        }
-        atomic_write(&root.join("service-smart-dns"), b"")?;
-    }
-    if dns_scope(root)?.as_ref() != Some(scope) {
-        return Err("Smart DNS scope readback mismatch".into());
-    }
-    Ok(())
-}
 pub(super) fn refresh_routes(root: &Path) -> Result<String> {
     refresh_routes_inner(root, None)
 }
@@ -1164,7 +1101,7 @@ fn refresh_routes_inner(
     let base = base_config(root)?;
     let config = materialize(root, &base, &d.profile, &d.selected_endpoint)?;
     validate_config(root, &config)?;
-    let scope = dns_scope(root)?;
+    let scope = system::dns_scope(root)?;
     let old_config: Value =
         serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
     let secondary = if scope.is_some() && matches!(d.profile.as_str(), "all" | "ru") {
@@ -1179,7 +1116,7 @@ fn refresh_routes_inner(
     let mut dns_changed = false;
     let action = (|| -> Result<String> {
         check_stop()?;
-        if dns_scope(root)? != scope {
+        if system::dns_scope(root)? != scope {
             return Err("Smart DNS scope changed before commit".into());
         }
         let bytes = serde_json::to_vec(&config)?;
@@ -1193,15 +1130,15 @@ fn refresh_routes_inner(
         }
         if let Some(scope) = scope.as_ref() {
             dns_changed = true;
-            privileged("dns-off", None, 35)?;
-            apply_dns_scope(root, scope, &next_policy)?;
+            system::suspend_dns()?;
+            system::apply_dns_scope(root, scope, &next_policy)?;
         }
         Ok("bez: правила маршрутизации обновлены\n".into())
     })();
     saved.finish_with(action, || {
         if dns_changed {
-            privileged("dns-off", None, 35)?;
-            apply_dns_scope(
+            system::suspend_dns()?;
+            system::apply_dns_scope(
                 root,
                 scope.as_ref().ok_or("previous DNS scope missing")?,
                 &previous_policy,

@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "rust/bez-autoheal/**"
+      - "rust/bez-panel-server/**"
+      - "src/migrations.ts"
       - "browser/bez-recovery/**"
       - "config/**"
       - "scripts/**"
@@ -13,6 +15,8 @@ on:
     branches: [main]
     paths:
       - "rust/bez-autoheal/**"
+      - "rust/bez-panel-server/**"
+      - "src/migrations.ts"
       - "browser/bez-recovery/**"
       - "config/**"
       - "scripts/**"
@@ -78,3 +82,38 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  # The panel links the client's crates, so a new crate there can leave this
+  # lock file behind. Its pages are asked over HTTP with a temporary database.
+  panel:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rust/bez-panel-server
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the supported Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+
+      - name: Check formatting
+        run: rustup run "$RUST_TOOLCHAIN" cargo fmt -- --check
+
+      - name: Run Clippy
+        run: rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --all-targets --features subscription-pg-sqlx -- -D warnings
+
+      - name: Run Rust tests
+        run: rustup run "$RUST_TOOLCHAIN" cargo test --locked --features subscription-pg-sqlx
+
+      - name: Ask the pages with a temporary database
+        run: |
+          rustup run "$RUST_TOOLCHAIN" cargo build --release --locked --features subscription-pg-sqlx
+          command -v pg_virtualenv || { sudo apt-get update && sudo apt-get install --yes postgresql-common postgresql; }
+          for test in accounts session runtime bootstrap; do
+            pg_virtualenv python3 "tests/${test}_http.py" target/release/bez-panel-server
+          done

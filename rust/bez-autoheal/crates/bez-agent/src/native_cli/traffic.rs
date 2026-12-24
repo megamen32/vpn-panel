@@ -194,7 +194,6 @@ fn owned_processes(
 mod live {
     use super::super::{
         check_stop, engine_binary, read_file, run_with_timeout_guarded, state_dir, uid, Error,
-        LABEL,
     };
     use super::*;
     use std::{
@@ -364,7 +363,7 @@ mod live {
         {
             return Err("traffic source does not match the active configuration".into());
         }
-        let target = format!("gui/{}/{LABEL}", uid());
+        let target = crate::native_cli::macos::launch_target();
         let job = read_command(Path::new("/bin/launchctl"), &["print", &target], deadline)?;
         let job_pids = job
             .lines()

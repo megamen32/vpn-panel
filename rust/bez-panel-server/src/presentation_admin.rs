@@ -5,10 +5,11 @@ const TEMPLATE: &str = include_str!("presentation_assets/admin-layout.html");
 const BODY: &str = "__BEZ_ADMIN_BODY_697E__";
 const PAD: &str = "__BEZ_ADMIN_PAD_697E__";
 const ACTIVE: &str = "__BEZ_ADMIN_ACTIVE_697E__";
-const ROUTES: [&str; 7] = [
+const ROUTES: [&str; 8] = [
     "/admin",
     "/admin/tests",
     "/admin/vps",
+    "/admin/devices",
     "/admin/network",
     "/admin/smart-dns",
     "/admin/router/desync",

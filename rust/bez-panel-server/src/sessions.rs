@@ -19,17 +19,30 @@ use tokio::sync::Semaphore;
 mod accounts;
 #[path = "bootstrap.rs"]
 mod bootstrap;
+#[path = "dashboard.rs"]
+mod dashboard;
+#[path = "devices.rs"]
+mod devices;
 #[path = "dns.rs"]
 pub(crate) mod dns;
+#[path = "gateway.rs"]
+mod gateway;
+#[path = "geo_auto.rs"]
+mod geo_auto;
+#[path = "happ_admin.rs"]
+mod happ_admin;
 #[path = "health.rs"]
 mod health;
 #[path = "subscriptions.rs"]
 mod subscriptions;
 #[path = "telemetry.rs"]
 mod telemetry;
+#[path = "test_plan.rs"]
+mod test_plan;
 
 #[derive(Clone)]
 struct Store {
+    base: Arc<str>,
     results: Arc<std::path::PathBuf>,
     mac_key: Option<Arc<str>>,
     policy: Arc<std::path::PathBuf>,
@@ -58,6 +71,7 @@ pub async fn configure(
     let app = crate::runtime::configure(app, db.clone());
     let routes = Router::<Store>::new()
         .route("/login", get(page))
+        .route("/admin", get(dashboard::home))
         .route(
             "/api/user/login",
             post(|state, request| login(state, request, Role::User)),
@@ -73,6 +87,7 @@ pub async fn configure(
             get(health::list).post(health::update),
         );
     let store = Store {
+        base: Arc::from(base.as_str()),
         results: Arc::new(
             std::env::var_os("BEZ_TEST_RESULTS_ROOT")
                 .map(std::path::PathBuf::from)
@@ -122,6 +137,38 @@ pub async fn configure(
     }
     dns::resume(&store).await?;
     let admin = accounts::routes()
+        .route("/admin/users/:id", get(dashboard::detail))
+        .merge(happ_admin::routes())
+        .route(
+            "/api/admin/endpoint-health/targets/:id",
+            axum::routing::patch(test_plan::set),
+        )
+        .route("/api/admin/geo-auto/status", get(geo_auto::read))
+        .route("/admin/smart-dns/allowlist", get(gateway::page))
+        .route("/api/admin/smart-dns/allowlist/add", post(gateway::update))
+        .route(
+            "/api/admin/smart-dns/allowlist/remove",
+            post(gateway::update),
+        )
+        .route(
+            "/admin/endpoints",
+            get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, "/admin/tests#current-endpoints")],
+                )
+            }),
+        )
+        .route(
+            "/admin/xray-policy",
+            get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, "/admin/smart-dns#smart-dns-check")],
+                )
+            }),
+        )
+        .merge(devices::routes())
         .route("/api/admin/smart-dns/policy", post(dns::write))
         .route("/api/admin/smart-dns/apply", post(dns::write))
         .route("/api/admin/smart-dns/quick-vpn-route", post(dns::write))

@@ -1,0 +1,165 @@
+    <section class="dashboard-hero" data-business-route="See service health → find a failing lane → open the right control" aria-labelledby="dashboard-title">
+      <div><h2 id="dashboard-title">Your VPN fleet at a glance</h2><p>Start here to see whether clients can connect, which relay needs attention, and where to go next.</p></div>
+      <div class="dashboard-hero-status"><span class="dashboard-pulse {tone}"></span><strong>{signal}</strong></div>
+    </section>
+
+    <section class="dashboard-visual-grid" aria-label="Live route overview">
+      <article class="dashboard-visual-card" id="admin-route-map">
+        <div class="visual-head"><h3>Client routes</h3><span class="visual-subtle">last known evidence</span></div>
+        {routes}
+      </article>
+      <article class="dashboard-visual-card" id="admin-signal-card">
+        <div class="visual-head"><h3>Fleet signal</h3><span class="visual-subtle">checked lanes</span></div>
+        <div class="signal-ring" style="--signal:{percent}%"><div><strong>{percent}%</strong><small>ready</small></div></div>
+        <div class="signal-caption">{caption}</div>
+      </article>
+    </section>
+
+    <div class="stats-row">
+      <div class="stat-card">
+        <div class="stat-label">Users</div>
+        <div class="stat-value green">{active}<span style="font-size:14px;color:var(--text-muted);font-weight:400">/{usersCount}</span></div>
+        <div class="stat-hint">active of all accounts</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Endpoints</div>
+        <div class="stat-value blue">{enabled}<span style="font-size:14px;color:var(--text-muted);font-weight:400">/{total}</span></div>
+        <div class="stat-hint">enabled in the catalog — {enabled} of {total} endpoints</div>
+      </div>
+      <a class="stat-card stat-card-link" id="admin-health-tile" href="/admin/tests">
+        <div class="stat-label">Health</div>
+        <div class="stat-value purple">{healthy}<span style="font-size:14px;color:var(--text-muted);font-weight:400"> healthy</span></div>
+        <div class="stat-hint">passed the last check — {healthy} of {checked} checked endpoints ({total} in the catalog)</div>
+        <div class="stat-hint stat-hint-link">Open the test center to see the endpoints that failed →</div>
+      </a>
+      <div class="stat-card">
+        <div class="stat-label">Devices</div>
+        <div class="stat-value {blue}">{devices}<span style="font-size:14px;color:var(--text-muted);font-weight:400"> / {linked} linked</span></div>
+        <div class="stat-hint">devices / accounts linked through Happ</div>
+      </div>
+      <div class="stat-card" id="admin-desync-tile">
+        <div class="stat-label">DPI desync</div>
+        <div class="stat-value {routerTone}">{router}</div>
+        <div class="stat-hint">{scope}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+          <form method="post" action="/api/admin/router/desync/action">
+            <input type="hidden" name="action" value="start">
+            <input type="hidden" name="return_to" value="/admin">
+            <button class="btn btn-sm btn-primary" type="submit" {start}>Enable</button>
+          </form>
+          <form method="post" action="/api/admin/router/desync/action">
+            <input type="hidden" name="action" value="stop">
+            <input type="hidden" name="return_to" value="/admin">
+            <button class="btn btn-sm btn-warning" type="submit" {stop}>Disable</button>
+          </form>
+          <a class="btn btn-sm btn-secondary" href="/admin/router/desync">Scope</a>
+        </div>
+        <div class="stat-hint stat-hint-link" style="margin-top:8px">Router 10.77.0.10 — the desync only touches the domains in scope.</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Last check</div>
+        <div class="stat-value" style="font-size:16px">{last}</div>
+        <div class="stat-hint">latest endpoint health check</div>
+      </div>
+    </div>
+
+    <section class="card" id="admin-geo-auto" aria-label="Автоматические маршруты по странам" style="margin-bottom:18px">
+      <div class="card-header"><div><h3>Автоматические маршруты</h3><p id="geo-auto-freshness" style="color:var(--text-muted);font-size:12px;margin-top:3px">{freshness}</p></div></div>
+      <div class="stats-row" id="geo-auto-groups">{geo}</div>
+    </section>
+
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div><h3>Test center</h3><p style="color:var(--text-muted);font-size:12px;margin-top:3px">The current endpoint state, running the checks, the probe and the history are now collected on a single page.</p></div>
+        <a class="btn btn-primary btn-sm" href="/admin/tests">Open the test center →</a>
+      </div>
+    </div>
+
+    <div class="card" id="admin-legacy-health" style="display:none">
+      <div class="card-header" style="display:flex;justify-content:space-between;align-items:center">
+        <h3>Endpoint Health</h3>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-secondary btn-sm" id="check-health-btn" onclick="checkEndpointHealth()">Quick Check</button>
+          <button class="btn btn-primary btn-sm" id="run-bench-btn" onclick="runBenchmark()">Run Benchmark</button>
+        </div>
+      </div>
+      {grid}
+    </div>
+
+    <div class="card" id="admin-legacy-probe" style="display:none">
+      <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <h3>Probe Results</h3>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <select id="probe-node" class="input" style="width:auto;padding:4px 8px;font-size:12px">
+            <option value="server-100">server-100</option>
+            <option value="mac">mac</option>
+            <option value="server-44">server-44</option>
+            <option value="server-88">server-88</option>
+            <option value="auto">auto (all nodes)</option>
+          </select>
+          <select id="probe-engine" class="input" style="width:auto;padding:4px 8px;font-size:12px">
+            <option value="xray">xray</option>
+            <option value="singbox">singbox</option>
+            <option value="both">both</option>
+          </select>
+          <button class="btn btn-primary btn-sm" id="run-probe-btn" onclick="runProbe()">Run Probe</button>
+        </div>
+      </div>
+      <div id="probe-status" style="font-size:12px;color:var(--text-muted);margin-bottom:8px"></div>
+      <div id="probe-logs" style="display:none;background:var(--bg-elevated);border:1px solid var(--border);border-radius:6px;padding:12px;margin-bottom:12px;max-height:400px;overflow-y:auto;font-family:monospace;font-size:11px;line-height:1.5;color:var(--text-secondary)"></div>
+      <div id="probe-results-container">
+        <div style="color:var(--text-muted);font-size:13px;padding:8px 0">Loading probe results...</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3>Users ({usersCount})</h3>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-secondary btn-sm" onclick="bulkGrant('all')">All → all users</button>
+          <button class="btn btn-secondary btn-sm" onclick="bulkGrant('working')">Working → all users</button>
+          <button class="btn btn-ghost btn-sm" onclick="syncAllHwids()">Sync all HWIDs</button>
+          <button class="btn btn-primary btn-sm" onclick="toggleCollapse('create-user')">+ New user</button>
+        </div>
+      </div>
+      <div id="create-user-trigger" class="collapse-trigger" onclick="toggleCollapse('create-user')" style="display:none">
+        <span class="arrow">\u25B6</span>
+      </div>
+      <div id="create-user-body" class="collapse-body" style="margin-bottom:16px">
+        <div class="card" style="border:1px dashed var(--border);background:var(--bg-elevated)">
+          <form method="post" action="/api/admin/users" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="form-group">
+              <label>Display name</label>
+              <input class="input" name="displayName" required placeholder="John Doe">
+            </div>
+            <div class="form-group">
+              <label>Login</label>
+              <input class="input" name="login" required placeholder="johndoe">
+            </div>
+            <div class="form-group">
+              <label>Password</label>
+              <input class="input" name="password" required placeholder="Secure password">
+            </div>
+            <div class="form-group">
+              <label>Xray UUID</label>
+              <input class="input" name="xrayUuid" placeholder="Auto-generate if empty">
+            </div>
+            <div style="grid-column:span 2">
+              <label style="display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-bottom:8px">Endpoints</label>
+              {choices}
+            </div>
+            <div style="grid-column:span 2;display:flex;gap:8px">
+              <button class="btn btn-primary" type="submit">Create user</button>
+              <button class="btn btn-ghost" type="button" onclick="toggleCollapse('create-user')">Cancel</button>
+            </div>
+          </form>
+        </div>
+      </div>
+      <div class="users-list">
+        {users}
+      </div>
+    </div>
+
+    {qr}
+
+    <script>{script}</script>
