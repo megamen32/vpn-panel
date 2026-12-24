@@ -113,6 +113,67 @@ impl Verdict {
     }
 }
 
+/// A restart or a slow minute must not raise an alert: a failure counts only
+/// after the same kind of answer came `needed` times in a row. Success is
+/// believed at once. Answers that keep changing are not a fact about versions.
+pub fn settled(mut look: impl FnMut() -> Verdict, mut pause: impl FnMut(), needed: u32) -> Verdict {
+    let mut verdict = look();
+    let mut same = 1;
+    for _ in 1..needed * 3 {
+        if matches!(verdict, Verdict::Delivered { .. }) || same >= needed {
+            return verdict;
+        }
+        pause();
+        let next = look();
+        same = if next.exit_code() == verdict.exit_code() {
+            same + 1
+        } else {
+            1
+        };
+        verdict = next;
+    }
+    match verdict {
+        Verdict::Behind { version, places } if same < needed => Verdict::Unchecked {
+            version: Some(version),
+            places,
+        },
+        verdict => verdict,
+    }
+}
+
+/// Arguments of `notify-producer`: one lasting alert, closed by itself once
+/// every place gives the same version.
+pub fn notice(verdict: &Verdict) -> Vec<String> {
+    let base = [
+        "--project",
+        "bezvpn",
+        "--dedupe-key",
+        "bezvpn:release-delivery",
+    ];
+    let rest = match verdict {
+        Verdict::Delivered { .. } => vec!["--resolve".to_owned()],
+        Verdict::Behind { version, .. } => alert(
+            "important",
+            &format!("BezVPN {version} получают не все"),
+            &format!(
+                "{}\n\nЛюди и установленные клиенты берут оттуда старую версию. Нужно обновить эти места.",
+                verdict.text()
+            ),
+        ),
+        Verdict::Unchecked { .. } => alert(
+            "notice",
+            "Раздачу BezVPN не удалось проверить",
+            &format!("{}\n\nНесколько проверок подряд не дали твёрдого ответа.", verdict.text()),
+        ),
+    };
+    base.map(str::to_owned).into_iter().chain(rest).collect()
+}
+fn alert(severity: &str, title: &str, body: &str) -> Vec<String> {
+    ["--severity", severity, "--title", title, "--body", body]
+        .map(str::to_owned)
+        .into()
+}
+
 fn compare(left: &str, right: &str) -> Ordering {
     let parts = |version: &str| {
         version
@@ -246,6 +307,56 @@ mod tests {
         assert!(
             matches!(judge(None, &readings), Verdict::Behind { version, .. } if version == "1.10.0")
         );
+    }
+
+    #[test]
+    fn a_short_outage_raises_no_alert_and_recovery_closes_it() {
+        let silent = || judge(None, &[at("сайт", Found::Unknown("нет ответа".into()))]);
+        let fine = || judge(None, &[gives("сайт", "1.5.0")]);
+        let (mut looks, mut pauses) = (0, 0);
+        let verdict = settled(
+            || {
+                looks += 1;
+                if looks < 3 {
+                    silent()
+                } else {
+                    fine()
+                }
+            },
+            || pauses += 1,
+            3,
+        );
+        assert_eq!((looks, pauses), (3, 2));
+        assert_eq!(notice(&verdict).last().unwrap(), "--resolve");
+        // Success needs no second look.
+        settled(fine, || panic!("no pause"), 3);
+    }
+
+    /// Protects from an alert made of two different short faults in a row.
+    #[test]
+    fn only_a_repeated_answer_says_that_a_place_is_behind() {
+        let silent = || judge(None, &[at("сайт", Found::Unknown("нет ответа".into()))]);
+        let behind = || judge(Some("1.5.0"), &[gives("сайт", "1.4.4")]);
+        let fine = || judge(None, &[gives("сайт", "1.5.0")]);
+        let after = |answers: Vec<Verdict>| {
+            let mut answers = answers.into_iter();
+            settled(|| answers.next().unwrap(), || {}, 3).exit_code()
+        };
+        assert_eq!(after(vec![silent(), silent(), behind(), fine()]), 0);
+        assert_eq!(after(vec![silent(), behind(), behind(), behind()]), 1);
+        let changing = (0..9).map(|n| if n % 2 == 0 { behind() } else { silent() });
+        assert_eq!(after(changing.collect()), 2);
+    }
+
+    #[test]
+    fn an_alert_names_the_places_and_keeps_one_key() {
+        let behind = judge(Some("1.5.0"), &[gives("установщик", "1.4.0")]);
+        let arguments = notice(&behind);
+        assert_eq!(arguments[2..4], ["--dedupe-key", "bezvpn:release-delivery"]);
+        assert!(arguments.contains(&"BezVPN 1.5.0 получают не все".to_owned()));
+        assert!(arguments.last().unwrap().contains("установщик: 1.4.0"));
+        let silent = judge(None, &[at("сайт", Found::Unknown("нет ответа".into()))]);
+        assert_eq!(notice(&silent)[2..4], arguments[2..4]);
     }
 
     #[test]

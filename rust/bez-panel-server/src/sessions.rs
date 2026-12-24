@@ -1,0 +1,346 @@
+use axum::{
+    extract::{FromRequest, Request, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Form, Json, Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use bez_panel_server::{
+    presentation::{login_page, LoginKind},
+    session_admission::*,
+};
+use rand::{rngs::OsRng, RngCore};
+use sqlx::{postgres::PgPoolOptions, PgPool};
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+use tokio::sync::Semaphore;
+#[path = "accounts.rs"]
+mod accounts;
+#[path = "bootstrap.rs"]
+mod bootstrap;
+#[path = "dns.rs"]
+pub(crate) mod dns;
+#[path = "health.rs"]
+mod health;
+#[path = "subscriptions.rs"]
+mod subscriptions;
+#[path = "telemetry.rs"]
+mod telemetry;
+
+#[derive(Clone)]
+struct Store {
+    results: Arc<std::path::PathBuf>,
+    mac_key: Option<Arc<str>>,
+    policy: Arc<std::path::PathBuf>,
+    db: PgPool,
+    health_key: Option<Arc<str>>,
+    workers: Arc<Semaphore>,
+}
+const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+
+pub async fn configure(
+    app: Router,
+    url: &str,
+    geo: std::path::PathBuf,
+    base: String,
+) -> std::io::Result<Router> {
+    let db = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(url)
+        .await
+        .map_err(|_| std::io::Error::other("panel database unavailable"))?;
+    let app = crate::runtime::configure(app, db.clone());
+    let routes = Router::<Store>::new()
+        .route("/login", get(page))
+        .route(
+            "/api/user/login",
+            post(|state, request| login(state, request, Role::User)),
+        )
+        .route(
+            "/api/admin/login",
+            post(|state, request| login(state, request, Role::Admin)),
+        )
+        .route("/api/logout", post(logout))
+        .route("/api/telemetry/vpn-tests/events", post(telemetry::ingest))
+        .route(
+            "/api/admin/endpoint-health",
+            get(health::list).post(health::update),
+        );
+    let store = Store {
+        results: Arc::new(
+            std::env::var_os("BEZ_TEST_RESULTS_ROOT")
+                .map(std::path::PathBuf::from)
+                .unwrap_or(std::env::current_dir()?),
+        ),
+        mac_key: std::env::var("MACOS_CONFIG_TOKEN")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(Arc::from),
+        policy: Arc::new(
+            std::env::var_os("VPN_PANEL_SMART_DNS_POLICY")
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "/etc/vpn-panel/smart-dns-policy.json".into())
+                .into(),
+        ),
+        db,
+        health_key: std::env::var("VPN_PANEL_HEALTH_API_KEY")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(Arc::from),
+        workers: Arc::new(Semaphore::new(4)),
+    };
+    let sync = Router::new()
+        .route("/api/internal/smart-dns/clients", get(dns::sync))
+        .with_state(store.clone());
+    if let Some(host) = std::env::var("VPN_PANEL_INTERNAL_SYNC_HOST")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
+        let port = std::env::var("VPN_PANEL_INTERNAL_SYNC_PORT").unwrap_or_else(|_| "30130".into());
+        let addr = format!("{host}:{port}")
+            .parse::<std::net::SocketAddrV4>()
+            .map_err(|_| std::io::Error::other("invalid Smart DNS address"))?;
+        if !(addr.ip().is_private() || addr.ip().is_loopback()) || addr.port() == 0 {
+            return Err(std::io::Error::other(
+                "expected LAN or loopback Smart DNS address",
+            ));
+        }
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let internal = sync.clone();
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, internal).await {
+                eprintln!("Smart DNS listener stopped: {e}");
+                std::process::exit(1);
+            }
+        });
+    }
+    dns::resume(&store).await?;
+    let admin = accounts::routes()
+        .route("/api/admin/smart-dns/policy", post(dns::write))
+        .route("/api/admin/smart-dns/apply", post(dns::write))
+        .route("/api/admin/smart-dns/quick-vpn-route", post(dns::write))
+        .route("/api/admin/smart-dns/check", get(dns::check))
+        .route("/api/admin/smart-dns/delivery", get(dns::delivery))
+        .route(
+            "/api/admin/xray-policy",
+            post(|| async {
+                (
+                    StatusCode::SEE_OTHER,
+                    [(header::LOCATION, "/admin/smart-dns")],
+                )
+            }),
+        )
+        .route("/api/admin/vpn-tests/runs", get(telemetry::runs))
+        .route(
+            "/api/admin/vpn-tests/endpoints/:id/summary",
+            get(telemetry::summary),
+        )
+        .route("/api/admin/vpn-tests/runs/:id", get(telemetry::events))
+        .route(
+            "/api/admin/vpn-tests/runs/:id/artifact",
+            get(telemetry::artifact),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            store.clone(),
+            accounts::admin,
+        ));
+    let app = subscriptions::configure(app, store.clone(), &base, geo.clone()).await?;
+    let setup = bootstrap::routes(store.clone(), geo, base)?;
+    Ok(app
+        .merge(routes.merge(admin).with_state(store))
+        .merge(sync)
+        .merge(setup))
+}
+
+fn matches_password(password: &[u8], stored: Option<&str>) -> bool {
+    let fields = stored
+        .and_then(|s| s.strip_prefix("scrypt$"))
+        .and_then(|s| s.split_once('$'))
+        .filter(|(salt, key)| !salt.is_empty() && key.len() == 128);
+    let (salt, key) = fields.unwrap_or(("00000000000000000000000000000000", ""));
+    let mut actual = [0u8; 64];
+    let Ok(params) = scrypt::Params::new(14, 8, 1, 64) else {
+        return false;
+    };
+    if scrypt::scrypt(password, salt.as_bytes(), &params, &mut actual).is_err() {
+        return false;
+    }
+    let mut expected = [0u8; 64];
+    hex::decode_to_slice(key, &mut expected).is_ok() && bool::from(actual.ct_eq(&expected))
+}
+
+impl SessionIssuer for Store {
+    type Error = StatusCode;
+    async fn verify_for_role(
+        &self,
+        login: &str,
+        password: &str,
+        role: Role,
+    ) -> Result<Option<SessionPrincipal>, StatusCode> {
+        let permit = self
+            .workers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| UNAVAILABLE)?;
+        let name = match role {
+            Role::Admin => "admin",
+            Role::User => "user",
+        };
+        let row = sqlx::query_as::<_, (String, String)>(
+            "SELECT id::text,password_hash FROM accounts WHERE login=$1 AND role=$2 AND enabled",
+        )
+        .bind(login)
+        .bind(name)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+        let password = password.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let valid = matches_password(
+                password.as_bytes(),
+                row.as_ref().map(|(_, hash)| hash.as_str()),
+            );
+            row.filter(|_| valid)
+                .map(|(account_id, _)| SessionPrincipal { account_id, role })
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)
+    }
+    fn new_session_token(&self, n: usize) -> Result<String, StatusCode> {
+        let mut token = vec![0; n];
+        OsRng.try_fill_bytes(&mut token).map_err(|_| UNAVAILABLE)?;
+        Ok(URL_SAFE_NO_PAD.encode(token))
+    }
+    async fn insert_session(
+        &self,
+        id: SessionId<'_>,
+        account: &str,
+        ttl: u32,
+    ) -> Result<(), StatusCode> {
+        sqlx::query("INSERT INTO sessions(id,account_id,expires_at) VALUES($1,$2::text::bigint,now()+make_interval(secs=>$3))")
+            .bind(id.as_parameter()).bind(account).bind(f64::from(ttl)).execute(&self.db).await.map_err(|_|UNAVAILABLE)?;
+        Ok(())
+    }
+}
+
+impl SessionStore for Store {
+    type Error = StatusCode;
+    async fn find_eligible(
+        &self,
+        id: SessionId<'_>,
+    ) -> Result<Option<SessionPrincipal>, StatusCode> {
+        let row=sqlx::query_as::<_,(String,String)>("SELECT a.id::text,a.role FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.id=$1 AND s.expires_at>now() AND a.enabled")
+            .bind(id.as_parameter()).fetch_optional(&self.db).await.map_err(|_|UNAVAILABLE)?;
+        Ok(row.and_then(|(account_id, name)| {
+            Some(SessionPrincipal {
+                account_id,
+                role: match name.as_str() {
+                    "user" => Role::User,
+                    "admin" => Role::Admin,
+                    _ => return None,
+                },
+            })
+        }))
+    }
+    async fn revoke(&self, id: SessionId<'_>) -> Result<(), StatusCode> {
+        sqlx::query("DELETE FROM sessions WHERE id=$1")
+            .bind(id.as_parameter())
+            .execute(&self.db)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(())
+    }
+}
+
+fn sid(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|s| s.trim().split_once('='))
+        .find_map(|(name, value)| (name == COOKIE_NAME).then_some(value))
+}
+
+async fn page(State(store): State<Store>, headers: HeaderMap) -> Result<Response, StatusCode> {
+    let account = read_session(&store, sid(&headers)).await?;
+    Ok(if account.is_some_and(|a| a.role == Role::User) {
+        (StatusCode::FOUND, [(header::LOCATION, "/account")]).into_response()
+    } else {
+        Html(login_page(LoginKind::User, None)).into_response()
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct Credentials {
+    login: String,
+    password: String,
+}
+
+async fn login(
+    State(store): State<Store>,
+    req: Request,
+    role: Role,
+) -> Result<Response, StatusCode> {
+    let credentials = if req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"application/json"))
+    {
+        Json::<Credentials>::from_request(req, &())
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+            .0
+    } else {
+        Form::<Credentials>::from_request(req, &())
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+            .0
+    };
+    let kind = match role {
+        Role::Admin => LoginKind::Admin,
+        Role::User => LoginKind::User,
+    };
+    Ok(
+        match issue_session(&store, role, &credentials.login, &credentials.password).await? {
+            SessionIssue::Denied => (
+                StatusCode::UNAUTHORIZED,
+                Html(login_page(kind, Some("bad credentials"))),
+            )
+                .into_response(),
+            SessionIssue::Issued {
+                session,
+                cookie,
+                destination,
+            } => {
+                let value = format!(
+                    "{}={}; Path={}; Max-Age={}; HttpOnly; Secure; SameSite=Strict",
+                    cookie.name,
+                    session.as_cookie_value(),
+                    cookie.path,
+                    cookie.max_age_seconds
+                );
+                (
+                    StatusCode::FOUND,
+                    [
+                        (header::LOCATION, destination),
+                        (header::SET_COOKIE, &value),
+                    ],
+                )
+                    .into_response()
+            }
+        },
+    )
+}
+
+async fn logout(State(store): State<Store>, headers: HeaderMap) -> Result<Response, StatusCode> {
+    let Logout::ClearCookie { name, path } = end_session(&store, sid(&headers)).await?;
+    let clear = format!("{name}=; Path={path}; Max-Age=0");
+    Ok((
+        StatusCode::FOUND,
+        [(header::LOCATION, "/login"), (header::SET_COOKIE, &clear)],
+    )
+        .into_response())
+}

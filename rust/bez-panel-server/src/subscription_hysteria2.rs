@@ -15,7 +15,7 @@ pub(crate) fn nonempty(value: Option<&str>) -> Option<&str> {
     value.filter(|text| !text.is_empty())
 }
 
-pub(crate) fn encoded(text: &str, form: bool) -> String {
+pub fn encoded(text: &str, form: bool) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let tail: &[u8] = if form { b"*-._" } else { b"!'()*-._~" };
     let mut out = String::new();
@@ -33,7 +33,7 @@ pub(crate) fn encoded(text: &str, form: bool) -> String {
     out
 }
 
-pub(crate) fn endpoint_icon_name(id: &str, label: &str) -> String {
+pub fn endpoint_icon_name(id: &str, label: &str) -> String {
     let raw = if label.is_empty() { id } else { label };
     let prefix = match id {
         id if id.starts_with("de-") => "🇩🇪 ",

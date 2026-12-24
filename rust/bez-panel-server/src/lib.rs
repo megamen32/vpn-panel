@@ -1,4 +1,7 @@
-//! Standalone panel migration candidate. It owns no authenticated routes.
+//! Shared policies and public panel routes. Database adapters live in the binary.
+pub mod account_mutation;
+pub mod account_pg_port;
+pub mod account_update;
 pub mod presentation;
 mod presentation_install;
 mod presentation_login;
@@ -130,15 +133,23 @@ struct PanelState {
     install_html: Bytes,
 }
 
-async fn geo(State(state): State<PanelState>, Path(name): Path<String>) -> Response {
-    let Some(asset) = GeoAsset::parse(&name) else {
+pub fn known_geo(name: &str) -> bool {
+    GeoAsset::parse(name).is_some()
+}
+
+pub async fn geo_asset(root: &FsPath, name: &str) -> Response {
+    let Some(asset) = GeoAsset::parse(name) else {
         return geo_response(GeoReply::Unknown);
     };
-    let reply = match timeout(ASSET_TIMEOUT, read_asset(&state.asset_root, asset)).await {
+    let reply = match timeout(ASSET_TIMEOUT, read_asset(root, asset)).await {
         Ok(Ok(Some(bytes))) => GeoReply::Available(bytes),
         _ => GeoReply::Unavailable,
     };
     geo_response(reply)
+}
+
+async fn geo(State(state): State<PanelState>, Path(name): Path<String>) -> Response {
+    geo_asset(&state.asset_root, &name).await
 }
 
 fn html_response(body: Body) -> Response {

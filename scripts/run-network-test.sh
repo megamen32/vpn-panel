@@ -106,7 +106,7 @@ telemetry_key="${TELEMETRY_API_KEY:-${HEALTH_API_KEY:-${VPN_PANEL_HEALTH_API_KEY
 # The remote target uses the public ingress, while the retrieved artifact is
 # recorded locally. This avoids making the scheduler depend on an unrelated
 # public nginx location for its authoritative handoff.
-local_telemetry_url="${LOCAL_TELEMETRY_URL:-http://127.0.0.1:30129/api/telemetry/vpn-tests/events}"
+local_telemetry_url="${LOCAL_TELEMETRY_URL:-http://127.0.0.1:30139/api/telemetry/vpn-tests/events}"
 # The runner executes on the target host. A local $HOME path is invalid on the
 # Mac target and previously produced a Linux path there.
 remote_spool_dir="$remote_dir/telemetry-spool"

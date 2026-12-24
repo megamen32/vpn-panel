@@ -6,17 +6,33 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.82"
 
 [features]
-subscription-pg-sqlx = ["dep:sqlx", "dep:home"]
+subscription-pg-sqlx = ["dep:sqlx", "dep:home", "dep:bez-platform"]
 
 [dependencies]
-axum = { version = "=0.7.9", default-features = false, features = ["http1", "tokio"] }
+bez-platform = { path = "../bez-autoheal/crates/bez-platform", optional = true }
+bez-domain = { path = "../bez-autoheal/crates/bez-domain" }
+bez-telemetry = { path = "../bez-autoheal/crates/bez-telemetry" }
+axum = { version = "=0.7.9", default-features = false, features = ["http1", "tokio", "form", "json", "query"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+hmac = "0.12"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+percent-encoding = "2"
+zip = { version = "0.6.6", default-features = false }
+serde = { version = "1", features = ["derive"] }
+scrypt = { version = "0.11", default-features = false }
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+subtle = "2"
 tokio = { version = "=1.42.0", features = ["fs", "io-util", "macros", "net", "rt", "time"] }
 
 sqlx = { version = "=0.8.6", optional = true, default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
 # SQLx's transitive home range also permits new releases above the current MSRV.
 home = { version = "=0.5.11", optional = true }
 
-serde_json = "=1.0.154"
+serde_json = {version="=1.0.154", features=["preserve_order"]}
+sha2 = "=0.10.9"
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tower = { version = "=0.5.3", features = ["util"] }

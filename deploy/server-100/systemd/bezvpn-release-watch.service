@@ -1,0 +1,27 @@
+# Checks every hour that everybody really gets the same BezVPN version.
+# The settings file holds BEZVPN_SITE, BEZVPN_GITHUB and the access of the
+# alert program (NOTIFY_CENTER_EVENT_URL, NOTIFY_CENTER_TOKEN). To check the
+# update channels too, add "--token-file" with a client token in a drop-in.
+[Unit]
+Description=Check that every place gives the same BezVPN version
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+EnvironmentFile=/etc/bezvpn/release-watch.env
+ExecStart=/usr/local/lib/bezvpn/bez-release-check --site ${BEZVPN_SITE} --github ${BEZVPN_GITHUB} --notice /opt/noticeplace/bin/notify-producer
+# 1 and 2 are findings that already raised an alert, 3 means the alert failed.
+SuccessExitStatus=1 2
+TimeoutStartSec=10min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=128M

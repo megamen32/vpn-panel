@@ -1,5 +1,10 @@
 use std::{io, net::Ipv4Addr, path::PathBuf};
 use tokio::net::TcpListener;
+mod packages;
+#[cfg(feature = "subscription-pg-sqlx")]
+mod runtime;
+#[cfg(feature = "subscription-pg-sqlx")]
+mod sessions;
 
 const USAGE: &str = "usage: bez-panel-server <asset-directory> <loopback-port> <public-base-url>";
 
@@ -27,6 +32,12 @@ fn args() -> io::Result<(PathBuf, u16, String)> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
+    #[cfg(feature = "subscription-pg-sqlx")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("export-smart-dns-policy"))
+    {
+        return sessions::dns::export(std::env::args_os().skip(2)).await;
+    }
     let (asset_root, port, public_base_url) = args()?;
     let app = bez_panel_server::router(asset_root.clone(), &public_base_url).map_err(|_| {
         io::Error::new(
@@ -40,6 +51,17 @@ async fn main() -> io::Result<()> {
             "asset directory is required",
         ));
     }
+    let app = packages::configure(
+        app,
+        std::env::var_os("BEZ_DESKTOP_INSTALLERS_DIR"),
+        std::env::var("BEZ_CLIENT_VERSION").ok(),
+    )?;
+    #[cfg(feature = "subscription-pg-sqlx")]
+    let app = match std::env::var("BEZ_PANEL_DATABASE_URL") {
+        Ok(url) => sessions::configure(app, &url, asset_root, public_base_url).await?,
+        Err(std::env::VarError::NotPresent) => app,
+        Err(_) => return Err(io::Error::other("invalid panel database URL")),
+    };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     println!("{}", listener.local_addr()?);
     axum::serve(listener, app).await

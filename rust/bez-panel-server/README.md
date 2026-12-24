@@ -1,4 +1,43 @@
-# Кандидат серверной панели на Rust
+# Серверная панель BezVPN на Rust
+
+Сборка для службы: `cargo build --locked --release --features subscription-pg-sqlx`.
+Задайте `BEZ_PANEL_DATABASE_URL` в закрытом `/etc/vpn-panel/panel-db.env`.
+Используйте основную базу панели и обновляйте файл при смене подключения.
+Вход и выход используют существующие таблицы accounts и sessions.
+Проверка на отдельной БД: `pg_virtualenv python3 tests/session_http.py target/release/bez-panel-server`.
+
+Для обновлений задайте `BEZ_NATIVE_RUNTIMES_DIR` и действующий `MACOS_CONFIG_TOKEN`
+в закрытом `/etc/vpn-panel/runtime.env`. При ротации обновляйте обе службы.
+Проверка: `pg_virtualenv python3 tests/runtime_http.py target/release/bez-panel-server`.
+
+Для записи результатов проверок через `/api/admin/endpoint-health` синхронизируйте
+`VPN_PANEL_HEALTH_API_KEY` в закрытом `/etc/vpn-panel/health.env` с отправителем.
+Чтение доступно только администратору. Запись пакета выполняется в одной транзакции.
+
+Smart DNS: для отдельного LAN-адреса перенесите `VPN_PANEL_INTERNAL_SYNC_HOST`
+и `VPN_PANEL_INTERNAL_SYNC_PORT` в `/etc/vpn-panel/dns-sync.env`, отключив тот же
+слушатель в старой службе через `deploy/autovpnallowip.service.d/98-rust-sync.conf`.
+На этом адресе доступна только `/api/internal/smart-dns/clients`, требуется ключ
+проверок. Локальный шлюз использует порт 30139. Перед переключением сравните
+активные профили, правила и ревизию с ответом старой службы.
+
+Управление пользователями проверяется с синтетическими данными на схеме
+панели: `pg_virtualenv python3 tests/accounts_http.py target/release/bez-panel-server`.
+Запускайте сценарии `pg_virtualenv` последовательно: параллельные кластеры
+могут выбрать один и тот же свободный порт.
+
+Для истории замеров задайте `BEZ_TEST_RESULTS_ROOT` в `/etc/vpn-panel/health.env`:
+абсолютный каталог, содержащий `bench-results` и `vpn-testing/results`.
+Доступ к файлам имеет только администратор. Для загрузки событий используйте
+`/api/telemetry/vpn-tests/events` с ключом проверок или ключом macOS.
+
+Публичные пакеты: `GET/HEAD /install/bez-package/:platform`. Для включения
+задайте вместе `BEZ_DESKTOP_INSTALLERS_DIR` и `BEZ_CLIENT_VERSION` в
+`/etc/vpn-panel/desktop-downloads.env` для `deploy/bez-panel-server.service`.
+Публикуйте версии в отдельных неизменяемых каталогах. При смене версии
+проверьте четыре файла и их квитанции до перезапуска службы. Путь к файлу
+выбирается по списку платформ. Перед выдачей проверяются размер и SHA-256.
+Персональные установщики и активация обслуживаются отдельно.
 
 Это отдельный процесс, не десктопный `bez serve`. По умолчанию ничего не
 запускается. Для проверки передайте каталог тестовых ресурсов, порт и внешний

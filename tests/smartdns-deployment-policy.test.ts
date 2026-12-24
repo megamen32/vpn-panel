@@ -27,7 +27,10 @@ test("deployment script prints a restore and restart rollback command", async ()
 test("deployment script syncs runtime clients from the active VPN Panel listener", async () => {
   const script = await readFile(unifiedDeployment, "utf8");
 
-  assert.match(script, /\.sync\.url = "http:\/\/127\.0\.0\.1:30129\/api\/internal\/smart-dns\/clients"/);
+  const unit = await readFile("deploy/bez-panel-server.service", "utf8");
+  assert.match(unit, /^ExecStart=\S+\/bez-panel-server \S+ 30139 /m);
+  assert.match(script, /\.sync\.url = "http:\/\/127\.0\.0\.1:30139\/api\/internal\/smart-dns\/clients"/);
+  assert.doesNotMatch(script, /\.sync\.url = "http:\/\/127\.0\.0\.1:30129\/api\/internal\/smart-dns\/clients"/);
   assert.doesNotMatch(script, /\.sync\.url = "http:\/\/127\.0\.0\.1:3129\/api\/internal\/smart-dns\/clients"/);
 });
 

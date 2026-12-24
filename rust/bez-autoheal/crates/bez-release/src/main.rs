@@ -1,15 +1,16 @@
 //! Asks every place BezVPN is taken from which version it really gives, over
 //! the same public addresses that people and installed clients use.
 use bez_release::{
-    installer_names, installer_version, judge, offered_filename, released_version, version, Found,
-    Reading, PLATFORMS,
+    installer_names, installer_version, judge, notice, offered_filename, released_version, settled,
+    version, Found, Reading, Verdict, PLATFORMS,
 };
 use clap::Parser;
 use serde_json::Value;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
+use std::time::Duration;
 
 #[derive(Parser)]
 #[command(about = "Проверяет, что все места раздают одну версию BezVPN")]
@@ -20,13 +21,21 @@ struct Arguments {
     /// GitHub repository with the published releases
     #[arg(long)]
     github: String,
-    /// File with a client token: updates are given only to signed-in clients
+    /// File with a client token: updates are given only to signed-in clients.
+    /// Without it only what everybody can download is checked
     #[arg(long)]
-    token_file: PathBuf,
+    token_file: Option<PathBuf>,
     /// Version being released. Without it the newest version found is expected
     #[arg(long)]
     expect: Option<String>,
+    /// Program that opens and closes the alert, called like `notify-producer`
+    #[arg(long)]
+    notice: Option<PathBuf>,
 }
+
+/// Several places may answer slowly at once, for example during a restart.
+const ATTEMPTS: u32 = 3;
+const PAUSE: Duration = Duration::from_secs(60);
 
 struct Answer {
     status: u16,
@@ -35,78 +44,94 @@ struct Answer {
 
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    let token = match std::fs::read_to_string(&arguments.token_file) {
-        Ok(token) => token.trim().to_owned(),
-        Err(error) => {
+    let token = match arguments.token_file.as_ref().map(std::fs::read_to_string) {
+        None => None,
+        Some(Ok(token)) => Some(token.trim().to_owned()),
+        Some(Err(error)) => {
             eprintln!("Не удалось прочитать файл с ключом клиента: {error}");
             return ExitCode::from(2);
         }
     };
-    let verdict = judge(
-        arguments.expect.as_deref(),
-        &readings(
-            arguments.site.trim_end_matches('/'),
-            &arguments.github,
-            &token,
-        ),
-    );
+    let look = || {
+        judge(
+            arguments.expect.as_deref(),
+            &readings(
+                arguments.site.trim_end_matches('/'),
+                &arguments.github,
+                token.as_deref(),
+            ),
+        )
+    };
+    let verdict = if arguments.notice.is_some() {
+        settled(look, || thread::sleep(PAUSE), ATTEMPTS)
+    } else {
+        look()
+    };
     println!("{}", verdict.text());
+    if let Some(program) = &arguments.notice {
+        if let Err(reason) = tell(program, &verdict) {
+            eprintln!("Уведомление не отправлено: {reason}");
+            return ExitCode::from(3);
+        }
+    }
     ExitCode::from(verdict.exit_code())
 }
 
-fn readings(site: &str, github: &str, token: &str) -> Vec<Reading> {
-    let one = |place: String, found: Found| Reading { place, found };
+/// The alert program reads its own access settings from the environment.
+fn tell(program: &Path, verdict: &Verdict) -> Result<(), String> {
+    let status = Command::new(program)
+        .args(notice(verdict))
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|error| error.to_string())?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| status.to_string())
+}
+
+/// Update channels and the version answer only signed-in clients.
+fn readings(site: &str, github: &str, token: Option<&str>) -> Vec<Reading> {
     thread::scope(|scope| {
-        let release = scope.spawn(|| github_release(github));
-        let script = scope.spawn(|| {
-            one(
-                "версия на сайте".into(),
-                json_version(fetch(
-                    &format!("{site}/install/bez/version"),
-                    Some(token),
-                    false,
-                )),
-            )
-        });
-        let platforms = PLATFORMS.map(|(platform, name)| {
-            scope.spawn(move || {
-                [
-                    one(
-                        format!("установщик на сайте для {name}"),
-                        installer(
-                            fetch(
-                                &format!("{site}/install/bez-package/{platform}"),
-                                None,
-                                true,
-                            ),
-                            platform,
-                        ),
+        let installers = PLATFORMS.iter().map(|(platform, name)| {
+            scope.spawn(move || Reading {
+                place: format!("установщик на сайте для {name}"),
+                found: installer(
+                    fetch(
+                        &format!("{site}/install/bez-package/{platform}"),
+                        None,
+                        true,
                     ),
-                    one(
-                        format!("обновления для {name}"),
-                        json_version(fetch(
-                            &format!("{site}/install/bez/runtime/{platform}/manifest.json"),
-                            Some(token),
-                            false,
-                        )),
-                    ),
-                ]
+                    platform,
+                ),
             })
         });
-        let failed = || vec![one("проверка".into(), Found::Unknown("прервалась".into()))];
-        [
-            script
-                .join()
-                .map(|reading| vec![reading])
-                .unwrap_or_else(|_| failed()),
-            release.join().unwrap_or_else(|_| failed()),
-        ]
-        .into_iter()
-        .chain(
-            platforms.map(|platform| platform.join().map(Vec::from).unwrap_or_else(|_| failed())),
-        )
-        .flatten()
-        .collect()
+        let signed_in = |place: String, path: String| {
+            token.map(|token| {
+                scope.spawn(move || Reading {
+                    place,
+                    found: json_version(fetch(&format!("{site}{path}"), Some(token), false)),
+                })
+            })
+        };
+        let updates = PLATFORMS.iter().filter_map(|(platform, name)| {
+            signed_in(
+                format!("обновления для {name}"),
+                format!("/install/bez/runtime/{platform}/manifest.json"),
+            )
+        });
+        let script = signed_in("версия на сайте".into(), "/install/bez/version".into());
+        let site = installers.chain(script).chain(updates).collect::<Vec<_>>();
+        let release = github_release(github);
+        site.into_iter()
+            .map(|task| {
+                task.join().unwrap_or_else(|_| Reading {
+                    place: "проверка".into(),
+                    found: Found::Unknown("прервалась".into()),
+                })
+            })
+            .chain(release)
+            .collect()
     })
 }
 

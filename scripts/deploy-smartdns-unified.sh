@@ -110,7 +110,7 @@ jq --slurpfile policy "$policy_file" --slurpfile infrastructure "$infrastructure
   # auto lane, which fails over between the surviving DE/US/FI transports.
   | .httpProxy.host = $lan_smart_edge_ip
   | .httpProxy.port = 3125
-  | .sync.url = "http://127.0.0.1:30129/api/internal/smart-dns/clients"
+  | .sync.url = "http://127.0.0.1:30139/api/internal/smart-dns/clients"
   | .localDefaultRoute = "direct"
   | .rules = $policy[0].rules
   | del(.directDomains, .directSuffixes, .proxyDomains, .proxySuffixes, .localProxyDomains, .localProxySuffixes, .vusaProxyDomains, .vusaProxySuffixes, .hardDirectDomains, .hardDirectSuffixes)

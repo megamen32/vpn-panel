@@ -1,0 +1,312 @@
+"""pg_virtualenv python3 tests/accounts_http.py target/release/bez-panel-server"""
+import http.client
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.parse import quote
+
+
+def sql(query):
+    return subprocess.check_output(['psql','-XAtq','-v','ON_ERROR_STOP=1','-c',query],text=True).strip()
+
+
+def call(path, data=None, method=None, cookie='root', expected=200,key=''):
+    c=http.client.HTTPConnection(address,timeout=10)
+    form=isinstance(data,str)
+    c.request(method or ('GET' if data is None else 'POST'),'/api/'+path,
+              data if form or data is None else json.dumps(data),
+              {'Cookie':'vpn_panel_sid='+cookie,'Authorization':'Bearer '+key,'Content-Type':'application/x-www-form-urlencoded' if form else 'application/json'})
+    r=c.getresponse()
+    result=r.read()
+    c.close()
+    assert r.status==expected, (path,r.status,expected)
+    return json.loads(result) if result and expected==200 else r.getheader('Location')
+
+
+env=os.environ
+assert 'pg_virtualenv.' in env['PGSYSCONFDIR'] and 'regress' in sql('show cluster_name')
+migrations=(Path(__file__).resolve().parents[3]/'src/migrations.ts').read_text()
+for table in ['accounts','vpn_clients','subscription_tokens','servers','endpoints','client_profiles','sessions','vpn_test_events','vpn_test_runs',
+              'smart_dns_clients','endpoint_health','happ_installs','happ_hwids','bez_device_status','bez_support_devices','bez_support_requests']:
+    sql(re.search(r'create table if not exists '+table+r' \(.*?\);',migrations,re.S).group())
+sql("""insert into accounts(login,display_name,password_hash,role) values ('root','Admin','none','admin');
+insert into sessions(id,account_id,expires_at) values ('root',1,now()+interval '1 hour');
+insert into endpoints(id,label,kind,address,port,profile_id,enabled,sort_order,config)
+values('active','a','vless','example.org',443,'a',true,1,'{}'),('extra','b','vless','example.org',444,'b',false,2,'{}');
+insert into endpoint_health(endpoint_id,pass_count) values('active',3);""")
+url=f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'],safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
+secure=Path(env['PGSYSCONFDIR'])/'secure.json'
+catalog=secure.with_name('catalog.json')
+catalog.write_text(json.dumps(dict(order=[],addresses={},control='192.0.2.1/32',pinned=[],presets=[dict(id='bez-ai-us',domainSelectors=[],legacyTargets=['vusa'])],publication=dict(groups=[dict(id='bez-ai-us',domains=['example.org'],routingTag='bez-ai-us',country='us',enabled=True)]))))
+recommendations=secure.with_name('recommendations.json')
+policy_file=secure.with_name('policy.json')
+policy_alias=secure.with_name('smart-dns-policy.json')
+policy_alias.symlink_to(policy_file)
+deploy=secure.with_name('apply.sh')
+deploy.write_text('''set -eu
+test "$1" = --apply-policy
+r=$VPN_PANEL_EXPECTED_POLICY_REVISION
+printf 'POLICY_RECEIPT {"revision":"%s","targets":{"haos":{"appliedPolicyRevision":"%s"},"standby":{"appliedPolicyRevision":"%s"}}}\\n' "$r" "$r" "$r"
+''')
+export=[sys.argv[1],'export-smart-dns-policy','--file',str(policy_file)]
+assert subprocess.run(export,capture_output=True).returncode!=0
+policy_file.write_text(json.dumps(dict(rules=[dict(id='check',text='qa.example.org',match='exact',through=['vpn2'],conditions=['internalDns','vpn'])])))
+exported=json.loads(subprocess.check_output(export))
+assert subprocess.check_output(export+['--revision'],text=True).strip()==exported['revision']
+base=json.loads(catalog.read_text())
+base['publication'].update(schema=2,revision='2026-12-01.9',sites={})
+base['publication']['groups'][0].update(name='AI',strategy='leastping',maxLatencyMs=None,minSpeedMbps=None)
+catalog.write_text(json.dumps(base))
+secure.write_text(json.dumps(dict(defaults=dict(flow='vision',sni='example.org',fingerprint='chrome'),happ=dict(provider_code='fixture'))))
+def subscription(token,fmt,device='first',expected=200):
+    c=http.client.HTTPConnection(address,timeout=15)
+    c.request('GET','/sub/'+token+'/'+fmt,headers={'hwid':device})
+    r=c.getresponse()
+    b=r.read()
+    c.close()
+    assert r.status==expected,(fmt,r.status)
+    if expected==200 and not fmt.startswith(('sing-box','clash','xray-json')):
+        assert r.getheader('providerid')=='fixture' and r.getheader('profile-title')=='BezVPN'
+        assert r.getheader('announce').startswith('base64:')
+    return b,r.getheader('routing')
+with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subprocess.PIPE,text=True,
+                      env={**env,'BEZ_PANEL_DATABASE_URL':url,'VPN_PANEL_HEALTH_API_KEY':'synthetic','MACOS_CONFIG_TOKEN':'test-mac',
+                           'VPN_PANEL_BEZ_RECOMMENDATIONS_PATH':str(recommendations),
+                           'VPN_PANEL_SMART_DNS_POLICY':str(policy_alias),
+                           'VPN_PANEL_HAOS_POLICY_SCRIPT':str(deploy),
+                           'BEZ_BOOTSTRAP_DIR':str(secure.parent),'BEZ_CLIENT_VERSION':'1.4.0','BEZ_DESKTOP_INSTALLERS_DIR':str(secure.parent),
+                           'BEZ_CATALOG_FILE':str(catalog),'VPN_PANEL_SECURE_CONFIG':str(secure),'BEZ_TEST_RESULTS_ROOT':env['PGSYSCONFDIR']}) as proc:
+    try:
+        address=proc.stdout.readline().strip()
+        users='admin/users'
+        call(users,cookie='absent',expected=401)
+        assert call(users)=={'users':[]}
+        check='admin/smart-dns/check?url=https%3A%2F%2FQA.example.org%2Fpath'
+        call(check,cookie='absent',expected=401)
+        checked=call(check)
+        assert checked['policy']==exported and checked['result']['route']=='local-proxy'
+        assert checked['result']['vpnRoute']=='vpn2' and checked['result']['publicRoute']=='direct'
+        delivery='admin/smart-dns/delivery'
+        assert call(delivery)['state']=='pending'
+        saved=Path(str(policy_file)+'.delivery.json')
+        receipt=dict(desiredRevision=exported['revision'],state='applied',targets={})
+        saved.write_text(json.dumps(receipt))
+        assert call(delivery)['state']=='failed'
+        receipt['targets']={t:dict(appliedPolicyRevision=exported['revision']) for t in ['haos','standby']}
+        saved.write_text(json.dumps(receipt))
+        assert call(delivery)==receipt
+        assert call('admin/xray-policy',{},expected=303)=='/admin/smart-dns'
+        quick='admin/smart-dns/quick-vpn-route'
+        change=dict(revision=exported['revision'],input='qa.example.org',mode='direct')
+        assert call(quick,change,expected=303).endswith('#smart-dns-check')
+        call(quick,change,expected=409)
+        updated=call(check)['policy']
+        assert updated['revision']!=exported['revision'] and 'updatedAt' in updated
+        call('admin/smart-dns/apply',dict(revision=exported['revision']),expected=409)
+        assert call('admin/smart-dns/policy',dict(revision=updated['revision'],rules=json.dumps(exported['rules'])),expected=302)=='/admin/smart-dns'
+        assert call('admin/smart-dns/apply',dict(revision=exported['revision']),expected=303).endswith('#policy-delivery')
+        for _ in range(100):
+            result=call(delivery)
+            if result['state']=='applied':break
+            time.sleep(.02)
+        assert result['state']=='applied' and result['desiredRevision']==exported['revision']
+        assert call(users,'login=guest&displayName=Guest&password=demo&endpointIds=active&endpointIds=extra',expected=302)=='/admin'
+        guest,=call(users)['users']
+        assert guest['profiles']==['active','extra'] and len(guest['token'])==43
+        assert call('user/login',{'login':'guest','password':'demo'},expected=302)=='/account'
+        path=users+'/'+guest['account_id']
+        sql("insert into sessions(id,account_id,expires_at) values('guest',2,now()+interval '1 hour')")
+        call(path+'/rotate-token',{},cookie='guest',expected=401)
+        assert call(path+'/rotate-token',{})['token']!=guest['token']
+        assert sql('select count(*) from subscription_tokens where enabled')=='1'
+        for action,body in [('smart-dns/generate',{}),('smart-dns/toggle','enabled=false'),('routing/toggle','enabled=true')]:
+            assert call(path+'/'+action,body,expected=302)=='/admin/users/2'
+        call(path+'/endpoint-scope',{'scope':'working'})
+        call(path,{'displayName':'Renamed','enabled':False},'PATCH')
+        guest,=call(users)['users']
+        assert guest['display_name']=='Renamed' and not guest['client_enabled'] and guest['profiles']==['active']
+        assert guest['routing_enabled'] and guest['endpoint_scope']=='working' and not guest['smart_dns_enabled']
+        call(path+'/update','enabled=true&password=new',expected=302)
+        call('user/login',{'login':'guest','password':'new'},expected=302)
+        for action,n in [('grant-all',2),('grant-working',1)]:
+            assert call('admin/clients/'+action,{})=={'ok':True,'granted':n,'users':1,'endpoints':n}
+        events='telemetry/vpn-tests/events'
+        runs='admin/vpn-tests/runs'
+        event=dict(schemaVersion=1,eventId='ev1',runId='qa',sequence=1,timestamp='2026-12-23T12:01:00.000Z',
+                   type='endpoint_finished',profile='health',endpoint='active',payload={'eligible':True},
+                   target=dict(id='mac',client='xray',accessMethod='socks-proxy',hostRole='mac',wireMethod='wifi',networkClass='external-wireless'))
+        call(events,event,expected=401)
+        call(events,{**event,'target':{**event['target'],'networkClass':'lan'}},expected=400,key='synthetic')
+        for key in ['synthetic','test-mac']:
+            call(events,event,expected=202,key=key)
+        call(events,{**event,'eventId':'ev2','sequence':2,'type':'run_finished','payload':{}},expected=202,key='synthetic')
+        assert call(runs+'?networkClass=lan')['total']==0
+        data=call(runs+'?status=passed&endpoint=active')
+        assert data['total']==1 and data['runs'][0]['summary']=={'total':1,'eligible':1,'errors':0}
+        assert [r['sequence'] for r in call(runs+'/qa')['events']]==[1,2]
+        call(runs+'/qa',cookie='',expected=401)
+        call(runs+'?limit=0',expected=400)
+        folder=Path(env['PGSYSCONFDIR'])/'bench-results'
+        folder.mkdir()
+        (folder/'ok.json').write_text('{"ok":true}')
+        call(events,{**event,'eventId':'ev3','sequence':3,'payload':{'artifactPath':'bench-results/ok.json'}},expected=202,key='synthetic')
+        assert call(runs+'/qa/artifact')=={'ok':True}
+        call(events,{**event,'eventId':'ev4','sequence':4,'payload':{'artifactPath':'../outside'}},expected=202,key='synthetic')
+        call(runs+'/qa/artifact',expected=403)
+        summary='admin/vpn-tests/endpoints/active/summary'
+        call(summary,cookie='',expected=401)
+        call(summary+'?days=31',expected=400)
+        sql("update vpn_test_events set event_timestamp=now() where run_id='qa'")
+        sql("""update vpn_test_events set event_type='stage_finished',stage='telegram',payload='{"ok":true,"latency_ms":42,"mbps":2.25}' where event_id='ev3';
+            update vpn_test_events set target_id='server',network_class='lan',payload='{"error":"fixture"}' where event_id='ev4'""")
+        detail=call(summary+'?days=2')
+        assert detail['summary']['score']==100 and detail['summary']['runnerErrors']==1
+        assert [row['networkClass'] for row in detail['matrix']]==['external-wireless','lan']
+        assert detail['matrix'][0]['stages'][0]['medianMs']==42 and detail['matrix'][1]['stages']==[]
+        assert call(summary.replace('/active/','/empty/'))['summary']['totalObservations']==0
+        sql("""update accounts set endpoint_scope='all',routing_enabled=true where id=2;
+            update endpoints set kind='hysteria2' where id='active';
+            update endpoints set enabled=true,config='{"query":{"type":"ws"}}' where id='extra';
+            insert into client_profiles(client_id,endpoint_id) select id,'extra' from vpn_clients where account_id=2 on conflict do nothing;
+            insert into happ_installs(account_id,install_code,install_limit) values(2,'fixture',1) on conflict(account_id) do update set install_limit=1""")
+        token=sql('select token from subscription_tokens where enabled limit 1')
+        subscription('missing','plain',expected=404)
+        plain,route=subscription(token,'plain')
+        assert plain.startswith(b'hy2://') and b'\nvless://' in plain and plain.endswith(b'\n')
+        assert route.startswith('happ://routing/onadd/')
+        assert base64.b64decode(subscription(token,'v2ray','second')[0])==plain
+        assert subscription(token,'happ')[0]==route.encode()+b'\n'+plain
+        assert sql('select hwid from happ_hwids')=='first'
+        sql("""update endpoints set config='{"public_catalog":true}' where id='active'""")
+        call('user/links',expected=401)
+        call(path+'/links',cookie='guest',expected=401)
+        sql("insert into sessions(id,account_id,expires_at) values('self',2,now()+interval '1 hour')")
+        links=call('user/links',cookie='self')
+        assert links==call(path+'/links')
+        assert links['subscription']=='https://example.org/sub/'+token+'/plain'
+        assert links['links'][0]['url'].startswith('hysteria2://')
+        def page(cookie,status):
+            c=http.client.HTTPConnection(address,timeout=10)
+            c.request('GET','/account',headers={'Cookie':'vpn_panel_sid='+cookie,'Accept':'text/html'})
+            r=c.getresponse()
+            assert r.status==status and r.getheader('Cache-Control')=='no-store',r.status
+            if status==302: assert r.getheader('Location')=='/login'
+            return r.read().decode()
+        assert token not in page('root',302)
+        html=page('self',200)
+        assert links['subscription'] in html and 'hysteria2://' in html and 'Smart DNS' in html
+        assert 'bezmac1.2.' in html and 'bezwin1.2.' in html and 'smart-dns.mobileconfig' not in html
+        call(path+'/smart-dns/toggle','enabled=true',expected=302)
+        assert '/sub/'+token+'/smart-dns.mobileconfig' in page('self',200)
+        sql("update sessions set expires_at=now() where id='self'")
+        assert token not in page('self',302)
+        import hashlib,datetime
+        installation='12345678-1234-4123-8123-123456789012'
+        state=dict(platform='windows',version='1.4.2',running=True,profile='smart',connection='vpn')
+        status=dict(installation=installation,state=state)
+        call('user/bez-device-status',status,expected=401)
+        call('user/bez-device-status',dict(status,state=dict(state,unknown=True)),expected=400,key=token)
+        call('user/bez-device-status',status,expected=202,key=token)
+        assert sql('select count(*) from bez_device_status')=='1'
+        device='a'*64
+        until=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        data=dict(status,deviceKey=device,consentUntil=until)
+        poll='user/bez-support/poll'
+        assert call(poll,data,key=token)=={'request':None}
+        def send(action,expected,origin='https://example.org',cookie='root'):
+            c=http.client.HTTPConnection(address,timeout=10)
+            c.request('POST','/api/'+path+'/bez-support/'+hashlib.sha256(device.encode()).hexdigest(),'action='+action,
+                      {'Origin':origin,'Cookie':'vpn_panel_sid='+cookie,'Content-Type':'application/x-www-form-urlencoded'})
+            r=c.getresponse()
+            assert r.status==expected,(r.status,expected)
+            c.close()
+        send('check',403,origin='https://bad.example.org')
+        send('check',403,cookie='guest')
+        send('connection-vpn',409)
+        send('check',302)
+        send('repair',409)
+        req=call(poll,data,key=token)['request']
+        assert req['action']=='check' and req['expiresAt'].endswith('Z')
+        assert call(poll,dict(data,receipt=dict(id=req['id'],result='applied')),key=token)=={'request':None}
+        send('update',302)
+        call('user/bez-support/revoke',dict(deviceKey=device,installation=installation),expected=202,key=token)
+        call(poll,data,key=token,expected=403)
+        assert sql("select result from bez_support_requests where action='update'")=='declined'
+        doc=json.loads(subscription(token,'sing-box')[0])
+        assert doc['outbounds'][1]['outbounds']==['active']
+        assert doc['outbounds'][2]['type']=='hysteria2' and doc['outbounds'][3]['transport']['type']=='ws'
+        assert len(doc['route']['rule_set'])==2
+        assert 'rule_set' not in json.loads(subscription(token,'sing-box?mode=all')[0])['route']
+        subscription(token,'sing-box?mode=invalid',expected=400)
+        clash=subscription(token,'clash')[0]
+        assert b'hysteria2' in clash and b'GEOIP,RU,DIRECT' in clash and b'http/1.1' in clash
+        assert b'GEOIP,RU,DIRECT' not in subscription(token,'clash?mode=all')[0]
+        sql("update accounts set endpoint_scope='working',routing_enabled=false where id=2")
+        reduced,route=subscription(token,'plain')
+        assert route is None and reduced==plain.splitlines(keepends=True)[0]
+        sql("update endpoints set kind='vless-ws' where id='extra'")
+        subscription(token,'xray-json?diagnostic=1',expected=403)
+        cfg=json.loads(subscription(token,'xray-json')[0])
+        assert cfg['observatory']['subjectSelector']==['active']
+        assert cfg['outbounds'][0]['protocol']=='hysteria'
+        c=http.client.HTTPConnection(address,timeout=10)
+        c.request('GET','/sub/'+token+'/xray-json?diagnostic=1',headers={'Authorization':'Bearer synthetic'})
+        diagnostic=json.load(c.getresponse())
+        assert diagnostic['observatory']['subjectSelector']==['active','extra']
+        assert diagnostic['outbounds'][1]['streamSettings']['tlsSettings']['alpn']==['http/1.1']
+        c.close()
+        auto=json.loads(subscription(token,'happ-json?target=external-mac')[0])[0]
+        assert auto['routing']['balancers'][-1]['selector']==['active']
+        assert auto['routing']['rules'][0]['domain']==['geosite:category-ru']
+        assert auto['observatory']['probeInterval']=='10s'
+        subscription(token,'happ-json?target=bad',expected=400)
+        sql('update endpoint_health set pass_count=0')
+        assert len(subscription(token,'plain')[0].splitlines())==2
+        def desktop(resource,key,status=200):
+            c=http.client.HTTPConnection(address,timeout=10)
+            c.request('GET','/api/user/'+resource,headers={'Authorization':'Bearer '+key})
+            r=c.getresponse()
+            assert r.status==status,(resource,r.status)
+            assert r.getheader('Cache-Control')=='no-store'
+            value=json.load(r)
+            c.close()
+            return value,r.getheader('x-bez-route-catalog-revision')
+        desktop('client-policy','missing',401)
+        desktop('macos-policy?schema=3',token,400)
+        policy,rev=desktop('client-policy?schema=2',token)
+        assert len(rev)==64 and policy['routeCatalog']['revision']==rev
+        assert [r['id'] for r in policy['routeCatalog']['routes']]==['active','extra']
+        for mode in ['smart','all','ru']:
+            cfg,header=desktop('client-xray-config?mode='+mode,token)
+            assert header==rev and cfg['observatory']['subjectSelector']==['active','extra']
+            assert cfg['routing']['rules'][-1]['balancerTag']==('bez-de' if mode=='smart' else 'bez-all')
+        desktop('macos-xray-config?mode=bad',token,400)
+        desktop('macos-config?token='+token,'')
+        desktop('macos-config',token,401)
+        def publish(doc):
+            recommendations.write_text(json.dumps(doc))
+            return desktop('client-policy?schema=2',token)[0]['bezRecommendations']
+        fresh=dict(base['publication'],revision='2026-12-01.10',sites={'example.org':'direct'})
+        assert publish(fresh)==fresh
+        assert desktop('macos-policy',token)[0]['bezRecommendations']['ai']['country']=='us'
+        assert publish(dict(fresh,revision='2026-12-01.8')) is None
+        assert publish(dict(fresh,revision='2026-12-01.9')) is None
+        assert publish(dict(fresh,groups=fresh['groups']*2)) is None
+        guard=dict(denyCountries=['RU'],denyIps=['192.0.2.0/24'],unknown='block')
+        assert publish(dict(fresh,groups=[dict(fresh['groups'][0],egressGuard=guard)]))
+        desktop('client-policy',token,409)
+        assert publish(dict(fresh,groups=[]))['groups']==[]
+        assert desktop('client-xray-config?mode=smart',token)[0]['bezPolicy']['groups']==[]
+        recommendations.unlink()
+        assert desktop('client-policy?schema=2',token)[0]['bezRecommendations']==base['publication']
+        call(path,method='DELETE')
+        assert call(users)=={'users':[]}
+        assert sql('select count(*) from accounts')=='1'
+        subscription(token,'plain',expected=404)
+    finally:
+        proc.terminate()

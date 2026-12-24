@@ -175,7 +175,7 @@ test("remote measurements stream credentials outside the SSH process command lin
   assert.match(runner, /timeout --signal=TERM --kill-after=15/);
   assert.match(runner, /REMOTE_CLEANUP_TIMEOUT_SECONDS/);
   assert.match(runner, /pkill -TERM -P/);
-  assert.match(runner, /local_telemetry_url=.*127\.0\.0\.1:30129\/api\/telemetry\/vpn-tests\/events/);
+  assert.match(runner, /local_telemetry_url=.*127\.0\.0\.1:30139\/api\/telemetry\/vpn-tests\/events/);
   assert.doesNotMatch(runner, /"VPN_TOKEN=\$quoted_token/);
   assert.doesNotMatch(runner, /TELEMETRY_API_KEY=\$quoted_telemetry_key/);
 });

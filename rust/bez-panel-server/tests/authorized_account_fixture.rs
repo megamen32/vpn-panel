@@ -218,18 +218,14 @@ fn prepared_desktop(value: &Value) -> Result<Option<PreparedAccountInstall<'_>>,
     }
 }
 
-fn prepare<'a>(
-    case: &'a Value,
-) -> Result<
-    (
-        &'a str,
-        Vec<AccountSlotView<'a>>,
-        AccountDnsView<'a>,
-        AccountSubscription<'a>,
-        Option<PreparedAccountInstall<'a>>,
-    ),
-    (),
-> {
+type Prepared<'a> = (
+    &'a str,
+    Vec<AccountSlotView<'a>>,
+    AccountDnsView<'a>,
+    AccountSubscription<'a>,
+    Option<PreparedAccountInstall<'a>>,
+);
+fn prepare(case: &Value) -> Result<Prepared<'_>, ()> {
     let name = case["name"].as_str().ok_or(())?;
     let slots = case["slots"]
         .as_array()

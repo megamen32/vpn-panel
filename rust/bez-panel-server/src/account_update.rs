@@ -65,7 +65,11 @@ pub fn plan_update(
         (UpdateMode::HtmlForm, None) => Some(false),
         (UpdateMode::JsonPatch, None) => None,
         (mode, Some(EnabledInput::Text(value))) if value == "true" || value == "false" => {
-            if mode == UpdateMode::HtmlForm { Some(value == "true") } else { None }
+            if mode == UpdateMode::HtmlForm {
+                Some(value == "true")
+            } else {
+                None
+            }
         }
         (_, Some(EnabledInput::Text(_))) => return Err(UpdateError::InvalidEnabled),
     };
@@ -89,7 +93,10 @@ mod tests {
     use super::*;
 
     fn actor(role: Role) -> SessionPrincipal {
-        SessionPrincipal { account_id: "fixture".into(), role }
+        SessionPrincipal {
+            account_id: "fixture".into(),
+            role,
+        }
     }
 
     #[test]
@@ -97,19 +104,51 @@ mod tests {
         let user = actor(Role::User);
         let admin = actor(Role::Admin);
         for principal in [None, Some(&user)] {
-            assert!(matches!(plan_update(principal, UpdateMode::JsonPatch, UpdateInput {
-                login: Some("".into()), ..UpdateInput::default()
-            }), Err(UpdateError::Unauthorized)));
+            assert!(matches!(
+                plan_update(
+                    principal,
+                    UpdateMode::JsonPatch,
+                    UpdateInput {
+                        login: Some("".into()),
+                        ..UpdateInput::default()
+                    }
+                ),
+                Err(UpdateError::Unauthorized)
+            ));
         }
-        assert!(matches!(plan_update(Some(&admin), UpdateMode::JsonPatch, UpdateInput {
-            login: Some("".into()), ..UpdateInput::default()
-        }), Err(UpdateError::InvalidLogin)));
-        assert!(matches!(plan_update(Some(&admin), UpdateMode::JsonPatch, UpdateInput {
-            display_name: Some("".into()), ..UpdateInput::default()
-        }), Err(UpdateError::InvalidDisplayName)));
-        assert!(matches!(plan_update(Some(&admin), UpdateMode::HtmlForm, UpdateInput {
-            enabled: Some(EnabledInput::Text("TRUE".into())), ..UpdateInput::default()
-        }), Err(UpdateError::InvalidEnabled)));
+        assert!(matches!(
+            plan_update(
+                Some(&admin),
+                UpdateMode::JsonPatch,
+                UpdateInput {
+                    login: Some("".into()),
+                    ..UpdateInput::default()
+                }
+            ),
+            Err(UpdateError::InvalidLogin)
+        ));
+        assert!(matches!(
+            plan_update(
+                Some(&admin),
+                UpdateMode::JsonPatch,
+                UpdateInput {
+                    display_name: Some("".into()),
+                    ..UpdateInput::default()
+                }
+            ),
+            Err(UpdateError::InvalidDisplayName)
+        ));
+        assert!(matches!(
+            plan_update(
+                Some(&admin),
+                UpdateMode::HtmlForm,
+                UpdateInput {
+                    enabled: Some(EnabledInput::Text("TRUE".into())),
+                    ..UpdateInput::default()
+                }
+            ),
+            Err(UpdateError::InvalidEnabled)
+        ));
     }
 
     #[test]
@@ -137,11 +176,16 @@ mod tests {
             assert_eq!(plan.endpoint_ids, ["z", "", "z"]);
         }
         for mode in [UpdateMode::JsonPatch, UpdateMode::HtmlForm] {
-            let plan = plan_update(Some(&admin), mode, UpdateInput {
-                enabled: Some(EnabledInput::Bool(false)),
-                endpoint_ids: Some(EndpointIds::One("".into())),
-                ..UpdateInput::default()
-            }).expect("authorized fixture");
+            let plan = plan_update(
+                Some(&admin),
+                mode,
+                UpdateInput {
+                    enabled: Some(EnabledInput::Bool(false)),
+                    endpoint_ids: Some(EndpointIds::One("".into())),
+                    ..UpdateInput::default()
+                },
+            )
+            .expect("authorized fixture");
             assert_eq!(plan.enabled, Some(false));
             assert!(plan.endpoint_ids.is_empty());
         }
