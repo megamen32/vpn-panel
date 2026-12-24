@@ -19,6 +19,8 @@ use tokio::sync::Semaphore;
 mod accounts;
 #[path = "bootstrap.rs"]
 mod bootstrap;
+#[path = "catalog.rs"]
+mod catalog;
 #[path = "cert.rs"]
 mod cert;
 #[path = "checks.rs"]
@@ -148,6 +150,10 @@ pub async fn configure(
     }
     dns::resume(&store).await?;
     let admin = accounts::routes()
+        .route("/api/admin/service-catalog/plan", get(catalog::preview))
+        .route("/api/admin/service-catalog", post(catalog::edit))
+        .route("/admin/tests", get(dashboard::tests))
+        .route("/admin/network", get(dashboard::network::page))
         .route("/api/admin/endpoint-health/check", post(checks::start))
         .route(
             "/api/admin/endpoint-health/check/status",

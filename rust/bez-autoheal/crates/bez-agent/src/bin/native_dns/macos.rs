@@ -861,6 +861,10 @@ impl Context {
     }
 
     fn periodic_health(&self) -> Result<()> {
+        // Only this program may shorten the logs of the privileged jobs.
+        for path in bez_platform::log_files::own_logs(Path::new("/Library/Logs")) {
+            let _ = bez_platform::log_files::shorten(&path);
+        }
         self.fallback_health()?;
         if !exists(&support("smart-dns-network.plist")) {
             return self.stop_idle_watch();

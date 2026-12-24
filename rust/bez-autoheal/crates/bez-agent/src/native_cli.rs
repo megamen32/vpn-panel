@@ -20,6 +20,8 @@ pub(crate) use browser_extension::refresh as refresh_browser_extension;
 mod configuration;
 mod egress;
 mod healing;
+mod log_limits;
+pub(crate) use log_limits::{own_logs, shorten_logs};
 #[cfg(not(windows))]
 mod launchctl_state;
 mod smart_dns_probe;

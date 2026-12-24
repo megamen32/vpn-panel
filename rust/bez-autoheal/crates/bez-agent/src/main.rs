@@ -669,6 +669,15 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    let logs = (port == web::DEFAULT_WEB_PORT).then(|| {
+        tokio::spawn(async {
+            let mut interval = tokio::time::interval(Duration::from_secs(600));
+            loop {
+                interval.tick().await;
+                let _ = tokio::task::spawn_blocking(native_cli::shorten_logs).await;
+            }
+        })
+    });
     // Only the installed client watches; an alternate port is a canary.
     let watch = (port == web::DEFAULT_WEB_PORT).then(|| {
         tokio::spawn(async {
@@ -697,8 +706,8 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
         result = server.run(receiver) => result?,
         result = tokio::signal::ctrl_c() => result?,
     }
-    if let Some(watch) = watch {
-        watch.abort();
+    for task in [watch, logs].into_iter().flatten() {
+        task.abort();
     }
     #[cfg(any(target_os = "macos", windows))]
     maintenance.abort();

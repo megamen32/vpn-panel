@@ -7,6 +7,7 @@ pub mod connection_pulse;
 pub mod egress;
 pub mod exit_country;
 pub mod hosts;
+pub mod log_limits;
 pub mod main_status;
 pub mod routing;
 pub mod server_name;

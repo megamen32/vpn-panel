@@ -164,8 +164,6 @@ payload = json.dumps({
 }).encode()
 
 ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
 
 req = urllib.request.Request(
     api_url,
@@ -177,7 +175,7 @@ req = urllib.request.Request(
     method="POST",
 )
 try:
-    with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
+    with urllib.request.urlopen(req, timeout=130, context=ctx) as resp:
         body = resp.read().decode()
         print(f"HTTP {resp.status}: {body}")
         sys.exit(0 if resp.status == 200 else 1)

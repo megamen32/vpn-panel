@@ -198,6 +198,8 @@ pub(super) fn materialize(
     }
     // Disabling Xray's observer is safe only while Bez preserves the last known
     // fallback or manually selected endpoint. Background measurements are separate.
+    // The list of opened connections names every visited site and fills the disk.
+    config["log"] = json!({"loglevel":"warning","access":"none"});
     config["api"] = json!({"tag":"bez-api","services":["RoutingService"]});
     let main = if config["routing"]["balancers"]
         .as_array()
@@ -1979,6 +1981,7 @@ mod materialization_tests {
         assert_eq!(map.len(), 2);
         assert_ne!(map["de-route"], map["us-route"]);
         assert_eq!(next["routing"]["rules"][0]["outboundTag"], "bez-api");
+        assert_eq!(next["log"]["access"], "none");
         let expected = bez_platform::adapters::infrastructure::load_infrastructure()
             .unwrap()
             .routing

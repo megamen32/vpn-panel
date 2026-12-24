@@ -1,10 +1,30 @@
 use super::*;
 use bez_panel_server::presentation_dashboard::{render, User};
 use serde_json::Value;
+#[path = "test_center.rs"]
+mod center;
+#[path = "network.rs"]
+pub(super) mod network;
+pub(super) async fn tests(State(s): State<Store>) -> Result<Response, StatusCode> {
+    let (endpoints, plan, scores) = tokio::join!(
+        routes(&s),
+        tokio::fs::read(test_plan::path().await?),
+        sqlx::query_scalar::<_, String>(include_str!("test_scores.sql")).fetch_all(&s.db)
+    );
+    let plan = serde_json::from_slice(&plan.map_err(|_| UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+    let scores = scores
+        .map_err(|_| UNAVAILABLE)?
+        .iter()
+        .map(|r| serde_json::from_str(r))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| UNAVAILABLE)?;
+    let html = center::render(endpoints?, &plan, &scores);
+    Ok(([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response())
+}
 
 async fn routes(store: &Store) -> Result<Vec<Value>, StatusCode> {
     sqlx::query_scalar::<_,String>("SELECT row_to_json(r)::text FROM (
-        SELECT e.id,e.label,e.enabled,e.kind,h.pass_count,h.fail_count,h.latency_ms,h.speed_mbps,h.exit_ip,h.sites,
+        SELECT e.id,e.label,e.enabled,e.kind,e.address,e.port,h.pass_count,h.fail_count,h.latency_ms,h.speed_mbps,h.exit_ip,h.sites,
         to_char(h.checked_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI UTC') checked,
         extract(epoch from h.checked_at)::bigint stamp
         FROM endpoints e LEFT JOIN endpoint_health h ON h.endpoint_id=e.id ORDER BY e.sort_order,e.id) r")

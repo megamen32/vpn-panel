@@ -1,5 +1,6 @@
 pub mod adapters;
 pub mod line_state;
+pub mod log_files;
 pub mod persistence;
 pub mod protocol;
 pub mod runtime_update;

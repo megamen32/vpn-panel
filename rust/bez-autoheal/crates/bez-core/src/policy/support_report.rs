@@ -42,12 +42,17 @@ pub fn compose(facts: &[(&str, String)], logs: &[Log], home: &str, lines: usize)
         + "\n"
 }
 
+/// The engine used to write down every connection, that is every visited site.
+pub fn lists_opened_connection(line: &str) -> bool {
+    line.contains(" accepted ")
+}
+
 /// The newest lines, without the engine's list of opened connections.
 fn tail(text: &str, home: &str, limit: usize) -> Vec<String> {
     let mut kept = text
         .lines()
         .rev()
-        .filter(|line| !line.trim().is_empty() && !line.contains(" accepted "))
+        .filter(|line| !line.trim().is_empty() && !lists_opened_connection(line))
         .take(limit)
         .map(|line| redact(&line.chars().take(MAX_LINE).collect::<String>(), home))
         .collect::<Vec<_>>();

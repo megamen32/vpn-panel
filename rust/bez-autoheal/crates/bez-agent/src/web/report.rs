@@ -100,17 +100,8 @@ fn system_version() -> String {
 }
 
 fn logs(home: &Path) -> Vec<Log> {
-    let state = crate::native_cli::state_dir().ok();
-    let folders = [
-        cfg!(target_os = "macos").then(|| home.join("Library/Logs")),
-        cfg!(target_os = "macos").then(|| PathBuf::from("/Library/Logs")),
-        state.as_ref().map(|root| root.join("runtime-jobs")),
-        state,
-    ];
-    folders
+    crate::native_cli::own_logs(home)
         .into_iter()
-        .flatten()
-        .flat_map(|folder| own_logs(&folder))
         .take(MAX_LOGS)
         .filter_map(|path| {
             Some(Log {
@@ -119,26 +110,6 @@ fn logs(home: &Path) -> Vec<Log> {
             })
         })
         .collect()
-}
-/// Shared folders hold logs of other programs, only ours are read.
-fn own_logs(folder: &Path) -> Vec<PathBuf> {
-    let shared = folder.ends_with("Library/Logs");
-    let mut found = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|value| value == "log"))
-        .filter(|path| {
-            !shared
-                || path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("BezVPN"))
-        })
-        .collect::<Vec<_>>();
-    found.sort();
-    found
 }
 fn newest(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
@@ -152,11 +123,11 @@ fn newest(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    // Protects: the report reads only our own logs and their newest part.
+    // Protects: the report reads only the newest part of a log.
     use super::*;
 
     #[test]
-    fn a_shared_folder_gives_only_our_logs_and_the_newest_part() {
+    fn only_the_newest_part_is_read() {
         let folder = std::env::temp_dir()
             .join(format!("bez-report-{}", std::process::id()))
             .join("Library/Logs");
@@ -166,11 +137,7 @@ mod tests {
             "x".repeat(LOG_BYTES as usize) + "\nlast",
         )
         .unwrap();
-        fs::write(folder.join("Other.log"), "private").unwrap();
-        fs::write(folder.join("BezVPN.json"), "{}").unwrap();
-        let found = own_logs(&folder);
-        assert_eq!(found, [folder.join("BezVPN.log")]);
-        let text = newest(&found[0]).unwrap();
+        let text = newest(&folder.join("BezVPN.log")).unwrap();
         assert_eq!(text.len() as u64, LOG_BYTES);
         assert!(text.ends_with("\nlast"));
         fs::remove_dir_all(folder.parent().unwrap().parent().unwrap()).unwrap();

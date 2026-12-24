@@ -53,7 +53,9 @@ fixture=secure.with_name('nodes.json')
 fixture.write_text(json.dumps(dict(nodes=[dict(id=k,enabled=k!='disabled',address='localhost',kind='vless',port=443) for k in ['smart-us-relay','de-test','disabled']],vps_list=[dict(label='Germany',host='192.0.2.2')],server_configs={'regional-relays':dict(geo_auto_enabled=True)})))
 fixture.chmod(0o600)
 infra=secure.with_name('infra.json')
-infra.write_text('{"catalog":{"retiredEndpointIds":[]}}')
+infra.write_text(json.dumps(dict(catalog=dict(retiredEndpointIds=[]),smartEdgePresets={k:dict(capabilities=dict(lanEgress=True,lanBalancerTag=k,publicDnsEdge=k=='vusa')) for k in ['vusa','lan']})))
+draft=secure.with_name('service-catalog.json')
+draft.write_text(json.dumps(dict(schemaVersion=2,updatedAt='2026-01-01T00:00:00Z',description='QA',services=[dict(id='qa',label='QA',workIn='both',routeTo=dict(kind='direct'),domains=[dict(match='exact',value='qa.example.org')])])))
 subprocess.run([sys.argv[1],'render-test-plan',rendered,plan_link],env={**env,'VPN_PANEL_INFRA_CONFIG':str(infra),'VPN_PANEL_SECURE_CONFIG':str(fixture)},check=True)
 view=json.loads(rendered.read_text())
 assert view['testTargets']==json.loads(plan.read_text())['testTargets']
@@ -115,6 +117,7 @@ class Gateway(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(dict(ok=True,now=1000,ttlMs=10000,allowed=[dict(ip='203.0.113.1',until=11000,source='<test>')])).encode())
     do_GET=do_POST=do_DELETE=handle_request
 gateway=HTTPServer(('127.0.0.1',0),Gateway)
+infra.write_text(json.dumps(dict(**json.loads(infra.read_text()),networkMap=dict(routerHost='invalid',routerAddress='192.0.2.1',serverAddress='192.0.2.2',serverLabel='QA',resolverAddress='127.0.0.1',backupResolverAddress='127.0.0.1',services=[],dnsChecks=[],paths=[]),vpsRegistry=[dict(label='Edge',publicIp='192.0.2.4',password='omit-qa',sshHost='omit-qa')])))
 matrix=secure.with_name('matrix.sh')
 matrix.write_text('''set -eu
 if test -z "${TARGETS:-}"; then
@@ -133,6 +136,8 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
                            'VPN_PANEL_BEZ_RECOMMENDATIONS_PATH':str(recommendations),
                            'VPN_PANEL_SMART_DNS_POLICY':str(policy_alias),
                            'VPN_PANEL_TEST_PLAN':str(plan_link),
+                           'VPN_PANEL_SERVICE_CATALOG':str(draft),
+                           'VPN_PANEL_INFRA_CONFIG':str(infra),'VPN_PANEL_ROUTER_HOST':'',
                            'VPN_PANEL_MATRIX_SCRIPT':str(matrix),
                            'VPN_PANEL_QUICK_SCRIPT':str(matrix),'VPN_PANEL_HEALTH_SCRIPT':str(matrix),
                            'VPN_PANEL_CERT_HOOK_API_KEY':'qa-cert','VPN_PANEL_CERT_SCRIPT':str(hook),
@@ -207,6 +212,30 @@ exit 7
             return text
         # Which devices lag: only consenting ones by name, the others as a number.
         page('/admin/devices',cookie='absent',expected=302)
+        page('/admin/tests',cookie='absent',expected=302)
+        page('/admin/network',cookie='absent',expected=302)
+        api='admin/service-catalog'
+        call(api+'/plan',cookie='absent',expected=401)
+        preview=call(api+'/plan')
+        assert preview['routeCount']==1 and preview['status']=='ready'
+        form='serviceId=qa&workInLan=on&workInExternal=on&enabled=on&routeKind=vps-pool&revision='+preview['draftRevision']+'&allowedVpsIds='
+        for bad in ['lan','unknown','vusa&allowedVpsIds=vusa','vusa&serviceId=qa']:
+            call(api,form+bad,expected=400)
+        assert call(api,form+'vusa',expected=303)=='/admin/smart-dns#service-catalog'
+        call(api,form+'vusa',expected=409)
+        blocked=call(api+'/plan')
+        assert blocked['status']=='blocked' and blocked['routeCount']==0 and blocked['diagnostics']==[dict(serviceId='qa',scope='lan',domain='qa.example.org',code='lan-exact-proxy-unrepresentable')]
+        network=page('/admin/network')
+        assert 'omit-qa' not in network and 'Схема сети' in network
+        snapshot=json.loads(network.split('id="network-data">',1)[1].split('</script>',1)[0])
+        assert snapshot['status']['router']['reachable']==False and snapshot['status']['edges'][0]['id']=='active'
+        original=plan.read_bytes()
+        plan.write_text(json.dumps({'testTargets':[dict(id='qa',label='<LAN>',mode='native',enabled=False)],'httpChecks':[dict(id='telegram',label='TG',url='https://example.org',enabled=False)]}))
+        center=page('/admin/tests')
+        assert '&lt;LAN&gt;' in center and '<LAN>' not in center and 'Resume' in center
+        assert 'data-test-check-id="telegram" checked disabled' in center and 'data-test-endpoint-id="active"' in center
+        assert 'loadProbeResults()' in center and 'openEndpointDetail' in center and 'No completed endpoint checks' in center
+        plan.write_bytes(original)
         sql("""insert into accounts(login,display_name,password_hash,role) values('lag','Отстающий <b>','none','user'),('silent','Молчащий','none','user'),('old','Давний','none','user');
         insert into bez_device_status(account_id,installation,state,last_seen)
           select id,'00000000-0000-4000-8000-000000000001'::uuid,'{"platform":"windows","arch":"x64","version":"1.3.0","lastError":{"code":"no-exit","mode":"vpn","at":"2026-12-24T10:00:00Z"}}'::jsonb,now() from accounts where login='lag'
