@@ -669,9 +669,28 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    // Only the installed client watches; an alternate port is a canary.
+    let watch = (port == web::DEFAULT_WEB_PORT).then(|| {
+        tokio::spawn(async {
+            let _ = tokio::task::spawn_blocking(native_cli::begin_connection_watch).await;
+            let mut interval = tokio::time::interval(Duration::from_secs(10));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                if let Ok(Err(error)) =
+                    tokio::task::spawn_blocking(native_cli::watch_connection).await
+                {
+                    eprintln!("connection check failed: {error}");
+                }
+            }
+        })
+    });
     tokio::select! {
         result = server.run(receiver) => result?,
         result = tokio::signal::ctrl_c() => result?,
+    }
+    if let Some(watch) = watch {
+        watch.abort();
     }
     #[cfg(any(target_os = "macos", windows))]
     maintenance.abort();

@@ -318,7 +318,7 @@ fn apply(root: &Path, ctx: &Context, group: &str, target: Option<&str>) -> Resul
     )?;
     Ok(())
 }
-fn block_on<F: std::future::Future>(future: F) -> Result<F::Output> {
+pub(in crate::native_cli) fn block_on<F: std::future::Future>(future: F) -> Result<F::Output> {
     Ok(tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

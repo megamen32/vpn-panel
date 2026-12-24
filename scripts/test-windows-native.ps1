@@ -257,7 +257,7 @@ try {
  $report.transport=Invoke-NativeTransportAcceptance -Bez $bez -App $app -Directory (Join-Path $ReportDir 'transport')
  Write-SmokePhase 'transport-end'
  $report.realTransportPassed=$report.transport.localHttpsPassed -and $report.transport.httpConnectPassed
- $report.systemProxyPassed=$report.transport.systemProxyConsumerPassed -and $report.transport.proxyRestored
+ $report.systemProxyPassed=$report.transport.systemProxyConsumerPassed -and $report.transport.proxyRestored -and $report.transport.deadExitRestoredNetwork
  Assert-Settings $before (Get-SettingsHashes $app $preservedNames)
 } catch {$failures.Add($_.Exception.Message)} finally {
  Write-SmokePhase 'cleanup-begin'

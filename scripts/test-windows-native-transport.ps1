@@ -6,7 +6,7 @@ function Invoke-NativeTransportAcceptance([string]$Bez,[string]$App,[string]$Dir
  [void][IO.Directory]::CreateDirectory($Directory)
  $result=[ordered]@{
   schema='bez.windows.transport.v1';localHttpsPassed=$false;httpConnectPassed=$false
-  systemProxyReadbackPassed=$false;systemProxyConsumerPassed=$false
+  systemProxyReadbackPassed=$false;systemProxyConsumerPassed=$false;deadExitRestoredNetwork=$false
   proxyRestored=$false;engineStopped=$false;settingsRestored=$false;passed=$false
  }
  $saved=@{}
@@ -169,6 +169,25 @@ public static class BezSystemProxyConsumer {
   Assert-True ($response.Stdout -ceq $proof) 'System-proxy consumer did not complete verified HTTPS through the Windows adapter'
   $result.systemProxyConsumerPassed=$true
   $result.enginePid=$engine.childPid
+  # Every VPN server is dead while the ordinary internet works. The client must
+  # give the network back by itself and name the reason in one sentence.
+  $verified=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 10 -NoProxy
+  Assert-True ($verified.connectionCheck.status -ceq 'confirmed' -and $null -eq $verified.connectionCheck.problem) 'A working system proxy was not confirmed'
+  [void](Invoke-Bounded -File $Bez -Arguments @('connection','off') -Seconds 25)
+  $lane=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$lane.Start();$lanePort=$lane.LocalEndpoint.Port;$lane.Stop()
+  $dead=[ordered]@{};foreach($key in $config.Keys){$dead[$key]=$config[$key]}
+  $dead.inbounds=@($config.inbounds)+@(@{tag='bez-canary-node-dead-server';listen='127.0.0.1';port=$lanePort;protocol='socks';settings=@{auth='noauth'}})
+  $dead.outbounds=@($config.outbounds)+@(@{tag='dead-server';protocol='vless';settings=@{vnext=@(@{address='127.0.0.1';port=9;users=@(@{id='00000000-0000-4000-8000-000000000001';encryption='none'})})}})
+  $dead.routing=[ordered]@{domainStrategy='AsIs';balancers=@();rules=@($config.routing.rules)+@(@{type='field';inboundTag=@('bez-canary-node-dead-server');outboundTag='dead-server'})}
+  Write-Json (Join-Path $App 'config.json') $dead
+  Write-Json (Join-Path $App 'config-base.json') $dead
+  $refused=Invoke-Bounded -File $Bez -Arguments @('connection','http') -Seconds 90 -AllowFailure
+  Assert-True ($refused.Code -ne 0) 'A connection without a single working server was reported as connected'
+  $after=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 10 -NoProxy
+  Assert-True ($after.connectionCheck.problem -ceq 'no-exit' -and $after.connectionCheck.lastIncident.mode -ceq 'global') ('The dead server was not named: '+($after.connectionCheck|ConvertTo-Json -Compress))
+  Assert-True (-not [string]::IsNullOrWhiteSpace($after.connectionCheck.message) -and $after.statusLabel -clike ('*'+$after.connectionCheck.message)) 'The tray and page do not show the reason'
+  Assert-True ($after.connection -ceq 'local' -and -not (Test-Path -LiteralPath (Join-Path $App 'windows-proxy.json'))) 'The system proxy still points at a dead connection'
+  $result.deadExitRestoredNetwork=$true
  }catch{$errors.Add($_.Exception.Message)}finally{
   try {
    [void](Invoke-Bounded -File $Bez -Arguments @('connection','off') -Seconds 25)

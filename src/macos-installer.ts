@@ -1082,6 +1082,7 @@ function renderModeGuidance(data, profileKey, connection) {
 ${BEZ_SUPPORT_JS}
 function render(data) {
   renderSupport(data.support);
+  renderConnectionProblem(data.connectionCheck);
   renderExitCountry(data);
   if (activePage === "advanced") renderRouteHistory(data);
   if (activePage === "dashboard") renderDashboardQuality(data);

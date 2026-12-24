@@ -1,5 +1,5 @@
 /** Identical consent controls and visible stop button on both desktop clients. */
-export const BEZ_SUPPORT_BANNER_HTML = String.raw`<div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>`;
+export const BEZ_SUPPORT_BANNER_HTML = String.raw`<div id="connection-problem" hidden style="padding:12px;margin:8px 18px;border:1px solid #d9636b;border-radius:10px" role="alert"></div>`+String.raw`<div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>`;
 export const BEZ_SUPPORT_HTML = String.raw`<section id="support-settings"><h2>Телеметрия и удалённая помощь</h2>
 <p class="hint">Телеметрия передаёт версию Bez, режим подключения и результаты сетевых проверок. История сайтов, содержимое файлов и ключи доступа не передаются.</p>
 <div class="actions"><button type="button" class="secondary" id="support-telemetry">Телеметрия</button><span id="support-telemetry-state" role="status"></span></div>
@@ -8,6 +8,13 @@ export const BEZ_SUPPORT_HTML = String.raw`<section id="support-settings"><h2>Т
 <p class="hint" id="support-last-action"></p><p class="notice" id="support-notice" role="status"></p></section>`;
 export const BEZ_SUPPORT_JS = String.raw`
 let bezSupportView=null;
+/** One sentence about why the connection is not working, until it works again. */
+function renderConnectionProblem(check){
+  const text=(check&&check.message)||"";
+  const box=document.getElementById("connection-problem");
+  if(box.textContent!==text)box.textContent=text;
+  box.hidden=!text;
+}
 function renderSupport(settings){
   if(!settings)return;
   bezSupportView=settings;

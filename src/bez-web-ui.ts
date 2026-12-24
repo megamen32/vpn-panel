@@ -294,6 +294,7 @@ function renderSpeedChart(routes){
 }
 function render(data){
   renderSupport(data.support);
+  renderConnectionProblem(data.connectionCheck);
   if(!data||!data.capabilities||!data.routing)return;
   applyDesktopCapabilities(data);
   current=data;csrf=data.csrfToken||csrf;renderWsl(data);renderBrowserRecovery(data);

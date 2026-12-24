@@ -39,8 +39,8 @@ function Get-InstallerLauncherInvocation([string[]]$Tokens,[string]$ExpectedPowe
  if($Tokens.Count -ne (10+$tail.Count)){throw 'Installer launcher command has unexpected arguments'}
  $executable=Get-InstallerPathKey $Tokens[0]
  $launcher=Get-InstallerPathKey $Tokens[9]
- if(-not [StringComparer]::OrdinalIgnoreCase.Equals($executable,(Get-InstallerPathKey $ExpectedPowerShell))){throw "Installer $Mode registration targets a different PowerShell executable"}
- if(-not [StringComparer]::OrdinalIgnoreCase.Equals($launcher,(Get-InstallerPathKey $ExpectedLauncher))){throw "Installer $Mode registration targets a different installed launcher"}
+ if(-not [StringComparer]::OrdinalIgnoreCase.Equals($executable,(Get-InstallerPathKey $ExpectedPowerShell))){throw "Installer $Mode registration targets a different PowerShell executable: got '$executable', expected '$(Get-InstallerPathKey $ExpectedPowerShell)'"}
+ if(-not [StringComparer]::OrdinalIgnoreCase.Equals($launcher,(Get-InstallerPathKey $ExpectedLauncher))){throw "Installer $Mode registration targets a different installed launcher: got '$launcher', expected '$(Get-InstallerPathKey $ExpectedLauncher)'"}
  $flags=@('-NoLogo','-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File')
  for($i=0;$i -lt $flags.Count;$i++){
   if(-not [StringComparer]::OrdinalIgnoreCase.Equals($Tokens[$i+1],$flags[$i])){throw 'Installer launcher command has an unexpected PowerShell option'}

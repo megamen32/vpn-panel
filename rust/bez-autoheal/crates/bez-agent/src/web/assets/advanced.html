@@ -542,7 +542,7 @@
     <header>
       <div class="page-heading"><h1 id="page-title">Дашборд</h1></div>
     </header>
-    <div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>
+    <div id="connection-problem" hidden style="padding:12px;margin:8px 18px;border:1px solid #d9636b;border-radius:10px" role="alert"></div><div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>
     <div id="settings-tabs" class="settings-tabs" aria-label="Разделы настроек" role="navigation" hidden><a id="basic-link" href="#settings">Обычные</a><a id="advanced-link" href="#advanced">Расширенные</a></div>
     <div id="dashboard" data-page>
     <section id="status" class="quick-panel">
@@ -1712,6 +1712,13 @@ function renderModeGuidance(data, profileKey, connection) {
 }
 
 let bezSupportView=null;
+/** One sentence about why the connection is not working, until it works again. */
+function renderConnectionProblem(check){
+  const text=(check&&check.message)||"";
+  const box=document.getElementById("connection-problem");
+  if(box.textContent!==text)box.textContent=text;
+  box.hidden=!text;
+}
 function renderSupport(settings){
   if(!settings)return;
   bezSupportView=settings;
@@ -1746,6 +1753,7 @@ document.getElementById("support-stop").addEventListener("click",()=>setSupportS
 
 function render(data) {
   renderSupport(data.support);
+  renderConnectionProblem(data.connectionCheck);
   renderExitCountry(data);
   if (activePage === "advanced") renderRouteHistory(data);
   if (activePage === "dashboard") renderDashboardQuality(data);

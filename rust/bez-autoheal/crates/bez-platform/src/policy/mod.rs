@@ -1,5 +1,6 @@
 //! Pure policy and route planning modules.
 
+pub mod connection_check;
 pub mod egress;
 pub mod exit_country;
 pub mod hosts;

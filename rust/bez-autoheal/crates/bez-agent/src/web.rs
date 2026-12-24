@@ -865,6 +865,9 @@ async fn desktop_state(
             Some("vpn") => "Bez: VPN",
             _ => "Bez: состояние неизвестно",
         });
+        if let Some(message) = payload["connectionCheck"]["message"].as_str() {
+            payload["statusLabel"] = serde_json::json!(format!("Bez: {message}"));
+        }
         if payload["transition"]["active"] == true || payload["transition"]["stage"] == "failed" {
             payload["statusLabel"] = payload["transition"]["statusLabel"].clone();
         }

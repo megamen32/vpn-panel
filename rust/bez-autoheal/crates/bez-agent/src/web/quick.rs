@@ -407,7 +407,7 @@ pub(super) async fn run(
             );
         }
         if let Err(response) = command(
-            vec!["connection".into(), "global".into()],
+            vec!["connection".into(), "global".into(), "--unverified".into()],
             context(&before),
             consent.clone(),
         )
@@ -454,7 +454,7 @@ pub(super) async fn run(
     {
         let old = current.clone();
         match command(
-            vec!["connection".into(), "socks".into()],
+            vec!["connection".into(), "socks".into(), "--unverified".into()],
             context(&old),
             consent.clone(),
         )
@@ -481,9 +481,17 @@ pub(super) async fn run(
                         json!({"contextChanged":true,"groups":[],"path":{"state":"skipped"}}),
                     );
                 } else if !transport_changed {
-                    restored = command(vec!["connection".into(), "smart-dns".into()], own, None)
-                        .await
-                        .is_ok();
+                    restored = command(
+                        vec![
+                            "connection".into(),
+                            "smart-dns".into(),
+                            "--unverified".into(),
+                        ],
+                        own,
+                        None,
+                    )
+                    .await
+                    .is_ok();
                     current = match live().await {
                         Ok(value) => value,
                         Err(response) => return response,

@@ -32,6 +32,7 @@ pub(crate) mod progress;
 mod route_catalog;
 mod tailscale;
 mod traffic;
+mod verification;
 #[cfg(windows)]
 mod windows;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -489,9 +490,12 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["off"] | ["connection" | "tray-connection", "off"] => {
             shutdown(&root)?;
+            verification::dismiss(&root);
             Ok("bez: off; previous macOS proxy settings restored\n".into())
         }
         ["connection" | "tray-connection", mode] => connection(&root, mode),
+        // Quick setup measures and rolls back by itself.
+        ["connection", mode, "--unverified"] => apply_connection(&root, mode),
         ["service-smart-dns", service] => {
             smart_dns_on(&root, Some(service))?;
             Ok("bez: Smart DNS applied to network service\n".into())
@@ -514,14 +518,15 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         ["vpn"] | ["vpn", "status"] => Ok(format!("VPN tunnel: {}\n", vpn_status()?)),
         ["vpn", "off"] => {
             vpn_off(&root)?;
+            verification::dismiss(&root);
             Ok("bez: VPN tunnel disabled\n".into())
         }
         ["vpn", "on"] => {
-            vpn_on(&root, "auto")?;
+            verified(&root, "vpn", || vpn_on(&root, "auto"))?;
             Ok(format!("VPN tunnel: {}\n", vpn_status()?))
         }
         ["vpn", "on", backend @ ("auto" | "sing-box" | "xray")] => {
-            vpn_on(&root, backend)?;
+            verified(&root, "vpn", || vpn_on(&root, backend))?;
             Ok(format!("VPN tunnel: {}\n", vpn_status()?))
         }
         ["profile", profile] => change_profile(&root, profile, false),
@@ -1755,6 +1760,13 @@ pub fn capture_runtime_consumers() -> Result<RuntimeConsumers> {
     #[cfg(not(any(target_os = "macos", windows)))]
     Ok(RuntimeConsumers {})
 }
+/// Starts verifying the connection the system came up with.
+pub(crate) fn begin_connection_watch() -> Result<()> {
+    verification::started(&state_dir()?)
+}
+pub(crate) fn watch_connection() -> Result<()> {
+    verification::watch(&state_dir()?)
+}
 /// Resume only a previously requested local runtime. Existing external system
 /// proxy changes are respected and no proxy setting is changed during login.
 pub fn resume_requested_connection() -> Result<bool> {
@@ -2405,6 +2417,18 @@ fn vpn_on(root: &Path, requested: &str) -> Result<()> {
     Ok(())
 }
 fn connection(root: &Path, mode: &str) -> Result<String> {
+    verified(root, mode, || apply_connection(root, mode))
+}
+/// Applies a mode and gives the network back when it carries no traffic.
+fn verified<T>(root: &Path, mode: &str, apply: impl FnOnce() -> Result<T>) -> Result<T> {
+    let target = verification::canonical(mode);
+    let previous = verification::observed(root);
+    let output = apply().inspect_err(|_| verification::switch_failed(root, target, &previous))?;
+    progress::step(root, ProgressStage::Verifying);
+    verification::settle(root, target, &previous)?;
+    Ok(output)
+}
+fn apply_connection(root: &Path, mode: &str) -> Result<String> {
     if !matches!(
         mode,
         "smart-dns" | "local" | "global" | "http" | "socks" | "vpn"
@@ -3062,7 +3086,10 @@ pub fn snapshot() -> Result<Value> {
     snapshot_at(&state_dir()?)
 }
 fn snapshot_at(root: &Path) -> Result<Value> {
-    snapshot_base(root).map(|value| with_transition(value, progress::view(root)))
+    snapshot_base(root).map(|mut value| {
+        value["connectionCheck"] = json!(verification::view(root));
+        with_transition(value, progress::view(root))
+    })
 }
 /// Adds the running change, so a momentary unknown readback shows its stage.
 fn with_transition(mut value: Value, transition: Option<Value>) -> Value {

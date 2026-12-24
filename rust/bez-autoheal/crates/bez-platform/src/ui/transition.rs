@@ -71,7 +71,7 @@ pub fn classify(args: &[&str]) -> Option<(&'static str, String)> {
         ["off"] | ["connection" | "tray-connection", "off"] | ["vpn", "off"] => {
             Some(("connection", "off".into()))
         }
-        ["connection" | "tray-connection", mode] => Some(("connection", (*mode).into())),
+        ["connection" | "tray-connection", mode, ..] => Some(("connection", (*mode).into())),
         ["vpn", "on", ..] => Some(("connection", "vpn".into())),
         ["endpoint", "auto", ..] => Some(("endpoint", "auto".into())),
         ["endpoint", name] if !matches!(*name, "status" | "list") => {
