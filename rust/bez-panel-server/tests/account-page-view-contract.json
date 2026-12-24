@@ -1,0 +1,95 @@
+[
+  {
+    "name": "",
+    "slots": [],
+    "navigation": "<nav class=\"nav\">\n      <div class=\"nav-brand\">\n        <h1>BezVPN</h1>\n        <span class=\"nav-badge user\">User</span>\n      </div>\n      <div class=\"nav-actions\">\n        <form method=\"post\" action=\"/api/logout\" style=\"display:inline\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Logout</button></form>\n      </div>\n    </nav>",
+    "heading": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\"></div>\n      <div>\n        <h2></h2>\n        <p>0 of 0 endpoints available</p>\n      </div>\n    </div>",
+    "individualLinks": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div style=\"color:var(--text-muted);font-size:13px\">No links available</div></div>\n    </div>"
+  },
+  {
+    "name": "Иван Петров",
+    "slots": [
+      {
+        "label": "Berlin",
+        "available": true,
+        "url": "https://berlin.invalid/fixture"
+      }
+    ],
+    "navigation": "<nav class=\"nav\">\n      <div class=\"nav-brand\">\n        <h1>BezVPN</h1>\n        <span class=\"nav-badge user\">User</span>\n      </div>\n      <div class=\"nav-actions\">\n        <form method=\"post\" action=\"/api/logout\" style=\"display:inline\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Logout</button></form>\n      </div>\n    </nav>",
+    "heading": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">ИП</div>\n      <div>\n        <h2>Иван Петров</h2>\n        <p>1 of 1 endpoints available</p>\n      </div>\n    </div>",
+    "individualLinks": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n        <div class=\"link-item-header\">\n          <span class=\"link-item-label\">Berlin</span>\n          <span class=\"tag tag-success\">Available</span>\n        </div>\n        <div class=\"link-item-url\">https://berlin.invalid/fixture</div>\n        <div class=\"link-item-actions\">\n          <button class=\"btn btn-secondary btn-sm\" onclick=\"copyText('https://berlin.invalid/fixture')\">Copy</button>\n        </div>\n      </div></div>\n    </div>"
+  },
+  {
+    "name": "Nikita <&",
+    "slots": [
+      {
+        "label": "A <B> 'C' & D",
+        "available": true,
+        "url": "https://example.invalid/fixture?mode=all&view=%27"
+      },
+      {
+        "label": "Finland",
+        "available": false,
+        "reason": "not ready"
+      },
+      {
+        "label": "Expected but omitted",
+        "available": true,
+        "reason": "link missing"
+      }
+    ],
+    "navigation": "<nav class=\"nav\">\n      <div class=\"nav-brand\">\n        <h1>BezVPN</h1>\n        <span class=\"nav-badge user\">User</span>\n      </div>\n      <div class=\"nav-actions\">\n        <form method=\"post\" action=\"/api/logout\" style=\"display:inline\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Logout</button></form>\n      </div>\n    </nav>",
+    "heading": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">N&lt;</div>\n      <div>\n        <h2>Nikita &lt;&amp;</h2>\n        <p>2 of 3 endpoints available</p>\n      </div>\n    </div>",
+    "individualLinks": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n        <div class=\"link-item-header\">\n          <span class=\"link-item-label\">A &lt;B&gt; &#39;C&#39; &amp; D</span>\n          <span class=\"tag tag-success\">Available</span>\n        </div>\n        <div class=\"link-item-url\">https://example.invalid/fixture?mode=all&amp;view=%27</div>\n        <div class=\"link-item-actions\">\n          <button class=\"btn btn-secondary btn-sm\" onclick=\"copyText('https://example.invalid/fixture?mode=all&amp;view=%27')\">Copy</button>\n        </div>\n      </div><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">Finland</span>\n            <span class=\"tag tag-error\">not ready</span>\n          </div>\n        </div><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">Expected but omitted</span>\n            <span class=\"tag tag-error\">link missing</span>\n          </div>\n        </div></div>\n    </div>"
+  },
+  {
+    "name": "😀 Smile",
+    "slots": [
+      {
+        "label": "Must hide supplied link",
+        "available": false,
+        "url": "https://hidden.invalid/fixture",
+        "reason": "disabled"
+      },
+      {
+        "label": "Second",
+        "available": true,
+        "url": "https://second.invalid/fixture"
+      }
+    ],
+    "navigation": "<nav class=\"nav\">\n      <div class=\"nav-brand\">\n        <h1>BezVPN</h1>\n        <span class=\"nav-badge user\">User</span>\n      </div>\n      <div class=\"nav-actions\">\n        <form method=\"post\" action=\"/api/logout\" style=\"display:inline\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Logout</button></form>\n      </div>\n    </nav>",
+    "heading": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">�S</div>\n      <div>\n        <h2>😀 Smile</h2>\n        <p>1 of 2 endpoints available</p>\n      </div>\n    </div>",
+    "individualLinks": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">Must hide supplied link</span>\n            <span class=\"tag tag-error\">disabled</span>\n          </div>\n        </div><div class=\"link-item\">\n        <div class=\"link-item-header\">\n          <span class=\"link-item-label\">Second</span>\n          <span class=\"tag tag-success\">Available</span>\n        </div>\n        <div class=\"link-item-url\">https://second.invalid/fixture</div>\n        <div class=\"link-item-actions\">\n          <button class=\"btn btn-secondary btn-sm\" onclick=\"copyText('https://second.invalid/fixture')\">Copy</button>\n        </div>\n      </div></div>\n    </div>"
+  },
+  {
+    "name": "ß A",
+    "slots": [
+      {
+        "label": "VLESS copy",
+        "available": true,
+        "url": "vless://node.invalid/fixture?type=tcp#demo"
+      },
+      {
+        "label": "Other < & '",
+        "available": false,
+        "reason": ""
+      }
+    ],
+    "navigation": "<nav class=\"nav\">\n      <div class=\"nav-brand\">\n        <h1>BezVPN</h1>\n        <span class=\"nav-badge user\">User</span>\n      </div>\n      <div class=\"nav-actions\">\n        <form method=\"post\" action=\"/api/logout\" style=\"display:inline\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Logout</button></form>\n      </div>\n    </nav>",
+    "heading": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">SS</div>\n      <div>\n        <h2>ß A</h2>\n        <p>1 of 2 endpoints available</p>\n      </div>\n    </div>",
+    "individualLinks": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n        <div class=\"link-item-header\">\n          <span class=\"link-item-label\">VLESS copy</span>\n          <span class=\"tag tag-success\">Available</span>\n        </div>\n        <div class=\"link-item-url\">vless://node.invalid/fixture?type=tcp#demo</div>\n        <div class=\"link-item-actions\">\n          <button class=\"btn btn-secondary btn-sm\" onclick=\"copyText('vless://node.invalid/fixture?type=tcp#demo')\">Copy</button>\n        </div>\n      </div><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">Other &lt; &amp; &#39;</span>\n            <span class=\"tag tag-error\">not configured</span>\n          </div>\n        </div></div>\n    </div>"
+  },
+  {
+    "name": "HY2 demo",
+    "slots": [
+      {
+        "label": "HY2 copy",
+        "available": true,
+        "url": "hysteria2://test-node.invalid:443/?sni=host.invalid#demo"
+      }
+    ],
+    "navigation": "<nav class=\"nav\">\n      <div class=\"nav-brand\">\n        <h1>BezVPN</h1>\n        <span class=\"nav-badge user\">User</span>\n      </div>\n      <div class=\"nav-actions\">\n        <form method=\"post\" action=\"/api/logout\" style=\"display:inline\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Logout</button></form>\n      </div>\n    </nav>",
+    "heading": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">HD</div>\n      <div>\n        <h2>HY2 demo</h2>\n        <p>1 of 1 endpoints available</p>\n      </div>\n    </div>",
+    "individualLinks": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n        <div class=\"link-item-header\">\n          <span class=\"link-item-label\">HY2 copy</span>\n          <span class=\"tag tag-success\">Available</span>\n        </div>\n        <div class=\"link-item-url\">hysteria2://test-node.invalid:443/?sni=host.invalid#demo</div>\n        <div class=\"link-item-actions\">\n          <button class=\"btn btn-secondary btn-sm\" onclick=\"copyText('hysteria2://test-node.invalid:443/?sni=host.invalid#demo')\">Copy</button>\n        </div>\n      </div></div>\n    </div>"
+  }
+]

@@ -624,7 +624,7 @@ test("bez dashboard distinguishes the main, AI and manually pinned routes", () =
     setAttribute(name: string, value: string) { this.aria.set(name, value); }
   }
   const nodes = Object.fromEntries([
-    "endpoint-select", "fact-endpoint", "fact-transport", "fact-extra-routes", "endpoint-auto", "endpoint-auto-speed", "candidate-list", "endpoint-current",
+    "endpoint-select", "fact-endpoint", "fact-transport", "fact-extra-routes", "endpoint-auto", "endpoint-auto-speed", "endpoint-auto-balanced", "candidate-list", "endpoint-current",
   ].map(id => [id, new Element()]));
   const document = { activeElement: null, createElement: () => new Element(), getElementById: (id: string) => nodes[id] };
   const endpoint = {
@@ -640,6 +640,13 @@ test("bez dashboard distinguishes the main, AI and manually pinned routes", () =
   const render = (running = true) => runInNewContext(renderer + "\nrenderEndpoints(endpoint, running);", { document, endpoint, running, latestEndpointChecks: new Map() });
   const routes = nodes["candidate-list"].children;
 
+  endpoint.strategy = "balanced";
+  render();
+  assert.equal(nodes["endpoint-current"].textContent, "Активный режим · Авто");
+  assert.equal(nodes["endpoint-auto-balanced"].aria.get("aria-pressed"), "true");
+  assert.equal(nodes["endpoint-auto"].aria.get("aria-pressed"), "false");
+  assert.equal(nodes["endpoint-auto-speed"].aria.get("aria-pressed"), "false");
+  endpoint.strategy = "maxspeed";
   render();
   assert.equal(nodes["endpoint-current"].textContent, "Активный режим · Auto Speed");
   assert.equal(nodes["endpoint-auto"].aria.get("aria-pressed"), "false");

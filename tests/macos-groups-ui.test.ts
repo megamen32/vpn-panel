@@ -9,6 +9,10 @@ test("group editor starts closed and puts deletion behind a separate confirmatio
   assert.match(macosGroupsHtml,/id="group-editor"[^>]*hidden/);
   assert.match(macosGroupsHtml,/id="group-confirm-no"/);
 });
+test("group editor offers balanced Auto so groups migrated to it keep their strategy", () => {
+  assert.match(macosGroupsHtml,/<option value="balanced">[^<]*Авто[^<]*<\/option>/);
+  assert.match(macosGroupsJs,/g\.strategy==="balanced"\?"Задержка и скорость"/);
+});
 test("group draft keeps optional thresholds absent and preserves identity, enabled state and units", () => {
   const src=macosGroupsJs.slice(macosGroupsJs.indexOf("function groupThreshold("),macosGroupsJs.indexOf("async function changeGroup("));
   const values: Record<string,string>={"group-name":" Видео ","group-country":"fi","group-strategy":"maxspeed","group-domains":"youtube.com\ninstagram.com, youtube.com","group-latency":"","group-speed":"25.5","group-check":"neutral"};

@@ -1,0 +1,57 @@
+[
+  {
+    "rows": [],
+    "html": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div style=\"color:var(--text-muted);font-size:13px\">No links available</div></div>\n    </div>"
+  },
+  {
+    "rows": [
+      {
+        "label": "Frankfurt"
+      }
+    ],
+    "html": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">Frankfurt</span>\n            <span class=\"tag tag-error\">not configured</span>\n          </div>\n        </div></div>\n    </div>"
+  },
+  {
+    "rows": [
+      {
+        "label": "Хельсинки",
+        "reason": "не настроено"
+      }
+    ],
+    "html": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">Хельсинки</span>\n            <span class=\"tag tag-error\">не настроено</span>\n          </div>\n        </div></div>\n    </div>"
+  },
+  {
+    "rows": [
+      {
+        "label": "",
+        "reason": ""
+      }
+    ],
+    "html": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\"></span>\n            <span class=\"tag tag-error\">not configured</span>\n          </div>\n        </div></div>\n    </div>"
+  },
+  {
+    "rows": [
+      {
+        "label": "A & <B> 'C' \"D\" __BEZ_ACCOUNT_SLOT_REASON__",
+        "reason": "E & <F> 'G' \"H\" __BEZ_ACCOUNT_SLOT_LIST__"
+      }
+    ],
+    "html": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">A &amp; &lt;B&gt; &#39;C&#39; &quot;D&quot; __BEZ_ACCOUNT_SLOT_REASON__</span>\n            <span class=\"tag tag-error\">E &amp; &lt;F&gt; &#39;G&#39; &quot;H&quot; __BEZ_ACCOUNT_SLOT_LIST__</span>\n          </div>\n        </div></div>\n    </div>"
+  },
+  {
+    "rows": [
+      {
+        "label": "First",
+        "reason": " "
+      },
+      {
+        "label": "Second",
+        "reason": "offline"
+      },
+      {
+        "label": "Third"
+      }
+    ],
+    "html": "<div class=\"card\">\n      <div class=\"card-header\"><h3>Individual links</h3></div>\n      <div class=\"link-list\"><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">First</span>\n            <span class=\"tag tag-error\"> </span>\n          </div>\n        </div><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">Second</span>\n            <span class=\"tag tag-error\">offline</span>\n          </div>\n        </div><div class=\"link-item\">\n          <div class=\"link-item-header\">\n            <span class=\"link-item-label\">Third</span>\n            <span class=\"tag tag-error\">not configured</span>\n          </div>\n        </div></div>\n    </div>"
+  }
+]

@@ -7,6 +7,26 @@ import test from "node:test";
 
 const scriptPath = new URL("../scripts/apply-endpoint-health.py", import.meta.url).pathname;
 
+test("health counts only tunnel observations from the same network and probe target", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "bez-network-"));
+  try {
+    const input = path.join(dir, "run.json");
+    writeFileSync(input, JSON.stringify({ target: { id: "lan-server44", networkClass: "lan" },
+      endpoints: [{ endpoint: "us-hysteria2", eligible: true, checks: [] }] }));
+    writeFileSync(path.join(dir, "psql"), `#!/bin/sh
+sql=$(cat)
+case "$sql $*" in
+  *"target_id = :'target'"*"network_class = :'network'"*"target=lan-server44"*"network=lan"*) echo 'us-hysteria2|3|3|now' ;;
+  *) echo 'us-hysteria2|6|3|now' ;;
+esac\n`, {mode: 0o755});
+    const out = spawnSync("python3", [scriptPath, input], {encoding: "utf8",
+      env: {...process.env, DATABASE_URL: "postgresql://fixture", PATH: dir + ":" + process.env.PATH}});
+    assert.equal(out.status, 0, out.stderr);
+    const [route] = JSON.parse(out.stdout).results;
+    assert.deepEqual([route.pass, route.fail], [3, 0]);
+  } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
 function runHealthAssertion(eligible: boolean) {
   const directory = mkdtempSync(path.join(tmpdir(), "vpn-health-test-"));
   const resultPath = path.join(directory, "result.json");

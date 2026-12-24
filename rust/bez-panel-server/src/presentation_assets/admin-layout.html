@@ -1,0 +1,68 @@
+<div class="app-layout" id="admin-layout">
+__BEZ_ADMIN_PAD_697E__
+  <aside class="sidebar" aria-label="Main navigation">
+    <div class="sidebar-header">
+      <h1>BezVPN</h1>
+      <p>Admin panel</p>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Workspace</div>
+        <a href="/admin" class="sidebar-link __BEZ_ADMIN_ACTIVE_697E__">
+          <span>Administration</span>
+        </a>
+        <a href="/admin/tests" class="sidebar-link __BEZ_ADMIN_ACTIVE_697E__">
+          <span>Tests</span>
+        </a>
+        <a href="/admin/vps" class="sidebar-link __BEZ_ADMIN_ACTIVE_697E__">
+          <span>Servers</span>
+        </a>
+        <a href="/install" class="sidebar-link">
+          <span>Download Bez</span>
+        </a>
+      </div>
+      <div class="sidebar-section">
+      <div class="sidebar-section-title">Сеть</div>
+        <a href="/admin/network" class="sidebar-link __BEZ_ADMIN_ACTIVE_697E__" title="Что где работает в домашней сети и как идёт трафик">
+          <span>Карта сети</span>
+        </a>
+        <a href="/admin/smart-dns" class="sidebar-link __BEZ_ADMIN_ACTIVE_697E__">
+          <span>Smart DNS</span>
+        </a>
+        <a href="/admin/router/desync" class="sidebar-link __BEZ_ADMIN_ACTIVE_697E__" title="Live control of the router DPI desync and its protected address list">
+          <span>DPI desync</span>
+        </a>
+        <a href="/admin/tests#current-endpoints" class="sidebar-link __BEZ_ADMIN_ACTIVE_697E__" title="Current endpoint state and check history">
+          <span>Endpoints</span>
+        </a>
+      </div>
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">Session</div>
+        <form method="post" action="/api/logout" style="margin:0">
+          <button type="submit" class="sidebar-link" style="width:100%;border:none;background:none;cursor:pointer">
+            <span>Log out</span>
+          </button>
+        </form>
+      </div>
+    </nav>
+  </aside>
+    <main class="main-content ">__BEZ_ADMIN_BODY_697E__</main>
+    <button class="sidebar-toggle" type="button" aria-label="Show or hide the menu" title="Show or hide the menu" onclick="toggleSidebar()">☰</button>
+  </div>
+  <script>
+    function toggleSidebar() {
+      const layout = document.getElementById('admin-layout');
+      if (window.matchMedia('(max-width: 768px)').matches) {
+        layout.classList.toggle('sidebar-mobile-open');
+        return;
+      }
+      layout.classList.toggle('sidebar-collapsed');
+      localStorage.setItem('sidebar-collapsed', layout.classList.contains('sidebar-collapsed'));
+    }
+    document.addEventListener('DOMContentLoaded', () => {
+      const layout = document.getElementById('admin-layout');
+      if (!window.matchMedia('(max-width: 768px)').matches && localStorage.getItem('sidebar-collapsed') === 'true') {
+        layout.classList.add('sidebar-collapsed');
+      }
+    });
+  </script>

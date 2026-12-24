@@ -10,7 +10,8 @@ export const BEZ_SUPPORT = {
   "profile-smart": {label:"Профиль Smart", macos:{action:"profile",value:"smart"}, windows:{action:"profile",value:"smart"}},
   "profile-full": {label:"Профиль Full", macos:{action:"profile",value:"full"}, windows:{action:"profile",value:"full"}},
   "auto-speed": {label:"Auto Speed", macos:{action:"endpoint-auto-speed"}, windows:null},
-  "auto-ping": {label:"Auto Ping", macos:{action:"endpoint-auto-ping"}, windows:null}
+  "auto-ping": {label:"Auto Ping", macos:{action:"endpoint-auto-ping"}, windows:null},
+  "auto-balanced": {label:"Авто", macos:{action:"endpoint-auto-balanced"}, windows:null}
 } as const;
 export type BezSupportAction=keyof typeof BEZ_SUPPORT;
 export type BezSupportPlatform="macos"|"windows";

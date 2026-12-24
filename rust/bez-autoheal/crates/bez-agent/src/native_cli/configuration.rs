@@ -185,7 +185,9 @@ pub(super) fn materialize(
         }
     }
     let all = candidates(&config);
-    if !matches!(endpoint, "auto" | "auto-maxspeed") && !all.contains(&endpoint.into()) {
+    if !matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced")
+        && !all.contains(&endpoint.into())
+    {
         return Err("unknown endpoint".into());
     }
     if config["observatory"].is_object() {
@@ -343,7 +345,7 @@ pub(super) fn materialize(
         }
         rules.push(r.clone());
     }
-    if !matches!(endpoint, "auto" | "auto-maxspeed") {
+    if !matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced") {
         for r in &mut rules {
             if r.as_object_mut()
                 .ok_or("invalid routing rule")?
@@ -367,7 +369,7 @@ pub(super) fn materialize(
             "settings":{"address":"192.0.2.1","port":dest,"network":"tcp"},"sniffing":{"enabled":true,"destOverride":[proto]}}));
     }
     let mut checks = Vec::new();
-    if matches!(endpoint, "auto" | "auto-maxspeed") {
+    if matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced") {
         for r in &rules {
             if let Some(tag) = r["balancerTag"].as_str() {
                 let row = (format!("bez-canary-{tag}"), "balancerTag", tag.to_string());
@@ -411,7 +413,7 @@ pub(super) fn materialize(
                     .selection
                     .as_ref()
                     .is_some_and(|selection| selection.allow_system)
-                && matches!(endpoint, "auto" | "auto-maxspeed")
+                && matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced")
         })
         .map(sites::site_group_tag)
         .collect::<std::collections::BTreeSet<_>>();
@@ -848,13 +850,16 @@ pub(super) fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
         return Ok(format!("bez: endpoint selection is {endpoint}\n"));
     }
     let base = base_config(root)?;
-    if !matches!(endpoint, "auto" | "auto-maxspeed")
+    if !matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced")
         && !candidates(&base).contains(&endpoint.to_string())
     {
         return Err("unknown endpoint; run bez endpoint list".into());
     }
-    if matches!(endpoint, "auto" | "auto-maxspeed")
-        && matches!(previous.as_str(), "auto" | "auto-maxspeed")
+    if matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced")
+        && matches!(
+            previous.as_str(),
+            "auto" | "auto-maxspeed" | "auto-balanced"
+        )
     {
         atomic_write(&root.join("endpoint"), format!("{endpoint}\n").as_bytes())?;
         let mut settings = optional_json(&root.join("auto-heal.json"), json!({}))?;
@@ -878,7 +883,7 @@ pub(super) fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
             restart_daemon(root)?;
             check_traffic(root)?;
         }
-        if matches!(endpoint, "auto" | "auto-maxspeed") {
+        if matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced") {
             let mut settings = optional_json(&root.join("auto-heal.json"), json!({}))?;
             settings["backgroundEnabled"] = json!(true);
             atomic_write(
@@ -1210,7 +1215,7 @@ pub(super) fn set_country(root: &Path, profile: &str, cc: &str, ai: &str) -> Res
     }
     if !matches!(
         DesktopSnapshot::read(root)?.selected_endpoint.as_str(),
-        "auto" | "auto-maxspeed"
+        "auto" | "auto-maxspeed" | "auto-balanced"
     ) {
         return Err("enable automatic endpoints before choosing a country".into());
     }

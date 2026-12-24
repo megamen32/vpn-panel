@@ -25,7 +25,7 @@ export const macosGroupsHtml = String.raw`<section id="site-groups">
       <p class="hint">Двухбуквенные коды стран и адреса публичного выхода, с которого отправляется запрос. Это не адрес сайта назначения. Разделяйте записи строками, пробелами или запятыми. Совпадение с любым из списков блокирует соединение; списки можно оставить пустыми, чтобы требовать только проверенный выход.</p>
       <p class="hint">Непроверенный выход блокируется. Защита действует поверх Direct для соединений через Bez. Проверяется IPv4 TCP-выход; UDP группы блокируется. Внешний VPN может направлять отдельные домены иначе, чем проверочный запрос: такой отдельный путь этой проверкой не подтверждён.</p>
     </div>
-    <label>Как выбирать маршрут<select id="group-strategy"><option value="maxspeed">По скорости загрузки</option><option value="leastping">По задержке</option></select></label>
+    <label>Как выбирать маршрут<select id="group-strategy"><option value="balanced">Авто: задержка и скорость</option><option value="maxspeed">По скорости загрузки</option><option value="leastping">По задержке</option></select></label>
     <label>Проверочный сервис<select id="group-check"><option value="neutral">Нейтральная проверка HTTPS</option></select></label>
     <p class="hint">По желанию Bez дополнительно проверяет известный сервис. Список ваших сайтов не используется для фоновых запросов.</p>
     <div class="group-fields"><label>Максимальный отклик, мс<input id="group-latency" type="number" min="0" max="60000" step="any" placeholder="Без порога"></label>
@@ -118,7 +118,7 @@ function renderGroups(data) {
   for(const g of data.groups){
     const row=document.createElement("div"), copy=document.createElement("div"), name=document.createElement("strong"), meta=document.createElement("small"), actions=document.createElement("div"), toggle=document.createElement("button"), btn=document.createElement("button");
     row.className="group-row"; row.dataset.enabled=String(g.enabled!==false); name.textContent=g.name;
-    const parts=[g.enabled===false?"Выключена · основной маршрут":"Включена",g.domains.length+" доменов",groupCountryLabel(data.countries,g.country),g.strategy==="maxspeed"?"По скорости":"По задержке"];
+    const parts=[g.enabled===false?"Выключена · основной маршрут":"Включена",g.domains.length+" доменов",groupCountryLabel(data.countries,g.country),g.strategy==="balanced"?"Задержка и скорость":g.strategy==="maxspeed"?"По скорости":"По задержке"];
     if(g.selection?.mode==="sticky")parts.push("IP удерживается");
     if(g.selection?.allowSystem)parts.push("Проверенный системный выход разрешён");
     if(g.egressGuard){

@@ -62,9 +62,17 @@ test("Working only restricts to freshly verified routes but retains quality orde
   assert.deepEqual(selected.map((item) => item.id), ["good-fast", "good-slow"]);
 });
 
-test("Working only loses stale routes and recovers them after successful checks", () => {
+test("Working only never publishes an empty subscription when no route is freshly verified", () => {
   const stale = health.map((row) => ({ ...row, checked_at: new Date(now - 90 * 60000).toISOString() }));
-  assert.deepEqual(orderAccountSubscriptionEndpoints(endpoints, [], stale, "working", now), []);
+  // A stale prober or a broad outage falls back to the All order instead of
+  // handing every client an empty list.
+  assert.deepEqual(orderAccountSubscriptionEndpoints(endpoints, [], stale, "working", now).map((item) => item.id),
+    orderAccountSubscriptionEndpoints(endpoints, [], stale, "all", now).map((item) => item.id));
+  assert.equal(orderAccountSubscriptionEndpoints(endpoints, [], stale, "working", now).length, 4);
+  assert.deepEqual(orderAccountSubscriptionEndpoints(endpoints, [], [], "working", now).length, 4);
+});
+
+test("Working only recovers a route after successful checks", () => {
   assert.deepEqual(orderAccountSubscriptionEndpoints(endpoints, [], [evidence("failed", 4, 0)], "working", now)
     .map((item) => item.id), ["failed"]);
 });

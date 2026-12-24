@@ -292,6 +292,7 @@ pub struct MenuContext {
 pub enum EndpointSelection {
     AutoPing,
     AutoSpeed,
+    AutoBalanced,
     Manual(EndpointId),
 }
 
@@ -484,11 +485,13 @@ fn endpoint_items(input: &TrayInput, context: MenuContext) -> Result<Vec<MenuIte
     for (title, selection) in [
         ("Auto Ping", EndpointSelection::AutoPing),
         ("Auto Speed", EndpointSelection::AutoSpeed),
+        ("Авто", EndpointSelection::AutoBalanced),
     ] {
         let checked = matches!(
             (&selection, input.endpoint.selected.as_deref()),
             (EndpointSelection::AutoPing, Some("auto"))
                 | (EndpointSelection::AutoSpeed, Some("auto-maxspeed"))
+                | (EndpointSelection::AutoBalanced, Some("auto-balanced"))
         );
         let mut item = MenuItemView::command(title, TrayAction::SelectEndpoint(selection));
         item.enabled = enabled;
@@ -700,6 +703,7 @@ pub fn endpoint_selection(
     match mode {
         "auto" => Ok(EndpointSelection::AutoPing),
         "auto-maxspeed" => Ok(EndpointSelection::AutoSpeed),
+        "auto-balanced" => Ok(EndpointSelection::AutoBalanced),
         "manual" => endpoint
             .filter(|value| !value.trim().is_empty())
             .map(|value| EndpointSelection::Manual(value.to_owned()))

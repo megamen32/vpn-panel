@@ -1,0 +1,52 @@
+[
+  {
+    "method": "GET",
+    "path": "/geo/geoip.dat",
+    "status": 200,
+    "cache": "public, max-age=3600",
+    "type": "application/octet-stream",
+    "length": 18,
+    "body": "inert geo fixture\n"
+  },
+  {
+    "method": "HEAD",
+    "path": "/geo/geoip.dat",
+    "status": 200,
+    "cache": "public, max-age=3600",
+    "type": "application/octet-stream",
+    "length": 18,
+    "body": ""
+  },
+  {
+    "method": "GET",
+    "path": "/geo/ru-domains.json",
+    "status": 503,
+    "cache": "no-store",
+    "type": "application/json; charset=utf-8",
+    "body": "{\"error\":\"geo asset is not available\"}"
+  },
+  {
+    "method": "GET",
+    "path": "/geo/geosite.dat",
+    "status": 503,
+    "cache": "no-store",
+    "type": "application/json; charset=utf-8",
+    "body": "{\"error\":\"geo asset is not available\"}"
+  },
+  {
+    "method": "GET",
+    "path": "/geo/secret.json",
+    "status": 404,
+    "cache": "no-store",
+    "type": "application/json; charset=utf-8",
+    "body": "{\"error\":\"unknown geo asset\"}"
+  },
+  {
+    "method": "GET",
+    "path": "/geo/%2Foutside.json",
+    "status": 404,
+    "cache": "no-store",
+    "type": "application/json; charset=utf-8",
+    "body": "{\"error\":\"unknown geo asset\"}"
+  }
+]

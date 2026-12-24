@@ -1,0 +1,22 @@
+[package]
+name = "bez-panel-server"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.82"
+
+[features]
+subscription-pg-sqlx = ["dep:sqlx", "dep:home"]
+
+[dependencies]
+axum = { version = "=0.7.9", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "=1.42.0", features = ["fs", "io-util", "macros", "net", "rt", "time"] }
+
+sqlx = { version = "=0.8.6", optional = true, default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
+# SQLx's transitive home range also permits new releases above the current MSRV.
+home = { version = "=0.5.11", optional = true }
+
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+tower = { version = "=0.5.3", features = ["util"] }

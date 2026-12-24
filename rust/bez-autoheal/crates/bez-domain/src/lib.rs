@@ -6,12 +6,16 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod account_endpoint_scope;
+pub mod auto_route;
 pub mod codex;
 pub mod geo;
 pub mod guarded_start;
 pub mod infrastructure;
 pub mod macos_reducer;
+pub mod measurement_dimensions;
 pub mod openai;
+pub mod subscription_consistency;
 pub mod telegram;
 
 pub use macos_reducer::{
@@ -1132,3 +1136,6 @@ mod tests {
             .any(|effect| matches!(effect, Effect::RollbackSelector { .. })));
     }
 }
+
+pub mod benchmark_expectation;
+pub mod target_probe_state;

@@ -158,6 +158,10 @@
       "value": "none",
       "requiresRunning": true
     },
+    "endpoint-auto-balanced": {
+      "value": "none",
+      "requiresRunning": true
+    },
     "update": {
       "value": "none"
     },
@@ -287,6 +291,14 @@
           "kind": "status",
           "labelPath": "endpoint.statusLabel",
           "omitEmpty": true
+        },
+        {
+          "id": "auto-balanced",
+          "kind": "action",
+          "label": "Авто: задержка и скорость",
+          "action": "endpoint-auto-balanced",
+          "selectedPath": "endpoint.strategy",
+          "selectedValue": "balanced"
         },
         {
           "id": "auto-ping",

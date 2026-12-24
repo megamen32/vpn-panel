@@ -16,6 +16,8 @@ pub struct Generation(pub u64);
 pub enum Strategy {
     LeastPing,
     MaxSpeed,
+    /// Expected wait for a reference fetch: latency plus transfer time.
+    Balanced,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

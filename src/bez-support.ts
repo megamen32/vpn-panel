@@ -18,7 +18,7 @@ export const deviceStateSchema = z.object({
   running:z.boolean(),
   profile:z.enum(["smart","all","ru","custom","full","except-ru","unknown"]),
   connection:z.enum(["local","http","socks","vpn","smart-dns","off","global","unknown"]),
-  strategy:z.enum(["leastping","maxspeed","manual","unknown"]).optional(),
+  strategy:z.enum(["leastping","maxspeed","balanced","manual","unknown"]).optional(),
   activeRoutes:z.array(z.object({group:z.string().regex(/^[a-zA-Z0-9_.-]{1,96}$/),endpoint:z.string().regex(/^[a-zA-Z0-9_.-]{1,96}$/)}).strict()).max(24).optional(),
   diagnostics:z.object({status:z.enum(["healthy","degraded","unavailable","error","unknown","disabled","stopped","manual"]),lastCheck:z.string().datetime().nullable()}).strict().optional(),
 }).strict();
@@ -209,7 +209,8 @@ export function bezDeviceReportsCard(accountId:string,data?:BezDeviceReports,loc
   "profile-smart": "Smart profile",
   "profile-full": "Full profile",
   "auto-speed": "Auto Speed",
-  "auto-ping": "Auto Ping"
+  "auto-ping": "Auto Ping",
+  "auto-balanced": "Auto"
 };
   const esc=(v:unknown)=>escapeHtml(String(v??""));
   const fmt=(v:unknown,unit:string)=>typeof v==="number"&&Number.isFinite(v)?esc(v.toFixed(1))+" "+unit:text.noMeasurement;

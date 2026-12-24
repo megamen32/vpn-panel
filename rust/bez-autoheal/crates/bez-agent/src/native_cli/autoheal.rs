@@ -518,7 +518,9 @@ fn group_policy(context_policy: &Value, group: &str, endpoint: &str) -> Result<G
         strategy: match prefs.map(|group| group.strategy) {
             Some(SiteGroupStrategy::MaxSpeed) => Strategy::MaxSpeed,
             Some(SiteGroupStrategy::LeastPing) => Strategy::LeastPing,
+            Some(SiteGroupStrategy::Balanced) => Strategy::Balanced,
             None if endpoint == "auto-maxspeed" => Strategy::MaxSpeed,
+            None if endpoint == "auto-balanced" => Strategy::Balanced,
             None => Strategy::LeastPing,
         },
         country: prefs
@@ -731,7 +733,16 @@ fn compare_strategy_samples(a: &Sample, b: &Sample, policy: &GroupPolicy) -> std
             .speed_mbps
             .unwrap_or(0.0)
             .total_cmp(&a.speed_mbps.unwrap_or(0.0)),
+        Strategy::Balanced => balanced_cost(a).total_cmp(&balanced_cost(b)),
     }
+}
+/// Expected wait for the reference fetch; unmeasured latency sorts last.
+fn balanced_cost(sample: &Sample) -> f64 {
+    bez_domain::auto_route::expected_fetch_ms(
+        sample.service_latency_ms.or(sample.latency_ms),
+        sample.speed_mbps,
+    )
+    .unwrap_or(f64::INFINITY)
 }
 fn compare_samples(a: &Sample, b: &Sample, policy: &GroupPolicy) -> std::cmp::Ordering {
     preferred_sample(b, policy)
@@ -741,7 +752,9 @@ fn compare_samples(a: &Sample, b: &Sample, policy: &GroupPolicy) -> std::cmp::Or
 }
 fn strategy_measured(sample: &Sample, policy: &GroupPolicy) -> bool {
     match policy.strategy {
-        Strategy::LeastPing => sample.service_latency_ms.or(sample.latency_ms).is_some(),
+        Strategy::LeastPing | Strategy::Balanced => {
+            sample.service_latency_ms.or(sample.latency_ms).is_some()
+        }
         Strategy::MaxSpeed => sample
             .speed_mbps
             .is_some_and(|speed| speed.is_finite() && speed > 0.0),
@@ -834,6 +847,10 @@ fn proposed_target(active: &str, samples: &[Sample], policy: &GroupPolicy) -> Op
                             && after - before >= (before * 0.20).max(1.0)
                     })
             }
+            Strategy::Balanced => bez_domain::auto_route::balanced_improves(
+                balanced_cost(current),
+                balanced_cost(candidate),
+            ),
         };
         if better {
             return Some(candidate.endpoint.clone());
@@ -1302,6 +1319,52 @@ mod tests {
         policy.min_speed_mbps = None;
         samples[0].reachable = false;
         assert_eq!(initial_target(&samples, &policy), None);
+    }
+    fn route(endpoint: &str, latency_ms: u32, speed_mbps: Option<f64>) -> Sample {
+        Sample {
+            endpoint: endpoint.into(),
+            reachable: true,
+            latency_ms: Some(latency_ms),
+            speed_mbps,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn balanced_auto_prefers_the_shorter_wait_over_raw_throughput() {
+        let policy = group_policy(&json!({}), "bez-de", "auto-balanced").unwrap();
+        assert_eq!(policy.strategy, Strategy::Balanced);
+        // 900 Mbit/s that answers after 3 s loses to 40 Mbit/s that answers at once.
+        let samples = vec![
+            route("de-a", 3_000, Some(900.0)),
+            route("de-b", 150, Some(40.0)),
+        ];
+        assert_eq!(initial_target(&samples, &policy), Some("de-b".into()));
+        // With similar latency, throughput decides.
+        let samples = vec![
+            route("de-a", 300, Some(3.0)),
+            route("de-b", 330, Some(60.0)),
+        ];
+        assert_eq!(initial_target(&samples, &policy), Some("de-b".into()));
+        // A measured latency is enough to start; speed is optional.
+        let samples = vec![route("de-a", 400, None), route("de-b", 200, None)];
+        assert_eq!(initial_target(&samples, &policy), Some("de-b".into()));
+    }
+    #[test]
+    fn balanced_auto_switches_only_for_a_clear_saving() {
+        let policy = group_policy(&json!({}), "bez-de", "auto-balanced").unwrap();
+        let close = vec![
+            route("de-a", 300, Some(50.0)),
+            route("de-b", 260, Some(55.0)),
+        ];
+        assert_eq!(proposed_target("de-a", &close, &policy), None);
+        let clear = vec![
+            route("de-a", 1_500, Some(50.0)),
+            route("de-b", 250, Some(30.0)),
+        ];
+        assert_eq!(
+            proposed_target("de-a", &clear, &policy),
+            Some("de-b".into())
+        );
     }
 }
 

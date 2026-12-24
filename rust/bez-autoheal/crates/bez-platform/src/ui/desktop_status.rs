@@ -84,8 +84,15 @@ pub fn legacy_status_view(input: LegacyStatusInput<'_>) -> LegacyStatusView {
         .as_str()
         .unwrap_or("unknown")
         .to_owned();
-    let manual =
-        !["auto", "auto-maxspeed", "auto-leastping", "unknown", ""].contains(&selected.as_str());
+    let manual = ![
+        "auto",
+        "auto-maxspeed",
+        "auto-balanced",
+        "auto-leastping",
+        "unknown",
+        "",
+    ]
+    .contains(&selected.as_str());
     let primary = state["endpoint"]["active"].clone();
     let mut active = Map::new();
     let mut routes = legacy_routes(&state["endpoint"]["routes"]);

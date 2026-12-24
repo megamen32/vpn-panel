@@ -399,6 +399,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             change_endpoint(&root, "auto-maxspeed")
         }
         ["endpoint", "auto", "leastping"] => change_endpoint(&root, "auto"),
+        ["endpoint", "auto", "balanced"] => change_endpoint(&root, "auto-balanced"),
         ["endpoint", name] => change_endpoint(&root, name),
         ["telemetry", mode] => {
             let action = match *mode {
@@ -622,7 +623,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     }
 }
 fn help() -> &'static str {
-    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed]|<route>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
+    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -3200,7 +3201,7 @@ fn snapshot_base(root: &Path) -> Result<Value> {
         "configuration":{"available":config_error.is_none()&&runtime_error.is_none(),"error":config_error.or(runtime_error)},
         "routing":{"mode":match d.profile.as_str(){"all"=>"full","ru"=>"except-ru",v=>v}},"profile":d.profile,
         "endpoint":{"selected":d.selected_endpoint,"active":active,"activeVerified":active.is_some(),"routes":routes,
-          "strategy":if d.selected_endpoint=="auto-maxspeed"{"maxspeed"}else{"leastping"},"candidates":nodes},
+          "strategy":bez_domain::auto_route::endpoint_strategy_name(&d.selected_endpoint),"candidates":nodes},
         "proxy":{"http":format!("http://127.0.0.1:{}",d.http_port),"socks":format!("socks5h://127.0.0.1:{}",d.socks_port),
             "readbackAvailable":proxy_result.is_ok(),"error":proxy_result.err().map(|error|error.to_string())},
         "proxyManaged":global,"network":services,

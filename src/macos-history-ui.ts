@@ -113,6 +113,14 @@ export const macosHistoryCss = String.raw`
     .history-plot svg .grid { stroke:var(--line); stroke-width:1; }
     .history-plot svg text { fill:var(--muted); font-size:9px; font-family:inherit; }
     .history-plot svg .trend-line { fill:none; stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round; }
+    .history-plot { position:relative; }
+    .history-plot svg { cursor:crosshair; touch-action:pan-y; }
+    .history-plot svg .hover-guide { stroke:var(--muted); stroke-width:1; stroke-dasharray:3 3; pointer-events:none; }
+    .history-tip { position:absolute; z-index:5; pointer-events:none; transform:translate(-50%,calc(-100% - 10px)); background:#11131c; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:12px; line-height:1.35; white-space:nowrap; box-shadow:0 6px 18px rgba(0,0,0,.35); }
+    .history-tip[data-side="start"] { transform:translate(0,calc(-100% - 10px)); }
+    .history-tip[data-side="end"] { transform:translate(-100%,calc(-100% - 10px)); }
+    .history-tip strong { display:block; font-size:14px; font-weight:650; }
+    .history-tip small { color:var(--muted); font-size:11px; }
     .history-plot-empty { min-height:135px; display:grid; place-items:center; color:var(--muted); font-size:12px; text-align:center; }
     .history-chart-note { margin:10px 0 0; color:var(--muted); font-size:11px; line-height:1.5; }
     .history-evidence { margin-top:12px; padding-top:11px; border-top:1px solid var(--line); }
@@ -156,8 +164,21 @@ function historyNiceMax(max) {
   const scaled = max/unit;
   return ([1,2,2.5,5,10].find(v=>v>=scaled)||10)*unit;
 }
+// Balanced Auto: expected wait for 1 MiB = latency + transfer time (ms).
+function historyBalancedCost(row) {
+  const ping=row.ping?.median, speed=row.speed?.median;
+  if (!historyValid(ping)) return null;
+  return ping + 8388.608/(historyValid(speed) && speed>0 ? speed : 10);
+}
 function historySortRows(routes, sort, strategy) {
   const rows = Object.values(routes || {}).slice();
+  if (sort === "auto" && strategy === "balanced") {
+    return rows.sort((a,b)=>{
+      const av=historyBalancedCost(a), bv=historyBalancedCost(b);
+      if ((av===null)!==(bv===null)) return av===null ? 1 : -1;
+      return (av===null ? 0 : av-bv) || String(a.endpoint).localeCompare(String(b.endpoint));
+    });
+  }
   const mode = sort === "auto" ? (strategy === "maxspeed" ? "speed" : "ping") : sort;
   function value(row) { return mode === "reliability" ? row.reliability : row[mode]?.[sort === "auto" ? "score" : "median"]; }
   return rows.sort((a,b)=>{
@@ -295,6 +316,12 @@ function historySvg(tag,attrs) {
   for(const [k,v] of Object.entries(attrs||{}))node.setAttribute(k,String(v));
   return node;
 }
+// Nearest mark in time, so the whole chart area answers the pointer.
+function historyNearest(marks,t) {
+  let best=null;
+  for(const m of marks){ if(!best || Math.abs(m.t-t)<Math.abs(best.t-t)) best=m; }
+  return best;
+}
 function historyPlot(series,title,unit,color,start,end,failures=[],prominent=false) {
   const panel=historyNode("div",null,"history-plot");
   const points=(series||[]).filter(p=>Array.isArray(p)&&historyValid(p[0])&&historyValid(p[1])&&p[0]>=start&&p[0]<=end).sort((a,b)=>a[0]-b[0]);
@@ -353,7 +380,31 @@ function historyPlot(series,title,unit,color,start,end,failures=[],prominent=fal
     const mark=historySvg("path",{d:"M"+(cx-2.5)+" "+(yy-2.5)+" l5 5 M"+(cx-2.5)+" "+(yy+2.5)+" l5 -5",stroke:"#f1a4b1","stroke-width":1.4});
     const tip=historySvg("title");tip.textContent=historyAt(p[0])+" · маршрут недоступен";mark.append(tip);svg.append(mark);
   }
-  panel.append(svg);return panel;
+  const marks=points.map(p=>({t:p[0],v:p[1]})).concat(missing.map(p=>({t:p[0],v:null})));
+  const guide=historySvg("line",{x1:0,y1:top,x2:0,y2:top+ph,class:"hover-guide",visibility:"hidden"});
+  const dot=historySvg("circle",{cx:0,cy:0,r:4.5,fill:color,stroke:"#ffffff","stroke-width":1.5,visibility:"hidden","pointer-events":"none"});
+  svg.append(guide,dot);
+  const hover=historyNode("div",null,"history-tip");hover.hidden=true;
+  const hide=()=>{guide.setAttribute("visibility","hidden");dot.setAttribute("visibility","hidden");hover.hidden=true;};
+  const show=event=>{
+    const box=svg.getBoundingClientRect();
+    if(!box.width||!box.height)return;
+    const vx=(event.clientX-box.left)*width/box.width;
+    const t=start+(Math.max(left,Math.min(width-right,vx))-left)/pw*(end-start);
+    const m=historyNearest(marks,t);
+    if(!m)return;
+    const cx=x(m.t), cy=m.v===null?top+ph-3:y(m.v);
+    guide.setAttribute("x1",cx);guide.setAttribute("x2",cx);guide.setAttribute("visibility","visible");
+    dot.setAttribute("cx",cx);dot.setAttribute("cy",cy);dot.setAttribute("fill",m.v===null?"#f1a4b1":color);dot.setAttribute("visibility","visible");
+    hover.replaceChildren(historyNode("strong",m.v===null?"Маршрут недоступен":historyNum(m.v,unit==="мс"?0:1)+" "+unit),historyNode("small",historyAt(m.t)));
+    const outer=panel.getBoundingClientRect();
+    hover.dataset.side=cx<width*0.25?"start":cx>width*0.75?"end":"";
+    hover.style.left=(box.left-outer.left+cx*box.width/width).toFixed(1)+"px";
+    hover.style.top=(box.top-outer.top+cy*box.height/height).toFixed(1)+"px";
+    hover.hidden=false;
+  };
+  svg.onpointermove=show;svg.onpointerdown=show;svg.onpointerleave=hide;
+  panel.append(svg,hover);return panel;
 }
 const dashboardHistory = {data:null,group:null,period:6,rowsKey:"",trendKey:"",network:null,request:0,loadedAt:0};
 function dashboardPlotState(message) {

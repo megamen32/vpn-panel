@@ -278,9 +278,7 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
                     "selected": desktop.selected_endpoint,
                     "active": serde_json::Value::Null,
                     "activeVerified": false,
-                    "strategy": if desktop.selected_endpoint == "auto-maxspeed" {
-                        "maxspeed"
-                    } else { "leastping" }
+                    "strategy": bez_domain::auto_route::endpoint_strategy_name(&desktop.selected_endpoint)
                 });
                 if wants_list {
                     let path = std::env::var_os("BEZ_XRAY_CONFIG")

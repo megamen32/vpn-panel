@@ -217,10 +217,12 @@ pub(super) fn settings_changed() {
 fn measurement_batches(receipt: &Value) -> std::collections::BTreeMap<String, Vec<Value>> {
     let mut groups = std::collections::BTreeMap::<String, Vec<Value>>::new();
     for row in receipt["checks"].as_array().into_iter().flatten() {
-        let Some(strategy) = row["strategy"]
-            .as_str()
-            .filter(|value| matches!(*value, "leastping" | "maxspeed"))
-        else {
+        // The panel keeps two report kinds; a balanced run measures speed too.
+        let Some(strategy) = row["strategy"].as_str().and_then(|value| match value {
+            "leastping" | "maxspeed" => Some(value),
+            "balanced" => Some("maxspeed"),
+            _ => None,
+        }) else {
             continue;
         };
         let valid = |value: &str| valid_tag(value) && value.as_bytes()[0].is_ascii_alphanumeric();
@@ -295,7 +297,7 @@ fn device_state(snapshot: &Value) -> Value {
     json!({"platform":"macos","version":super::runtime_release_version(),"running":snapshot["running"]==true,
         "profile":if ["smart","full","except-ru","custom","all","ru"].contains(&profile){profile}else{"unknown"},
         "connection":if ["off","local","global","vpn","smart-dns","http","socks"].contains(&connection){connection}else{"unknown"},
-        "strategy":if ["leastping","maxspeed","manual"].contains(&strategy){strategy}else{"unknown"},
+        "strategy":if ["leastping","maxspeed","balanced","manual"].contains(&strategy){strategy}else{"unknown"},
         "activeRoutes":active.map(|endpoint|vec![json!({"group":"main","endpoint":endpoint})]).unwrap_or_default(),
         "diagnostics":{"status":snapshot["autoHeal"]["state"]["status"].as_str().filter(|value|
             ["healthy","degraded","unavailable","error","disabled","stopped","manual"].contains(value)).unwrap_or("unknown"),

@@ -382,6 +382,14 @@
     .history-plot svg .grid { stroke:var(--line); stroke-width:1; }
     .history-plot svg text { fill:var(--muted); font-size:9px; font-family:inherit; }
     .history-plot svg .trend-line { fill:none; stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round; }
+    .history-plot { position:relative; }
+    .history-plot svg { cursor:crosshair; touch-action:pan-y; }
+    .history-plot svg .hover-guide { stroke:var(--muted); stroke-width:1; stroke-dasharray:3 3; pointer-events:none; }
+    .history-tip { position:absolute; z-index:5; pointer-events:none; transform:translate(-50%,calc(-100% - 10px)); background:#11131c; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:12px; line-height:1.35; white-space:nowrap; box-shadow:0 6px 18px rgba(0,0,0,.35); }
+    .history-tip[data-side="start"] { transform:translate(0,calc(-100% - 10px)); }
+    .history-tip[data-side="end"] { transform:translate(-100%,calc(-100% - 10px)); }
+    .history-tip strong { display:block; font-size:14px; font-weight:650; }
+    .history-tip small { color:var(--muted); font-size:11px; }
     .history-plot-empty { min-height:135px; display:grid; place-items:center; color:var(--muted); font-size:12px; text-align:center; }
     .history-chart-note { margin:10px 0 0; color:var(--muted); font-size:11px; line-height:1.5; }
     .history-evidence { margin-top:12px; padding-top:11px; border-top:1px solid var(--line); }
@@ -610,7 +618,7 @@
       <p class="hint">Двухбуквенные коды стран и адреса публичного выхода, с которого отправляется запрос. Это не адрес сайта назначения. Разделяйте записи строками, пробелами или запятыми. Совпадение с любым из списков блокирует соединение; списки можно оставить пустыми, чтобы требовать только проверенный выход.</p>
       <p class="hint">Непроверенный выход блокируется. Защита действует поверх Direct для соединений через Bez. Проверяется IPv4 TCP-выход; UDP группы блокируется. Внешний VPN может направлять отдельные домены иначе, чем проверочный запрос: такой отдельный путь этой проверкой не подтверждён.</p>
     </div>
-    <label>Как выбирать маршрут<select id="group-strategy"><option value="maxspeed">По скорости загрузки</option><option value="leastping">По задержке</option></select></label>
+    <label>Как выбирать маршрут<select id="group-strategy"><option value="balanced">Авто: задержка и скорость</option><option value="maxspeed">По скорости загрузки</option><option value="leastping">По задержке</option></select></label>
     <label>Проверочный сервис<select id="group-check"><option value="neutral">Нейтральная проверка HTTPS</option></select></label>
     <p class="hint">По желанию Bez дополнительно проверяет известный сервис. Список ваших сайтов не используется для фоновых запросов.</p>
     <div class="group-fields"><label>Максимальный отклик, мс<input id="group-latency" type="number" min="0" max="60000" step="any" placeholder="Без порога"></label>
@@ -767,6 +775,7 @@
         <span class="endpoint-current" id="endpoint-current" role="status">Загрузка режима…</span>
       </div>
       <div class="endpoint-strategies" role="group" aria-label="Автоматический выбор маршрута">
+        <button class="secondary endpoint-strategy" id="endpoint-auto-balanced" aria-pressed="false" hidden><span>Авто</span><small>Меньше всего ждать: задержка и скорость</small></button>
         <button class="secondary endpoint-strategy" id="endpoint-auto" aria-pressed="false"><span>Auto Ping</span><small>По задержке</small></button>
         <button class="secondary endpoint-strategy" id="endpoint-auto-speed" aria-pressed="false"><span>Auto Speed</span><small>По скорости загрузки</small></button>
       </div>
@@ -940,7 +949,7 @@ function sectionNotice(id, message, error) {
   node.classList.toggle("error", Boolean(error));
 }
 
-const desktopContract = {"schema":"bez.desktop.contract.v1","stateSchema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.3","profiles":[{"id":"smart","label":"Smart","aliases":["smart"],"default":"direct"},{"id":"full","label":"Full","aliases":["full","all"],"default":"proxy"},{"id":"except-ru","label":"Кроме РФ","aliases":["except-ru","ru","accept-rule"],"default":"proxy"},{"id":"custom","label":"Мои правила","aliases":["custom"],"default":null}],"connections":[{"id":"off","label":"Выключено","aliases":["off"]},{"id":"local","label":"Локальный proxy","aliases":["local"]},{"id":"global","label":"Системный proxy","aliases":["global","http","socks"]},{"id":"vpn","label":"VPN","aliases":["vpn"]},{"id":"smart-dns","label":"Smart DNS","aliases":["smart-dns"]}],"transports":[{"id":"http","label":"HTTP / HTTPS"},{"id":"socks","label":"SOCKS"}],"hostsGroups":[{"id":"all","label":"Все записи"},{"id":"openai","label":"OpenAI"},{"id":"proton","label":"Proton"},{"id":"claude","label":"Claude"}],"hostActions":{"off":"Выключить hosts","sync":"Синхронизировать hosts"},"statusLabels":{"ready":"Bez: подключено","off":"Bez: выключено","degraded":"Bez: проверьте соединение","unknown":"Bez: состояние неизвестно"},"confirmationUi":{"title":"Предупреждение","cancel":"Отмена","proceed":"Продолжить всё равно"},"confirmations":{"profile-cache":{"action":"profile","values":null,"message":"VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."},"hosts-unverified":{"action":"hosts-target","values":["vpn2","vusa","fin","sync"],"message":"Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."}},"actions":{"profile":{"value":"profile"},"connection":{"value":"connection"},"endpoint":{"value":"endpoint","requiresRunning":true},"endpoint-auto-ping":{"value":"none","requiresRunning":true},"endpoint-auto-speed":{"value":"none","requiresRunning":true},"update":{"value":"none"},"upgrade":{"value":"none"},"auto-update":{"value":"boolean"},"browser-integration":{"value":"boolean"},"heal":{"value":"boolean"},"check":{"value":"none","requiresRunning":true},"route-check":{"value":"hostname"},"hosts-target":{"value":"hosts-target"},"wsl-integration":{"value":"boolean"},"hosts-group":{"value":"hosts-group","enabled":true},"stop-active-tunnel":{"value":"active-tunnel"},"stop-all-bez-tunnels":{"value":"none"},"off":{"value":"none"}},"menu":[{"id":"status","kind":"status","labelPath":"statusLabel"},{"id":"release","kind":"status","labelPath":"clientVersion","labelPrefix":"Bez "},{"id":"update-state","kind":"status","labelPath":"update.label","omitEmpty":true},{"id":"network","kind":"status","labelPath":"network.label","labelPrefix":"Сеть: ","omitEmpty":true},{"id":"connection-state","kind":"status","labelPath":"connectionStatus"},{"id":"open","kind":"action","label":"Открыть Bez","local":"open"},{"id":"routing","kind":"submenu","label":"Маршрутизация","children":[{"id":"profile","kind":"repeat","registry":"profiles","capability":"profiles","action":"profile","selectedPath":"routing.mode"}]},{"id":"connection","kind":"submenu","label":"Подключение","children":[{"id":"connection-mode","kind":"repeat","registry":"connections","capability":"connections","action":"connection","selectedPath":"connection"},{"id":"connection-transport","kind":"repeat","registry":"transports","capability":"transports","action":"connection","payloadValue":"global","transportValue":true,"selectedPath":"transport","checkedConnection":"global"}]},{"id":"endpoint","kind":"submenu","label":"Выход","children":[{"id":"endpoint-status","kind":"status","labelPath":"endpoint.statusLabel","omitEmpty":true},{"id":"auto-ping","kind":"action","label":"Авто: задержка","action":"endpoint-auto-ping","selectedPath":"endpoint.strategy","selectedValue":"leastping"},{"id":"auto-speed","kind":"action","label":"Авто: скорость","action":"endpoint-auto-speed","selectedPath":"endpoint.strategy","selectedValue":"maxspeed"},{"id":"endpoint-item","kind":"repeat","sourcePath":"endpoint.candidates","action":"endpoint","selectedPath":"endpoint.selected"}]},{"id":"hosts","kind":"submenu","label":"Hosts","children":[{"id":"hosts-target","kind":"repeat","sourcePath":"hosts.targets","action":"hosts-target","itemChecked":true},{"id":"hosts-group","kind":"repeat","sourcePath":"hosts.groups","action":"hosts-group","itemChecked":true,"toggleEnabled":true}]},{"id":"active-tunnels","kind":"submenu","label":"Активные туннели","children":[{"id":"active-tunnel","kind":"repeat","sourcePath":"activeTunnels","action":"stop-active-tunnel"},{"id":"stop-all-bez-tunnels","kind":"action","label":"Остановить все туннели Bez","action":"stop-all-bez-tunnels"}]},{"id":"update","kind":"action","label":"Обновить конфигурацию","action":"update"},{"id":"upgrade","kind":"action","label":"Обновить Bez","action":"upgrade"},{"id":"auto-update","kind":"action","label":"Автообновление","action":"auto-update","togglePath":"update.automatic"},{"id":"off","kind":"action","label":"Выключить","action":"off"},{"id":"separator","kind":"separator","label":""},{"id":"quit","kind":"action","label":"Закрыть трей","local":"quit"}]};
+const desktopContract = {"schema":"bez.desktop.contract.v1","stateSchema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.3","profiles":[{"id":"smart","label":"Smart","aliases":["smart"],"default":"direct"},{"id":"full","label":"Full","aliases":["full","all"],"default":"proxy"},{"id":"except-ru","label":"Кроме РФ","aliases":["except-ru","ru","accept-rule"],"default":"proxy"},{"id":"custom","label":"Мои правила","aliases":["custom"],"default":null}],"connections":[{"id":"off","label":"Выключено","aliases":["off"]},{"id":"local","label":"Локальный proxy","aliases":["local"]},{"id":"global","label":"Системный proxy","aliases":["global","http","socks"]},{"id":"vpn","label":"VPN","aliases":["vpn"]},{"id":"smart-dns","label":"Smart DNS","aliases":["smart-dns"]}],"transports":[{"id":"http","label":"HTTP / HTTPS"},{"id":"socks","label":"SOCKS"}],"hostsGroups":[{"id":"all","label":"Все записи"},{"id":"openai","label":"OpenAI"},{"id":"proton","label":"Proton"},{"id":"claude","label":"Claude"}],"hostActions":{"off":"Выключить hosts","sync":"Синхронизировать hosts"},"statusLabels":{"ready":"Bez: подключено","off":"Bez: выключено","degraded":"Bez: проверьте соединение","unknown":"Bez: состояние неизвестно"},"confirmationUi":{"title":"Предупреждение","cancel":"Отмена","proceed":"Продолжить всё равно"},"confirmations":{"profile-cache":{"action":"profile","values":null,"message":"VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."},"hosts-unverified":{"action":"hosts-target","values":["vpn2","vusa","fin","sync"],"message":"Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."}},"actions":{"profile":{"value":"profile"},"connection":{"value":"connection"},"endpoint":{"value":"endpoint","requiresRunning":true},"endpoint-auto-ping":{"value":"none","requiresRunning":true},"endpoint-auto-speed":{"value":"none","requiresRunning":true},"endpoint-auto-balanced":{"value":"none","requiresRunning":true},"update":{"value":"none"},"upgrade":{"value":"none"},"auto-update":{"value":"boolean"},"browser-integration":{"value":"boolean"},"heal":{"value":"boolean"},"check":{"value":"none","requiresRunning":true},"route-check":{"value":"hostname"},"hosts-target":{"value":"hosts-target"},"wsl-integration":{"value":"boolean"},"hosts-group":{"value":"hosts-group","enabled":true},"stop-active-tunnel":{"value":"active-tunnel"},"stop-all-bez-tunnels":{"value":"none"},"off":{"value":"none"}},"menu":[{"id":"status","kind":"status","labelPath":"statusLabel"},{"id":"release","kind":"status","labelPath":"clientVersion","labelPrefix":"Bez "},{"id":"update-state","kind":"status","labelPath":"update.label","omitEmpty":true},{"id":"network","kind":"status","labelPath":"network.label","labelPrefix":"Сеть: ","omitEmpty":true},{"id":"connection-state","kind":"status","labelPath":"connectionStatus"},{"id":"open","kind":"action","label":"Открыть Bez","local":"open"},{"id":"routing","kind":"submenu","label":"Маршрутизация","children":[{"id":"profile","kind":"repeat","registry":"profiles","capability":"profiles","action":"profile","selectedPath":"routing.mode"}]},{"id":"connection","kind":"submenu","label":"Подключение","children":[{"id":"connection-mode","kind":"repeat","registry":"connections","capability":"connections","action":"connection","selectedPath":"connection"},{"id":"connection-transport","kind":"repeat","registry":"transports","capability":"transports","action":"connection","payloadValue":"global","transportValue":true,"selectedPath":"transport","checkedConnection":"global"}]},{"id":"endpoint","kind":"submenu","label":"Выход","children":[{"id":"endpoint-status","kind":"status","labelPath":"endpoint.statusLabel","omitEmpty":true},{"id":"auto-balanced","kind":"action","label":"Авто: задержка и скорость","action":"endpoint-auto-balanced","selectedPath":"endpoint.strategy","selectedValue":"balanced"},{"id":"auto-ping","kind":"action","label":"Авто: задержка","action":"endpoint-auto-ping","selectedPath":"endpoint.strategy","selectedValue":"leastping"},{"id":"auto-speed","kind":"action","label":"Авто: скорость","action":"endpoint-auto-speed","selectedPath":"endpoint.strategy","selectedValue":"maxspeed"},{"id":"endpoint-item","kind":"repeat","sourcePath":"endpoint.candidates","action":"endpoint","selectedPath":"endpoint.selected"}]},{"id":"hosts","kind":"submenu","label":"Hosts","children":[{"id":"hosts-target","kind":"repeat","sourcePath":"hosts.targets","action":"hosts-target","itemChecked":true},{"id":"hosts-group","kind":"repeat","sourcePath":"hosts.groups","action":"hosts-group","itemChecked":true,"toggleEnabled":true}]},{"id":"active-tunnels","kind":"submenu","label":"Активные туннели","children":[{"id":"active-tunnel","kind":"repeat","sourcePath":"activeTunnels","action":"stop-active-tunnel"},{"id":"stop-all-bez-tunnels","kind":"action","label":"Остановить все туннели Bez","action":"stop-all-bez-tunnels"}]},{"id":"update","kind":"action","label":"Обновить конфигурацию","action":"update"},{"id":"upgrade","kind":"action","label":"Обновить Bez","action":"upgrade"},{"id":"auto-update","kind":"action","label":"Автообновление","action":"auto-update","togglePath":"update.automatic"},{"id":"off","kind":"action","label":"Выключить","action":"off"},{"id":"separator","kind":"separator","label":""},{"id":"quit","kind":"action","label":"Закрыть трей","local":"quit"}]};
 function desktopActionForRequest(path, body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   const only = (...keys) => Object.keys(body).every(key => keys.includes(key));
@@ -1175,12 +1184,15 @@ function renderEndpointCandidates(endpoint, active) {
     if (replacement) replacement.focus({preventScroll: true});
   }
 }
-function renderEndpoints(endpoint, running) {
+function renderEndpoints(endpoint, running, actions) {
   const active = endpoint.routes || [];
   const fastest = endpoint.strategy === "maxspeed";
-  document.getElementById("endpoint-auto").setAttribute("aria-pressed", String(endpoint.mode === "auto" && !fastest));
+  const balanced = endpoint.strategy === "balanced";
+  if (Array.isArray(actions)) document.getElementById("endpoint-auto-balanced").hidden = !actions.includes("endpoint-auto-balanced");
+  document.getElementById("endpoint-auto-balanced").setAttribute("aria-pressed", String(endpoint.mode === "auto" && balanced));
+  document.getElementById("endpoint-auto").setAttribute("aria-pressed", String(endpoint.mode === "auto" && !fastest && !balanced));
   document.getElementById("endpoint-auto-speed").setAttribute("aria-pressed", String(endpoint.mode === "auto" && fastest));
-  const autoName = fastest ? "Auto Speed" : "Auto Ping";
+  const autoName = balanced ? "Авто" : fastest ? "Auto Speed" : "Auto Ping";
   const modeName = endpoint.mode === "manual" ? "Ручной выбор" : autoName;
   const modeStatus = (running ? "Активный режим · " : "Сохранённый режим · ") + modeName;
   const modeLabel = document.getElementById("endpoint-current");
@@ -1230,8 +1242,21 @@ function historyNiceMax(max) {
   const scaled = max/unit;
   return ([1,2,2.5,5,10].find(v=>v>=scaled)||10)*unit;
 }
+// Balanced Auto: expected wait for 1 MiB = latency + transfer time (ms).
+function historyBalancedCost(row) {
+  const ping=row.ping?.median, speed=row.speed?.median;
+  if (!historyValid(ping)) return null;
+  return ping + 8388.608/(historyValid(speed) && speed>0 ? speed : 10);
+}
 function historySortRows(routes, sort, strategy) {
   const rows = Object.values(routes || {}).slice();
+  if (sort === "auto" && strategy === "balanced") {
+    return rows.sort((a,b)=>{
+      const av=historyBalancedCost(a), bv=historyBalancedCost(b);
+      if ((av===null)!==(bv===null)) return av===null ? 1 : -1;
+      return (av===null ? 0 : av-bv) || String(a.endpoint).localeCompare(String(b.endpoint));
+    });
+  }
   const mode = sort === "auto" ? (strategy === "maxspeed" ? "speed" : "ping") : sort;
   function value(row) { return mode === "reliability" ? row.reliability : row[mode]?.[sort === "auto" ? "score" : "median"]; }
   return rows.sort((a,b)=>{
@@ -1369,6 +1394,12 @@ function historySvg(tag,attrs) {
   for(const [k,v] of Object.entries(attrs||{}))node.setAttribute(k,String(v));
   return node;
 }
+// Nearest mark in time, so the whole chart area answers the pointer.
+function historyNearest(marks,t) {
+  let best=null;
+  for(const m of marks){ if(!best || Math.abs(m.t-t)<Math.abs(best.t-t)) best=m; }
+  return best;
+}
 function historyPlot(series,title,unit,color,start,end,failures=[],prominent=false) {
   const panel=historyNode("div",null,"history-plot");
   const points=(series||[]).filter(p=>Array.isArray(p)&&historyValid(p[0])&&historyValid(p[1])&&p[0]>=start&&p[0]<=end).sort((a,b)=>a[0]-b[0]);
@@ -1427,7 +1458,31 @@ function historyPlot(series,title,unit,color,start,end,failures=[],prominent=fal
     const mark=historySvg("path",{d:"M"+(cx-2.5)+" "+(yy-2.5)+" l5 5 M"+(cx-2.5)+" "+(yy+2.5)+" l5 -5",stroke:"#f1a4b1","stroke-width":1.4});
     const tip=historySvg("title");tip.textContent=historyAt(p[0])+" · маршрут недоступен";mark.append(tip);svg.append(mark);
   }
-  panel.append(svg);return panel;
+  const marks=points.map(p=>({t:p[0],v:p[1]})).concat(missing.map(p=>({t:p[0],v:null})));
+  const guide=historySvg("line",{x1:0,y1:top,x2:0,y2:top+ph,class:"hover-guide",visibility:"hidden"});
+  const dot=historySvg("circle",{cx:0,cy:0,r:4.5,fill:color,stroke:"#ffffff","stroke-width":1.5,visibility:"hidden","pointer-events":"none"});
+  svg.append(guide,dot);
+  const hover=historyNode("div",null,"history-tip");hover.hidden=true;
+  const hide=()=>{guide.setAttribute("visibility","hidden");dot.setAttribute("visibility","hidden");hover.hidden=true;};
+  const show=event=>{
+    const box=svg.getBoundingClientRect();
+    if(!box.width||!box.height)return;
+    const vx=(event.clientX-box.left)*width/box.width;
+    const t=start+(Math.max(left,Math.min(width-right,vx))-left)/pw*(end-start);
+    const m=historyNearest(marks,t);
+    if(!m)return;
+    const cx=x(m.t), cy=m.v===null?top+ph-3:y(m.v);
+    guide.setAttribute("x1",cx);guide.setAttribute("x2",cx);guide.setAttribute("visibility","visible");
+    dot.setAttribute("cx",cx);dot.setAttribute("cy",cy);dot.setAttribute("fill",m.v===null?"#f1a4b1":color);dot.setAttribute("visibility","visible");
+    hover.replaceChildren(historyNode("strong",m.v===null?"Маршрут недоступен":historyNum(m.v,unit==="мс"?0:1)+" "+unit),historyNode("small",historyAt(m.t)));
+    const outer=panel.getBoundingClientRect();
+    hover.dataset.side=cx<width*0.25?"start":cx>width*0.75?"end":"";
+    hover.style.left=(box.left-outer.left+cx*box.width/width).toFixed(1)+"px";
+    hover.style.top=(box.top-outer.top+cy*box.height/height).toFixed(1)+"px";
+    hover.hidden=false;
+  };
+  svg.onpointermove=show;svg.onpointerdown=show;svg.onpointerleave=hide;
+  panel.append(svg,hover);return panel;
 }
 const dashboardHistory = {data:null,group:null,period:6,rowsKey:"",trendKey:"",network:null,request:0,loadedAt:0};
 function dashboardPlotState(message) {
@@ -1710,7 +1765,7 @@ function render(data) {
   renderWsl(bezDesktopState); renderBrowserRecovery(bezDesktopState);
   watchTransition(renderTransition(data.transition) || changingConnection);
   document.getElementById("fact-profile").textContent = (profileNames[data.profile] || data.profile) + (running ? "" : " · сохранён");
-  renderEndpoints(data.endpoint, running);
+  renderEndpoints(data.endpoint, running, data.capabilities && data.capabilities.actions);
   document.getElementById("fact-http").textContent = "HTTP " + data.proxy.http;
   document.getElementById("fact-socks").textContent = "SOCKS " + data.proxy.socks;
   const activeProxy = data.activeProxy;
@@ -2232,6 +2287,7 @@ document.getElementById("candidate-list").addEventListener("click", function (ev
 });
 document.getElementById("endpoint-auto").addEventListener("click", function () { mutate("/api/endpoint", {endpoint: "auto", strategy: "leastping"}, "Включаю выбор по задержке…"); });
 document.getElementById("endpoint-auto-speed").addEventListener("click", function () { mutate("/api/endpoint", {endpoint: "auto", strategy: "maxspeed"}, "Включаю выбор по скорости…"); });
+document.getElementById("endpoint-auto-balanced").addEventListener("click", function () { mutate("/api/endpoint", {endpoint: "auto", strategy: "balanced"}, "Включаю Авто: задержка и скорость…"); });
 document.getElementById("auto-heal-toggle").addEventListener("change", async function () {
   try { renderAutoHeal(await request("/api/auto-heal", {enabled: this.checked})); }
   catch (error) { this.checked = !this.checked; document.getElementById("auto-heal-status").textContent = error.message; }
@@ -2798,7 +2854,7 @@ function renderGroups(data) {
   for(const g of data.groups){
     const row=document.createElement("div"), copy=document.createElement("div"), name=document.createElement("strong"), meta=document.createElement("small"), actions=document.createElement("div"), toggle=document.createElement("button"), btn=document.createElement("button");
     row.className="group-row"; row.dataset.enabled=String(g.enabled!==false); name.textContent=g.name;
-    const parts=[g.enabled===false?"Выключена · основной маршрут":"Включена",g.domains.length+" доменов",groupCountryLabel(data.countries,g.country),g.strategy==="maxspeed"?"По скорости":"По задержке"];
+    const parts=[g.enabled===false?"Выключена · основной маршрут":"Включена",g.domains.length+" доменов",groupCountryLabel(data.countries,g.country),g.strategy==="balanced"?"Задержка и скорость":g.strategy==="maxspeed"?"По скорости":"По задержке"];
     if(g.selection?.mode==="sticky")parts.push("IP удерживается");
     if(g.selection?.allowSystem)parts.push("Проверенный системный выход разрешён");
     if(g.egressGuard){

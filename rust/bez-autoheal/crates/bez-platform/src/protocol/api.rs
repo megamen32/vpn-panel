@@ -130,6 +130,7 @@ impl ClientConfigMode {
 pub enum EndpointStrategy {
     Leastping,
     Maxspeed,
+    Balanced,
 }
 
 /// The exact asset names accepted by both legacy geo endpoints.

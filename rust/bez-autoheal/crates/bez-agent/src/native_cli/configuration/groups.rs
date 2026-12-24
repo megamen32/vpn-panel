@@ -325,11 +325,7 @@ pub(super) fn effective(root: &Path, base: Option<&Value>) -> Result<sites::Site
         } else {
             String::new()
         };
-        let strategy = if endpoint.trim() == "auto-maxspeed" {
-            "maxspeed"
-        } else {
-            "leastping"
-        };
+        let strategy = bez_domain::auto_route::endpoint_strategy_name(endpoint.trim());
         for id in [LEGACY_AI_ID, TELEGRAM_ID] {
             if let Some(group) = groups.get_mut(id) {
                 group["strategy"] = json!(strategy);

@@ -853,7 +853,10 @@ fn reconcile_inner(root: &Path) -> Result<Value> {
         let guard = group.egress_guard.as_ref().ok_or("guard disappeared")?;
         let group_tag = bez_platform::policy::site_rules::site_group_tag(group);
         let guard_tag = format!("{GUARD_PREFIX}{}", group.id);
-        let manual = !matches!(desktop.selected_endpoint.as_str(), "auto" | "auto-maxspeed");
+        let manual = !matches!(
+            desktop.selected_endpoint.as_str(),
+            "auto" | "auto-maxspeed" | "auto-balanced"
+        );
         let selected = if manual {
             Some(desktop.selected_endpoint.clone())
         } else {

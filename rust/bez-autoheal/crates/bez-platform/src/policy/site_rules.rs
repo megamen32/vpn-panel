@@ -346,6 +346,7 @@ impl<'de> Deserialize<'de> for SiteCountry {
 pub enum SiteGroupStrategy {
     MaxSpeed,
     LeastPing,
+    Balanced,
 }
 
 /// Group-level selection is independent of performance ranking and country preference.

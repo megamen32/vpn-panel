@@ -497,7 +497,10 @@ pub(super) async fn run(
     }
     let mut recovery = Value::Null;
     let selected = current["endpoint"]["selected"].as_str().unwrap_or("");
-    let automatic = matches!(selected, "auto" | "auto-leastping" | "auto-maxspeed");
+    let automatic = matches!(
+        selected,
+        "auto" | "auto-leastping" | "auto-maxspeed" | "auto-balanced"
+    );
     if error.is_none()
         && automatic
         && checks

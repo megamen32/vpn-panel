@@ -1,0 +1,79 @@
+[
+  {
+    "key": "fixture-known",
+    "status": 200,
+    "body": "\n",
+    "touched": true,
+    "events": [
+      "lookup",
+      "touch",
+      "scope:working",
+      "metadata",
+      "capture",
+      "format"
+    ]
+  },
+  {
+    "key": "fixture-missing",
+    "status": 404,
+    "body": "subscription not found",
+    "touched": null,
+    "events": [
+      "lookup"
+    ]
+  },
+  {
+    "key": "fixture-disabled-token",
+    "status": 404,
+    "body": "subscription not found",
+    "touched": false,
+    "events": [
+      "lookup"
+    ]
+  },
+  {
+    "key": "fixture-disabled-client",
+    "status": 404,
+    "body": "subscription not found",
+    "touched": false,
+    "events": [
+      "lookup"
+    ]
+  },
+  {
+    "key": "fixture-disabled-account",
+    "status": 404,
+    "body": "subscription not found",
+    "touched": false,
+    "events": [
+      "lookup"
+    ]
+  },
+  {
+    "key": "fixture-lookup-fails",
+    "status": 500,
+    "touched": false,
+    "events": [
+      "lookup"
+    ]
+  },
+  {
+    "key": "fixture-touch-fails",
+    "status": 500,
+    "touched": false,
+    "events": [
+      "lookup",
+      "touch"
+    ]
+  },
+  {
+    "key": "fixture-scope-fails",
+    "status": 500,
+    "touched": true,
+    "events": [
+      "lookup",
+      "touch",
+      "scope:working"
+    ]
+  }
+]

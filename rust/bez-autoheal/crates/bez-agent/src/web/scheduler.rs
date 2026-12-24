@@ -131,7 +131,10 @@ pub(super) fn record(mut receipt: Value) {
                 row
             })
             .collect::<Vec<_>>();
-        let source = if checks.iter().any(|row| row["strategy"] == "maxspeed") {
+        let source = if checks
+            .iter()
+            .any(|row| row["strategy"] == "maxspeed" || row["strategy"] == "balanced")
+        {
             "maxspeed"
         } else {
             "leastping"
@@ -269,7 +272,10 @@ fn observe_generation(seen: Option<&str>, observed: Option<String>) -> (Option<S
 /// Auto-heal may change the exit only in an automatic mode; with a manual
 /// (pinned) exit a restart leaves it nothing to recover, so no early round.
 fn restart_recoverable(selected_endpoint: &str) -> bool {
-    matches!(selected_endpoint, "auto" | "auto-maxspeed")
+    matches!(
+        selected_endpoint,
+        "auto" | "auto-maxspeed" | "auto-balanced"
+    )
 }
 /// `since_restart` is how long ago an unrecovered engine change was first seen.
 fn round_wait(

@@ -64,6 +64,40 @@ def atomic_write(path: Path, value: dict) -> None:
     temporary.replace(path)
 
 
+def rust_state_patch(target_id: str, profile: str, now: int, event: str) -> dict:
+    """Opt-in bounded state projection. No state file or measurement goes to Rust."""
+    expected_field = {
+        "attempt": "lastScheduledAttemptEpoch",
+        "success": "lastScheduledSuccessEpoch",
+    }[event]
+    request = {
+        "schema_version": 1, "target_id": target_id, "profile": profile,
+        "tick_epoch": now, "event": event,
+    }
+    try:
+        completed = subprocess.run(
+            [DISPATCHER, "--target-probe-state-patch"], cwd=REPO,
+            input=json.dumps(request), text=True, capture_output=True,
+            check=True, timeout=3,
+        )
+        reply = json.loads(completed.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise RuntimeError("Rust state projection unavailable or invalid") from None
+    if (
+        not isinstance(reply, dict)
+        or set(reply) != {"schema_version", "target_id", "profile", "epoch_field", "epoch"}
+        or type(reply["schema_version"]) is not int
+        or reply["schema_version"] != 1
+        or reply["target_id"] != target_id
+        or reply["profile"] != profile
+        or reply["epoch_field"] != expected_field
+        or type(reply["epoch"]) is not int
+        or reply["epoch"] != now
+    ):
+        raise RuntimeError("Rust state projection did not match request")
+    return {reply["epoch_field"]: reply["epoch"], "profile": reply["profile"]}
+
+
 def dispatch_plan(target: dict) -> str | None:
     """Ask the bounded Rust planner for this run when network identity is configured.
 
@@ -202,10 +236,15 @@ def main() -> int:
         if scheduled:
             for target in selected:
                 target_state = state.setdefault("targets", {}).setdefault(target["id"], {})
-                target_state.update({
-                    "lastScheduledAttemptEpoch": now,
-                    "profile": target["profile"],
-                })
+                if os.environ.get("TARGET_PROBE_RUST_STATE") == "1":
+                    target_state.update(
+                        rust_state_patch(target["id"], target["profile"], now, "attempt")
+                    )
+                else:
+                    target_state.update({
+                        "lastScheduledAttemptEpoch": now,
+                        "profile": target["profile"],
+                    })
             atomic_write(STATE, state)
 
         try:
@@ -235,10 +274,15 @@ def main() -> int:
                     continue
                 print(f'{target_id}: measurement completed')
                 if scheduled:
-                    state.setdefault("targets", {}).setdefault(target_id, {}).update({
-                        "lastScheduledSuccessEpoch": now,
-                        "profile": target["profile"],
-                    })
+                    if os.environ.get("TARGET_PROBE_RUST_STATE") == "1":
+                        state.setdefault("targets", {}).setdefault(target_id, {}).update(
+                            rust_state_patch(target_id, target["profile"], now, "success")
+                        )
+                    else:
+                        state.setdefault("targets", {}).setdefault(target_id, {}).update({
+                            "lastScheduledSuccessEpoch": now,
+                            "profile": target["profile"],
+                        })
                     atomic_write(STATE, state)
         return 1 if failed else 0
 

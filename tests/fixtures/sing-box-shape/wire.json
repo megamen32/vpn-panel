@@ -1,0 +1,396 @@
+{
+  "default": {
+    "log": {
+      "level": "info"
+    },
+    "dns": {
+      "servers": [
+        {
+          "type": "local",
+          "tag": "local"
+        },
+        {
+          "type": "https",
+          "tag": "remote",
+          "server": "1.1.1.1",
+          "detour": "proxy"
+        },
+        {
+          "type": "https",
+          "tag": "bootstrap",
+          "server": "1.1.1.1",
+          "path": "/dns-query"
+        }
+      ],
+      "rules": [
+        {
+          "ip_is_private": true,
+          "server": "local"
+        },
+        {
+          "server": "remote",
+          "strategy": "ipv4_only"
+        }
+      ],
+      "final": "remote"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "selector",
+        "tag": "proxy",
+        "outbounds": [
+          "auto",
+          "manual",
+          "fixture.invalid"
+        ],
+        "default": "auto"
+      },
+      {
+        "type": "urltest",
+        "tag": "auto",
+        "outbounds": [
+          "fixture.invalid"
+        ],
+        "url": "https://www.gstatic.com/generate_204",
+        "interval": "30s",
+        "tolerance": 50
+      },
+      {
+        "tag": "manual",
+        "server": "manual.invalid"
+      },
+      {
+        "tag": "fixture.invalid",
+        "server": "fixture.invalid"
+      },
+      {
+        "type": "direct",
+        "tag": "direct"
+      },
+      {
+        "type": "block",
+        "tag": "block"
+      }
+    ],
+    "route": {
+      "default_domain_resolver": {
+        "server": "bootstrap",
+        "strategy": "ipv4_only"
+      },
+      "rule_set": [
+        {
+          "tag": "inert-rule"
+        }
+      ],
+      "rules": [
+        {
+          "ip_is_private": true,
+          "outbound": "direct"
+        },
+        {
+          "rule_set": "geosite-ru",
+          "outbound": "direct"
+        },
+        {
+          "rule_set": "geoip-ru",
+          "outbound": "direct"
+        }
+      ],
+      "final": "proxy",
+      "auto_detect_interface": true
+    }
+  },
+  "?mode=all": {
+    "log": {
+      "level": "info"
+    },
+    "dns": {
+      "servers": [
+        {
+          "type": "local",
+          "tag": "local"
+        },
+        {
+          "type": "https",
+          "tag": "remote",
+          "server": "1.1.1.1",
+          "detour": "proxy"
+        },
+        {
+          "type": "https",
+          "tag": "bootstrap",
+          "server": "1.1.1.1",
+          "path": "/dns-query"
+        }
+      ],
+      "rules": [
+        {
+          "ip_is_private": true,
+          "server": "local"
+        },
+        {
+          "server": "remote",
+          "strategy": "ipv4_only"
+        }
+      ],
+      "final": "remote"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "selector",
+        "tag": "proxy",
+        "outbounds": [
+          "auto",
+          "manual",
+          "fixture.invalid"
+        ],
+        "default": "auto"
+      },
+      {
+        "type": "urltest",
+        "tag": "auto",
+        "outbounds": [
+          "fixture.invalid"
+        ],
+        "url": "https://www.gstatic.com/generate_204",
+        "interval": "30s",
+        "tolerance": 50
+      },
+      {
+        "tag": "manual",
+        "server": "manual.invalid"
+      },
+      {
+        "tag": "fixture.invalid",
+        "server": "fixture.invalid"
+      },
+      {
+        "type": "direct",
+        "tag": "direct"
+      },
+      {
+        "type": "block",
+        "tag": "block"
+      }
+    ],
+    "route": {
+      "default_domain_resolver": {
+        "server": "bootstrap",
+        "strategy": "ipv4_only"
+      },
+      "rules": [
+        {
+          "ip_is_private": true,
+          "outbound": "direct"
+        }
+      ],
+      "final": "proxy",
+      "auto_detect_interface": true
+    }
+  },
+  "?mode=ru": {
+    "log": {
+      "level": "info"
+    },
+    "dns": {
+      "servers": [
+        {
+          "type": "local",
+          "tag": "local"
+        },
+        {
+          "type": "https",
+          "tag": "remote",
+          "server": "1.1.1.1",
+          "detour": "proxy"
+        },
+        {
+          "type": "https",
+          "tag": "bootstrap",
+          "server": "1.1.1.1",
+          "path": "/dns-query"
+        }
+      ],
+      "rules": [
+        {
+          "ip_is_private": true,
+          "server": "local"
+        },
+        {
+          "server": "remote",
+          "strategy": "ipv4_only"
+        }
+      ],
+      "final": "remote"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "selector",
+        "tag": "proxy",
+        "outbounds": [
+          "auto",
+          "manual",
+          "fixture.invalid"
+        ],
+        "default": "auto"
+      },
+      {
+        "type": "urltest",
+        "tag": "auto",
+        "outbounds": [
+          "fixture.invalid"
+        ],
+        "url": "https://www.gstatic.com/generate_204",
+        "interval": "30s",
+        "tolerance": 50
+      },
+      {
+        "tag": "manual",
+        "server": "manual.invalid"
+      },
+      {
+        "tag": "fixture.invalid",
+        "server": "fixture.invalid"
+      },
+      {
+        "type": "direct",
+        "tag": "direct"
+      },
+      {
+        "type": "block",
+        "tag": "block"
+      }
+    ],
+    "route": {
+      "default_domain_resolver": {
+        "server": "bootstrap",
+        "strategy": "ipv4_only"
+      },
+      "rule_set": [
+        {
+          "tag": "inert-rule"
+        }
+      ],
+      "rules": [
+        {
+          "ip_is_private": true,
+          "outbound": "direct"
+        },
+        {
+          "rule_set": "geosite-ru",
+          "outbound": "direct"
+        },
+        {
+          "rule_set": "geoip-ru",
+          "outbound": "direct"
+        }
+      ],
+      "final": "proxy",
+      "auto_detect_interface": true
+    }
+  },
+  "manual": {
+    "log": {
+      "level": "info"
+    },
+    "dns": {
+      "servers": [
+        {
+          "type": "local",
+          "tag": "local"
+        },
+        {
+          "type": "https",
+          "tag": "remote",
+          "server": "1.1.1.1",
+          "detour": "proxy"
+        },
+        {
+          "type": "https",
+          "tag": "bootstrap",
+          "server": "1.1.1.1",
+          "path": "/dns-query"
+        }
+      ],
+      "rules": [
+        {
+          "ip_is_private": true,
+          "server": "local"
+        },
+        {
+          "server": "remote",
+          "strategy": "ipv4_only"
+        }
+      ],
+      "final": "remote"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "selector",
+        "tag": "proxy",
+        "outbounds": [
+          "manual"
+        ],
+        "default": "manual"
+      },
+      {
+        "tag": "manual",
+        "server": "manual.invalid"
+      },
+      {
+        "type": "direct",
+        "tag": "direct"
+      },
+      {
+        "type": "block",
+        "tag": "block"
+      }
+    ],
+    "route": {
+      "default_domain_resolver": {
+        "server": "bootstrap",
+        "strategy": "ipv4_only"
+      },
+      "rules": [
+        {
+          "ip_is_private": true,
+          "outbound": "direct"
+        }
+      ],
+      "final": "proxy",
+      "auto_detect_interface": true
+    }
+  }
+}

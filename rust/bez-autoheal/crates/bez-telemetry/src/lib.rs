@@ -3,6 +3,8 @@
 //! The queue is bounded in memory. The spool is also bounded on disk and is
 //! only a delivery buffer, never the source of truth for the healing state.
 
+pub mod endpoint_scores;
+
 use async_trait::async_trait;
 use bez_domain::TelemetryEvent;
 use serde::Serialize;

@@ -665,11 +665,7 @@ fn v1_with_desktop_snapshot(
 ) -> serde_json::Value {
     let connection = snapshot.observed_connection();
     let selected = snapshot.selected_endpoint.as_str();
-    let strategy = if selected == "auto-maxspeed" {
-        "maxspeed"
-    } else {
-        "leastping"
-    };
+    let strategy = bez_domain::auto_route::endpoint_strategy_name(selected);
     payload["running"] = serde_json::json!(snapshot.socks_listening);
     payload["connection"] = serde_json::json!(connection);
     payload["connectionStatus"] = serde_json::json!(match connection {
@@ -875,6 +871,7 @@ async fn desktop_state(
         let selection_label = match payload["endpoint"]["selected"].as_str() {
             Some("auto" | "auto-leastping") => "Авто: задержка",
             Some("auto-maxspeed") => "Авто: скорость",
+            Some("auto-balanced") => "Авто",
             Some("" | "unknown") | None => "Не выбран",
             Some(value) => value,
         }
@@ -1218,7 +1215,7 @@ async fn handle_native_legacy(
         }
         "/api/off" => Some(serde_json::json!({"action":"off"})),
         "/api/endpoint" => Some(if payload["endpoint"] == "auto" {
-            serde_json::json!({"action":if payload["strategy"]=="maxspeed"{"endpoint-auto-speed"}else{"endpoint-auto-ping"}})
+            serde_json::json!({"action":match payload["strategy"].as_str(){Some("maxspeed")=>"endpoint-auto-speed",Some("balanced")=>"endpoint-auto-balanced",_=>"endpoint-auto-ping"}})
         } else {
             serde_json::json!({"action":"endpoint","value":payload["endpoint"]})
         }),
@@ -1498,6 +1495,7 @@ fn validate_v1_action(payload: &serde_json::Value, state: &State) -> Result<Stri
         "endpoint",
         "endpoint-auto-ping",
         "endpoint-auto-speed",
+        "endpoint-auto-balanced",
         "update",
         "upgrade",
         "auto-update",
@@ -2317,6 +2315,7 @@ mod tests {
             "endpoint",
             "endpoint-auto-ping",
             "endpoint-auto-speed",
+            "endpoint-auto-balanced",
             "update",
             "upgrade",
             "auto-update",

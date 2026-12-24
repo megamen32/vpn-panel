@@ -249,7 +249,7 @@ pub(super) fn snapshot(root: &Path) -> Result<Value> {
         "connection":connection,"transport":desktop.proxy_mode,"connectionStatus":match connection { "off"=>"Выключено","local"=>"Локальный прокси","global"=>"Системный прокси",_=>"Требуется проверка" },
         "configuration":{"available":config_error.is_none(),"error":config_error},
         "routing":{"mode":match desktop.profile.as_str(){"all"=>"full","ru"=>"except-ru",v=>v}},"profile":desktop.profile,
-        "endpoint":{"selected":desktop.selected_endpoint,"active":active,"activeVerified":active.is_some(),"routes":routes,"strategy":if desktop.selected_endpoint=="auto-maxspeed"{"maxspeed"}else{"leastping"},"candidates":candidates},
+        "endpoint":{"selected":desktop.selected_endpoint,"active":active,"activeVerified":active.is_some(),"routes":routes,"strategy":bez_domain::auto_route::endpoint_strategy_name(&desktop.selected_endpoint),"candidates":candidates},
         "proxy":{"http":format!("http://127.0.0.1:{}",desktop.http_port),"socks":format!("socks5h://127.0.0.1:{}",desktop.socks_port),"readbackAvailable":proxy.is_ok(),"error":proxy.err()},
         "proxyManaged":running&&applied,"network":network,"smartDns":{"configured":false,"active":false,"running":false,"state":"unsupported","scoped":false},
         "telemetry":{"enabled":telemetry.map(|value|value=="on")}

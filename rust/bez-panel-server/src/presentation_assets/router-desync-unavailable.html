@@ -1,0 +1,13 @@
+<section class="hero">
+           <div><a href="/admin">← Administration</a><h1>Router DPI desync</h1>
+           <p class="muted">Live control of the zapret DPI desync on the OpenWrt router.</p></div>
+         </section>
+         <section class="grid">
+           <article class="card" style="border-color:var(--warning)">
+             <div class="card-header"><h3>Router unreachable</h3><span class="tag tag-warning">offline</span></div>
+             <p>The panel could not reach the router over SSH, so the live state is unknown.</p>
+             <p class="muted" style="font-size:12px">__BEZ_DESYNC_ERROR_697E__</p>
+             <p class="muted" style="font-size:12px">The panel stays usable; the desync keeps its last state on the router.</p>
+             <form method="get" action="/admin/router/desync"><button class="btn" type="submit">Retry</button></form>
+           </article>
+         </section>

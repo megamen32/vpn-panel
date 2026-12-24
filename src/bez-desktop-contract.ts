@@ -37,6 +37,7 @@ export const BEZ_DESKTOP_CONTRACT = {
     endpoint: { value: "endpoint", requiresRunning: true },
     "endpoint-auto-ping": { value: "none", requiresRunning: true },
     "endpoint-auto-speed": { value: "none", requiresRunning: true },
+    "endpoint-auto-balanced": { value: "none", requiresRunning: true },
     update: { value: "none" },
     upgrade: { value: "none" },
     "auto-update": { value: "boolean" },
@@ -67,6 +68,7 @@ export const BEZ_DESKTOP_CONTRACT = {
     ] },
     { id: "endpoint", kind: "submenu", label: "Выход", children: [
       { id: "endpoint-status", kind: "status", labelPath: "endpoint.statusLabel", omitEmpty: true },
+      { id: "auto-balanced", kind: "action", label: "Авто: задержка и скорость", action: "endpoint-auto-balanced", selectedPath: "endpoint.strategy", selectedValue: "balanced" },
       { id: "auto-ping", kind: "action", label: "Авто: задержка", action: "endpoint-auto-ping", selectedPath: "endpoint.strategy", selectedValue: "leastping" },
       { id: "auto-speed", kind: "action", label: "Авто: скорость", action: "endpoint-auto-speed", selectedPath: "endpoint.strategy", selectedValue: "maxspeed" },
       { id: "endpoint-item", kind: "repeat", sourcePath: "endpoint.candidates", action: "endpoint", selectedPath: "endpoint.selected" },

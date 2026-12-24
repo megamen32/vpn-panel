@@ -547,7 +547,10 @@ export function orderPublicSubscriptionEndpoints(
 }
 
 /** Existing per-account All / Working mode. All retains every enabled
- * assigned profile, with tested and fast routes sorted above unknown/failed. */
+ * assigned profile, with tested and fast routes sorted above unknown/failed.
+ * Working keeps only freshly verified routes; when none is verified (prober
+ * stale or a broad outage) it falls back to the All order instead of
+ * publishing an empty subscription that would disconnect every client. */
 export function orderAccountSubscriptionEndpoints(
   endpoints: Endpoint[],
   scores: readonly VpnTestEndpointScore[],
@@ -575,9 +578,13 @@ export function orderAccountSubscriptionEndpoints(
       && score.score !== null && score.score < PUBLIC_ENDPOINT_MIN_SCORE) return 0;
     return 1;
   };
-  return endpoints.filter((ep) => ep.enabled && (
-    scope === "all" || endpointHealthStatus(healthById.get(ep.id), now) === true
-  )).sort((a, b) => {
+  // Filter before sorting: the comparator is not a total order, so the
+  // verified run must be sorted on its own exactly as before.
+  const verified = scope === "working"
+    ? endpoints.filter((ep) => ep.enabled && endpointHealthStatus(healthById.get(ep.id), now) === true)
+    : [];
+  const visible = verified.length ? verified : endpoints.filter((ep) => ep.enabled);
+  return visible.sort((a, b) => {
     const quality = tier(b) - tier(a);
     if (quality) return quality;
     const aScore = scoresById.get(a.id);

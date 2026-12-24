@@ -51,6 +51,7 @@ pub enum EndpointMode {
 pub enum EndpointStrategy {
     Leastping,
     Maxspeed,
+    Balanced,
 }
 
 impl EndpointStrategy {
@@ -58,6 +59,7 @@ impl EndpointStrategy {
         match self {
             Self::Leastping => "Auto Ping",
             Self::Maxspeed => "Auto Speed",
+            Self::Balanced => "Авто",
         }
     }
 }
@@ -1552,6 +1554,7 @@ pub fn site_group_views(
                 strategy_label: match group.strategy {
                     EndpointStrategy::Leastping => "По задержке",
                     EndpointStrategy::Maxspeed => "По скорости",
+                    EndpointStrategy::Balanced => "Задержка и скорость",
                 }
                 .to_owned(),
                 check: group.check.clone(),

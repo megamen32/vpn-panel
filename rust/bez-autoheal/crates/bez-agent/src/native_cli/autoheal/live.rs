@@ -51,7 +51,12 @@ fn read_context(root: &Path, manual: bool, permit_pin: bool) -> Result<Context> 
     if !desktop.socks_listening {
         return Err("Xray is stopped".into());
     }
-    if !permit_pin && !matches!(desktop.selected_endpoint.as_str(), "auto" | "auto-maxspeed") {
+    if !permit_pin
+        && !matches!(
+            desktop.selected_endpoint.as_str(),
+            "auto" | "auto-maxspeed" | "auto-balanced"
+        )
+    {
         return Err("pinned endpoint is preserved".into());
     }
     let bytes = read_file(&root.join("config.json"), MAX_FILE, false)?;
@@ -68,7 +73,10 @@ fn read_context(root: &Path, manual: bool, permit_pin: bool) -> Result<Context> 
         .ok_or("physical network path is unknown")?;
     let sites = configuration::merged_site_policy(root)?;
     let system_allowed = crate::native_cli::egress::system_route_allowed(root)
-        && matches!(desktop.selected_endpoint.as_str(), "auto" | "auto-maxspeed");
+        && matches!(
+            desktop.selected_endpoint.as_str(),
+            "auto" | "auto-maxspeed" | "auto-balanced"
+        );
     let system_groups = sites
         .groups
         .iter()
@@ -167,7 +175,7 @@ pub(super) fn quick_group_probe_plan() -> Result<Value> {
         let reach = error.is_none().then_some(policy.witness.url.as_str());
         checks.push(json!({
             "group":group,"active":active,"proxyPort":port,"error":error,
-            "strategy":match policy.strategy{Strategy::MaxSpeed=>"maxspeed",Strategy::LeastPing=>"leastping"},
+            "strategy":match policy.strategy{Strategy::MaxSpeed=>"maxspeed",Strategy::LeastPing=>"leastping",Strategy::Balanced=>"balanced"},
             "maxLatencyMs":policy.max_latency_ms,"minSpeedMbps":policy.min_speed_mbps,
             "selectionMode":if policy.sticky {"sticky"} else {"adaptive"},"allowSystem":policy.allow_system,"egressGuard":policy.egress_guard,
             "reachUrl":reach,"reachCodes":policy.witness.accepted_statuses,
@@ -175,7 +183,10 @@ pub(super) fn quick_group_probe_plan() -> Result<Value> {
             "checkCodes":service.map(|value|&value.accepted_statuses),
         }));
     }
-    if !matches!(ctx.identity.endpoint.as_str(), "auto" | "auto-maxspeed") {
+    if !matches!(
+        ctx.identity.endpoint.as_str(),
+        "auto" | "auto-maxspeed" | "auto-balanced"
+    ) {
         let endpoint = &ctx.identity.endpoint;
         let port = ctx.nodes.get(endpoint).map(SocketAddr::port);
         checks.push(json!({
@@ -676,6 +687,7 @@ fn samples_for(group: &GroupRound, measurements: &BTreeMap<ProbeKey, Measurement
                 strategy: match group.policy.strategy {
                     Strategy::LeastPing => "leastping",
                     Strategy::MaxSpeed => "maxspeed",
+                    Strategy::Balanced => "balanced",
                 }
                 .into(),
                 endpoint: endpoint.clone(),
@@ -1246,7 +1258,10 @@ fn measure_speeds_with(
     Ok(())
 }
 fn needs_speed_probe(group: &GroupRound, samples: &[Sample]) -> bool {
-    (group.policy.strategy == Strategy::MaxSpeed || group.policy.min_speed_mbps.is_some())
+    (matches!(
+        group.policy.strategy,
+        Strategy::MaxSpeed | Strategy::Balanced
+    ) || group.policy.min_speed_mbps.is_some())
         && match group.active.as_deref() {
             Some(active) => samples.iter().any(|row| {
                 row.endpoint == active && vpn_throughput_candidate(active) && row.reachable
@@ -1499,7 +1514,10 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     if !desktop.socks_listening {
         return Ok(brief("off", "Локальный Xray остановлен"));
     }
-    if !matches!(desktop.selected_endpoint.as_str(), "auto" | "auto-maxspeed") {
+    if !matches!(
+        desktop.selected_endpoint.as_str(),
+        "auto" | "auto-maxspeed" | "auto-balanced"
+    ) {
         return Ok(brief("pinned", "Ручной выбор маршрута сохранён"));
     }
     let ctx = match context(&root, manual) {

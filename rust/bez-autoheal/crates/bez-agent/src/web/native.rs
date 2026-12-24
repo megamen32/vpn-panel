@@ -296,6 +296,7 @@ pub(super) fn arguments(payload: &Value) -> Result<Vec<String>, &'static str> {
         "endpoint" => vec!["endpoint", value],
         "endpoint-auto-ping" => vec!["endpoint", "auto", "leastping"],
         "endpoint-auto-speed" => vec!["endpoint", "auto", "maxspeed"],
+        "endpoint-auto-balanced" => vec!["endpoint", "auto", "balanced"],
         "auto-update" => vec![
             "auto-update",
             if payload["value"] == true {
@@ -421,6 +422,7 @@ pub(super) fn capabilities(state: &mut Value, supports: impl Fn(&[String]) -> bo
     for action in [
         "endpoint-auto-ping",
         "endpoint-auto-speed",
+        "endpoint-auto-balanced",
         "update",
         "upgrade",
         "check",

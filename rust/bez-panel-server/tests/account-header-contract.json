@@ -1,0 +1,55 @@
+[
+  {
+    "name": "",
+    "slots": [],
+    "html": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\"></div>\n      <div>\n        <h2></h2>\n        <p>0 of 0 endpoints available</p>\n      </div>\n    </div>"
+  },
+  {
+    "name": "Nikita",
+    "slots": [
+      true
+    ],
+    "html": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">N</div>\n      <div>\n        <h2>Nikita</h2>\n        <p>1 of 1 endpoints available</p>\n      </div>\n    </div>"
+  },
+  {
+    "name": "  Иван  Петров ",
+    "slots": [
+      true,
+      false,
+      true
+    ],
+    "html": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">ИП</div>\n      <div>\n        <h2>  Иван  Петров </h2>\n        <p>2 of 3 endpoints available</p>\n      </div>\n    </div>"
+  },
+  {
+    "name": "A < B & \"C\" 'D' > E __BEZ_ACCOUNT_TOTAL__",
+    "slots": [
+      false,
+      false
+    ],
+    "html": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">A&lt;</div>\n      <div>\n        <h2>A &lt; B &amp; &quot;C&quot; &#39;D&#39; &gt; E __BEZ_ACCOUNT_TOTAL__</h2>\n        <p>0 of 2 endpoints available</p>\n      </div>\n    </div>"
+  },
+  {
+    "name": "ß a",
+    "slots": [
+      true,
+      true,
+      true
+    ],
+    "html": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">SS</div>\n      <div>\n        <h2>ß a</h2>\n        <p>3 of 3 endpoints available</p>\n      </div>\n    </div>"
+  },
+  {
+    "name": "😀 Smile",
+    "slots": [
+      false,
+      true
+    ],
+    "html": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">�S</div>\n      <div>\n        <h2>😀 Smile</h2>\n        <p>1 of 2 endpoints available</p>\n      </div>\n    </div>"
+  },
+  {
+    "name": "a\tb",
+    "slots": [
+      false
+    ],
+    "html": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">A</div>\n      <div>\n        <h2>a\tb</h2>\n        <p>0 of 1 endpoints available</p>\n      </div>\n    </div>"
+  }
+]

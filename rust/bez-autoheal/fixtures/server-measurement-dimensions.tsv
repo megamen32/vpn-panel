@@ -1,0 +1,25 @@
+case	wire	class	address	locality	expected
+legacy-lan	wire-internal	lan	-	-	ok:lan/-
+legacy-4g	4g	external-mobile	-	-	ok:external-mobile/-
+legacy-unknown	unknown	external-unknown	-	-	ok:external-unknown/-
+wifi-local	wifi	external-wireless	fake-local	local	ok:external-wireless/local
+wired-remote	wire-external	external-wired	fake-but-remote	non-local	ok:external-wired/non-local
+fake-blank-address	4g	external-mobile		non-local	ok:external-mobile/non-local
+not-normalized	wire-internal	lan	fake-local 	non-local	ok:lan/non-local
+required-4g	4g	lan	-	-	wire-class:external-mobile
+required-wifi	wifi	external-mobile	-	-	wire-class:external-wireless
+required-wire-internal	wire-internal	external-wired	-	-	wire-class:lan
+required-wire-external	wire-external	lan	-	-	wire-class:external-wired
+required-explicit-unknown	unknown	lan	-	-	wire-class:external-unknown
+arbitrary-wire	5g	external-mobile	-	-	bad-wire-method
+arbitrary-class	4g	bogus	-	-	bad-network-class
+class-shape-first	5g	bogus	!null	!bool	bad-network-class
+missing-address	4g	external-mobile	-	non-local	incomplete-pair
+missing-locality	wire-internal	lan	fake-local	-	incomplete-pair
+false-local	wire-internal	lan	fake-but-remote	local	locality:non-local
+false-remote	4g	external-mobile	fake-local	non-local	locality:local
+null-address	wifi	external-wireless	!null	local	bad-address-type
+null-locality	wifi	external-wireless	fake-local	!null	bad-locality-value
+wrong-locality	wifi	external-wireless	fake-local	LOCAL	bad-locality-value
+wire-dimension-first	4g	lan	fake-local	non-local	wire-class:external-mobile
+address-shape-before-coherence	4g	lan	!bool	local	bad-address-type

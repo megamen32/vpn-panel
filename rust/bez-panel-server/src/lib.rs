@@ -1,0 +1,173 @@
+//! Standalone panel migration candidate. It owns no authenticated routes.
+pub mod presentation;
+mod presentation_install;
+mod presentation_login;
+mod presentation_shell;
+pub mod session_admission;
+pub mod subscription_clash;
+pub mod subscription_happ_quality;
+pub mod subscription_happ_text;
+pub mod subscription_hysteria2;
+pub mod subscription_pg_port;
+pub mod subscription_plain;
+pub mod subscription_sing_box;
+#[cfg(feature = "subscription-pg-sqlx")]
+pub mod subscription_sqlx;
+pub mod subscription_token;
+pub mod subscription_v2ray;
+pub mod subscription_vless;
+
+pub use presentation_install::InvalidInstallBaseUrl;
+
+use axum::{
+    body::{Body, Bytes},
+    extract::{Path, State},
+    http::{header, StatusCode},
+    response::Response,
+    routing::get,
+    Router,
+};
+use std::path::{Path as FsPath, PathBuf};
+use std::time::Duration;
+use tokio::{fs, io::AsyncReadExt, time::timeout};
+
+const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+const ASSET_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GeoAsset {
+    GeoIp,
+    GeoSite,
+    RuDomains,
+    SingboxDomains,
+    SingboxIps,
+}
+
+impl GeoAsset {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "geoip.dat" => Some(Self::GeoIp),
+            "geosite.dat" => Some(Self::GeoSite),
+            "ru-domains.json" => Some(Self::RuDomains),
+            "singbox-ru-domains.json" => Some(Self::SingboxDomains),
+            "singbox-ru-ips.json" => Some(Self::SingboxIps),
+            _ => None,
+        }
+    }
+
+    fn filename(self) -> &'static str {
+        match self {
+            Self::GeoIp => "geoip.dat",
+            Self::GeoSite => "geosite.dat",
+            Self::RuDomains => "ru-domains.json",
+            Self::SingboxDomains => "singbox-ru-domains.json",
+            Self::SingboxIps => "singbox-ru-ips.json",
+        }
+    }
+}
+
+enum GeoReply {
+    Unknown,
+    Unavailable,
+    Available(Vec<u8>),
+}
+
+fn geo_response(reply: GeoReply) -> Response {
+    let (status, cache, content_type, body) = match reply {
+        GeoReply::Unknown => (
+            StatusCode::NOT_FOUND,
+            "no-store",
+            "application/json; charset=utf-8",
+            Body::from(r#"{"error":"unknown geo asset"}"#),
+        ),
+        GeoReply::Unavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no-store",
+            "application/json; charset=utf-8",
+            Body::from(r#"{"error":"geo asset is not available"}"#),
+        ),
+        GeoReply::Available(data) => {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CACHE_CONTROL, "public, max-age=3600")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_LENGTH, data.len().to_string())
+                .body(Body::from(data))
+                .expect("static asset response headers");
+        }
+    };
+    Response::builder()
+        .status(status)
+        .header(header::CACHE_CONTROL, cache)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(body)
+        .expect("static error response headers")
+}
+
+async fn read_asset(root: &FsPath, asset: GeoAsset) -> std::io::Result<Option<Vec<u8>>> {
+    let path = root.join(asset.filename());
+    let info = fs::symlink_metadata(&path).await?;
+    if !info.is_file() || !(1..=MAX_ASSET_BYTES).contains(&info.len()) {
+        return Ok(None);
+    }
+    // The operator owns this directory. Only fixed basenames can reach it.
+    // Re-check the opened handle and cap the read even if the file grows.
+    let file = fs::File::open(path).await?;
+    let info = file.metadata().await?;
+    if !info.is_file() || !(1..=MAX_ASSET_BYTES).contains(&info.len()) {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ASSET_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    Ok((!bytes.is_empty() && bytes.len() as u64 <= MAX_ASSET_BYTES).then_some(bytes))
+}
+
+#[derive(Clone)]
+struct PanelState {
+    asset_root: PathBuf,
+    install_html: Bytes,
+}
+
+async fn geo(State(state): State<PanelState>, Path(name): Path<String>) -> Response {
+    let Some(asset) = GeoAsset::parse(&name) else {
+        return geo_response(GeoReply::Unknown);
+    };
+    let reply = match timeout(ASSET_TIMEOUT, read_asset(&state.asset_root, asset)).await {
+        Ok(Ok(Some(bytes))) => GeoReply::Available(bytes),
+        _ => GeoReply::Unavailable,
+    };
+    geo_response(reply)
+}
+
+fn html_response(body: Body) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html")
+        .body(body)
+        .expect("static landing response headers")
+}
+
+async fn landing() -> Response {
+    html_response(Body::from(presentation::landing_page()))
+}
+
+async fn install(State(state): State<PanelState>) -> Response {
+    html_response(Body::from(state.install_html))
+}
+
+/// Validate the operator-provided base URL before creating the shadow routes.
+/// Request headers are never used as public configuration.
+pub fn router(asset_root: PathBuf, public_base_url: &str) -> Result<Router, InvalidInstallBaseUrl> {
+    let base = presentation_install::InstallBaseUrl::parse(public_base_url)?;
+    let state = PanelState {
+        asset_root,
+        install_html: Bytes::from(presentation_install::install_page(base)),
+    };
+    Ok(Router::new()
+        .route("/", get(landing))
+        .route("/install", get(install))
+        .route("/geo/:name", get(geo))
+        .with_state(state))
+}

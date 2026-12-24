@@ -102,13 +102,15 @@ def expected_endpoint_ids(run: Mapping[str, Any]) -> List[str]:
     return [str(endpoint["endpoint"]) for endpoint in run.get("endpoints", [])]
 
 
-def observation_window(database_url: str, endpoint_ids: List[str], hours: int) -> Dict[str, Dict[str, Any]]:
+def observation_window(database_url: str, endpoint_ids: List[str], hours: int,
+                       target: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Count recent tunnel verdicts per endpoint from the telemetry history.
 
     Runner errors are not endpoint failures and are excluded from the window,
     matching how the subscription score treats them.
     """
-    if not endpoint_ids or not database_url:
+    # A failed mobile probe must not count against a working LAN tunnel.
+    if not endpoint_ids or not database_url or not target.get("id") or not target.get("networkClass"):
         return {}
     sql = """
 select endpoint_id,
@@ -117,6 +119,7 @@ select endpoint_id,
        max(event_timestamp) as last_at
   from vpn_test_events
  where event_type = 'endpoint_finished'
+   and target_id = :'target' and network_class = :'network'
    and endpoint_id = any(string_to_array(:'ids', ','))
    and nullif(payload->>'error', '') is null
    and event_timestamp >= now() - (:'hours'::int * interval '1 hour')
@@ -124,7 +127,8 @@ select endpoint_id,
 """
     completed = subprocess.run(
         ["psql", database_url, "-At", "-F", "|",
-         "-v", f"ids={','.join(endpoint_ids)}", "-v", f"hours={hours}"],
+         "-v", f"ids={','.join(endpoint_ids)}", "-v", f"hours={hours}",
+         "-v", f"target={target['id']}", "-v", f"network={target['networkClass']}"],
         input=sql, text=True, capture_output=True, check=False,
     )
     if completed.returncode != 0:
@@ -300,7 +304,8 @@ def main() -> int:
         print("health assertion failed: 0/4 canonical relays are eligible", file=sys.stderr)
         return 3
 
-    window = observation_window(os.environ.get("DATABASE_URL", ""), expected_endpoint_ids(run), health_window_hours())
+    window = observation_window(os.environ.get("DATABASE_URL", ""), expected_endpoint_ids(run),
+                                health_window_hours(), run.get("target") or {})
     payload = health_payload(run, window)
     if args.health_output:
         args.health_output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -783,6 +783,7 @@ PAGE = r'''<!doctype html>
         <span class="endpoint-current" id="endpoint-current" role="status">Загрузка режима…</span>
       </div>
       <div class="endpoint-strategies" role="group" aria-label="Автоматический выбор маршрута">
+        <button class="secondary endpoint-strategy" id="endpoint-auto-balanced" aria-pressed="false" hidden><span>Авто</span><small>Меньше всего ждать: задержка и скорость</small></button>
         <button class="secondary endpoint-strategy" id="endpoint-auto" aria-pressed="false"><span>Auto Ping</span><small>По задержке</small></button>
         <button class="secondary endpoint-strategy" id="endpoint-auto-speed" aria-pressed="false"><span>Auto Speed</span><small>По скорости загрузки</small></button>
       </div>
@@ -1034,12 +1035,15 @@ function renderEndpointCandidates(endpoint, active) {
     if (replacement) replacement.focus({preventScroll: true});
   }
 }
-function renderEndpoints(endpoint, running) {
+function renderEndpoints(endpoint, running, actions) {
   const active = endpoint.routes || [];
   const fastest = endpoint.strategy === "maxspeed";
-  document.getElementById("endpoint-auto").setAttribute("aria-pressed", String(endpoint.mode === "auto" && !fastest));
+  const balanced = endpoint.strategy === "balanced";
+  if (Array.isArray(actions)) document.getElementById("endpoint-auto-balanced").hidden = !actions.includes("endpoint-auto-balanced");
+  document.getElementById("endpoint-auto-balanced").setAttribute("aria-pressed", String(endpoint.mode === "auto" && balanced));
+  document.getElementById("endpoint-auto").setAttribute("aria-pressed", String(endpoint.mode === "auto" && !fastest && !balanced));
   document.getElementById("endpoint-auto-speed").setAttribute("aria-pressed", String(endpoint.mode === "auto" && fastest));
-  const autoName = fastest ? "Auto Speed" : "Auto Ping";
+  const autoName = balanced ? "Авто" : fastest ? "Auto Speed" : "Auto Ping";
   const modeName = endpoint.mode === "manual" ? "Ручной выбор" : autoName;
   const modeStatus = (running ? "Активный режим · " : "Сохранённый режим · ") + modeName;
   const modeLabel = document.getElementById("endpoint-current");
@@ -1097,7 +1101,7 @@ function render(data) {
   renderWsl(bezDesktopState); renderBrowserRecovery(bezDesktopState);
   watchTransition(renderTransition(data.transition) || changingConnection);
   document.getElementById("fact-profile").textContent = (profileNames[data.profile] || data.profile) + (running ? "" : " · сохранён");
-  renderEndpoints(data.endpoint, running);
+  renderEndpoints(data.endpoint, running, data.capabilities && data.capabilities.actions);
   document.getElementById("fact-http").textContent = "HTTP " + data.proxy.http;
   document.getElementById("fact-socks").textContent = "SOCKS " + data.proxy.socks;
   const activeProxy = data.activeProxy;
@@ -1619,6 +1623,7 @@ document.getElementById("candidate-list").addEventListener("click", function (ev
 });
 document.getElementById("endpoint-auto").addEventListener("click", function () { mutate("/api/endpoint", {endpoint: "auto", strategy: "leastping"}, "Включаю выбор по задержке…"); });
 document.getElementById("endpoint-auto-speed").addEventListener("click", function () { mutate("/api/endpoint", {endpoint: "auto", strategy: "maxspeed"}, "Включаю выбор по скорости…"); });
+document.getElementById("endpoint-auto-balanced").addEventListener("click", function () { mutate("/api/endpoint", {endpoint: "auto", strategy: "balanced"}, "Включаю Авто: задержка и скорость…"); });
 document.getElementById("auto-heal-toggle").addEventListener("change", async function () {
   try { renderAutoHeal(await request("/api/auto-heal", {enabled: this.checked})); }
   catch (error) { this.checked = !this.checked; document.getElementById("auto-heal-status").textContent = error.message; }

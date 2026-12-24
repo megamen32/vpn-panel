@@ -98,5 +98,12 @@
       "action": "endpoint-auto-ping"
     },
     "windows": null
+  },
+  "auto-balanced": {
+    "label": "Авто",
+    "macos": {
+      "action": "endpoint-auto-balanced"
+    },
+    "windows": null
   }
 }

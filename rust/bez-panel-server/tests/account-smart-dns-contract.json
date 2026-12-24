@@ -1,0 +1,26 @@
+[
+  {
+    "state": "absent",
+    "html": ""
+  },
+  {
+    "state": "disabled",
+    "html": "\n    <div class=\"card\">\n      <div class=\"card-header\"><h3>Smart DNS</h3><span class=\"tag tag-error\">Disabled</span></div>\n      <p style=\"font-size:12px;color:var(--text-secondary);margin-bottom:10px\">SmartDNS помогает при DNS/IP-блокировках, но не заменяет VPN. Telegram, Discord, YouTube и Instagram при активном DPI требуют Xray/VPN/SmartRelay.</p>\n      <p style=\"font-size:13px;color:var(--text-muted)\">Smart DNS is disabled.</p>\n    </div>\n    "
+  },
+  {
+    "state": "enabled-without-profile",
+    "html": "\n    <div class=\"card\">\n      <div class=\"card-header\"><h3>Smart DNS</h3><span class=\"tag tag-success\">Enabled</span></div>\n      <p style=\"font-size:12px;color:var(--text-secondary);margin-bottom:10px\">SmartDNS помогает при DNS/IP-блокировках, но не заменяет VPN. Telegram, Discord, YouTube и Instagram при активном DPI требуют Xray/VPN/SmartRelay.</p>\n      <p style=\"font-size:13px;color:var(--text-muted)\">Smart DNS is disabled.</p>\n    </div>\n    "
+  },
+  {
+    "state": "enabled-with-profile",
+    "profile": "https://profiles.invalid/sub/fixture/smart-dns.mobileconfig",
+    "label": "fixture-01",
+    "html": "\n    <div class=\"card\">\n      <div class=\"card-header\"><h3>Smart DNS</h3><span class=\"tag tag-success\">Enabled</span></div>\n      <p style=\"font-size:12px;color:var(--text-secondary);margin-bottom:10px\">SmartDNS помогает при DNS/IP-блокировках, но не заменяет VPN. Telegram, Discord, YouTube и Instagram при активном DPI требуют Xray/VPN/SmartRelay.</p>\n      \n      <div class=\"sub-box\">\n        <div class=\"sub-url\">https://profiles.invalid/sub/fixture/smart-dns.mobileconfig</div>\n        <div class=\"sub-actions\">\n          <a class=\"btn btn-primary btn-sm\" href=\"https://profiles.invalid/sub/fixture/smart-dns.mobileconfig?mode=smart\">iPhone/macOS — выборочный</a>\n          <a class=\"btn btn-secondary btn-sm\" href=\"https://profiles.invalid/sub/fixture/smart-dns.mobileconfig\">iPhone/macOS — полный</a>\n          <button class=\"btn btn-secondary btn-sm\" onclick=\"copyText('https://profiles.invalid/sub/fixture/smart-dns.mobileconfig')\">Copy link</button>\n        </div>\n      </div>\n      <p style=\"font-size:12px;color:var(--text-secondary);margin-top:10px\">Выборочный: через шлюз идут сайты по правилам панели, остальные напрямую. Полный: незнакомые зарубежные сайты идут через шлюз.</p>\n      <p style=\"font-size:12px;color:var(--text-secondary)\">Android Private DNS — выборочный: <code>smart-fixture-01.dns.example.com</code><br>Полный: <code>fixture-01.dns.example.com</code></p>\n      <p style=\"font-size:12px;color:var(--text-muted);margin-top:10px\">Open this link on iPhone/iPad/macOS and install the downloaded profile in Settings.</p>\n      \n    </div>\n    "
+  },
+  {
+    "state": "enabled-with-profile",
+    "profile": "https://profiles.invalid:9443/fixture-%25&check/sub/demo/smart-dns.mobileconfig",
+    "label": "fixture-02",
+    "html": "\n    <div class=\"card\">\n      <div class=\"card-header\"><h3>Smart DNS</h3><span class=\"tag tag-success\">Enabled</span></div>\n      <p style=\"font-size:12px;color:var(--text-secondary);margin-bottom:10px\">SmartDNS помогает при DNS/IP-блокировках, но не заменяет VPN. Telegram, Discord, YouTube и Instagram при активном DPI требуют Xray/VPN/SmartRelay.</p>\n      \n      <div class=\"sub-box\">\n        <div class=\"sub-url\">https://profiles.invalid:9443/fixture-%25&amp;check/sub/demo/smart-dns.mobileconfig</div>\n        <div class=\"sub-actions\">\n          <a class=\"btn btn-primary btn-sm\" href=\"https://profiles.invalid:9443/fixture-%25&amp;check/sub/demo/smart-dns.mobileconfig?mode=smart\">iPhone/macOS — выборочный</a>\n          <a class=\"btn btn-secondary btn-sm\" href=\"https://profiles.invalid:9443/fixture-%25&amp;check/sub/demo/smart-dns.mobileconfig\">iPhone/macOS — полный</a>\n          <button class=\"btn btn-secondary btn-sm\" onclick=\"copyText('https://profiles.invalid:9443/fixture-%25&amp;check/sub/demo/smart-dns.mobileconfig')\">Copy link</button>\n        </div>\n      </div>\n      <p style=\"font-size:12px;color:var(--text-secondary);margin-top:10px\">Выборочный: через шлюз идут сайты по правилам панели, остальные напрямую. Полный: незнакомые зарубежные сайты идут через шлюз.</p>\n      <p style=\"font-size:12px;color:var(--text-secondary)\">Android Private DNS — выборочный: <code>smart-fixture-02.dns.example.com</code><br>Полный: <code>fixture-02.dns.example.com</code></p>\n      <p style=\"font-size:12px;color:var(--text-muted);margin-top:10px\">Open this link on iPhone/iPad/macOS and install the downloaded profile in Settings.</p>\n      \n    </div>\n    "
+  }
+]
