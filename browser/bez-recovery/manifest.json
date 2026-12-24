@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "Bez — Восстановление доступа",
-  "version": "0.2.0",
-  "description": "Проверяет доступ через Bez после сетевой ошибки и один раз повторяет загрузку страницы, если VPN помог.",
+  "name": "BezVPN",
+  "version": "0.3.0",
+  "description": "Если сайт не открылся, пробует открыть его через BezVPN на этом компьютере и обновляет страницу, если это помогло.",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuXwijb4AFdnH4xQ0PDcq0LF/FzwQFkOBLfTrEM7ivlkTAb6xhAtewhBxSVzi4x9GyqZBcseQbiZcpBkfgLWCD0TeoeXUK8o+H1Nqig6xfmLgQoZzWj0FRBqiNyqg2qYioR/CT0dnQsalq6ikQ8jAP4fsj5C0ibN8SeTtXcrfdHB30lrNaSPG7OYy5fAwQW3GGPy52cy+vPOpLy2wKY3gHTn3hPsjSjbwD2QSc2/bu35XdZIYhtWNtBew2Iju+j3S53fwQSDMq5MwYMohscLgCyaETca2cArXJXuewEQghxwl0CqoDU5UqZmJQKRCBHXGnGr8Elbqpv/CG9ziZp2w1wIDAQAB",
   "permissions": ["nativeMessaging", "webRequest", "webNavigation", "storage", "tabs", "proxy"],
   "host_permissions": ["https://*/*"],
   "background": { "service_worker": "background.js", "type": "module" },
-  "action": { "default_title": "Bez · Восстановление доступа", "default_popup": "popup.html" },
+  "action": { "default_title": "BezVPN", "default_popup": "popup.html", "default_icon": { "16": "icon-16.png", "32": "icon-32.png" } },
+  "icons": { "16": "icon-16.png", "32": "icon-32.png", "128": "icon-128.png" },
   "incognito": "not_allowed",
   "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'" }
 }

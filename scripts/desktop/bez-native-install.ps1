@@ -24,7 +24,9 @@ function Set-PrivateDirectory([string]$Path) {
  foreach($sid in @([Security.Principal.WindowsIdentity]::GetCurrent().User,(New-Object Security.Principal.SecurityIdentifier('S-1-5-18')),(New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))) {
   $security.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')))
  }
- Set-Acl -LiteralPath $Path -AclObject $security
+ # Set-Acl comes from a module that Windows PowerShell cannot load when it is
+ # started from PowerShell 7, so the rights are written by .NET itself.
+ if($PSVersionTable.PSVersion.Major -lt 6){[IO.Directory]::SetAccessControl($Path,$security)}else{Set-Acl -LiteralPath $Path -AclObject $security}
 }
 function Write-Private([string]$Path,[string]$Content) {
  $parent=[IO.Path]::GetDirectoryName($Path)

@@ -797,6 +797,24 @@ fn v1_state(state: &State, csrf_token: &str) -> serde_json::Value {
 
 static NATIVE_ACTION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Another VPN that carries the ordinary traffic of the computer.
+fn other_vpn(payload: &serde_json::Value) -> Option<String> {
+    let network = &payload["network"];
+    let route = network["observedRouteInterface"].as_str()?;
+    let tunnel = ["utun", "ipsec", "ppp", "tun", "wg"]
+        .iter()
+        .any(|name| route.starts_with(name));
+    let ours = payload["connection"] == "vpn";
+    (tunnel && !ours && network["interface"].as_str() != Some(route))
+        .then(crate::native_cli::other_vpn_name)
+}
+/// Expects a state as the running system reported it, before any projection.
+fn add_main_status(payload: &mut serde_json::Value) {
+    if let Some(name) = other_vpn(payload) {
+        payload["network"]["otherVpn"] = serde_json::json!(name);
+    }
+    payload["mainStatus"] = crate::native_cli::main_status(payload);
+}
 pub(crate) fn current_network_context() -> serde_json::Value {
     operations::access_network()
 }
@@ -892,18 +910,6 @@ async fn desktop_state(
             .cloned()
             .unwrap_or(serde_json::Value::Null);
         payload["support"] = support::view(payload["telemetry"]["enabled"] == true);
-        payload["statusLabel"] = serde_json::json!(match payload["connection"].as_str() {
-            Some("off") => "Bez: выключено",
-            Some("unknown") | None => "Bez: состояние требует проверки",
-            Some("local") => "Bez: локальный прокси",
-            Some("global") => "Bez: системный прокси",
-            Some("smart-dns") => "Bez: Smart DNS",
-            Some("vpn") => "Bez: VPN",
-            _ => "Bez: состояние неизвестно",
-        });
-        if let Some(message) = payload["connectionCheck"]["message"].as_str() {
-            payload["statusLabel"] = serde_json::json!(format!("Bez: {message}"));
-        }
         if payload["transition"]["active"] == true || payload["transition"]["stage"] == "failed" {
             payload["statusLabel"] = payload["transition"]["statusLabel"].clone();
         }
@@ -927,6 +933,11 @@ async fn desktop_state(
             .and_then(|row| row["label"].as_str())
             .unwrap_or(endpoint);
         payload["endpoint"]["statusLabel"] = serde_json::json!(format!("Выход: {display}"));
+        add_main_status(&mut payload);
+        if payload["transition"]["active"] != true && payload["transition"]["stage"] != "failed" {
+            payload["statusLabel"] = payload["mainStatus"]["title"].clone();
+            payload["connectionStatus"] = payload["mainStatus"]["detail"].clone();
+        }
         native::capabilities(&mut payload, native_supports);
         payload["autoHeal"] = scheduler::payload();
         payload["detailsUrl"] = serde_json::json!("/#advanced");

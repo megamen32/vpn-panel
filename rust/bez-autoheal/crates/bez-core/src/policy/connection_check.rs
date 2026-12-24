@@ -12,7 +12,8 @@ pub const HEAL_GRACE_MS: u64 = 120_000;
 pub const SETTLE_MS: u64 = 12_000;
 
 /// What answered through the dedicated per-server lanes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Exit {
     /// The server that carries the main traffic, or no way to tell it apart.
     Active,
@@ -23,7 +24,8 @@ pub enum Exit {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Evidence {
     /// The local engine accepts connections.
     pub engine: bool,

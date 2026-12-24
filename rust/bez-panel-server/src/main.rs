@@ -33,6 +33,13 @@ fn args() -> io::Result<(PathBuf, u16, String)> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
     #[cfg(feature = "subscription-pg-sqlx")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("render-test-plan")) {
+        return sessions::test_plan::render(
+            std::env::args_os().skip(2).map(PathBuf::from).collect(),
+        )
+        .await;
+    }
+    #[cfg(feature = "subscription-pg-sqlx")]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("export-smart-dns-policy"))
     {

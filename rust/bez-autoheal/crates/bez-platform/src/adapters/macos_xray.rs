@@ -356,10 +356,14 @@ pub fn prepare_native_tun_config(
         .and_then(|port| u16::try_from(port).ok())
         .filter(|port| *port >= 1024)
         .ok_or(MacosXrayError::InvalidPlan("invalid SOCKS port"))?;
+    // The tunnel sends the name of the site, not the address the network's DNS
+    // gave: a home router with Smart DNS answers blocked sites with an address
+    // that only works inside that home, and the remote server must resolve
+    // the name itself (routeOnly false).
     inbounds.push(serde_json::json!({
         "tag":"bez-native-tun","protocol":"tun",
         "settings":{"name":"__BEZ_KERNEL_UTUN__","mtu":1500,"autoOutboundsInterface":physical_interface},
-        "sniffing":{"enabled":true,"destOverride":["http","tls","quic"],"routeOnly":true}
+        "sniffing":{"enabled":true,"destOverride":["http","tls","quic"],"routeOnly":false}
     }));
     let bytes = serde_json::to_vec(&value).map_err(|error| MacosXrayError::Json {
         operation: "prepare native Xray config",
@@ -1256,6 +1260,9 @@ mod native_runner_tests {
         let prepared = bind_native_tun_name(&prepared, "utun123").unwrap();
         let value: Value = serde_json::from_slice(&prepared).unwrap();
         assert_eq!(value["inbounds"][1]["settings"]["name"], "utun123");
+        // A site's name, not the address from the local DNS, goes to the server.
+        assert_eq!(value["inbounds"][1]["sniffing"]["routeOnly"], false);
+        assert_eq!(value["inbounds"][1]["sniffing"]["enabled"], true);
         assert_eq!(
             value["inbounds"][1]["settings"]["autoOutboundsInterface"],
             "en0"

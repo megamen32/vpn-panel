@@ -19,6 +19,8 @@ pub(crate) enum Action {
         host: String,
         browser_ingress: Option<BrowserIngress>,
     },
+    /// The extension is here; nothing is asked.
+    Hello { version: String, site_access: bool },
 }
 
 /// A claim made only after the extension reads its effective Chrome setting.
@@ -77,6 +79,8 @@ pub(crate) struct Reply {
     connected: Option<bool>,
     #[serde(rename = "browserProxy", skip_serializing_if = "Option::is_none")]
     browser_proxy: Option<BrowserProxy>,
+    #[serde(rename = "extensionVersion", skip_serializing_if = "Option::is_none")]
+    extension_version: Option<String>,
 }
 
 impl Reply {
@@ -92,6 +96,15 @@ impl Reply {
             enabled: None,
             connected: None,
             browser_proxy: None,
+            extension_version: None,
+        }
+    }
+
+    /// The version that lies in the folder of the client.
+    pub(crate) fn hello(version: String) -> Self {
+        Self {
+            extension_version: Some(version),
+            ..Self::new(Status::Ready)
         }
     }
 
@@ -261,6 +274,17 @@ fn parse_browser_ingress(value: &Value) -> Option<BrowserIngress> {
     })
 }
 
+fn parse_extension(value: &Value) -> Option<(String, bool)> {
+    let version = value["version"].as_str()?;
+    let numbers = version.split('.').collect::<Vec<_>>();
+    let valid = value.as_object()?.len() == 2
+        && (2..=4).contains(&numbers.len())
+        && numbers.iter().all(|number| {
+            (1..=5).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
+        });
+    valid.then_some((version.to_owned(), value["siteAccess"].as_bool()?))
+}
+
 fn safe_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 96
@@ -316,8 +340,18 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
     let object = value.as_object().ok_or_else(invalid)?;
     if id.is_empty()
         || value["version"].as_u64() != Some(1)
+        || object.contains_key("extension") != (value["op"] == "hello")
         || object.keys().any(|key| {
-            !["version", "id", "op", "host", "method", "browserIngress"].contains(&key.as_str())
+            ![
+                "version",
+                "id",
+                "op",
+                "host",
+                "method",
+                "browserIngress",
+                "extension",
+            ]
+            .contains(&key.as_str())
         })
     {
         return Err(invalid());
@@ -329,6 +363,14 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
     let action = match value["op"].as_str() {
         Some("status") if !object.contains_key("host") && !object.contains_key("method") => {
             Action::Status { browser_ingress }
+        }
+        Some("hello") if object.len() == 4 => {
+            let (version, site_access) =
+                parse_extension(&value["extension"]).ok_or_else(invalid)?;
+            Action::Hello {
+                version,
+                site_access,
+            }
         }
         Some("repair") if value["method"] == "GET" => Action::Repair {
             host: value["host"]
@@ -495,7 +537,22 @@ mod tests {
             }
         );
         assert!(request(serde_json::json!({"version":1,"id":"s","op":"status"})).is_ok());
+        assert_eq!(
+            request(serde_json::json!({"version":1,"id":"h","op":"hello",
+                "extension":{"version":"0.3.0","siteAccess":true}}))
+            .unwrap()
+            .action,
+            Action::Hello {
+                version: "0.3.0".into(),
+                site_access: true
+            }
+        );
         for body in [
+            serde_json::json!({"version":1,"id":"h","op":"hello"}),
+            serde_json::json!({"version":1,"id":"h","op":"hello","extension":{"version":"0.3.0"}}),
+            serde_json::json!({"version":1,"id":"h","op":"hello","extension":{"version":"new","siteAccess":true}}),
+            serde_json::json!({"version":1,"id":"h","op":"hello","host":"example.org","extension":{"version":"0.3.0","siteAccess":true}}),
+            serde_json::json!({"version":1,"id":"h","op":"status","extension":{"version":"0.3.0","siteAccess":true}}),
             serde_json::json!({"version":2,"id":"r","op":"status"}),
             serde_json::json!({"version":1,"id":"r","op":"status","host":"example.org"}),
             serde_json::json!({"version":1,"id":"r","op":"repair","host":"example.org","method":"POST"}),

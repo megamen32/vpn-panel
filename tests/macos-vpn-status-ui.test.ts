@@ -45,6 +45,7 @@ function render(source: string, vpn: Record<string, unknown>) {
     },
     current: null, activePage: "advanced", quickBusy: false, changingConnection: false,
     updateView: false, profileNames: { smart: "Smart" },
+    renderMainStatus: noOp, plainProfiles: { smart: "Нужные сайты" },
     renderSupport: noOp, renderConnectionProblem: noOp, renderExitCountry: noOp, renderRouteHistory: noOp,
     renderDashboardQuality: noOp, sectionNotice: noOp, refreshXrayPolicy: noOp,
     updateLatestEndpointChecks: noOp, renderEndpoints: noOp,

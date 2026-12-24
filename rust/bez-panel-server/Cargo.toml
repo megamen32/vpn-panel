@@ -27,7 +27,7 @@ url = "=2.4.1"
 base64 = "0.22"
 hex = "0.4"
 subtle = "2"
-tokio = { version = "=1.42.0", features = ["fs", "io-util", "macros", "net", "rt", "time"] }
+tokio = { version = "=1.42.0", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 sqlx = { version = "=0.8.6", optional = true, default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
 # SQLx's transitive home range also permits new releases above the current MSRV.

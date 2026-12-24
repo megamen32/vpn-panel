@@ -4,6 +4,7 @@ use super::*;
 use bez_platform::policy::connection_check::{
     self as policy, Check, Evidence, Exit, Problem, Status, Step,
 };
+use bez_platform::policy::connection_pulse::{self as pulse, Identity, Pulse};
 use std::collections::BTreeSet;
 
 const FILE: &str = "connection-check.json";
@@ -324,6 +325,63 @@ fn restore(root: &Path, check: Check, problem: Problem) -> Result<Check> {
     write(root, &done)?;
     Ok(done)
 }
+/// The latest measurement, kept in a file so that the page, the tray, the
+/// scheduler of rounds and the command line all see the same one.
+const PULSE: &str = "connection-pulse.json";
+/// Between measurements the watcher looks this often whether the mode or the
+/// network has changed.
+const LOOK_PAUSE: Duration = Duration::from_secs(30);
+
+fn latest(root: &Path) -> Option<Pulse> {
+    read_file(&root.join(PULSE), 65_536, false)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+fn identity(root: &Path, mode: &str, selected: &str, network: &Value) -> Identity {
+    let text = |key: &str| network[key].as_str().unwrap_or_default();
+    Identity {
+        mode: mode.into(),
+        selected: selected.into(),
+        engine: engine_generation(root),
+        network: format!("{}|{}", text("key"), text("observedRouteInterface")),
+    }
+}
+fn identity_now(root: &Path, mode: &str) -> Option<Identity> {
+    let selected = DesktopSnapshot::read(root).ok()?.selected_endpoint;
+    let network = crate::web::current_network_context();
+    Some(identity(root, mode, &selected, &network))
+}
+/// Measures the connection and keeps the result, unless the connection changed
+/// meanwhile: such a result speaks for neither the old one nor the new one.
+fn measure_and_keep(root: &Path, mode: &str) -> Evidence {
+    let before = identity_now(root, mode);
+    let evidence = measure(root, mode);
+    let kept = before
+        .zip(identity_now(root, mode))
+        .and_then(|(before, after)| pulse::measured(before, &after, evidence, now_ms()));
+    if let Some(kept) = kept {
+        if let Ok(bytes) = serde_json::to_vec(&kept) {
+            // Losing the record only means that the page keeps saying "checking".
+            let _ = atomic_write(&root.join(PULSE), &bytes);
+        }
+    }
+    evidence
+}
+/// What was last measured about exactly the connection of this state.
+pub(super) fn evidence(
+    root: &Path,
+    mode: &str,
+    selected: &str,
+    network: &Value,
+) -> Option<Evidence> {
+    let identity = identity(root, mode, selected, network);
+    pulse::known(latest(root).as_ref(), &identity, now_ms())
+}
+/// The next round of the automatic choice must not wait for its turn.
+pub(super) fn round_urgent(root: &Path, last_round: Option<u64>) -> bool {
+    pulse::urgent(latest(root).as_ref(), last_round, now_ms())
+}
+
 /// Called right after a mode was applied, under the runtime lock.
 pub(super) fn settle(root: &Path, mode: &str, previous: &str) -> Result<()> {
     let mut check = policy::begin(mode, previous, read(root), now_ms());
@@ -335,7 +393,8 @@ pub(super) fn settle(root: &Path, mode: &str, previous: &str) -> Result<()> {
     let deadline = Instant::now() + INLINE_WAIT;
     loop {
         check_stop()?;
-        match policy::decide(&check, automatic(root), measure(root, mode), now_ms()) {
+        let evidence = measure_and_keep(root, mode);
+        match policy::decide(&check, automatic(root), evidence, now_ms()) {
             Step::Confirm => return write(root, &policy::confirmed(check)),
             Step::Hold => return write(root, &policy::held(check, now_ms())),
             Step::Restore(problem) => {
@@ -368,8 +427,38 @@ pub(super) fn started(root: &Path) -> Result<()> {
     let _lock = RuntimeLock::acquire(root)?;
     write(root, &policy::begin(mode, "local", read(root), now_ms()))
 }
-pub(super) fn watch(root: &Path) -> Result<()> {
+/// What the watcher remembers between its ticks.
+#[derive(Default)]
+pub(crate) struct Watcher {
+    looked: Option<Instant>,
+}
+impl Watcher {
+    /// Nothing waits for a decision: keep the measurement fresh.
+    fn follow(&mut self, root: &Path) {
+        if check_stop().is_err()
+            || !DesktopSnapshot::read(root).is_ok_and(|desktop| desktop.socks_listening)
+        {
+            return;
+        }
+        let latest = latest(root);
+        let due = pulse::due(latest.as_ref(), now_ms());
+        if !due && self.looked.is_some_and(|at| at.elapsed() < LOOK_PAUSE) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let mode = observed(root);
+        let same = || {
+            identity_now(root, &mode)
+                .is_some_and(|now| latest.is_some_and(|latest| latest.identity == now))
+        };
+        if due || !same() {
+            measure_and_keep(root, &mode);
+        }
+    }
+}
+pub(super) fn watch(root: &Path, watcher: &mut Watcher) -> Result<()> {
     let Some(check) = read(root).filter(|check| check.status == Status::Pending) else {
+        watcher.follow(root);
         return Ok(());
     };
     if check_stop().is_err() {
@@ -379,7 +468,7 @@ pub(super) fn watch(root: &Path) -> Result<()> {
         seen if seen == "unknown" => check.mode.clone(),
         seen => seen,
     };
-    let evidence = measure(root, &mode);
+    let evidence = measure_and_keep(root, &mode);
     let Some(_lock) = RuntimeLock::try_acquire(root)? else {
         return Ok(());
     };
@@ -413,6 +502,33 @@ mod tests {
     // Protects: the measurement names the right server state and a stored
     // record survives a restart of the client.
     use super::*;
+
+    #[test]
+    fn a_kept_measurement_is_found_only_for_the_same_connection() {
+        let root = directory("pulse");
+        let network = json!({"key":"home","observedRouteInterface":"en0"});
+        let evidence_of = |network: &Value| evidence(&root, "global", "auto", network);
+        assert_eq!(evidence_of(&network), None);
+        let measured = Evidence {
+            engine: true,
+            path: true,
+            exit: Exit::Other,
+            direct: true,
+        };
+        let kept = Pulse {
+            identity: identity(&root, "global", "auto", &network),
+            evidence: measured,
+            at_unix_ms: now_ms(),
+        };
+        atomic_write(&root.join(PULSE), &serde_json::to_vec(&kept).unwrap()).unwrap();
+        assert_eq!(evidence_of(&network), Some(measured));
+        assert_eq!(
+            evidence_of(&json!({"key":"cafe","observedRouteInterface":"en0"})),
+            None
+        );
+        assert!(round_urgent(&root, None));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn names(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|value| (*value).to_owned()).collect()

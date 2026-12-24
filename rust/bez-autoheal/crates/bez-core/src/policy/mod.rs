@@ -1,10 +1,15 @@
 //! Pure policy and route planning modules.
 
+pub mod browser_extension;
+pub mod choice_status;
 pub mod connection_check;
+pub mod connection_pulse;
 pub mod egress;
 pub mod exit_country;
 pub mod hosts;
+pub mod main_status;
 pub mod routing;
+pub mod server_name;
 pub mod site_rules;
 pub mod smart_dns;
 pub mod support_report;

@@ -78,7 +78,9 @@ function Install-Client([string]$Grant){
   $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
   $security.AddAccessRule($rule)
  }
- Set-Acl -LiteralPath $stage -AclObject $security
+ # Set-Acl comes from a module that Windows PowerShell cannot load when it is
+ # started from PowerShell 7, so the rights are written by .NET itself.
+ if($PSVersionTable.PSVersion.Major -lt 6){[IO.Directory]::SetAccessControl($stage,$security)}else{Set-Acl -LiteralPath $stage -AclObject $security}
  try{
   $provision=Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0 -Uri ($BaseUrl+'/install/bez-windows?format=native') -Headers @{Authorization='Bearer '+$Grant}
   if($provision.schema -cne 'bez.native.provision.v1' -or [string]$provision.baseUrl -cne $BaseUrl -or [version]$provision.version -lt [version]$ExpectedVersion){throw 'Invalid native provisioning response'}

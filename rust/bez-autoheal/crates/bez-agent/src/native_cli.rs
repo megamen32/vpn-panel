@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 mod autoheal;
 mod browser;
+mod browser_extension;
+pub(crate) use browser_extension::refresh as refresh_browser_extension;
 mod configuration;
 mod egress;
 mod healing;
@@ -368,7 +370,7 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["source"]
             | ["source", "list"]
             | ["source", "list", "--json"]
-            | ["browser", "status"]
+            | ["browser", "status" | "reveal"]
     );
     let cleanup = matches!(
         parts.as_slice(),
@@ -1269,8 +1271,66 @@ pub fn capture_runtime_consumers() -> Result<RuntimeConsumers> {
 pub(crate) fn begin_connection_watch() -> Result<()> {
     verification::started(&state_dir()?)
 }
-pub(crate) fn watch_connection() -> Result<()> {
-    verification::watch(&state_dir()?)
+/// The names of connected VPN programs, as `scutil --nc list` prints them.
+#[cfg(any(test, target_os = "macos"))]
+fn connected_vpns(list: &str) -> Vec<String> {
+    list.lines()
+        .filter(|line| line.contains("(Connected)"))
+        .filter_map(|line| line.split('"').nth(1))
+        .map(str::trim)
+        // Tailscale is a private network, not a way to the internet.
+        .filter(|name| !name.is_empty() && !name.contains("Tailscale"))
+        .map(|name| name.chars().filter(|c| !c.is_control()).take(40).collect())
+        .collect()
+}
+/// Empty when another tunnel is there and its program is not known.
+pub(crate) fn other_vpn_name() -> String {
+    #[cfg(target_os = "macos")]
+    if let Ok(list) = checked(Path::new("/usr/sbin/scutil"), &["--nc", "list"], None, 4) {
+        return connected_vpns(&list).join(", ");
+    }
+    String::new()
+}
+/// One answer for the page and the tray about a state read a moment ago.
+pub(crate) fn main_status(state: &Value) -> Value {
+    use bez_platform::policy::main_status::{main_status, Facts};
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let connection = text(&state["connection"]);
+    let selected = text(&state["endpoint"]["selected"]);
+    let automatic = selected.starts_with("auto");
+    let carrying = state["endpoint"]["active"]
+        .as_str()
+        .or((!automatic).then_some(selected.as_str()));
+    let server = carrying.map(|id| {
+        let label = state["endpoint"]["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["id"] == id)
+            .and_then(|row| row["label"].as_str())
+            .unwrap_or(id);
+        (id, label)
+    });
+    let evidence = state_dir()
+        .ok()
+        .and_then(|root| verification::evidence(&root, &connection, &selected, &state["network"]));
+    json!(main_status(&Facts {
+        connection: &connection,
+        running: state["running"] == true,
+        profile: state["profile"].as_str().unwrap_or("smart"),
+        automatic,
+        server,
+        evidence,
+        message: state["connectionCheck"]["message"].as_str(),
+        other_vpn: state["network"]["otherVpn"].as_str(),
+    }))
+}
+pub(crate) use verification::Watcher as ConnectionWatcher;
+pub(crate) fn watch_connection(watcher: &mut ConnectionWatcher) -> Result<()> {
+    verification::watch(&state_dir()?, watcher)
+}
+pub(crate) fn round_urgent(root: &Path, last_round: Option<u64>) -> bool {
+    verification::round_urgent(root, last_round)
 }
 /// Resume only a previously requested local runtime. Existing external system
 /// proxy changes are respected and no proxy setting is changed during login.
@@ -1894,6 +1954,15 @@ pub(crate) fn browser_recovery_request(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn connected_vpn_programs_are_named_without_the_private_network() {
+        let list = "Available network connection services in the current set (*=enabled):\n\
+            * (Connected)      0F VPN (hossin.asaadi.V2Box) \"V2Box\"      [VPN:hossin.asaadi.V2Box]\n\
+            * (Connected)      1F VPN (io.tailscale.ipn.macsys) \"Tailscale\"  [VPN:io.tailscale.ipn.macsys]\n\
+            * (Disconnected)   2F VPN (org.amnezia) \"Amnezia\"  [VPN:org.amnezia]\n";
+        assert_eq!(super::connected_vpns(list), ["V2Box"]);
+        assert!(super::connected_vpns("").is_empty());
+    }
 
     #[test]
     fn old_worker_resolves_accepted_native_consumer_and_restored_pointer() {

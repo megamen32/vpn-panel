@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { macosBezWebUiPython } from "../src/macos-installer.js";
+import { readFileSync } from "node:fs";
 
-const web = macosBezWebUiPython(JSON.stringify("https://candidate.invalid"), JSON.stringify("placeholder"));
+// The page that every client serves.
+const web = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
 test("dashboard shows all connection methods, recommended pair, and independent routing profile", () => {
   assert.match(web, /id="mode-recommendation"[\s\S]*Smart \+ Smart DNS/);
   assert.match(web, /Способ подключения[\s\S]*Профиль маршрутизации/);
@@ -58,10 +59,11 @@ test("dashboard trend binds the series to its route, network and period and disc
   const view = {trendKey:"", period:6, request:0, loadedAt:0};
   const jobs: Array<{params:URLSearchParams, resolve:(value:unknown)=>void}> = [];
   const cells = new Map<string, unknown>();
-  const load = new Function("dashboardHistory", "activePage", "request", "dashboardPlotState", "historyPlot", "document", body+"; return dashboardLoadTrend;")(
+  const load = new Function("dashboardHistory", "activePage", "request", "dashboardPlotState", "dashboardEmpty", "historyPlot", "document", body+"; return dashboardLoadTrend;")(
     view, "dashboard",
     (url:string) => new Promise(resolve => jobs.push({params:new URL(url,"http://localhost").searchParams,resolve})),
     (message:string) => cells.set("message",message),
+    () => "Первый замер скоро начнётся",
     (series:unknown)=>series,
     {getElementById:(id:string)=>({replaceChildren:(value:unknown)=>cells.set(id,value)})},
   );
@@ -76,7 +78,7 @@ test("dashboard trend binds the series to its route, network and period and disc
   assert.deepEqual(cells.get("dashboard-speed"),[]);
   load("unknown","bez-de","de");
   assert.equal(jobs.length,2);
-  assert.match(String(cells.get("message")), /Нет измерений/);
+  assert.match(String(cells.get("message")), /Первый замер/);
 });
 
 test("dashboard opens separately from basic and advanced settings; old section links still resolve", () => {
@@ -84,7 +86,7 @@ test("dashboard opens separately from basic and advanced settings; old section l
   const dashboard = html.split('<div id="dashboard" data-page>')[1]?.split('<div id="settings"')[0] || "";
   const basic = html.split('<div id="settings" data-page hidden>')[1]?.split('<div id="advanced"')[0] || "";
   const advanced = html.split('<div id="advanced" data-page hidden>')[1]?.split("</main>")[0] || "";
-  assert.match(dashboard, /id="quick-setup".*Сделать хорошо/);
+  assert.match(dashboard, /id="quick-setup"/);
   assert.doesNotMatch(dashboard, /<select|id="off"|id="endpoint-select"/);
   assert.doesNotMatch(dashboard, /quick-fallback|Перейти на SOCKS/);
   for (const id of ["dashboard-quality","dashboard-ping","dashboard-speed","dashboard-routes","dashboard-decision"]) {
@@ -103,4 +105,33 @@ test("dashboard opens separately from basic and advanced settings; old section l
   }
   assert.match(html, /closest\("\[data-page\]"\)/);
   assert.match(html, /request\("\/api\/connection-compare", \{\}\)/);
+});
+
+test("the first page shows the client's own answer and never calls a running program a working VPN", () => {
+  const start = web.indexOf("const plainProfiles = "), end = web.indexOf("const profileNames = {");
+  assert.ok(start >= 0 && end > start);
+  const show = (status: unknown, running: boolean) => {
+    const nodes: Record<string, any> = {};
+    const node = (id: string) => nodes[id] ??= {textContent: "", dataset: {}, classes: new Set<string>(),
+      classList: {toggle(name: string, on: boolean) { on ? nodes[id].classes.add(name) : nodes[id].classes.delete(name); }}};
+    new Function("document", "status", "running", web.slice(start, end) + "\nrenderMainStatus(status, running);")({getElementById: node}, status, running);
+    return nodes;
+  };
+  const works = show({tone: "works", title: "VPN работает через Германию", detail: "Нужные сайты идут через VPN.", action: null, actionLabel: null}, true);
+  assert.equal(works["status-text"].textContent, "VPN работает через Германию");
+  assert.ok(works["status-dot"].classes.has("running"));
+  assert.equal(works["quick-setup"].dataset.action, "check");
+  const partly = show({tone: "partly", title: "Работает только для программ с прокси", detail: "Браузер идёт мимо.", action: "for-browser", actionLabel: "Включить для браузера"}, true);
+  assert.ok(!partly["status-dot"].classes.has("running"));
+  assert.equal(partly["quick-setup"].textContent, "Включить для браузера");
+  assert.equal(partly["quick-setup"].dataset.action, "for-browser");
+  assert.ok(!show(undefined, true)["status-dot"].classes.has("running"));
+  assert.equal(show(undefined, false)["status-text"].textContent, "Не подключено");
+});
+
+test("the first page speaks about servers without the words of the program", () => {
+  const dashboard = web.split('<div id="dashboard" data-page>')[1].split('<div id="settings"')[0];
+  assert.doesNotMatch(dashboard, /P90|P25|прогон|маршрут|Local|Smart|Auto|Bez /);
+  for (const action of ["connect", "for-browser", "repair", "automatic"])
+    assert.match(web, new RegExp('[{ ]"?' + action + '"?: "'));
 });

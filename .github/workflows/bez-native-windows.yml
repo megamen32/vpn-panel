@@ -235,7 +235,7 @@ jobs:
           $ErrorActionPreference='Stop'
           foreach($filter in @('runtime_update','policy::egress','policy::site_rules')){
             $log=Join-Path $env:BEZ_CI_OUT ($filter.Replace('::','-')+'.log')
-            cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-platform $filter -- --nocapture 2>&1 | Tee-Object -FilePath $log
+            cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-core -p bez-platform $filter -- --nocapture 2>&1 | Tee-Object -FilePath $log
             if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
             if(-not (Select-String -LiteralPath $log -Pattern 'test result: ok\. [1-9][0-9]* passed' -Quiet)){throw "No Windows tests executed for $filter"}
           }

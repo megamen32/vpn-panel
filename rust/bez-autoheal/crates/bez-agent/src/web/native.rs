@@ -313,6 +313,7 @@ pub(super) fn arguments(payload: &Value) -> Result<Vec<String>, &'static str> {
                 "remove"
             },
         ],
+        "browser-extension-folder" => vec!["browser", "reveal"],
         "heal" => vec![
             "heal",
             if payload["value"] == true {
@@ -361,6 +362,8 @@ pub(super) fn browser_recovery_state(
         "registrationSupported": registration_supported,
         "registered": registration.and_then(|value| value["registered"].as_bool()),
         "managed": registration.and_then(|value| value["managed"].as_bool()),
+        "folder": registration.map(|value| &value["folder"]),
+        "extension": registration.map(|value| &value["extension"]),
         "enabled": if supported { healing.and_then(|value| value["enabled"].as_bool()) } else { None },
     })
 }
@@ -438,6 +441,7 @@ pub(super) fn capabilities(state: &mut Value, supports: impl Fn(&[String]) -> bo
         && supported(json!({"action":"browser-integration","value":false}))
     {
         actions.push("browser-integration");
+        actions.push("browser-extension-folder");
     }
     if state["browserRecovery"]["supported"] == true
         && supported(json!({"action":"heal","value":true}))

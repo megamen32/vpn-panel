@@ -210,6 +210,13 @@ const ENGINE_SETTLE: Duration = Duration::from_secs(15);
 /// While a restart is not yet recovered, early rounds repeat no more often
 /// than this, so a failing check cannot run back to back.
 const RESTART_RETRY: Duration = Duration::from_secs(60);
+/// An urgent round still leaves the engine and the network a pause.
+fn urgent_wait(ordinary: Duration, since_last: Option<Duration>, urgent: bool) -> Duration {
+    if !urgent {
+        return ordinary;
+    }
+    ordinary.min(RESTART_RETRY.saturating_sub(since_last.unwrap_or(RESTART_RETRY)))
+}
 /// A round that ran to its end. A busy, superseded, failed or unknown round
 /// checked nothing that a restart could be recovered by.
 fn round_completed(receipt: &Value) -> bool {
@@ -320,6 +327,7 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_attempt: Option<Instant> = None;
+    let mut last_round_at: Option<u64> = None;
     let mut seen_engine: Option<String> = None;
     let mut restart_seen: Option<Instant> = None;
     let mut covered: BTreeSet<String> = BTreeSet::new();
@@ -381,16 +389,22 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
             restart_seen = None;
             covered = BTreeSet::new();
         }
-        let remaining = round_wait(
-            last_attempt.map(|last| last.elapsed()),
-            interval,
-            restart_seen.map(|seen| seen.elapsed()),
+        let since_last = last_attempt.map(|last| last.elapsed());
+        let remaining = urgent_wait(
+            round_wait(
+                since_last,
+                interval,
+                restart_seen.map(|seen| seen.elapsed()),
+            ),
+            since_last,
+            crate::native_cli::round_urgent(&root, last_round_at),
         );
         if !remaining.is_zero() {
             publish_wait(remaining);
             continue;
         }
         last_attempt = Some(Instant::now());
+        last_round_at = Some(wall_clock_ms());
         update(|value| {
             value["running"] = json!(true);
             value["healing"] = json!(true);
@@ -442,6 +456,25 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_urgent_round_waits_a_minute_after_the_previous_one_and_never_longer_than_its_turn() {
+        let seconds = Duration::from_secs;
+        assert_eq!(
+            urgent_wait(seconds(200), Some(seconds(100)), true),
+            Duration::ZERO
+        );
+        assert_eq!(
+            urgent_wait(seconds(290), Some(seconds(10)), true),
+            seconds(50)
+        );
+        assert_eq!(urgent_wait(seconds(5), Some(seconds(10)), true), seconds(5));
+        assert_eq!(
+            urgent_wait(seconds(200), Some(seconds(100)), false),
+            seconds(200)
+        );
+        assert_eq!(urgent_wait(Duration::ZERO, None, true), Duration::ZERO);
+    }
 
     #[test]
     fn waiting_reports_groups_not_visited_without_requiring_decision_rows() {

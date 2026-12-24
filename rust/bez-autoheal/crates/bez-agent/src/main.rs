@@ -673,15 +673,23 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     let watch = (port == web::DEFAULT_WEB_PORT).then(|| {
         tokio::spawn(async {
             let _ = tokio::task::spawn_blocking(native_cli::begin_connection_watch).await;
+            if let Ok(Err(error)) =
+                tokio::task::spawn_blocking(native_cli::refresh_browser_extension).await
+            {
+                eprintln!("the Chrome extension was not renewed: {error}");
+            }
             let mut interval = tokio::time::interval(Duration::from_secs(10));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut watcher = native_cli::ConnectionWatcher::default();
             loop {
                 interval.tick().await;
-                if let Ok(Err(error)) =
-                    tokio::task::spawn_blocking(native_cli::watch_connection).await
-                {
-                    eprintln!("connection check failed: {error}");
-                }
+                let tick = tokio::task::spawn_blocking(move || {
+                    if let Err(error) = native_cli::watch_connection(&mut watcher) {
+                        eprintln!("connection check failed: {error}");
+                    }
+                    watcher
+                });
+                watcher = tick.await.unwrap_or_default();
             }
         })
     });

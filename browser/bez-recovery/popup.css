@@ -2,26 +2,26 @@
 * { box-sizing: border-box; }
 body { width: 360px; margin: 0; padding: 21px; }
 header { display: flex; gap: 11px; align-items: center; margin-bottom: 24px; }
-.brand { display: grid; place-items: center; width: 39px; height: 39px; border-radius: 12px; color: white; background: #2d5ee8; font-size: 23px; font-weight: 750; }
+.brand { width: 39px; height: 39px; }
 h1 { margin: 0; font-size: 21px; line-height: 1.15; }
 .subtitle { margin: 3px 0 0; color: #657187; font-size: 12px; }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 650; cursor: pointer; }
-input[role="switch"] { width: 34px; height: 21px; flex: none; accent-color: #2d5ee8; cursor: pointer; }
+input[role="switch"] { width: 34px; height: 21px; flex: none; accent-color: #6a54c9; cursor: pointer; }
 .hint { margin: 8px 0 18px; color: #657187; line-height: 1.5; font-size: 12px; }
 .card { background: white; border: 1px solid #e0e5ef; border-radius: 14px; padding: 17px; }
 h2 { font-size: 15px; margin: 0 0 10px; overflow-wrap: anywhere; }
 #status { line-height: 1.5; min-height: 58px; margin: 0 0 16px; }
 button { font: inherit; border: 0; border-radius: 9px; cursor: pointer; font-weight: 650; }
-#repair { width: 100%; padding: 11px 8px; color: #fff; background: #2d5ee8; }
+#repair { width: 100%; padding: 11px 8px; color: #fff; background: #6a54c9; }
 button:disabled { opacity: .48; cursor: default; }
-button:focus-visible, input:focus-visible { outline: 3px solid #90abfa; outline-offset: 3px; }
+button:focus-visible, input:focus-visible { outline: 3px solid #b7a8f2; outline-offset: 3px; }
 .connection { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 17px 0; line-height: 1.45; font-size: 12px; }
-.link { background: none; color: #2d5ee8; padding: 4px 0 4px 6px; flex: none; }
+.link { background: none; color: #6a54c9; padding: 4px 0 4px 6px; flex: none; }
 .privacy { color: #657187; font-size: 11px; line-height: 1.5; border-top: 1px solid #e0e5ef; padding-top: 14px; margin-bottom: 0; }
 @media (prefers-color-scheme: dark) {
   :root { background: #171d29; color: #e7edf8; }
   .card { background: #202838; border-color: #344158; }
   .subtitle, .hint, .privacy { color: #a7b3c9; }
   .privacy { border-color: #344158; }
-  .link { color: #91b1ff; }
+  .link { color: #c3b5ff; }
 }

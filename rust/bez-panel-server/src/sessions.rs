@@ -19,6 +19,10 @@ use tokio::sync::Semaphore;
 mod accounts;
 #[path = "bootstrap.rs"]
 mod bootstrap;
+#[path = "cert.rs"]
+mod cert;
+#[path = "checks.rs"]
+mod checks;
 #[path = "dashboard.rs"]
 mod dashboard;
 #[path = "devices.rs"]
@@ -33,15 +37,19 @@ mod geo_auto;
 mod happ_admin;
 #[path = "health.rs"]
 mod health;
+#[path = "probe.rs"]
+mod probe;
 #[path = "subscriptions.rs"]
 mod subscriptions;
 #[path = "telemetry.rs"]
 mod telemetry;
 #[path = "test_plan.rs"]
-mod test_plan;
+pub(crate) mod test_plan;
 
 #[derive(Clone)]
 struct Store {
+    checks: checks::Jobs,
+    probe: probe::Registry,
     base: Arc<str>,
     results: Arc<std::path::PathBuf>,
     mac_key: Option<Arc<str>>,
@@ -71,6 +79,7 @@ pub async fn configure(
     let app = crate::runtime::configure(app, db.clone());
     let routes = Router::<Store>::new()
         .route("/login", get(page))
+        .route("/api/admin/cert/sweb", post(cert::handle))
         .route("/admin", get(dashboard::home))
         .route(
             "/api/user/login",
@@ -87,6 +96,8 @@ pub async fn configure(
             get(health::list).post(health::update),
         );
     let store = Store {
+        checks: Default::default(),
+        probe: Default::default(),
         base: Arc::from(base.as_str()),
         results: Arc::new(
             std::env::var_os("BEZ_TEST_RESULTS_ROOT")
@@ -137,6 +148,20 @@ pub async fn configure(
     }
     dns::resume(&store).await?;
     let admin = accounts::routes()
+        .route("/api/admin/endpoint-health/check", post(checks::start))
+        .route(
+            "/api/admin/endpoint-health/check/status",
+            get(checks::status),
+        )
+        .route("/api/admin/endpoint-health/benchmark", post(checks::start))
+        .route(
+            "/api/admin/endpoint-health/benchmark/status",
+            get(checks::status),
+        )
+        .route("/api/admin/probe/run", post(probe::run))
+        .route("/api/admin/probe/status", get(probe::status))
+        .route("/api/admin/probe/logs", get(probe::logs))
+        .route("/api/admin/probe/results", get(probe::results))
         .route("/admin/users/:id", get(dashboard::detail))
         .merge(happ_admin::routes())
         .route(

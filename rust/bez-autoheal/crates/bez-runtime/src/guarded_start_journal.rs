@@ -11,6 +11,14 @@ const MAX_BYTES: u64 = 256 * 1024;
 
 pub struct TrialJournal(File);
 
+impl Drop for TrialJournal {
+    /// Closing alone is not enough: a process started at this very moment holds
+    /// a copy of the descriptor until it runs its own program.
+    fn drop(&mut self) {
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

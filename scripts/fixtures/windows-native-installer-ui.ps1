@@ -6,6 +6,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'windows-native-browser-ownership.ps1')
 if(-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Installer UI acceptance requires a disposable GitHub-hosted Windows runner'}
 Add-Type -TypeDefinition @'
 using System;
@@ -170,15 +171,24 @@ try {
   $result.ownedInstallerProcessesStopped=$true
  }catch{$errors.Add('Installer cleanup: '+$_.Exception.Message)}
  try {
-  Start-Sleep -Milliseconds 750
-  $newBrowsers=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -in $browserNames -and $_.SessionId -eq $session -and $_.CreationDate.ToUniversalTime() -ge $started})
-  $roots=@($newBrowsers|Where-Object {$_.CommandLine -match 'http://127\.0\.0\.1:28110/?(?:["\s]|$)'})
-  foreach($row in $roots){
-   $browser=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
-   if($browser -and $browser.StartTime.ToUniversalTime() -ge $started){$browser.Kill($true);[void]$browser.WaitForExit(5000);$browser.Dispose()}
+  # The browser starts helpers while it is being closed, so look again until
+  # nothing new appears.
+  $ownedBrowsers=@();$cleanupDeadline=[DateTime]::UtcNow.AddSeconds(20);$quiet=0
+  do {
+   Start-Sleep -Milliseconds 750
+   $newBrowsers=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -in $browserNames -and $_.SessionId -eq $session -and $_.CreationDate.ToUniversalTime() -ge $started})
+   $choice=Select-OwnedBrowsers $newBrowsers $ownedBrowsers
+   $ownedBrowsers=$choice.owned
+   foreach($id in $choice.close){
+    $browser=Get-Process -Id $id -ErrorAction SilentlyContinue
+    if($browser -and $browser.StartTime.ToUniversalTime() -ge $started){try{$browser.Kill($true)}catch{};[void]$browser.WaitForExit(5000);$browser.Dispose()}
+   }
+   $quiet=if($newBrowsers.Count){0}else{$quiet+1}
+  }while($quiet -lt 2 -and [DateTime]::UtcNow -lt $cleanupDeadline)
+  if($quiet -lt 2){
+   $left=@($newBrowsers|ForEach-Object {$_.Name+' '+(([string]$_.CommandLine -split '\s+'|Where-Object {$_ -match '^--[a-z-]+'}|ForEach-Object {($_ -split '=')[0]}|Select-Object -First 4) -join ' ')})
+   throw ('New browser processes could not be attributed to and cleaned with the installer URL: '+($left -join ', '))
   }
-  $remaining=@(Get-CimInstance Win32_Process | Where-Object {$_.Name -in $browserNames -and $_.SessionId -eq $session -and $_.CreationDate.ToUniversalTime() -ge $started})
-  if($remaining.Count){throw 'New browser processes could not be attributed to and cleaned with the installer URL'}
   $result.ownedBrowserProcessesStopped=$true
  }catch{$errors.Add('Browser cleanup: '+$_.Exception.Message)}
  $process.Dispose()

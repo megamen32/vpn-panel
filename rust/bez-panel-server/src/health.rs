@@ -7,7 +7,8 @@ use axum::{
 };
 use bez_panel_server::session_admission::{read_session, require_role, Admission, Role};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
+use sqlx::PgPool;
 use subtle::ConstantTimeEq;
 
 pub(super) async fn list(
@@ -105,7 +106,15 @@ pub(super) async fn update(
     let Json(batch) = Json::<Batch>::from_request(req, &())
         .await
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    let mut tx = store.db.begin().await.map_err(|_| UNAVAILABLE)?;
+    save(&store.db, &batch).await?;
+    Ok(Json(json!({"ok":true,"updated":batch.results.len()})).into_response())
+}
+pub(super) async fn save_quick(db: &PgPool, rows: Vec<Value>) -> Result<(), StatusCode> {
+    let batch = serde_json::from_value(json!({"results":rows})).map_err(|_| UNAVAILABLE)?;
+    save(db, &batch).await
+}
+async fn save(db: &PgPool, batch: &Batch) -> Result<(), StatusCode> {
+    let mut tx = db.begin().await.map_err(|_| UNAVAILABLE)?;
     for row in batch
         .results
         .iter()
@@ -120,5 +129,5 @@ pub(super) async fn update(
             .execute(&mut *tx).await.map_err(|_|UNAVAILABLE)?;
     }
     tx.commit().await.map_err(|_| UNAVAILABLE)?;
-    Ok(Json(json!({"ok":true,"updated":batch.results.len()})).into_response())
+    Ok(())
 }

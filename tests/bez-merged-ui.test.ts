@@ -9,11 +9,14 @@ const pages = [
   ["native page", readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8")],
 ] as const;
 
-type Node = { hidden: boolean; disabled: boolean; textContent: string; className: string; children: Node[]; attributes: Record<string, string>; classes: Set<string> };
+const shipped = pages[1][1];
+
+type Node = { hidden: boolean; disabled: boolean; textContent: string; className: string; children: Node[]; attributes: Record<string, string>; dataset: Record<string, string>; classes: Set<string> };
 const node = (): Node => {
-  const value: Node = { hidden: false, disabled: false, textContent: "", className: "", children: [], attributes: {}, classes: new Set() };
+  const value: Node = { hidden: false, disabled: false, textContent: "", className: "", children: [], attributes: {}, dataset: {}, classes: new Set() };
   return Object.assign(value, {
     setAttribute: (name: string, attribute: string) => { value.attributes[name] = attribute; },
+    getAttribute: (name: string) => value.attributes[name] ?? null,
     replaceChildren: (...children: Node[]) => { value.children = children; },
     addEventListener: () => {},
     checked: false, indeterminate: false,
@@ -68,19 +71,49 @@ for (const [name, source] of pages) {
     assert.equal(get("wsl-section").hidden, false);
     assert.equal(get("wsl-toggle").textContent, "Включить для WSL");
   });
-
-  test(name + " keeps the Chrome site recovery controls from the old dashboard", () => {
-    const { api, get } = fixture(source);
-    api.renderBrowserRecovery({ capabilities: { actions: [] } });
-    assert.equal(get("browser-recovery-section").hidden, true);
-    api.renderBrowserRecovery({
-      capabilities: { actions: ["browser-integration", "heal"] }, routing: { mode: "smart" }, running: true, connection: "vpn",
-      browserRecovery: { supported: true, registered: true, managed: true, enabled: true },
-    });
-    assert.equal(get("browser-recovery-section").hidden, false);
-    assert.equal(get("browser-link").textContent, "Отключить связь");
-    assert.equal(get("browser-registration-status").textContent, "Связь с клиентом настроена.");
-    assert.equal(get("browser-recovery-status").textContent, "Восстановление включено в Bez.");
-    assert.equal((get("browser-heal-toggle") as unknown as { checked: boolean }).checked, true);
-  });
 }
+
+const chrome = (over: Record<string, unknown> = {}, extension: Record<string, unknown> = { state: "works", title: "Расширение работает", detail: "" }) => ({
+  capabilities: { actions: ["browser-integration", "browser-extension-folder", "heal"] }, routing: { mode: "smart" }, running: true, connection: "vpn",
+  browserRecovery: { supported: true, registered: true, managed: true, enabled: true, folder: "/home/me/BezVPN-Chrome", extension }, ...over,
+});
+test("the Chrome block follows what the extension itself said, not the registration", () => {
+  const { api, get } = fixture(shipped);
+  api.renderBrowserRecovery({ capabilities: { actions: [] } });
+  assert.equal(get("browser-recovery-section").hidden, true);
+  api.renderBrowserRecovery(chrome({}, { state: "not-installed", title: "Осталось добавить расширение в Chrome", detail: "Минута." }));
+  assert.equal(get("browser-recovery-section").hidden, false);
+  assert.equal(get("browser-steps").hidden, false);
+  assert.equal(get("browser-link").hidden, true);
+  assert.equal(get("browser-folder-path").textContent, "/home/me/BezVPN-Chrome");
+  assert.equal(get("browser-registration-status").textContent, "Осталось добавить расширение в Chrome");
+  api.renderBrowserRecovery(chrome({}, { state: "not-prepared", title: "Расширение не установлено", detail: "" }));
+  assert.equal(get("browser-link").hidden, false);
+  assert.equal(get("browser-steps").hidden, true);
+  api.renderBrowserRecovery(chrome());
+  assert.equal(get("browser-registration-status").textContent, "Расширение работает");
+  assert.equal(get("browser-dot").dataset.tone, "works");
+  for (const id of ["browser-steps", "browser-link", "browser-steps-toggle", "browser-keep"]) assert.equal(get(id).hidden, true, id);
+  assert.equal((get("browser-heal-toggle") as unknown as { checked: boolean }).checked, true);
+});
+test("the steps open only when asked for once the extension has been seen", () => {
+  const { api, get } = fixture(shipped);
+  const quiet = chrome({}, { state: "silent", title: "Расширение молчит", detail: "" });
+  api.renderBrowserRecovery(chrome({}, { state: "not-installed", title: "", detail: "" }));
+  api.renderBrowserRecovery(quiet);
+  assert.equal(get("browser-steps").hidden, true, "the open steps of a missing extension are not a wish");
+  api.renderBrowserRecovery(quiet, true);
+  assert.equal(get("browser-steps").hidden, false);
+  api.renderBrowserRecovery(quiet);
+  assert.equal(get("browser-steps").hidden, false, "a refresh keeps the choice");
+  api.renderBrowserRecovery(quiet, false);
+  assert.equal(get("browser-steps").hidden, true);
+});
+test("the Chrome block names the one thing that still stops it", () => {
+  const { api, get } = fixture(shipped);
+  const status = (over: Record<string, unknown>) => { api.renderBrowserRecovery(chrome(over)); return get("browser-recovery-status").textContent; };
+  assert.match(status({}), /^Работает при любом способе подключения/);
+  assert.match(status({ routing: { mode: "full" } }), /профиле Smart/);
+  assert.match(status({ connection: "local" }), /Подключить Chrome к BezVPN/);
+  assert.match(status({ running: false }), /когда BezVPN подключится/);
+});

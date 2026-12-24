@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Bez VPN</title>
+  <title>BezVPN</title>
   <link rel="icon" type="image/svg+xml" href="__BEZ_ICON__">
   <style>
         :root {
@@ -471,6 +471,20 @@
     #exit-country-status { color:var(--muted); font-size:13px; margin:8px 0 0; }
     @media(max-width:520px){#exit-country-form,#exit-country-limits{grid-template-columns:minmax(0,1fr);}}
     #dashboard .quick-panel, .dashboard-quality { max-width: 1140px; }
+    .answer { display:flex; gap:14px; align-items:flex-start; }
+    .answer .dot { width:14px; height:14px; margin-top:.42em; font-size:clamp(20px,2.4vw,28px); }
+    .answer h2 { font-size:clamp(20px,2.4vw,28px); line-height:1.25; overflow-wrap:anywhere; }
+    .answer p { margin:6px 0 0; color:var(--muted); font-size:14px; line-height:1.5; }
+    .answer p:empty,#quick-hint:empty { display:none; }
+    .answer-small { margin:14px 0; }
+    .answer-small h3 { margin:0; font-size:16px; }
+    .answer-small .dot { width:11px; height:11px; font-size:16px; }
+    .steps { margin:14px 0; padding-left:22px; display:grid; gap:12px; line-height:1.6; }
+    .steps button { min-height:30px; padding:4px 11px; font-size:12px; margin-left:4px; }
+    .steps code { overflow-wrap:anywhere; }
+    .dot[data-tone="partly"] { background:#f0c36a; box-shadow:0 0 0 4px rgba(240,195,106,.14); }
+    .dot[data-tone="problem"] { background:#ff839b; box-shadow:0 0 0 4px rgba(255,131,155,.14); }
+    .dot[data-tone="checking"] { background:var(--violet); box-shadow:0 0 0 4px rgba(159,138,239,.15); }
     #dashboard .quick-panel .facts { margin-top: 12px; gap: 8px; }
     #dashboard .quick-panel .fact { padding: 10px 12px; }
     #dashboard .quick-panel .quick-action { margin-top: 12px; padding-top: 12px; }
@@ -510,12 +524,10 @@
     .quality-decision { height:fit-content; background:var(--field); }
     .quality-details-link { display:inline-block; margin-top:15px; color:var(--violet-pale); font-size:12px; }
     @media(min-width:1150px) {
-      #dashboard .quick-panel { display:grid; grid-template-columns:minmax(0,1fr) minmax(175px,.36fr); gap:10px 18px; }
-      #dashboard .quick-heading { grid-column:1/-1; }
-      #dashboard .quick-panel .facts { margin:0; }
-      #dashboard .quick-panel .quick-action { gap:5px; align-content:center; justify-content:flex-start; padding:0; margin:0; border:0; }
-      #dashboard .quick-action .hint { flex-basis:100%; font-size:11px; }
-      #dashboard .quick-panel #quick-notice { grid-column:1/-1; }
+      #dashboard .quick-panel { display:grid; grid-template-columns:minmax(0,1fr) minmax(210px,.42fr); gap:14px 24px; }
+      #dashboard .stage-strip,#dashboard .quick-panel #quick-notice,#dashboard .quick-panel .facts { grid-column:1/-1; margin:0; }
+      #dashboard .quick-panel .quick-action { grid-column:2; grid-row:1; gap:6px; align-content:start; justify-content:flex-start; padding:0; margin:0; border:0; }
+      #dashboard .quick-action .hint { flex-basis:100%; font-size:12px; }
       .dashboard-quality { display:grid; grid-template-columns:minmax(0,1.85fr) minmax(245px,1fr); gap:0 16px; align-items:start; }
       .quality-heading,.quality-chart-heading,.quality-details-link { grid-column:1/-1; }
       .quality-plots { grid-column:1; }
@@ -539,41 +551,41 @@
 <body>
 <div class="shell">
   <aside>
-    <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BEZ</div></a><div class="local">Дополнительные настройки</div></div>
-    <nav class="primary-nav" aria-label="Разделы Bez"><a id="dashboard-link" href="#dashboard" aria-current="page">Дашборд</a><a id="settings-link" href="#settings">Настройки</a></nav>
+    <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BezVPN</div></a><div class="local">На этом компьютере</div></div>
+    <nav class="primary-nav" aria-label="Разделы Bez"><a id="dashboard-link" href="#dashboard" aria-current="page">Главная</a><a id="settings-link" href="#settings">Настройки</a></nav>
   </aside>
   <main>
     <header>
-      <div class="page-heading"><h1 id="page-title">Дашборд</h1></div>
+      <div class="page-heading"><h1 id="page-title">Главная</h1></div>
     </header>
     <div id="telemetry-question" hidden style="padding:12px;margin:8px 18px;border:1px solid #6b93d9;border-radius:10px" role="region" aria-label="Отправка состояния"><p style="margin:0 0 8px">Можно отправлять состояние BezVPN, чтобы поломки чинили быстрее? Уходят версия, система, режим, код последней ошибки и результаты проверки серверов. Адреса сайтов, трафик и ключи не уходят. Передумать можно в настройках.</p><button type="button" class="secondary" id="telemetry-accept">Отправлять</button> <button type="button" class="secondary" id="telemetry-decline">Не отправлять</button></div><div id="connection-problem" hidden style="padding:12px;margin:8px 18px;border:1px solid #d9636b;border-radius:10px" role="alert"></div><div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>
     <div id="settings-tabs" class="settings-tabs" aria-label="Разделы настроек" role="navigation" hidden><a id="basic-link" href="#settings">Обычные</a><a id="advanced-link" href="#advanced">Расширенные</a></div>
     <div id="dashboard" data-page>
     <section id="status" class="quick-panel">
-      <div class="quick-heading"><h2>Подключение</h2><div class="status-line" role="status"><span class="dot" id="status-dot"></span><span id="status-text">Загрузка…</span></div></div>
+      <div class="answer" role="status"><span class="dot" id="status-dot"></span><div><h2 id="status-text">Читаем состояние…</h2><p id="status-detail"></p></div></div>
       <ol class="stage-strip" id="transition-steps" aria-label="Стадии смены подключения" hidden></ol>
-      <div class="facts">
-        <div class="fact"><span class="label">Профиль</span><span class="value" id="fact-profile">—</span></div>
-        <div class="fact"><span class="label">Активное подключение</span><span class="value" id="fact-scope">—</span></div>
-        <div class="fact"><span class="label">Основной маршрут</span><span class="value" id="fact-endpoint">—</span></div>
-      </div>
-      <div class="quick-action"><button class="primary" id="quick-setup" type="button" disabled>Сделать хорошо</button><p id="quick-hint" class="hint">Читаем состояние подключения…</p></div>
+      <div class="quick-action"><button class="primary" id="quick-setup" type="button" disabled>Проверить снова</button><p id="quick-hint" class="hint"></p></div>
       <p class="notice" id="quick-notice" role="status"></p>
+      <div class="facts">
+        <div class="fact"><span class="label">Что идёт через VPN</span><span class="value" id="fact-profile">—</span></div>
+        <div class="fact"><span class="label">Как подключено</span><span class="value" id="fact-scope">—</span></div>
+        <div class="fact"><span class="label">Сервер</span><span class="value" id="fact-endpoint">—</span></div>
+      </div>
     </section>
     <section id="dashboard-quality" class="dashboard-quality">
-  <div class="quality-heading"><div><h2>Качество подключения</h2><p id="dashboard-chart-context">Читаем историю текущей сети…</p></div>
-    <fieldset class="quality-segment" id="dashboard-groups"><legend class="sr-quality">Группа маршрутов</legend></fieldset>
+  <div class="quality-heading"><div><h2>Качество подключения</h2><p id="dashboard-chart-context">Читаем замеры…</p></div>
+    <fieldset class="quality-segment" id="dashboard-groups"><legend class="sr-quality">Группа сайтов</legend></fieldset>
   </div>
   <div class="quality-chart-heading"><span id="dashboard-chart-route"></span><fieldset class="quality-segment"><legend class="sr-quality">Период графиков</legend>
     <label><input type="radio" name="dashboard-period" value="6" checked><span>6 ч</span></label><label><input type="radio" name="dashboard-period" value="24"><span>24 ч</span></label>
   </fieldset></div>
   <div class="quality-plots"><div id="dashboard-ping"></div><div id="dashboard-speed"></div></div>
   <div class="quality-analysis"><div class="quality-comparison">
-    <div class="quality-subheading"><h3>Сравнение маршрутов</h3><span id="dashboard-route-count"></span></div>
-    <table class="quality-table"><thead><tr><th scope="col">Маршрут</th><th scope="col">Задержка ↓</th><th scope="col">Скорость ↑</th></tr></thead><tbody id="dashboard-routes"></tbody></table>
-    <p class="quality-footnote">Полосы показывают взвешенные медианы. Метки отражают разброс задержки (P90) и скорости (P25).</p>
+    <div class="quality-subheading"><h3>Сравнение серверов</h3><span id="dashboard-route-count"></span></div>
+    <table class="quality-table"><thead><tr><th scope="col">Сервер</th><th scope="col">Задержка ↓</th><th scope="col">Скорость ↑</th></tr></thead><tbody id="dashboard-routes"></tbody></table>
+    <p class="quality-footnote">Полоса показывает обычное значение, метка на ней показывает худшие случаи.</p>
   </div><div class="history-decision quality-decision" id="dashboard-decision" aria-live="polite"></div></div>
-  <a class="quality-details-link" href="#route-history-ranking">Вся история маршрутов ↗</a>
+  <a class="quality-details-link" href="#route-history-ranking">Все замеры ↗</a>
 </section>
     </div>
     <div id="settings" data-page hidden>
@@ -672,7 +684,20 @@
 <div class="actions"><button type="button" class="secondary" id="support-enable">Разрешить помощь на 1 час</button><span id="support-state" role="status"></span></div>
 <div class="actions" id="support-report-row" hidden><button type="button" class="secondary" id="support-report">Собрать отчёт</button><span class="hint">Сохранит журнал в один файл. Адреса сайтов, ключи и имя пользователя из него убраны, сам он никуда не отправляется.</span></div>
 <p class="hint" id="support-last-action"></p><p class="notice" id="support-notice" role="status"></p></section>
-    <section id="browser-recovery-section" hidden><h2>Недоступные сайты в Chrome</h2><p class="hint">Установите расширение Bez в Chrome и разрешите ему доступ к сайтам. Связь с клиентом настраивается здесь.</p><div class="smart-actions"><button class="secondary" id="browser-link" type="button" disabled>Подключить Chrome</button></div><p class="notice" id="browser-registration-status" role="status"></p><div id="browser-heal-controls"><label><input type="checkbox" id="browser-heal-toggle" disabled> Пробовать недоступные сайты через VPN</label><p class="hint">Работает в профиле Smart. При выключении временные правила удаляются.</p></div><p class="notice" id="browser-recovery-status" role="status"></p><p class="notice" id="browser-recovery-notice" role="status"></p></section>
+    <section id="browser-recovery-section" hidden><h2>Недоступные сайты в Chrome</h2>
+<p class="hint">Если сайт не открывается напрямую, расширение BezVPN само пробует открыть его через VPN и обновляет страницу.</p>
+<div class="answer answer-small" role="status"><span class="dot" id="browser-dot"></span><div><h3 id="browser-registration-status">Читаем состояние…</h3><p id="browser-registration-detail"></p></div></div>
+<div class="smart-actions"><button class="primary" id="browser-link" type="button" disabled>Подготовить расширение</button><button class="secondary" type="button" id="browser-steps-toggle" aria-expanded="false" aria-controls="browser-steps" hidden>Как добавить в Chrome</button></div>
+<ol class="steps" id="browser-steps" hidden>
+<li>Откройте в Chrome новую вкладку и вставьте адрес <code>chrome://extensions</code>. <button class="secondary" type="button" data-copy="chrome://extensions">Скопировать адрес</button></li>
+<li>Справа вверху включите «Режим разработчика» и не выключайте его: без него Chrome отключит расширение.</li>
+<li>Покажите папку расширения и перетащите её в окно Chrome. <button class="secondary" type="button" id="browser-folder">Показать папку</button><br><span class="hint">Если перетащить не получается, нажмите в Chrome «Загрузить распакованное расширение» и выберите папку <code id="browser-folder-path"></code> <button class="secondary" type="button" id="browser-folder-copy" data-copy="">Скопировать путь</button></span></li>
+<li>Если Chrome спросит про доступ к сайтам, разрешите его.</li>
+</ol>
+<p class="hint" id="browser-keep" hidden>Папку хранит сам BezVPN, не удаляйте её. Вместе с BezVPN обновится и расширение.</p>
+<div id="browser-heal-controls"><label><input type="checkbox" id="browser-heal-toggle" disabled> Пробовать недоступные сайты через VPN</label><p class="notice" id="browser-recovery-status" role="status"></p></div>
+<div class="smart-actions"><button class="secondary" id="browser-unlink" type="button" hidden>Отключить расширение</button></div>
+<p class="notice" id="browser-recovery-notice" role="status"></p></section>
     <section id="wsl-section" hidden><h2>WSL</h2><p class="hint">Наследование HTTP-прокси и DNS Windows. Собственный туннель в Linux не нужен.</p><div class="smart-actions"><button class="secondary" id="wsl-toggle" type="button">Включить для WSL</button><button class="secondary" id="wsl-restore" type="button" hidden>Отменить незавершённую настройку</button></div><p class="notice" id="wsl-status" role="status"></p><p class="notice" id="wsl-notice" role="status"></p><p class="hint">Для команды с явным HTTP и SOCKS: <code>bez wsl run Ubuntu codex</code>. Рабочие дистрибутивы автоматически не перезапускаются.</p></section>
     <section id="profiles">
       <div class="section-bar">
@@ -807,7 +832,7 @@
         <button class="secondary" id="auto-heal-run">Проверить сейчас</button>
       </div>
       <form class="smart-actions" id="auto-heal-interval-form">
-        <label for="auto-heal-interval">Пауза между фоновыми прогонами, сек</label>
+        <label for="auto-heal-interval">Пауза между фоновыми замерами, сек</label>
         <input id="auto-heal-interval" type="number" min="10" max="3600" step="1" required style="width:7em">
         <label for="auto-speed-limit">Лимит Auto Speed, МиБ/ч</label>
         <input id="auto-speed-limit" type="number" min="0" max="9007199254740991" step="1" required value="0" aria-describedby="auto-speed-budget" style="width:7em">
@@ -836,7 +861,7 @@
         <div class="history-plan" id="history-plan"></div>
       </div>
       <div class="history-chart-heading"><div><strong>Сравнение маршрутов</strong><p>Взвешенные медианы текущего режима качества. Меньше задержка, больше скорость и успешность.</p></div><span id="history-count" class="history-count"></span></div>
-      <div class="history-legend"><span><i class="history-legend-bar"></i> Медиана</span><span><i class="history-legend-tail"></i> P90 задержки / P25 скорости</span><span><i class="history-legend-stale"></i> Устаревшие данные</span></div>
+      <div class="history-legend"><span><i class="history-legend-bar"></i> Обычное значение</span><span><i class="history-legend-tail"></i> Худшие случаи</span><span><i class="history-legend-stale"></i> Устаревшие данные</span></div>
       <div class="history-chart-scroll"><table class="history-chart" aria-label="Сравнение исторических показателей маршрутов">
         <thead><tr><th scope="col">Маршрут</th><th scope="col"><span>Задержка ↓</span><small id="history-ping-axis"></small></th><th scope="col"><span>Скорость ↑</span><small id="history-speed-axis"></small></th><th scope="col"><span>Успешность ↑</span><small>0 — 100%</small></th></tr></thead>
         <tbody id="history-rows"></tbody>
@@ -853,8 +878,8 @@
     </div>
   </div>
 </details>
-      <div class="smart-actions"><label for="diagnostics-history">История на этом устройстве</label><select id="diagnostics-history" style="width:auto;max-width:100%"><option value="latest-speed">Последний прогон со скоростью</option><option value="">Последний завершённый прогон</option></select></div>
-      <p class="hint">Отдельные прогоны за 24 часа. Более ранние замеры сводятся по дням и хранятся 30 дней.</p>
+      <div class="smart-actions"><label for="diagnostics-history">История на этом устройстве</label><select id="diagnostics-history" style="width:auto;max-width:100%"><option value="latest-speed">Последний замер со скоростью</option><option value="">Последний завершённый замер</option></select></div>
+      <p class="hint">Отдельные замеры за 24 часа. Более ранние замеры сводятся по дням и хранятся 30 дней.</p>
       <p class="hint">Auto Speed останавливает загрузку у явно медленных узлов. Для подробной проверки выберите «Замер 4 МиБ» в строке узла.</p>
       <div class="notice" id="diagnostics-notice" role="status"></div>
       <p class="hint" id="diagnostics-snapshot"></p>
@@ -938,6 +963,28 @@ let current = null;
 let updateView = false;
 let updating = false;
 let customStatus = "Читаем локальные правила…";
+const plainProfiles = {smart: "Нужные сайты", all: "Весь интернет", ru: "Всё, кроме российских сайтов", custom: "Сайты из моих правил"};
+const mainHints = {
+  connect: "Включим системный прокси, проверим связь и вернём всё назад, если не получится.",
+  "for-browser": "Включим системный прокси. Вернуть как было можно в настройках.",
+  repair: "Проверим подключение и найдём сервер, который отвечает.",
+  automatic: "BezVPN сам перейдёт на сервер, который отвечает.",
+};
+/** One answer to "does it work?": the client decides, the page only shows it. */
+function renderMainStatus(status, running) {
+  const shown = status || {tone: "checking", title: running ? "Проверяем подключение" : "Не подключено", detail: "", action: running ? null : "connect", actionLabel: running ? null : "Включить"};
+  const dot = document.getElementById("status-dot");
+  dot.classList.toggle("running", shown.tone === "works");
+  dot.dataset.tone = shown.tone;
+  document.getElementById("status-text").textContent = shown.title;
+  document.getElementById("status-detail").textContent = shown.detail;
+  const button = document.getElementById("quick-setup");
+  button.dataset.action = shown.action || "check";
+  button.textContent = shown.actionLabel || "Проверить снова";
+  button.classList.toggle("primary", Boolean(shown.action));
+  button.classList.toggle("secondary", !shown.action);
+  document.getElementById("quick-hint").textContent = mainHints[shown.action] || "";
+}
 const profileNames = {smart: "Smart", all: "Full", custom: "Custom", ru: "Except RU"};
 let latestEndpointChecks = new Map();
 let latestEndpointChecksKey = "";
@@ -962,7 +1009,7 @@ function sectionNotice(id, message, error) {
   node.classList.toggle("error", Boolean(error));
 }
 
-const desktopContract = {"schema":"bez.desktop.contract.v1","stateSchema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.4","profiles":[{"id":"smart","label":"Smart","aliases":["smart"],"default":"direct"},{"id":"full","label":"Full","aliases":["full","all"],"default":"proxy"},{"id":"except-ru","label":"Кроме РФ","aliases":["except-ru","ru","accept-rule"],"default":"proxy"},{"id":"custom","label":"Мои правила","aliases":["custom"],"default":null}],"connections":[{"id":"off","label":"Выключено","aliases":["off"]},{"id":"local","label":"Локальный proxy","aliases":["local"]},{"id":"global","label":"Системный proxy","aliases":["global","http","socks"]},{"id":"vpn","label":"VPN","aliases":["vpn"]},{"id":"smart-dns","label":"Smart DNS","aliases":["smart-dns"]}],"transports":[{"id":"http","label":"HTTP / HTTPS"},{"id":"socks","label":"SOCKS"}],"hostsGroups":[{"id":"all","label":"Все записи"},{"id":"openai","label":"OpenAI"},{"id":"proton","label":"Proton"},{"id":"claude","label":"Claude"}],"hostActions":{"off":"Выключить hosts","sync":"Синхронизировать hosts"},"statusLabels":{"ready":"Bez: подключено","off":"Bez: выключено","degraded":"Bez: проверьте соединение","unknown":"Bez: состояние неизвестно"},"confirmationUi":{"title":"Предупреждение","cancel":"Отмена","proceed":"Продолжить всё равно"},"confirmations":{"profile-cache":{"action":"profile","values":null,"message":"VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."},"hosts-unverified":{"action":"hosts-target","values":["vpn2","vusa","fin","sync"],"message":"Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."}},"actions":{"profile":{"value":"profile"},"connection":{"value":"connection"},"endpoint":{"value":"endpoint","requiresRunning":true},"endpoint-auto-ping":{"value":"none","requiresRunning":true},"endpoint-auto-speed":{"value":"none","requiresRunning":true},"endpoint-auto-balanced":{"value":"none","requiresRunning":true},"update":{"value":"none"},"upgrade":{"value":"none"},"auto-update":{"value":"boolean"},"browser-integration":{"value":"boolean"},"heal":{"value":"boolean"},"check":{"value":"none","requiresRunning":true},"route-check":{"value":"hostname"},"hosts-target":{"value":"hosts-target"},"wsl-integration":{"value":"boolean"},"hosts-group":{"value":"hosts-group","enabled":true},"stop-active-tunnel":{"value":"active-tunnel"},"stop-all-bez-tunnels":{"value":"none"},"off":{"value":"none"}},"menu":[{"id":"status","kind":"status","labelPath":"statusLabel"},{"id":"release","kind":"status","labelPath":"clientVersion","labelPrefix":"Bez "},{"id":"update-state","kind":"status","labelPath":"update.label","omitEmpty":true},{"id":"network","kind":"status","labelPath":"network.label","labelPrefix":"Сеть: ","omitEmpty":true},{"id":"connection-state","kind":"status","labelPath":"connectionStatus"},{"id":"open","kind":"action","label":"Открыть Bez","local":"open"},{"id":"routing","kind":"submenu","label":"Маршрутизация","children":[{"id":"profile","kind":"repeat","registry":"profiles","capability":"profiles","action":"profile","selectedPath":"routing.mode"}]},{"id":"connection","kind":"submenu","label":"Подключение","children":[{"id":"connection-mode","kind":"repeat","registry":"connections","capability":"connections","action":"connection","selectedPath":"connection"},{"id":"connection-transport","kind":"repeat","registry":"transports","capability":"transports","action":"connection","payloadValue":"global","transportValue":true,"selectedPath":"transport","checkedConnection":"global"}]},{"id":"endpoint","kind":"submenu","label":"Выход","children":[{"id":"endpoint-status","kind":"status","labelPath":"endpoint.statusLabel","omitEmpty":true},{"id":"auto-balanced","kind":"action","label":"Авто: задержка и скорость","action":"endpoint-auto-balanced","selectedPath":"endpoint.strategy","selectedValue":"balanced"},{"id":"auto-ping","kind":"action","label":"Авто: задержка","action":"endpoint-auto-ping","selectedPath":"endpoint.strategy","selectedValue":"leastping"},{"id":"auto-speed","kind":"action","label":"Авто: скорость","action":"endpoint-auto-speed","selectedPath":"endpoint.strategy","selectedValue":"maxspeed"},{"id":"endpoint-item","kind":"repeat","sourcePath":"endpoint.candidates","action":"endpoint","selectedPath":"endpoint.selected"}]},{"id":"hosts","kind":"submenu","label":"Hosts","children":[{"id":"hosts-target","kind":"repeat","sourcePath":"hosts.targets","action":"hosts-target","itemChecked":true},{"id":"hosts-group","kind":"repeat","sourcePath":"hosts.groups","action":"hosts-group","itemChecked":true,"toggleEnabled":true}]},{"id":"active-tunnels","kind":"submenu","label":"Активные туннели","children":[{"id":"active-tunnel","kind":"repeat","sourcePath":"activeTunnels","action":"stop-active-tunnel"},{"id":"stop-all-bez-tunnels","kind":"action","label":"Остановить все туннели Bez","action":"stop-all-bez-tunnels"}]},{"id":"update","kind":"action","label":"Обновить конфигурацию","action":"update"},{"id":"upgrade","kind":"action","label":"Обновить Bez","action":"upgrade"},{"id":"auto-update","kind":"action","label":"Автообновление","action":"auto-update","togglePath":"update.automatic"},{"id":"off","kind":"action","label":"Выключить","action":"off"},{"id":"separator","kind":"separator","label":""},{"id":"quit","kind":"action","label":"Закрыть трей","local":"quit"}]};
+const desktopContract = {"schema":"bez.desktop.contract.v1","stateSchema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.4","profiles":[{"id":"smart","label":"Smart","aliases":["smart"],"default":"direct"},{"id":"full","label":"Full","aliases":["full","all"],"default":"proxy"},{"id":"except-ru","label":"Кроме РФ","aliases":["except-ru","ru","accept-rule"],"default":"proxy"},{"id":"custom","label":"Мои правила","aliases":["custom"],"default":null}],"connections":[{"id":"off","label":"Выключено","aliases":["off"]},{"id":"local","label":"Локальный proxy","aliases":["local"]},{"id":"global","label":"Системный proxy","aliases":["global","http","socks"]},{"id":"vpn","label":"VPN","aliases":["vpn"]},{"id":"smart-dns","label":"Smart DNS","aliases":["smart-dns"]}],"transports":[{"id":"http","label":"HTTP / HTTPS"},{"id":"socks","label":"SOCKS"}],"hostsGroups":[{"id":"all","label":"Все записи"},{"id":"openai","label":"OpenAI"},{"id":"proton","label":"Proton"},{"id":"claude","label":"Claude"}],"hostActions":{"off":"Выключить hosts","sync":"Синхронизировать hosts"},"statusLabels":{"ready":"Bez: подключено","off":"Bez: выключено","degraded":"Bez: проверьте соединение","unknown":"Bez: состояние неизвестно"},"confirmationUi":{"title":"Предупреждение","cancel":"Отмена","proceed":"Продолжить всё равно"},"confirmations":{"profile-cache":{"action":"profile","values":null,"message":"VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."},"hosts-unverified":{"action":"hosts-target","values":["vpn2","vusa","fin","sync"],"message":"Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."}},"actions":{"profile":{"value":"profile"},"connection":{"value":"connection"},"endpoint":{"value":"endpoint","requiresRunning":true},"endpoint-auto-ping":{"value":"none","requiresRunning":true},"endpoint-auto-speed":{"value":"none","requiresRunning":true},"endpoint-auto-balanced":{"value":"none","requiresRunning":true},"update":{"value":"none"},"upgrade":{"value":"none"},"auto-update":{"value":"boolean"},"browser-integration":{"value":"boolean"},"browser-extension-folder":{"value":"none"},"heal":{"value":"boolean"},"check":{"value":"none","requiresRunning":true},"route-check":{"value":"hostname"},"hosts-target":{"value":"hosts-target"},"wsl-integration":{"value":"boolean"},"hosts-group":{"value":"hosts-group","enabled":true},"stop-active-tunnel":{"value":"active-tunnel"},"stop-all-bez-tunnels":{"value":"none"},"off":{"value":"none"}},"menu":[{"id":"status","kind":"status","labelPath":"statusLabel"},{"id":"release","kind":"status","labelPath":"clientVersion","labelPrefix":"Bez "},{"id":"update-state","kind":"status","labelPath":"update.label","omitEmpty":true},{"id":"network","kind":"status","labelPath":"network.label","labelPrefix":"Сеть: ","omitEmpty":true},{"id":"connection-state","kind":"status","labelPath":"connectionStatus"},{"id":"open","kind":"action","label":"Открыть Bez","local":"open"},{"id":"routing","kind":"submenu","label":"Маршрутизация","children":[{"id":"profile","kind":"repeat","registry":"profiles","capability":"profiles","action":"profile","selectedPath":"routing.mode"}]},{"id":"connection","kind":"submenu","label":"Подключение","children":[{"id":"connection-mode","kind":"repeat","registry":"connections","capability":"connections","action":"connection","selectedPath":"connection"},{"id":"connection-transport","kind":"repeat","registry":"transports","capability":"transports","action":"connection","payloadValue":"global","transportValue":true,"selectedPath":"transport","checkedConnection":"global"}]},{"id":"endpoint","kind":"submenu","label":"Выход","children":[{"id":"endpoint-status","kind":"status","labelPath":"endpoint.statusLabel","omitEmpty":true},{"id":"auto-balanced","kind":"action","label":"Авто: задержка и скорость","action":"endpoint-auto-balanced","selectedPath":"endpoint.strategy","selectedValue":"balanced"},{"id":"auto-ping","kind":"action","label":"Авто: задержка","action":"endpoint-auto-ping","selectedPath":"endpoint.strategy","selectedValue":"leastping"},{"id":"auto-speed","kind":"action","label":"Авто: скорость","action":"endpoint-auto-speed","selectedPath":"endpoint.strategy","selectedValue":"maxspeed"},{"id":"endpoint-item","kind":"repeat","sourcePath":"endpoint.candidates","action":"endpoint","selectedPath":"endpoint.selected"}]},{"id":"hosts","kind":"submenu","label":"Hosts","children":[{"id":"hosts-target","kind":"repeat","sourcePath":"hosts.targets","action":"hosts-target","itemChecked":true},{"id":"hosts-group","kind":"repeat","sourcePath":"hosts.groups","action":"hosts-group","itemChecked":true,"toggleEnabled":true}]},{"id":"active-tunnels","kind":"submenu","label":"Активные туннели","children":[{"id":"active-tunnel","kind":"repeat","sourcePath":"activeTunnels","action":"stop-active-tunnel"},{"id":"stop-all-bez-tunnels","kind":"action","label":"Остановить все туннели Bez","action":"stop-all-bez-tunnels"}]},{"id":"update","kind":"action","label":"Обновить конфигурацию","action":"update"},{"id":"upgrade","kind":"action","label":"Обновить Bez","action":"upgrade"},{"id":"auto-update","kind":"action","label":"Автообновление","action":"auto-update","togglePath":"update.automatic"},{"id":"off","kind":"action","label":"Выключить","action":"off"},{"id":"separator","kind":"separator","label":""},{"id":"quit","kind":"action","label":"Закрыть трей","local":"quit"}]};
 function desktopActionForRequest(path, body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   const only = (...keys) => Object.keys(body).every(key => keys.includes(key));
@@ -1210,7 +1257,7 @@ function renderEndpoints(endpoint, running, actions) {
   const modeStatus = (running ? "Активный режим · " : "Сохранённый режим · ") + modeName;
   const modeLabel = document.getElementById("endpoint-current");
   if (modeLabel.textContent !== modeStatus) modeLabel.textContent = modeStatus;
-  document.getElementById("fact-endpoint").textContent = endpoint.primary ? friendlyEndpointName(endpoint, endpoint.primary) : (running ? "Пока не определён" : "Выключен");
+  document.getElementById("fact-endpoint").textContent = endpoint.primary ? friendlyEndpointName(endpoint, endpoint.primary) : (running ? "Выбираем сервер…" : "Выключен");
   document.getElementById("fact-transport").textContent = endpoint.primary ? formatEndpointTransport(endpoint, endpoint.primary) : "";
   document.getElementById("fact-extra-routes").textContent = active.filter(route => !route.primary)
     .map(route => route.role + " — " + friendlyEndpointName(endpoint, route.tag)).join(" · ");
@@ -1293,7 +1340,7 @@ function historyMetricCell(row,key,max) {
   if (metric && historyValid(metric.tail)) {
     const marker=historyNode("span",null,"history-tail");
     marker.style.left=Math.min(100,Math.max(0,metric.tail/max*100))+"%";
-    marker.title=(key==="ping"?"P90: ":"P25: ")+historyNum(metric.tail)+" "+unit;
+    marker.title="В худших случаях: "+historyNum(metric.tail)+" "+unit;
     track.append(marker);
   }
   if (metric?.fresh===false) td.classList.add("history-stale");
@@ -1302,12 +1349,12 @@ function historyMetricCell(row,key,max) {
   if (metric && metric.fresh===false) td.append(historyNode("div","Устарело","history-cell-note"));
   else if (metric && metric.ready===false) td.append(historyNode("div","Мало данных","history-cell-note"));
   td.title=key==="reliability" ? "Взвешенная доля успешных проверок" :
-    "Медиана: "+historyNum(value)+" "+unit+"; "+(key==="ping"?"P90":"P25")+": "+historyNum(metric?.tail)+"; последний замер "+historyAt(metric?.lastMeasuredAt);
+    "Обычно: "+historyNum(value)+" "+unit+"; "+"в худших случаях: "+historyNum(metric?.tail)+"; последний замер "+historyAt(metric?.lastMeasuredAt);
   return td;
 }
 function historyGroupLabel(key,names={}) {
   if(names[key])return names[key];
-  return ["bez-de","bez-all","manual"].includes(key)?"Основной маршрут":key;
+  return ["bez-de","bez-all","manual"].includes(key)?"Основной":key;
 }
 function historyDecision(h,group,active,el=document.getElementById("history-decision"),compact=false) {
   if(h.historyAvailable===false){
@@ -1321,11 +1368,18 @@ function historyDecision(h,group,active,el=document.getElementById("history-deci
     el.append(historyNode("p","История прошлых проверок группы сохранена."));
     return;
   }
+  const choice=compact&&(h.choices||{})[group];
+  if(choice){
+    el.dataset.tone=choice.tone==="good"?"ok":choice.tone==="trouble"?"error":"pending";
+    el.replaceChildren(historyNode("span","Выбор сервера","history-eyebrow"),historyNode("div",choice.title,"history-decision-title"),historyNode("p",choice.detail));
+    if(h.decisionAt)el.append(historyNode("p","Последний замер: "+historyAt(h.decisionAt)));
+    return;
+  }
   const d=(h.decisions||{})[group];
-  el.replaceChildren(historyNode("span",h.decisionSource==="live"&&h.autoChecking?"Текущий прогон Auto":"Последнее решение Auto","history-eyebrow"));
+  el.replaceChildren(historyNode("span",h.decisionSource==="live"&&h.autoChecking?"Текущий замер Auto":"Последнее решение Auto","history-eyebrow"));
   const names={"service-degraded":"Проверочный сервис отвечает медленно",hold:"Маршрут сохранён","confirm-next":"Нужно подтверждение",recovered:"Связь восстановилась",switched:"Маршрут переключён",rollback:"Возврат к прежнему маршруту","rollback-failed":"Возврат не подтверждён","preflight-failed":"Кандидат не прошёл проверку","comparison-hold":"Преимущество не подтверждено",cooldown:"Проверка отложена",superseded:"Учтён ручной выбор",interrupted:"Проверка прервана",unavailable:"Рабочий маршрут не подтверждён"};
   el.dataset.tone=!d?"neutral":["hold","recovered","switched"].includes(d.status)?"ok":["service-degraded","rollback-failed","unavailable","preflight-failed"].includes(d.status)?"error":"pending";
-  el.append(historyNode("div",d?(names[d.status]||d.status):h.autoChecking?"Измеряем маршруты":h.autoEnabled===false?"Auto неактивен":"Ожидаем завершённый прогон","history-decision-title"));
+  el.append(historyNode("div",d?(names[d.status]||d.status):h.autoChecking?"Измеряем маршруты":h.autoEnabled===false?"Auto неактивен":"Ждём первый замер","history-decision-title"));
   if (d?.reason) el.append(historyNode("p",d.reason));
   if (compact) {
     if (h.decisionAt) el.append(historyNode("p",historyAt(h.decisionAt)));
@@ -1346,8 +1400,8 @@ function historyDecision(h,group,active,el=document.getElementById("history-deci
   }
   if (d?.retryAt) el.append(historyNode("p","Повторная проверка после "+historyAt(d.retryAt)));
   if (d?.comparison?.reason) el.append(historyNode("p","Контрольная пара: "+d.comparison.reason));
-  if (h.decisionAt) el.append(historyNode("p","Завершённый прогон · "+historyAt(h.decisionAt)));
-  if (h.autoChecking) el.append(historyNode("p",h.decisionAt?"Идёт следующий прогон":"Идёт текущий прогон; решение появится после завершения."));
+  if (h.decisionAt) el.append(historyNode("p","Завершённый замер · "+historyAt(h.decisionAt)));
+  if (h.autoChecking) el.append(historyNode("p",h.decisionAt?"Идёт следующий замер":"Идёт текущий замер; решение появится после завершения."));
   else if (h.autoEnabled===false) el.append(historyNode("p","Auto сейчас неактивен."));
   else if (!d) el.append(historyNode("p","Рейтинг рассчитан из сохранённых измерений."));
 }
@@ -1357,7 +1411,7 @@ function historyPlan(h,group) {
   el.replaceChildren(historyNode("span","Последний план измерений","history-eyebrow"));
   if(h.groupEnabled?.[group]===false){el.append(historyNode("p","Группа выключена и не участвует в автоматических проверках."));return;}
   if (!plan || plan.selected==null) {
-    el.append(historyNode("p",h.autoStrategy==="leastping"?"Auto Ping не выполняет загрузки скорости.":h.autoChecking?"Идёт прогон; план появится после подготовки.":h.autoEnabled===false?"Auto сейчас неактивен.":"Ожидаем завершённый прогон Auto."));
+    el.append(historyNode("p",h.autoStrategy==="leastping"?"Auto Ping не выполняет загрузки скорости.":h.autoChecking?"Идёт замер; план появится после подготовки.":h.autoEnabled===false?"Auto сейчас неактивен.":"Ждём первый замер Auto."));
     return;
   }
   const stats=historyNode("div",null,"history-plan-nums");
@@ -1382,11 +1436,11 @@ function historyPlan(h,group) {
 function historyEvidence(row) {
   const body=document.getElementById("history-evidence-body");
   const grid=historyNode("div",null,"history-evidence-grid");
-  for (const [key,title,unit,tailName] of [["ping","Задержка","мс","P90"],["speed","Скорость","Мбит/с","P25"]]) {
+  for (const [key,title,unit,tailName] of [["ping","Задержка","мс","В худших случаях (P90)"],["speed","Скорость","Мбит/с","В худших случаях (P25)"]]) {
     const m=row?.[key];
     const col=historyNode("div");col.append(historyNode("h4",title));
     const entries=[
-      ["Медиана",historyNum(m?.median)+" "+unit],
+      ["Обычно (медиана)",historyNum(m?.median)+" "+unit],
       [tailName,historyNum(m?.tail)+" "+unit],
       ["Оценка Auto",historyNum(m?.score)],
       ["Раздельных замеров",historyNum(m?.currentRegimeCount??m?.count,0)],
@@ -1413,10 +1467,10 @@ function historyNearest(marks,t) {
   for(const m of marks){ if(!best || Math.abs(m.t-t)<Math.abs(best.t-t)) best=m; }
   return best;
 }
-function historyPlot(series,title,unit,color,start,end,failures=[],prominent=false) {
+function historyPlot(series,title,unit,color,start,end,failures=[],prominent=false,emptyText="За это время замеров не было") {
   const panel=historyNode("div",null,"history-plot");
   const points=(series||[]).filter(p=>Array.isArray(p)&&historyValid(p[0])&&historyValid(p[1])&&p[0]>=start&&p[0]<=end).sort((a,b)=>a[0]-b[0]);
-  const head=historyNode("div",null,"history-plot-title");head.append(historyNode("span",title),historyNode("small",points.length+" замеров · "+unit));panel.append(head);
+  const head=historyNode("div",null,"history-plot-title");head.append(historyNode("span",title),historyNode("small",(points.length?"Замеров: "+points.length+" · ":"")+unit));panel.append(head);
   if(prominent && points.length) {
     const last=points[points.length-1], value=historyNode("div",null,"quality-plot-value");
     value.append(historyNode("span",historyNum(last[1],unit==="мс"?0:1)),historyNode("small"," "+unit));
@@ -1424,7 +1478,7 @@ function historyPlot(series,title,unit,color,start,end,failures=[],prominent=fal
     panel.append(value);
   }
   const missing=failures.filter(p=>Array.isArray(p)&&p[1]===0&&p[0]>=start&&p[0]<=end);
-  if (!points.length && !missing.length) {panel.append(historyNode("div","Нет сохранённых замеров за этот период","history-plot-empty"));return panel;}
+  if (!points.length && !missing.length) {panel.append(historyNode("div",emptyText,"history-plot-empty"));return panel;}
   const width=420,height=160,left=43,right=12,top=10,bottom=26;
   const pw=width-left-right,ph=height-top-bottom;
   const max=historyNiceMax(Math.max(0,...points.map(p=>p[1])));
@@ -1505,13 +1559,19 @@ function dashboardPlotState(message) {
     document.getElementById(id).replaceChildren(box);
   }
 }
+/** Why a chart is empty and when it stops being empty. */
+function dashboardEmpty(group,route) {
+  const choice=dashboardHistory.data?.routeHistory?.choices?.[group];
+  const next=choice?choice.title+". "+choice.detail:"Замеры появятся через несколько минут.";
+  return (route?"Через этот сервер замеров ещё нет. ":"")+next;
+}
 function dashboardLoadTrend(network,group,route) {
   const v=dashboardHistory, key=JSON.stringify([network,group,route,v.period]);
   if (v.trendKey===key && Date.now()-v.loadedAt<60000) return;
   const changed=v.trendKey!==key;
   const seq=++v.request; v.trendKey=key; v.loadedAt=Date.now();
   if (!network || network==="unknown" || !route) {
-    dashboardPlotState("Нет измерений для этого маршрута в текущей сети");
+    dashboardPlotState(dashboardEmpty(group,null));
     return;
   }
   if (changed) dashboardPlotState("Загружаем измерения…");
@@ -1521,8 +1581,9 @@ function dashboardLoadTrend(network,group,route) {
     if (data.networkKey!==network || data.group!==group || data.endpoint!==route) {
       dashboardPlotState("Физическая сеть или маршрут изменились"); v.trendKey=""; return;
     }
-    document.getElementById("dashboard-ping").replaceChildren(historyPlot(data.ping,"Задержка","мс","#b4a2f7",data.from,data.to,data.reach,true));
-    document.getElementById("dashboard-speed").replaceChildren(historyPlot(data.speed,"Скорость","Мбит/с","#80cdb8",data.from,data.to,[],true));
+    const empty=dashboardEmpty(group,route), age=data.earlierSettings?" (до смены настроек)":"";
+    document.getElementById("dashboard-ping").replaceChildren(historyPlot(data.ping,"Задержка"+age,"мс","#b4a2f7",data.from,data.to,data.reach,true,empty));
+    document.getElementById("dashboard-speed").replaceChildren(historyPlot(data.speed,"Скорость"+age,"Мбит/с","#80cdb8",data.from,data.to,[],true,empty));
   }).catch(error=>{if(seq===v.request) dashboardPlotState("Не удалось загрузить замеры. "+error.message);});
 }
 function dashboardGroupTabs(groups,chosen,names) {
@@ -1560,9 +1621,9 @@ function renderDashboardQuality(data) {
   const active=data.running ? data.endpoint?.active?.[group] : null;
   const route=active || h.decisions?.[group]?.active || rows[0]?.endpoint || null;
   dashboardGroupTabs(groups,group,names);
-  document.getElementById("dashboard-chart-context").textContent=h.network?.label || "Физическая сеть не определена";
-  document.getElementById("dashboard-chart-route").textContent=route?(active?"Активный маршрут · ":"Маршрут из истории · ")+route:"Маршрут пока не определён";
-  const key=JSON.stringify([network,group,h.groupEnabled?.[group],active,rows,h.decisions?.[group],h.decisionSource,h.decisionAt,h.autoChecking,h.autoEnabled]);
+  document.getElementById("dashboard-chart-context").textContent=h.network?.label || "Сеть не определена";
+  document.getElementById("dashboard-chart-route").textContent=route?(active?"Сейчас: ":"По прошлым замерам: ")+friendlyEndpointName(data.endpoint,route):"Сервер ещё не выбран";
+  const key=JSON.stringify([network,group,h.groupEnabled?.[group],active,rows,h.decisions?.[group],h.decisionSource,h.decisionAt,h.autoChecking,h.autoEnabled,h.choices?.[group],data.endpoint?.labels]);
   if (key!==v.rowsKey) {
     v.rowsKey=key;
     historyDecision(h,group,active,document.getElementById("dashboard-decision"),true);
@@ -1575,11 +1636,12 @@ function renderDashboardQuality(data) {
     const pmax=historyScale(rows,"ping"),smax=historyScale(rows,"speed"),frag=document.createDocumentFragment();
     for(const row of visible){
       const tr=historyNode("tr"),name=historyNode("td");
-      name.append(historyNode("span",row.endpoint==="bez-system"?"Системный выход":row.endpoint,"history-route-name"));
-      if(row.endpoint===active){tr.className="history-active";name.append(historyNode("small","Активный","history-role"));}
+      name.append(historyNode("span",friendlyEndpointName(data.endpoint,row.endpoint),"history-route-name"));
+      if(row.endpoint===active){tr.className="history-active";name.append(historyNode("small","Сейчас","history-role"));}
+      if(row.earlierSettings)name.append(historyNode("small","До смены настроек","history-role"));
       tr.append(name,historyMetricCell(row,"ping",pmax),historyMetricCell(row,"speed",smax));frag.append(tr);
     }
-    if(!visible.length){const tr=historyNode("tr"),td=historyNode("td","Пока нет оценок в этой сети","history-missing");td.colSpan=3;tr.append(td);frag.append(tr);}
+    if(!visible.length){const tr=historyNode("tr"),td=historyNode("td","В этой сети замеров ещё нет","history-missing");td.colSpan=3;tr.append(td);frag.append(tr);}
     document.getElementById("dashboard-routes").replaceChildren(frag);
   }
   dashboardLoadTrend(network,group,route);
@@ -1652,7 +1714,7 @@ function historyDraw(force=false) {
       const tr=historyNode("tr");tr.classList.toggle("history-active",row.endpoint===active);tr.classList.toggle("history-selected",row.endpoint===historyView.route);
       const td=historyNode("td"),button=historyNode("button",null,"history-route-button");
       button.type="button";button.dataset.historyRoute=row.endpoint;button.setAttribute("aria-pressed",String(row.endpoint===historyView.route));
-      button.append(historyNode("span",row.endpoint==="bez-system"?"Системный выход":row.endpoint,"history-route-name"));
+      button.append(historyNode("span",friendlyEndpointName(data.endpoint,row.endpoint),"history-route-name"));
       if(row.endpoint===active)button.append(historyNode("span","● Активный маршрут","history-role"));
       else if(row.endpoint===historyView.route)button.append(historyNode("span","Выбран для графика","history-role"));
       button.addEventListener("click",()=>{historyView.route=row.endpoint;historyDraw(true);});
@@ -1661,7 +1723,7 @@ function historyDraw(force=false) {
     tbody.replaceChildren(frag);
     if(focusTag){const same=Array.from(tbody.querySelectorAll("button")).find(b=>b.dataset.historyRoute===focusTag);if(same)same.focus({preventScroll:true});}
     const more=document.getElementById("history-more");more.hidden=rows.length<=6;more.textContent=historyView.all?"Свернуть список":"Все маршруты ("+rows.length+")";
-    document.getElementById("history-selected-route").textContent=historyView.route||"—";
+    document.getElementById("history-selected-route").textContent=historyView.route?friendlyEndpointName(data.endpoint,historyView.route):"—";
     historyEvidence(rows.find(r=>r.endpoint===historyView.route));
   }
   historyLoadTrend();
@@ -1676,10 +1738,10 @@ function renderRouteHistory(data) {
   const day = h.activity24h;
   activity.hidden = !day || !day.rounds;
   if (!activity.hidden) {
-    const parts = ["Прогонов: " + day.rounds, "с ошибкой: " + day.errors];
+    const parts = ["Замеров: " + day.rounds, "с ошибкой: " + day.errors];
     if (day.bytesKnown) {
       parts.push("загрузки теста скорости: " + historyNum(day.bytes / 1048576) + " МиБ" +
-        (day.bytesKnown < day.rounds ? " (учтено " + day.bytesKnown + " из " + day.rounds + " прогонов)" : ""));
+        (day.bytesKnown < day.rounds ? " (учтено " + day.bytesKnown + " из " + day.rounds + " замеров)" : ""));
     }
     if (day.reports) {
       parts.push("переключений: " + day.switches + ", из них аварийных: " + day.emergency +
@@ -1856,26 +1918,25 @@ document.getElementById("source-list").addEventListener("click",event=>{
 
 function render(data) {
   renderSupport(data.support);
-  renderConnectionProblem(data.connectionCheck);
+  // The first page already says it in the answer itself.
+  renderConnectionProblem(data.mainStatus && activePage === "dashboard" ? null : data.connectionCheck);
   renderExitCountry(data);
   if (activePage === "advanced") renderRouteHistory(data);
   if (activePage === "dashboard") renderDashboardQuality(data);
   if (!current) sectionNotice("quick-notice", "", false);
   const quick = document.getElementById("quick-setup");
   quick.disabled = quickBusy || changingConnection;
-  document.getElementById("quick-hint").textContent = "Bez проверит подключение и восстановит его, если найдёт рабочий путь.";
   if (document.getElementById("xray-policy").open && (!current || current.routingRevision !== data.routingRevision || current.running !== data.running)) {
     refreshXrayPolicy();
   }
   current = data;
   updateLatestEndpointChecks(data.measurements);
   const running = data.running;
-  document.getElementById("status-dot").classList.toggle("running", running);
-  document.getElementById("status-text").textContent = running ? "Bez запущен" : "Bez выключен";
+  renderMainStatus(data.mainStatus, running);
   renderPacFacts(data);
   renderWsl(bezDesktopState); renderBrowserRecovery(bezDesktopState);
   watchTransition(renderTransition(data.transition) || changingConnection);
-  document.getElementById("fact-profile").textContent = (profileNames[data.profile] || data.profile) + (running ? "" : " · сохранён");
+  document.getElementById("fact-profile").textContent = plainProfiles[data.profile] || profileNames[data.profile] || data.profile;
   renderEndpoints(data.endpoint, running, data.capabilities && data.capabilities.actions);
   document.getElementById("fact-http").textContent = "HTTP " + data.proxy.http;
   document.getElementById("fact-socks").textContent = "SOCKS " + data.proxy.socks;
@@ -1894,7 +1955,7 @@ function render(data) {
   if (smartDns && smartDns.configured && (smartDns.running || !smartDns.perService)) {
     connectionStatus = smartDns.running ? "Smart DNS · системный DNS" : "Smart DNS · требуется проверка";
   }
-  document.getElementById("fact-scope").textContent = connectionStatus;
+  document.getElementById("fact-scope").textContent = !running ? "Выключено" : vpnRunning ? "Туннель для всех программ" : smartDns?.running ? "Smart DNS: нужные сайты" : data.scope === "local" ? "Прокси только для программ" : activeProxy === "http" || activeProxy === "socks" ? "Системный прокси" : "Требуется проверка";
   if (smartDns?.lastError) connectionStatus += " · Smart DNS: " + smartDns.lastError;
   const indicator = document.getElementById("active-proxy");
   if (indicator.textContent !== connectionStatus) indicator.textContent = connectionStatus;
@@ -2107,12 +2168,12 @@ function formatChecked(value) {
 const diagnosticSources = {manual: "Ручная проверка", precise: "Длинный замер", leastping: "Auto Ping", maxspeed: "Auto Speed"};
 const diagnosticPhases = {preparing: "подготовка", latency: "задержка и доступность", throughput: "скорость", selection: "выбор маршрута"};
 const speedReasons = {
-  "latency-only": "В этом сохранённом прогоне скорость не измерялась.",
-  interval: "В этом прогоне проверялись доступность и задержка. Следующий замер скорости выполняется по расписанию.",
+  "latency-only": "В этот раз скорость не измеряли.",
+  interval: "В этот раз проверялись доступность и задержка. Следующий замер скорости выполняется по расписанию.",
   budget: "Достигнут часовой лимит трафика на замеры скорости.",
   "no-route": "Скорость не измерялась: проверка доступности ни на одном маршруте не прошла.",
   failed: "Проверка скорости не дала результата.",
-  unknown: "В этом прогоне нет замеров скорости. Выберите прогон со скоростью в истории.",
+  unknown: "В этот раз скорость не измеряли. Выберите в истории другой замер.",
 };
 let diagnosticsSort = {key: "speedMbps", direction: "desc"};
 let currentDiagnostics = null;
@@ -2185,15 +2246,15 @@ function renderDiagnostics(data) {
   const historyKey = [data.selectedNetwork || "all", ...runs.map(function (run) { return run.id; }), ...days].join(",");
   if (history.dataset.key !== historyKey) {
     const previous = history.value;
-    const latestSpeed = new Option("Последний прогон со скоростью", "latest-speed");
+    const latestSpeed = new Option("Последний замер со скоростью", "latest-speed");
     latestSpeed.disabled = !runs.some(run => run.completed && run.speedCount > 0);
-    history.replaceChildren(latestSpeed, new Option("Последний завершённый прогон", ""));
+    history.replaceChildren(latestSpeed, new Option("Последний завершённый замер", ""));
     const withSpeed = document.createElement("optgroup");
-    withSpeed.label = "Прогоны с замерами скорости";
+    withSpeed.label = "Со скоростью";
     const withoutSpeed = document.createElement("optgroup");
-    withoutSpeed.label = "Прогоны без замеров скорости";
+    withoutSpeed.label = "Без скорости";
     const incomplete = document.createElement("optgroup");
-    incomplete.label = "Незавершённые прогоны";
+    incomplete.label = "Незавершённые замеры";
     runs.forEach(function (run) {
       const stamp = run.finishedAt || run.startedAt;
       const time = stamp ? new Date(stamp).toLocaleString("ru-RU") : "Дата неизвестна";
@@ -2258,8 +2319,8 @@ function renderDiagnostics(data) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
     cell.colSpan = 7;
-    cell.textContent = selected && !selected.completed ? "Этот прогон прервался до сохранения замеров"
-      : data.day ? "За этот день нет сохранённых замеров" : "Завершённых прогонов с результатами пока нет";
+    cell.textContent = selected && !selected.completed ? "Этот замер прервался, результатов нет"
+      : data.day ? "За этот день нет сохранённых замеров" : "Завершённых замеров с результатами пока нет";
     row.appendChild(cell);
     body.appendChild(row);
   }
@@ -2273,8 +2334,8 @@ function renderDiagnostics(data) {
   const transfer = selected?.speedTransferBytes > 0 ? "Прочитано " +
     (selected.speedTransferBytes / 1048576).toLocaleString("ru-RU", {maximumFractionDigits: 2}) + " МиБ" : "";
   document.getElementById("diagnostics-snapshot").textContent = data.day
-    ? "Сводка за " + data.day.date + " · прогонов: " + data.day.runs + " · прервано: " + data.day.failedRuns + " · средние задержка и скорость"
-    : [selected && !selected.completed ? "Незавершённый прогон" : "", finished,
+    ? "Сводка за " + data.day.date + " · замеров: " + data.day.runs + " · прервано: " + data.day.failedRuns + " · средние задержка и скорость"
+    : [selected && !selected.completed ? "Незавершённый замер" : "", finished,
       selected && !selected.completed ? (data.results.length ? "Частичные результаты" : "") : speedInfo,
       selected?.speedShort ? "Коротких проб: " + selected.speedShort : "", transfer].filter(Boolean).join(" · ");
   const historyError = document.getElementById("diagnostics-history-error");
@@ -2650,6 +2711,8 @@ let quickCheckAt = null;
 let quickRequestId = null;
 document.getElementById("quick-setup").addEventListener("click", async function () {
   if (quickBusy || changingConnection) return;
+  if (this.dataset.action === "for-browser") { mutate("/api/connection", {mode: "global"}, "Включаем для браузера…"); return; }
+  if (this.dataset.action === "automatic") { mutate("/api/endpoint", {endpoint: "auto", strategy: "balanced"}, "Выбираем рабочий сервер…"); return; }
   quickBusy = true; quickCheckAt = null; this.disabled = true;
   // Reuse the operation ID after a lost response, even if the tab reloads.
   try { quickRequestId = quickRequestId || sessionStorage.getItem("bez.quick.pending"); } catch (_) {}
@@ -2739,7 +2802,7 @@ function showPage(scroll) {
   for (const item of pages) item.hidden = item.id !== next;
   const advanced = next === "advanced", settings = next !== "dashboard";
   document.getElementById("settings-tabs").hidden = !settings;
-  document.getElementById("page-title").textContent = settings ? "Настройки" : "Дашборд";
+  document.getElementById("page-title").textContent = settings ? "Настройки" : "Главная";
   for (const [id, selected] of [["dashboard-link",!settings],["settings-link",settings],["basic-link",next === "settings"],["advanced-link",advanced]]) {
     const link = document.getElementById(id);
     if (selected) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
@@ -3195,6 +3258,8 @@ function renderTransition(transition) {
   if (dot) dot.classList.toggle("changing", visible && transition.active === true);
   if (visible && (transition.active === true || transition.stage === "failed")) {
     document.getElementById("status-text").textContent = transition.statusLabel || transition.title || transition.stageLabel;
+    const detail = document.getElementById("status-detail");
+    if (detail) detail.textContent = "";
   }
   return visible;
 }
@@ -3242,62 +3307,99 @@ async function changeWsl(value) {
 }
 document.getElementById("wsl-toggle").addEventListener("click", () => changeWsl(!(bezDesktopState && bezDesktopState.wsl && bezDesktopState.wsl.enabled)));
 document.getElementById("wsl-restore").addEventListener("click", () => changeWsl(false));
-function browserRecoveryView(data, inProgress) {
+/** What still stops the extension from helping, in one sentence. */
+function browserHealStatus(data, host, enabled) {
+  if (enabled === null) return "Не удалось прочитать настройку.";
+  if (!enabled) return "Выключено: BezVPN не добавляет правила для недоступных сайтов.";
+  if (!data.running) return "Начнёт работать, когда BezVPN подключится.";
+  if (data.routing?.mode !== "smart") return "Работает только в профиле Smart, а сейчас выбран другой. Поменять его можно в расширенных настройках.";
+  if (data.connection === "local") return "Сейчас браузер идёт мимо BezVPN. Нажмите на значок расширения в Chrome и выберите «Подключить Chrome к BezVPN».";
+  return "Работает при любом способе подключения, пока выбран профиль Smart.";
+}
+/** Pure: the steps are open while the extension is missing, later only if asked for. */
+function browserSteps(state, wanted) {
+  const stepsOffered = ["silent", "no-access"].includes(state);
+  return {stepsOffered, stepsOpen: state === "not-installed" || stepsOffered && wanted};
+}
+const browserTones = {works: "works", "no-access": "partly", silent: "partly", "not-installed": "checking", "not-prepared": "off"};
+function browserRecoveryView(data, inProgress, stepsWanted = false) {
   const actions = data.capabilities?.actions || [], host = data.browserRecovery || {};
   const canRegister = actions.includes("browser-integration"), canHeal = actions.includes("heal");
   const registrationKnown = typeof host.registered === "boolean" && typeof host.managed === "boolean";
   const linked = registrationKnown && host.registered && host.managed;
   const foreign = registrationKnown && host.registered && !host.managed;
   const enabled = typeof host.enabled === "boolean" ? host.enabled : null;
-  const registrationStatus = !registrationKnown ? "Не удалось прочитать связь с Chrome." : foreign ? "В Chrome уже есть другая регистрация Bez." : linked ? "Связь с клиентом настроена." : "Chrome ещё не связан с клиентом.";
-  const base = !host.supported ? "Восстановление сайтов пока доступно на macOS." : enabled === null ? "Не удалось прочитать настройку восстановления." : !enabled ? "Восстановление выключено." : "Восстановление включено в Bez.";
-  const hint = host.supported && enabled === true
-    ? (!linked ? " Подключите Chrome к клиенту." : data.routing?.mode !== "smart" ? " Выберите профиль Smart." : !data.running || !["global", "vpn", "smart-dns"].includes(data.connection) ? " Для запросов браузера выберите Global, VPN или Smart DNS." : "")
-    : "";
-  return {visible: canRegister || canHeal, recoveryVisible: host.supported === true, enabled, linked, registrationStatus, status: base + hint,
-    registrationLabel: linked ? "Отключить связь" : "Подключить Chrome",
-    registrationDisabled: inProgress || !canRegister || !registrationKnown || foreign,
+  const extension = host.extension || {}, state = registrationKnown && !foreign ? extension.state : null;
+  const title = !registrationKnown ? "Не удалось прочитать связь с Chrome" : foreign ? "В Chrome уже настроена другая копия BezVPN" : extension.title || "Состояние расширения неизвестно";
+  const heard = state === "silent" && extension.heardAtUnixMs ? "Последний раз отвечало " + new Date(extension.heardAtUnixMs).toLocaleString("ru-RU", {day: "numeric", month: "long", hour: "2-digit", minute: "2-digit"}) + ". " : "";
+  return {visible: host.supported === true && (canRegister || canHeal), enabled, linked, state, title, detail: heard + (extension.detail || ""),
+    tone: browserTones[state] || "problem", folder: host.folder || "",
+    prepare: state === "not-prepared", prepareDisabled: inProgress || !canRegister,
+    ...browserSteps(state, stepsWanted),
+    unlink: linked && canRegister, status: browserHealStatus(data, host, enabled),
+    healVisible: ["works", "silent", "no-access"].includes(state),
     toggleDisabled: inProgress || !canHeal || enabled === null || (!enabled && !linked)};
 }
 let browserRecoveryBusy = false;
-function renderBrowserRecovery(state) {
-  const section = document.getElementById("browser-recovery-section");
-  const view = browserRecoveryView(state || {}, browserRecoveryBusy);
-  section.hidden = !view.visible;
+function renderBrowserRecovery(state, stepsWanted = document.getElementById("browser-steps-toggle").getAttribute("aria-expanded") === "true") {
+  const el = id => document.getElementById(id);
+  const view = browserRecoveryView(state || {}, browserRecoveryBusy, stepsWanted);
+  el("browser-recovery-section").hidden = !view.visible;
   if (!view.visible) return;
-  const link = document.getElementById("browser-link");
-  link.textContent = view.registrationLabel;
-  link.disabled = view.registrationDisabled;
-  link.setAttribute("aria-pressed", String(view.linked));
-  document.getElementById("browser-registration-status").textContent = view.registrationStatus;
-  document.getElementById("browser-heal-controls").hidden = !view.recoveryVisible;
-  const toggle = document.getElementById("browser-heal-toggle");
+  el("browser-dot").dataset.tone = view.tone;
+  el("browser-dot").classList.toggle("running", view.tone === "works");
+  el("browser-registration-status").textContent = view.title;
+  el("browser-registration-detail").textContent = view.detail;
+  el("browser-link").hidden = !view.prepare;
+  el("browser-link").disabled = view.prepareDisabled;
+  const steps = view.stepsOpen;
+  el("browser-steps-toggle").setAttribute("aria-expanded", String(view.stepsOffered && steps));
+  el("browser-steps-toggle").hidden = !view.stepsOffered;
+  el("browser-steps-toggle").textContent = steps ? "Скрыть шаги" : "Как добавить в Chrome";
+  el("browser-steps").hidden = !steps;
+  el("browser-keep").hidden = !steps;
+  el("browser-folder-path").textContent = view.folder;
+  el("browser-folder-copy").dataset.copy = view.folder;
+  el("browser-unlink").hidden = !view.unlink;
+  el("browser-unlink").disabled = browserRecoveryBusy;
+  el("browser-heal-controls").hidden = !view.healVisible;
+  const toggle = el("browser-heal-toggle");
   toggle.checked = view.enabled === true;
   toggle.indeterminate = view.enabled === null;
   toggle.disabled = view.toggleDisabled;
-  document.getElementById("browser-recovery-status").textContent = view.status;
+  el("browser-recovery-status").textContent = view.status;
 }
-const browserRecoveryMessage = (action, observed) =>
-  action === "browser-integration" && typeof observed.registered === "boolean" && typeof observed.managed === "boolean"
-    ? {text: observed.registered && observed.managed ? "Связь с клиентом настроена. Разрешите расширение Bez в Chrome." : !observed.registered ? "Связь с Chrome отключена." : "В Chrome есть другая регистрация Bez.", uncertain: observed.registered && !observed.managed}
-    : action === "heal" && typeof observed.enabled === "boolean"
-      ? {text: observed.enabled ? "Восстановление включено в Bez." : "Восстановление выключено.", uncertain: false}
-      : {text: "Команда выполнена; состояние пока неизвестно.", uncertain: true};
-async function changeBrowserRecovery(action, value) {
+/** `texts` name the result; the state above the button shows it as well. */
+async function changeBrowserRecovery(body, done) {
   if (browserRecoveryBusy || !bezDesktopState) return;
   browserRecoveryBusy = true; renderBrowserRecovery(bezDesktopState);
-  sectionNotice("browser-recovery-notice", "Сохраняем настройку…", false);
+  sectionNotice("browser-recovery-notice", "Подождите…", false);
   try {
-    const data = await request("/api/v1/actions", {action, value});
-    if (data.ok === false) throw new Error(data.error || data.detail || "Не удалось сохранить настройку");
+    const data = await request("/api/v1/actions", body);
+    if (data.ok === false) throw new Error(data.error || data.detail || "Не получилось");
     if (data.state) applyDesktopCapabilities(data.state);
-    const message = browserRecoveryMessage(action, (data.state && data.state.browserRecovery) || {});
-    sectionNotice("browser-recovery-notice", message.text, message.uncertain);
+    sectionNotice("browser-recovery-notice", done, false);
   } catch (error) { sectionNotice("browser-recovery-notice", error.message, true); }
   finally { browserRecoveryBusy = false; renderBrowserRecovery(bezDesktopState); }
 }
-document.getElementById("browser-link").addEventListener("click", () => changeBrowserRecovery("browser-integration", !browserRecoveryView(bezDesktopState || {}, browserRecoveryBusy).linked));
-document.getElementById("browser-heal-toggle").addEventListener("change", event => changeBrowserRecovery("heal", event.target.checked));
+async function prepareBrowserExtension() {
+  await changeBrowserRecovery({action: "browser-integration", value: true}, "");
+  // Without this switch the installed extension would only watch.
+  const host = bezDesktopState?.browserRecovery || {};
+  if (host.managed === true && host.enabled === false && (bezDesktopState.capabilities?.actions || []).includes("heal"))
+    await changeBrowserRecovery({action: "heal", value: true}, "");
+}
+document.getElementById("browser-link").addEventListener("click", prepareBrowserExtension);
+document.getElementById("browser-unlink").addEventListener("click", () => changeBrowserRecovery({action: "browser-integration", value: false}, "Связь отключена. Само расширение можно удалить в Chrome на странице chrome://extensions."));
+document.getElementById("browser-folder").addEventListener("click", () => changeBrowserRecovery({action: "browser-extension-folder"}, "Папка открыта."));
+document.getElementById("browser-steps-toggle").addEventListener("click", event => renderBrowserRecovery(bezDesktopState, event.currentTarget.getAttribute("aria-expanded") !== "true"));
+document.getElementById("browser-heal-toggle").addEventListener("change", event => changeBrowserRecovery({action: "heal", value: event.target.checked}, ""));
+document.getElementById("browser-recovery-section").addEventListener("click", async event => {
+  const button = event.target.closest("[data-copy]");
+  if (!button) return;
+  try { await navigator.clipboard.writeText(button.dataset.copy); sectionNotice("browser-recovery-notice", "Скопировано.", false); }
+  catch (_) { sectionNotice("browser-recovery-notice", "Не удалось скопировать. Выделите текст и скопируйте вручную: " + button.dataset.copy, true); }
+});
 /* merged-ui:end */
 
 setInterval(refresh, 5000);

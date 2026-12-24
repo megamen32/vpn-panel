@@ -221,8 +221,8 @@ pub(super) fn candidate_rows(root: &Path, config: &Value, ids: Vec<String>) -> V
         let label = labels.get(&id).map(String::as_str)
             .or_else(|| inventory.as_ref().filter(|bound| bound.is_bound(&id))
                 .and_then(|bound| bound.catalog.route(&id)).map(|route| route.label.as_str()))
-            .or(imported.as_deref())
-            .unwrap_or(&id);
+            .or(imported.as_deref());
+        let label = bez_platform::policy::server_name::server_name(&id, label);
         json!({"id":id,"tag":id,"label":label,"eligible":true,"latencyMs":null,"speedMbps":null})
     }).collect()
 }
@@ -386,7 +386,7 @@ mod tests {
         sync_endpoint_labels(&root, &json!({}));
         assert_eq!(
             candidate_rows(&root, &config(), ids)[0]["label"],
-            "fi-helsinki-relay"
+            "Финляндия · через реле, Хельсинки"
         );
         fs::remove_dir_all(root).unwrap();
     }

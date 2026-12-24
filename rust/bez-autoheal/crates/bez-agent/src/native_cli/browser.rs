@@ -178,6 +178,19 @@ fn repair(root: &Path, host: &str, browser_ingress: Option<&BrowserIngress>) -> 
 }
 
 pub(super) fn request(action: &Action) -> Reply {
+    if let Action::Hello {
+        version,
+        site_access,
+    } = action
+    {
+        let heard = state_dir().and_then(|root| {
+            browser_extension::heard(&root, version, *site_access, healing::stamp() * 1000)
+        });
+        return heard.map_or_else(
+            |_| Reply::new(Status::Error),
+            |()| Reply::hello(browser_extension::carried_version()),
+        );
+    }
     // Registration is portable; the existing desktop probe/ingress adapters are
     // currently macOS-only. Do not pretend a Linux/Windows local listener is VPN.
     if !cfg!(target_os = "macos") {
@@ -200,6 +213,8 @@ pub(super) fn request(action: &Action) -> Reply {
                 host,
                 browser_ingress,
             } => repair(&root, host, browser_ingress.as_ref()),
+            // Answered above on every system.
+            Action::Hello { .. } => Ok(Reply::new(Status::InvalidRequest)),
         }
     })();
     // Never return raw errors, paths, configuration, tokens or probe responses.
@@ -313,15 +328,23 @@ fn managed_installation(current: Option<&Value>, expected: Option<&Value>) -> bo
 
 pub(super) fn registration(args: &[String]) -> Result<String> {
     let operation = match args {
-        [operation] if matches!(operation.as_str(), "install" | "remove" | "status") => {
+        [operation]
+            if matches!(
+                operation.as_str(),
+                "install" | "remove" | "status" | "reveal"
+            ) =>
+        {
             operation.as_str()
         }
-        _ => return Err("usage: bez browser install|remove|status".into()),
+        _ => return Err("usage: bez browser install|remove|status|reveal".into()),
     };
     let path = manifest_path()?;
     let previous = existing_manifest(&path)?;
+    let root = state_dir()?;
     match operation {
+        "reveal" => browser_extension::reveal(&root)?,
         "install" => {
+            browser_extension::lay_out(&root)?;
             let binary = crate::runtime_cli::browser_host_binary()?;
             let expected = expected_manifest(&binary)?;
             if previous.as_ref().is_some_and(|value| value != &expected) {
@@ -336,6 +359,8 @@ pub(super) fn registration(args: &[String]) -> Result<String> {
             }
         }
         "remove" => {
+            // The folder stays: Chrome may still have it open.
+            browser_extension::forget(&root)?;
             if let Some(previous) = &previous {
                 let binary = crate::runtime_cli::browser_host_binary()?;
                 if !managed_manifest(previous) || *previous != expected_manifest(&binary)? {
@@ -362,6 +387,8 @@ pub(super) fn registration(args: &[String]) -> Result<String> {
             "managed":managed,
             "host":HOST_NAME,
             "manifestPath":path,
+            "folder":browser_extension::folder(&root),
+            "extension":browser_extension::status(&root, managed, healing::stamp() * 1000),
             "platform":std::env::consts::OS
         })
     ))

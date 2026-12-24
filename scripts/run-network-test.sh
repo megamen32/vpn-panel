@@ -26,7 +26,7 @@ VPN_TOKEN="${VPN_TOKEN:?VPN_TOKEN is required}"
 mkdir -p "$RESULTS_DIR"
 
 if [[ "${RENDER_TEST_PLAN:-1}" == "1" && -n "${DATABASE_URL:-}" ]]; then
-  (cd "$REPO_DIR" && npm run render:test-plan -- "$PLAN" "$REPO_DIR/vpn-testing/test-plan.json" >/dev/null)
+  (cd "$REPO_DIR" && "${BEZ_PANEL_BIN:-/usr/local/lib/vpn-panel/bez-panel-server}" render-test-plan "$PLAN" "$REPO_DIR/vpn-testing/test-plan.json")
 fi
 
 usage() {

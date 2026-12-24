@@ -3,27 +3,27 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Bez · Восстановление доступа</title>
+    <title>BezVPN</title>
     <link rel="stylesheet" href="popup.css">
     <script type="module" src="popup.js"></script>
   </head>
   <body>
-    <header><span class="brand" aria-hidden="true">B</span><div><h1>Bez</h1><p class="subtitle">Восстановление доступа</p></div></header>
+    <header><img class="brand" src="icon-128.png" alt=""><div><h1>BezVPN</h1><p class="subtitle">Недоступные сайты через VPN</p></div></header>
     <main>
       <section class="card" aria-labelledby="browser-title">
-        <h2 id="browser-title">Chrome через Bez</h2>
+        <h2 id="browser-title">Chrome через BezVPN</h2>
         <p id="browser-proxy-status" role="status" aria-live="polite">Проверяем настройку Chrome…</p>
-        <button id="browser-proxy" type="button" disabled>Подключить Chrome к Bez</button>
-        <p class="hint">Подключает этот профиль Chrome к локальному клиенту. Маршруты выбирает смарт-режим Bez.</p>
+        <button id="browser-proxy" type="button" disabled>Подключить Chrome к BezVPN</button>
+        <p class="hint">Подключает этот профиль Chrome к локальному клиенту. Маршруты выбирает профиль Smart.</p>
       </section>
       <label class="setting" for="automatic"><span>Пробовать VPN автоматически</span><input id="automatic" type="checkbox" role="switch" disabled></label>
-      <p class="hint">Если VPN помогает, Bez один раз обновит страницу и сохранит временное правило.</p>
+      <p class="hint">Если VPN помогает, BezVPN один раз обновит страницу и сохранит временное правило.</p>
       <section class="card" aria-labelledby="host">
         <h2 id="host">Текущая вкладка</h2>
         <p id="status" role="status" aria-live="polite">Проверяем состояние…</p>
         <button id="repair" type="button" disabled>Попробовать через VPN</button>
       </section>
-      <div class="connection"><span id="connection" role="status">Проверяем связь с Bez…</span><button id="refresh" type="button" class="link">Проверить</button></div>
+      <div class="connection"><span id="connection" role="status">Проверяем связь с BezVPN…</span><button id="refresh" type="button" class="link">Проверить</button></div>
       <p class="privacy">В клиент передаётся только домен. Cookies, адрес страницы и данные форм остаются в браузере. Повторяем только загрузку страниц (GET).</p>
     </main>
   </body>

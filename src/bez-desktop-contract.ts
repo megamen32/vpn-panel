@@ -42,6 +42,7 @@ export const BEZ_DESKTOP_CONTRACT = {
     upgrade: { value: "none" },
     "auto-update": { value: "boolean" },
     "browser-integration": { value: "boolean" },
+    "browser-extension-folder": { value: "none" },
     heal: { value: "boolean" },
     check: { value: "none", requiresRunning: true },
     "route-check": { value: "hostname" },

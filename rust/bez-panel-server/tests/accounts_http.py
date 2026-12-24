@@ -48,6 +48,23 @@ plan=secure.with_name('test-plan.json')
 plan.write_text(json.dumps({'testTargets':[{'id':'qa','engine':'xray'},{'id':'other'}],'httpChecks':[]}))
 plan_link=secure.with_name('plan-link.json')
 plan_link.symlink_to(plan)
+rendered=secure.with_name('rendered.json')
+fixture=secure.with_name('nodes.json')
+fixture.write_text(json.dumps(dict(nodes=[dict(id=k,enabled=k!='disabled',address='localhost',kind='vless',port=443) for k in ['smart-us-relay','de-test','disabled']],vps_list=[dict(label='Germany',host='192.0.2.2')],server_configs={'regional-relays':dict(geo_auto_enabled=True)})))
+fixture.chmod(0o600)
+infra=secure.with_name('infra.json')
+infra.write_text('{"catalog":{"retiredEndpointIds":[]}}')
+subprocess.run([sys.argv[1],'render-test-plan',rendered,plan_link],env={**env,'VPN_PANEL_INFRA_CONFIG':str(infra),'VPN_PANEL_SECURE_CONFIG':str(fixture)},check=True)
+view=json.loads(rendered.read_text())
+assert view['testTargets']==json.loads(plan.read_text())['testTargets']
+assert [item['id'] for item in view['endpointCatalog']]==['smart-us-relay','de-test','fi-helsinki-relay']
+assert view['endpointExpectations']=={'smart-us-relay':dict(mode='smart',region='US'),'de-test':dict(mode='diagnostic',region='DE',exitIp='192.0.2.2'),'fi-helsinki-relay':dict(mode='full',region='FI')}
+hook=secure.with_name('cert.py')
+hook.write_text('''import sys,os,json
+assert os.environ['SWEB_ZONE']=='example.com'
+assert sys.argv[2:]==['_acme-challenge.qa','test_1']
+print(json.dumps({'ok':True,'verb':sys.argv[1]}))
+''')
 catalog=secure.with_name('catalog.json')
 catalog.write_text(json.dumps(dict(order=[],addresses={},control='192.0.2.1/32',pinned=[],presets=[dict(id='bez-ai-us',domainSelectors=[],legacyTargets=['vusa'])],publication=dict(groups=[dict(id='bez-ai-us',domains=['example.org'],routingTag='bez-ai-us',country='us',enabled=True)]))))
 recommendations=secure.with_name('recommendations.json')
@@ -98,12 +115,27 @@ class Gateway(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(dict(ok=True,now=1000,ttlMs=10000,allowed=[dict(ip='203.0.113.1',until=11000,source='<test>')])).encode())
     do_GET=do_POST=do_DELETE=handle_request
 gateway=HTTPServer(('127.0.0.1',0),Gateway)
+matrix=secure.with_name('matrix.sh')
+matrix.write_text('''set -eu
+if test -z "${TARGETS:-}"; then
+  test "$HEALTH_APPLY_PROFILES" = 0 && test "$RENDER_TEST_PLAN" = 0 || exit 6
+  echo 'EP:active TG:200 MS:81 SPEED:12.5 EXIT:192.0.2.1'
+  exit 0
+fi
+test "$TARGETS" = other && test "$CHECKS" = telegram && test "$ENDPOINTS" = active || exit 4
+test "$DIAGNOSTIC_SUBSCRIPTION" = 1 && test -n "$VPN_TOKEN" && test "$HEALTH_API_KEY" = synthetic || exit 5
+sleep 0.3
+test "$PROFILE" = quick
+''')
 Thread(target=gateway.serve_forever,daemon=True).start()
 with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subprocess.PIPE,text=True,
                       env={**env,'BEZ_PANEL_DATABASE_URL':url,'VPN_PANEL_HEALTH_API_KEY':'synthetic','MACOS_CONFIG_TOKEN':'test-mac',
                            'VPN_PANEL_BEZ_RECOMMENDATIONS_PATH':str(recommendations),
                            'VPN_PANEL_SMART_DNS_POLICY':str(policy_alias),
                            'VPN_PANEL_TEST_PLAN':str(plan_link),
+                           'VPN_PANEL_MATRIX_SCRIPT':str(matrix),
+                           'VPN_PANEL_QUICK_SCRIPT':str(matrix),'VPN_PANEL_HEALTH_SCRIPT':str(matrix),
+                           'VPN_PANEL_CERT_HOOK_API_KEY':'qa-cert','VPN_PANEL_CERT_SCRIPT':str(hook),
                            'VPN_PANEL_HAOS_POLICY_SCRIPT':str(deploy),
                            'SMART_DNS_TOKEN':'test-only','SMART_DNS_URL':'http://127.0.0.1:'+str(gateway.server_port),
                            'BEZ_BOOTSTRAP_DIR':str(secure.parent),'BEZ_CLIENT_VERSION':'1.4.0','BEZ_DESKTOP_INSTALLERS_DIR':str(secure.parent),
@@ -111,6 +143,37 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
     try:
         address=proc.stdout.readline().strip()
         users='admin/users'
+        probe='admin/probe/'
+        call(probe+'status',cookie='absent',expected=401)
+        call(probe+'run?node=no',{},expected=400)
+        call(probe+'run?engine=no',{},expected=400)
+        assert call(probe+'status')=={'status':'idle'}
+        directory=secure.parent/'vpn-testing'
+        results=directory/'results'
+        results.mkdir(parents=True,exist_ok=True)
+        for n in [1,3,2]:
+            (results/f'qa-mac-{n}.json').write_text(json.dumps({'timestamp':f'2026-01-0{n}T00:00:00Z'}))
+        (results/'bad-mac-data.json').write_text('broken')
+        assert call(probe+'results?node=mac&limit=1')=={'total':3,'results':[{'timestamp':'2026-01-03T00:00:00Z','_filename':'qa-mac-3.json'}]}
+        (directory/'probe.sh').write_text('''set -eu
+test "$1" = --node=mac && test "$2" = --engine=both || exit 5
+test -z "${VPN_PANEL_CERT_HOOK_API_KEY:-}" || exit 6
+sleep 0.4
+echo started
+echo finished >&2
+exit 7
+''')
+        started=call(probe+'run?node=mac&engine=both',{})
+        assert started['pid']==call(probe+'status')['pid']
+        call(probe+'run',{},expected=409)
+        c=http.client.HTTPConnection(address,timeout=10)
+        c.request('GET','/api/'+probe+'logs',headers={'Cookie':'vpn_panel_sid=root'})
+        stream=c.getresponse()
+        assert stream.getheader('Content-Type').startswith('text/event-stream')
+        messages=[json.loads(line[5:]) for line in stream.read().splitlines() if line.startswith(b'data:')]
+        assert messages[-1]=={'type':'done','status':7},messages
+        assert {'[OUT] started','finished'} <= {s for m in messages for s in m.get('logs',[])}
+        assert call(probe+'status')=={'status':'idle'}
         target='admin/endpoint-health/targets/'
         call(target+'qa',{'enabled':False},'PATCH',cookie='absent',expected=401)
         call(target+'qa',{'enabled':'false'},'PATCH',expected=400)
@@ -185,6 +248,29 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
         assert result['state']=='applied' and result['desiredRevision']==exported['revision']
         assert call(users,'login=guest&displayName=Guest&password=demo&endpointIds=active&endpointIds=extra',expected=302)=='/admin'
         guest,=call(users)['users']
+        sql("update accounts set login='Nikita' where id=2")
+        for kind in ['check','benchmark']:
+            path='admin/endpoint-health/'+kind
+            call(path,{},cookie='absent',expected=401)
+            for bad in [dict(targets=[]),dict(targets=['qa']),dict(targets=['unlisted']),dict(checks=['a;b']),dict(endpoints=[])]:
+                call(path,bad,expected=400)
+            selection=dict(targets=['other'],checks=['telegram'],endpoints=['active'])
+            assert call(path,selection)['ok']
+            call(path,selection,expected=409)
+            for _ in range(100):
+                state=call(path+'/status')
+                if not state['running']: break
+                time.sleep(.02)
+            assert not state['running'] and bool(state['error'])==(kind=='benchmark'),state
+            assert call(path,{})['ok']
+            for _ in range(100):
+                state=call(path+'/status')
+                if not state['running']: break
+                time.sleep(.02)
+            assert state=={'running':False,'error':None},state
+        assert sql("select latency_ms from endpoint_health where endpoint_id='active'").strip()=='81'
+        sql("delete from endpoint_health; insert into endpoint_health(endpoint_id,pass_count) values('active',3)")
+        sql("update accounts set login='guest' where id=2")
         def dashboard(cookie):
             c=http.client.HTTPConnection(address,timeout=10)
             c.request('GET','/admin',headers={'Cookie':'vpn_panel_sid='+cookie})
@@ -193,6 +279,7 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
             assert 'no-store' in r.getheader('Cache-Control','')
             return html
         sql("insert into sessions(id,account_id,expires_at) values ('viewer',2,now()+interval '1 hour')")
+        call(probe+'run',{},cookie='viewer',expected=401)
         for cookie in ('absent','viewer'):
             login=dashboard(cookie)
             assert '/api/admin/login' in login and guest['token'] not in login
@@ -209,6 +296,14 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
         assert guest['profiles']==['active','extra'] and len(guest['token'])==43
         assert call('user/login',{'login':'guest','password':'demo'},expected=302)=='/account'
         path=users+'/'+guest['account_id']
+        cert='admin/cert/sweb'
+        proof=dict(action='auth',subdomain='_acme-challenge.qa',value='test_1')
+        call(cert,proof,cookie='absent',key='synthetic',expected=401)
+        call(cert,proof,cookie='viewer',expected=403)
+        for wrong in [dict(zone='example.net'),dict(action='list'),dict(subdomain='www'),dict(value='x;y')]:
+            call(cert,{**proof,**wrong},expected=400)
+        assert call(cert,proof,cookie='absent',key='qa-cert')['verb']=='add'
+        assert call(cert,dict(proof,action='cleanup'))['verb']=='del'
         happ=path+'/happ/'
         call(happ+'create-install',{},cookie='viewer',expected=401)
         call(happ+'create-install',{},expected=400)

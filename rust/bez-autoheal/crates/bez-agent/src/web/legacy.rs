@@ -76,7 +76,8 @@ fn country_model(base: &Value, profile: &str, manual: bool) -> Value {
     json!({"profile":profile,"manual":manual,"main":country::stored_main_country(&settings,profile),
         "available":available,"aiAvailable":ai_available,"ai":ai})
 }
-pub(super) fn status(snapshot: Value) -> Value {
+pub(super) fn status(mut snapshot: Value) -> Value {
+    super::add_main_status(&mut snapshot);
     let config = config();
     let base = base_config();
     let policy =
@@ -428,6 +429,53 @@ fn metric(values: &[(f64, f64)], current: f64, speed: bool) -> Value {
     json!({"median":median,"tail":tail,"score":median,"fresh":measured.is_some_and(|at|current-at<=1200.0),
         "ready":values.len()>=3,"lastMeasuredAt":measured,"samples":values.len()})
 }
+/// What the automatic choice is doing, for every group of sites.
+fn choices<'a>(
+    runtime: &Value,
+    decisions: &Value,
+    groups: impl Iterator<Item = &'a String>,
+) -> Value {
+    use bez_platform::policy::choice_status::{choice_status, Facts};
+    let desktop = crate::native_cli::state_dir()
+        .ok()
+        .and_then(|root| bez_platform::adapters::macos_live::DesktopSnapshot::read(&root).ok());
+    let state = &runtime["state"];
+    let facts = Facts {
+        running: desktop.as_ref().is_some_and(|value| value.socks_listening),
+        automatic: desktop
+            .as_ref()
+            .is_some_and(|value| value.selected_endpoint.starts_with("auto")),
+        enabled: runtime["enabled"] == true,
+        measuring: runtime["running"] == true,
+        round: state["status"].as_str(),
+        round_detail: state["error"].as_str().or(state["detail"].as_str()),
+        decision: None,
+    };
+    groups
+        .map(|group| {
+            let shown = choice_status(&Facts {
+                decision: decisions[group]["status"].as_str(),
+                ..facts
+            });
+            (group.clone(), json!(shown))
+        })
+        .collect::<Map<_, _>>()
+        .into()
+}
+/// Whether it was made with the present settings, its time and its row.
+type Sample = (bool, f64, Value);
+/// Measurements of the present settings, or, until they appear, those made
+/// before the settings changed. An old number with its time says more than an
+/// empty chart.
+fn current_or_earlier(rows: Vec<Sample>) -> (Vec<(f64, Value)>, bool) {
+    let current = rows.iter().any(|(current, _, _)| *current);
+    let rows = rows
+        .into_iter()
+        .filter(|(of_current, _, _)| *of_current || !current)
+        .map(|(_, at, row)| (at, row))
+        .collect();
+    (rows, !current)
+}
 fn history_view(network: &Value, config: &Value) -> Value {
     let history = match operations::recent_history() {
         Ok(history) => history,
@@ -440,15 +488,15 @@ fn history_view(network: &Value, config: &Value) -> Value {
     let key = network["key"].as_str().unwrap_or("unknown");
     let configured = groups(config);
     let revision = operations::config_revision();
-    let mut observed: BTreeMap<(String, String), Vec<(f64, Value)>> = BTreeMap::new();
+    let mut observed: BTreeMap<(String, String), Vec<Sample>> = BTreeMap::new();
     if key != "unknown" {
-        for run in array(&history["runs"]).iter().filter(|run| {
-            completed(run)
-                && run["network"]["key"] == key
-                && revision
-                    .as_ref()
-                    .is_some_and(|revision| run["configRevision"] == *revision)
-        }) {
+        for run in array(&history["runs"])
+            .iter()
+            .filter(|run| completed(run) && run["network"]["key"] == key)
+        {
+            let of_current = revision
+                .as_ref()
+                .is_some_and(|revision| run["configRevision"] == *revision);
             for row in array(&run["results"]) {
                 let Some(tag) = row["endpoint"].as_str() else {
                     continue;
@@ -465,7 +513,7 @@ fn history_view(network: &Value, config: &Value) -> Value {
                         observed
                             .entry((group.clone(), tag.into()))
                             .or_default()
-                            .push((at, row.clone()));
+                            .push((of_current, at, row.clone()));
                     }
                 }
             }
@@ -473,6 +521,7 @@ fn history_view(network: &Value, config: &Value) -> Value {
     }
     let mut ranking = Map::new();
     for ((group, tag), rows) in observed {
+        let (rows, earlier) = current_or_earlier(rows);
         let ping = rows
             .iter()
             .filter(|(_, r)| successful(r))
@@ -491,12 +540,18 @@ fn history_view(network: &Value, config: &Value) -> Value {
             .map(|(at, _)| weight(*at))
             .sum();
         ranking.entry(group).or_insert_with(|| json!({}))[&tag] = json!({"endpoint":tag,"ping":metric(&ping,current,false),"speed":metric(&speed,current,true),
-            "reliability":if total>0.0{Some(succeeded/total)}else{None},"samples":rows.len()});
+            "reliability":if total>0.0{Some(succeeded/total)}else{None},"samples":rows.len(),"earlierSettings":earlier});
     }
     let runtime = super::scheduler::payload();
     let state = &runtime["state"];
+    let decisions = if state["network"]["key"] == key {
+        state["decisions"].clone()
+    } else {
+        json!({})
+    };
+    let choices = choices(&runtime, &decisions, configured.keys());
     json!({"network":network,"historyAvailable":true,"historyImport":history["historyImport"],"ranking":ranking,"rankingSource":if key=="unknown"{"unknown-network"}else{"history"},
-        "decisions":if state["network"]["key"]==key{state["decisions"].clone()}else{json!({})},
+        "decisions":decisions,"choices":choices,
         "decisionAt":state["lastCheck"],"decisionSource":"history","autoEnabled":runtime["enabled"],
         "autoChecking":runtime["running"],"autoStrategy":null,"probePlan":null,"activity24h":null})
 }
@@ -522,37 +577,32 @@ pub(super) fn trend(target: &str) -> WebResponse {
     let mut ping = Vec::new();
     let mut speed = Vec::new();
     let mut reach = Vec::new();
+    let mut found = Vec::new();
     if key != "unknown" {
-        for run in array(&history["runs"]).iter().filter(|run| {
-            completed(run)
-                && run["network"]["key"] == key
-                && revision
-                    .as_ref()
-                    .is_some_and(|revision| run["configRevision"] == *revision)
-        }) {
+        for run in array(&history["runs"])
+            .iter()
+            .filter(|run| completed(run) && run["network"]["key"] == key)
+        {
+            let of_current = revision
+                .as_ref()
+                .is_some_and(|revision| run["configRevision"] == *revision);
             for row in array(&run["results"]).iter().filter(|row| {
                 row["endpoint"] == tag && row["group"].as_str().is_none_or(|value| value == group)
             }) {
-                let Some(at) = sample_stamp(row, run).filter(|at| *at >= from && *at <= current)
-                else {
-                    continue;
-                };
-                reach.push(json!([at, successful(row)]));
-                if successful(row) {
-                    if let Some(value) = row["latencyMs"]
-                        .as_f64()
-                        .filter(|v| v.is_finite() && *v >= 0.0)
-                    {
-                        ping.push(json!([at, value]));
-                    }
-                    if let Some(value) = row["speedMbps"]
-                        .as_f64()
-                        .filter(|v| v.is_finite() && *v >= 0.0)
-                    {
-                        speed.push(json!([at, value]));
-                    }
+                if let Some(at) = sample_stamp(row, run).filter(|at| *at >= from && *at <= current)
+                {
+                    found.push((of_current, at, row.clone()));
                 }
             }
+        }
+    }
+    let (rows, earlier) = current_or_earlier(found);
+    for (at, row) in &rows {
+        reach.push(json!([at, successful(row)]));
+        let value = |key: &str| row[key].as_f64().filter(|v| v.is_finite() && *v >= 0.0);
+        if successful(row) {
+            ping.extend(value("latencyMs").map(|value| json!([at, value])));
+            speed.extend(value("speedMbps").map(|value| json!([at, value])));
         }
     }
     for values in [&mut ping, &mut speed, &mut reach] {
@@ -563,12 +613,27 @@ pub(super) fn trend(target: &str) -> WebResponse {
         });
     }
     reply(
-        json!({"networkKey":key,"group":group,"endpoint":tag,"from":from,"to":current,"ping":ping,"speed":speed,"reach":reach}),
+        json!({"networkKey":key,"group":group,"endpoint":tag,"from":from,"to":current,"ping":ping,"speed":speed,"reach":reach,
+            "earlierSettings":earlier&&!rows.is_empty()}),
     )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_measurements_show_only_until_new_ones_appear() {
+        let old = (false, 1.0, json!("old"));
+        let new = (true, 2.0, json!("new"));
+        assert_eq!(
+            current_or_earlier(vec![old.clone(), new]),
+            (vec![(2.0, json!("new"))], false)
+        );
+        assert_eq!(
+            current_or_earlier(vec![old]),
+            (vec![(1.0, json!("old"))], true)
+        );
+    }
     #[test]
     fn group_metadata_preserves_names_for_disabled_and_removed_presets_without_live_balancers() {
         let recommended = json!({"groups":[

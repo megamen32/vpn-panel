@@ -12,8 +12,8 @@ XRAY_IMAGE="teddysun/xray:26.6.1"
 SINGBOX_IMAGE="ghcr.io/sagernet/sing-box:v1.13.14"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RESULTS_DIR="$SCRIPT_DIR/results"
-CONFIGS_DIR="$SCRIPT_DIR/configs"
+RESULTS_DIR="${BEZ_PROBE_RESULTS:-$SCRIPT_DIR/results}"
+CONFIGS_DIR="${BEZ_PROBE_CONFIGS:-$SCRIPT_DIR/configs}"
 
 SITES=("chatgpt.com" "youtube.com" "telegram.org" "instagram.com" "discord.com" "whatsapp.com")
 
@@ -68,13 +68,16 @@ fetch_subscription() {
     return
   fi
   local token
-  token=$(sudo -u postgres psql -t -A -d vpn_panel \
-    -c "SELECT token FROM subscription_tokens WHERE enabled=true ORDER BY created_at DESC LIMIT 1" 2>/dev/null || true)
-  if [[ -z "$token" ]]; then
+  if [[ ${BEZ_PROBE_STDIN:-} == 1 ]]; then
+    IFS= read -r token || token=''
+  else
+    token=$(psql -XAtw -c 'SELECT t.token FROM subscription_tokens t JOIN vpn_clients c ON c.id=t.client_id JOIN accounts a ON a.id=c.account_id WHERE t.enabled AND c.enabled AND a.enabled ORDER BY t.created_at DESC,t.id DESC LIMIT 1')
+  fi
+  if [[ ! "$token" =~ ^[a-zA-Z0-9_-]+$ ]]; then
     echo "ERROR: Could not auto-fetch subscription token. Use --subscription=URL" >&2
     exit 1
   fi
-  curl -sf "http://127.0.0.1:3129/sub/$token/plain"
+  printf 'url = "http://127.0.0.1:30139/sub/%s/plain"\n' "$token" | curl -q -sf --config -
 }
 
 # ─── Helper: extract query param ─────────────────────────────────────────────

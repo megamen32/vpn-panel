@@ -4,7 +4,7 @@ use crate::{
     subscription_hysteria2::encoded,
 };
 use serde_json::Value;
-#[path="presentation_detail.rs"]
+#[path = "presentation_detail.rs"]
 mod user_detail;
 pub use user_detail::detail;
 pub struct User {
