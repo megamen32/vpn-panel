@@ -45,9 +45,14 @@ pub async fn configure(
     geo: std::path::PathBuf,
     base: String,
 ) -> std::io::Result<Router> {
+    // Named in pg_stat_activity and in endpoint_scope_events.
+    let options = url
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .map_err(|_| std::io::Error::other("panel database unavailable"))?
+        .application_name("bez-panel-server");
     let db = PgPoolOptions::new()
         .max_connections(5)
-        .connect(url)
+        .connect_with(options)
         .await
         .map_err(|_| std::io::Error::other("panel database unavailable"))?;
     let app = crate::runtime::configure(app, db.clone());

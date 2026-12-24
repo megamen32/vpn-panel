@@ -1,0 +1,386 @@
+//! Measures the routes of a round through the running engine.
+
+use super::engine::*;
+use super::live::block_on;
+use super::*;
+use bez_probes::SocksProbeExecutor;
+use std::sync::Arc;
+
+pub(super) type ProbeKey = (String, String);
+
+#[derive(Clone, Debug)]
+pub(super) struct Measurement {
+    pub(super) code: Option<u16>,
+    pub(super) latency: Option<u32>,
+    pub(super) checked: u64,
+}
+
+pub(super) fn probe_queries(
+    ctx: &Context,
+    groups: &[GroupRound],
+    egress: &BTreeMap<String, crate::native_cli::egress::EgressObservation>,
+) -> Result<BTreeMap<ProbeKey, Measurement>> {
+    let mut queries = BTreeSet::new();
+    for group in groups {
+        for endpoint in &group.endpoints {
+            if !ctx.nodes.contains_key(endpoint)
+                || !service_probe_admitted(
+                    &egress_sample(endpoint, egress.get(endpoint)),
+                    &group.policy,
+                    group.active.as_deref() == Some(endpoint.as_str()),
+                    now_ms(),
+                )
+            {
+                continue;
+            }
+            queries.insert((endpoint.clone(), group.policy.witness.url.clone()));
+            if let Some(service) = &group.policy.service {
+                queries.insert((endpoint.clone(), service.url.clone()));
+            }
+        }
+    }
+    if queries.len() > MAX_SAMPLES {
+        return Err("diagnostic scope exceeds the bounded probe plan".into());
+    }
+    let executor = SocksProbeExecutor::new(ctx.nodes.clone())?;
+    block_on(async {
+        let gate = Arc::new(tokio::sync::Semaphore::new(4));
+        let mut tasks = tokio::task::JoinSet::new();
+        for (endpoint, url) in queries {
+            let executor = executor.clone();
+            let gate = Arc::clone(&gate);
+            tasks.spawn(async move {
+                let _permit = gate.acquire_owned().await.ok();
+                let result = executor.probe_http(&endpoint, &url, 6_000).await;
+                let (code, latency) = result
+                    .map(|(code, latency)| (Some(code), Some(latency)))
+                    .unwrap_or((None, None));
+                (
+                    (endpoint, url),
+                    Measurement {
+                        code,
+                        latency,
+                        checked: now_ms(),
+                    },
+                )
+            });
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        let mut output = BTreeMap::new();
+        while !tasks.is_empty() {
+            match tokio::time::timeout_at(deadline, tasks.join_next()).await {
+                Ok(Some(Ok((key, value)))) => {
+                    output.insert(key, value);
+                }
+                Ok(Some(Err(_))) => {}
+                _ => break,
+            }
+        }
+        tasks.abort_all();
+        output
+    })
+}
+
+pub(super) fn samples_for(
+    group: &GroupRound,
+    measurements: &BTreeMap<ProbeKey, Measurement>,
+) -> Vec<Sample> {
+    group
+        .endpoints
+        .iter()
+        .filter_map(|endpoint| {
+            let first = measurements.get(&(endpoint.clone(), group.policy.witness.url.clone()))?;
+            let primary = first
+                .code
+                .is_some_and(|code| group.policy.witness.accepted_statuses.contains(&code));
+            let service = group.policy.service.as_ref().and_then(|policy| {
+                measurements
+                    .get(&(endpoint.clone(), policy.url.clone()))
+                    .map(|m| (policy, m))
+            });
+            if group.policy.service.is_some() && service.is_none() {
+                return None;
+            }
+            let healthy = primary
+                && service.is_none_or(|(policy, m)| {
+                    m.code
+                        .is_some_and(|code| policy.accepted_statuses.contains(&code))
+                });
+            Some(Sample {
+                group: group.group.clone(),
+                strategy: match group.policy.strategy {
+                    Strategy::LeastPing => "leastping",
+                    Strategy::MaxSpeed => "maxspeed",
+                    Strategy::Balanced => "balanced",
+                }
+                .into(),
+                endpoint: endpoint.clone(),
+                reachable: healthy,
+                http_code: first.code,
+                latency_ms: primary.then_some(first.latency).flatten(),
+                service_latency_ms: service.and_then(|(policy, m)| {
+                    m.code
+                        .is_some_and(|code| policy.accepted_statuses.contains(&code))
+                        .then_some(m.latency)
+                        .flatten()
+                }),
+                checked_at_unix_ms: first
+                    .checked
+                    .max(service.map(|(_, m)| m.checked).unwrap_or(0)),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+pub(super) fn measured_egress(
+    root: &Path,
+    ctx: &Context,
+    groups: &[GroupRound],
+    deadline: Instant,
+) -> BTreeMap<String, crate::native_cli::egress::EgressObservation> {
+    let guarded = groups
+        .iter()
+        .filter(|group| {
+            group.policy.sticky || group.policy.egress_guard.is_some() || group.policy.allow_system
+        })
+        .collect::<Vec<_>>();
+    let mut order = Vec::new();
+    for group in &guarded {
+        if let Some(active) = &group.active {
+            order.push(active.clone());
+        }
+    }
+    if guarded.iter().any(|group| {
+        group
+            .endpoints
+            .iter()
+            .any(|tag| tag == bez_platform::policy::system_route::TAG)
+    }) {
+        order.push(bez_platform::policy::system_route::TAG.to_owned());
+    }
+    for group in &guarded {
+        order.extend(group.endpoints.iter().cloned());
+    }
+    let started = Instant::now();
+    let mut seen = BTreeSet::new();
+    let mut observed = BTreeMap::new();
+    for endpoint in order
+        .into_iter()
+        .filter(|endpoint| seen.insert(endpoint.clone()))
+        .take(8)
+    {
+        if started.elapsed() >= Duration::from_secs(24)
+            || Instant::now() + Duration::from_secs(40) >= deadline
+        {
+            break;
+        }
+        let Some(socket) = ctx.nodes.get(&endpoint) else {
+            continue;
+        };
+        if let Ok(Some(value)) = crate::native_cli::egress::probe_route(
+            root,
+            &ctx.identity.config_revision,
+            &ctx.identity.network_key,
+            &ctx.identity.network_path,
+            &endpoint,
+            *socket,
+        ) {
+            observed.insert(endpoint, value);
+        }
+    }
+    observed
+}
+
+pub(super) fn egress_sample(
+    endpoint: &str,
+    observed: Option<&crate::native_cli::egress::EgressObservation>,
+) -> Sample {
+    Sample {
+        endpoint: endpoint.to_owned(),
+        egress_ip: observed.map(|value| value.ip),
+        egress_country: observed.map(|value| value.country.clone()),
+        egress_checked_at_unix_ms: observed.map(|value| value.checked_at_unix_ms),
+        ..Sample::default()
+    }
+}
+
+pub(super) fn refresh_service_admission(
+    root: &Path,
+    ctx: &Context,
+    policy: &GroupPolicy,
+    endpoint: &str,
+) -> Result<bool> {
+    let system = endpoint == bez_platform::policy::system_route::TAG;
+    if system && !crate::native_cli::egress::system_route_allowed(root) {
+        return Ok(false);
+    }
+    if policy.egress_guard.is_none() && !system {
+        return Ok(true);
+    }
+    let Some(socket) = ctx.nodes.get(endpoint) else {
+        return Ok(false);
+    };
+    let observed = crate::native_cli::egress::probe_route(
+        root,
+        &ctx.identity.config_revision,
+        &ctx.identity.network_key,
+        &ctx.identity.network_path,
+        endpoint,
+        *socket,
+    )
+    .ok()
+    .flatten();
+    Ok(service_probe_admitted(
+        &egress_sample(endpoint, observed.as_ref()),
+        policy,
+        false,
+        now_ms(),
+    ))
+}
+
+pub(super) fn attach_catalog(ctx: &Context, samples: &mut [Sample]) {
+    for sample in samples {
+        sample.route_catalog_present = ctx.catalog.is_some();
+        sample.declared_exit_country = ctx
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.declared_country(&sample.endpoint))
+            .map(str::to_owned);
+    }
+}
+
+pub(super) fn attach_egress(
+    samples: &mut [Sample],
+    observations: &BTreeMap<String, crate::native_cli::egress::EgressObservation>,
+) {
+    for sample in samples {
+        if let Some(value) = observations.get(&sample.endpoint) {
+            sample.egress_ip = Some(value.ip);
+            sample.egress_country = Some(value.country.clone());
+            sample.egress_checked_at_unix_ms = Some(value.checked_at_unix_ms);
+        }
+    }
+}
+
+pub(super) fn witness(executor: &SocksProbeExecutor, endpoint: &str, policy: &GroupPolicy) -> bool {
+    block_on(async {
+        let first = executor
+            .probe_http(endpoint, &policy.witness.url, 6_000)
+            .await;
+        if !first.is_ok_and(|(code, _)| policy.witness.accepted_statuses.contains(&code)) {
+            return false;
+        }
+        if let Some(service) = &policy.service {
+            if service.url != policy.witness.url {
+                return executor
+                    .probe_http(endpoint, &service.url, 6_000)
+                    .await
+                    .is_ok_and(|(code, _)| service.accepted_statuses.contains(&code));
+            }
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
+pub(super) fn shortlist(
+    ctx: &Context,
+    round: &Value,
+    group: &str,
+    active: Option<&str>,
+    remembered: Option<String>,
+    vote: Option<String>,
+    turn: usize,
+) -> Vec<String> {
+    let allowed = &ctx.groups[group];
+    let mut order = allowed
+        .iter()
+        .filter(|id| Some(id.as_str()) != active)
+        .cloned()
+        .collect::<Vec<_>>();
+    let rows = round["results"].as_array();
+    let quality = |id: &str| {
+        rows.and_then(|rows| rows.iter().find(|v| v["endpoint"] == id))
+            .map(|v| {
+                (
+                    v["reachable"] != true,
+                    v["latencyMs"].as_u64().unwrap_or(u64::MAX),
+                )
+            })
+            .unwrap_or((true, u64::MAX))
+    };
+    let policy = group_policy(&ctx.policy, group, &ctx.identity.endpoint).ok();
+    let preferred = policy.as_ref().and_then(|p| p.country);
+    let sticky = policy.as_ref().is_some_and(|p| p.sticky);
+    order.sort_by_key(|id| {
+        (
+            sticky
+                && !active.is_some_and(|current| {
+                    ctx.catalog
+                        .as_ref()
+                        .is_some_and(|catalog| catalog.may_share_exit(current, id))
+                }),
+            preferred.is_some_and(|cc| {
+                let declared = match &ctx.catalog {
+                    Some(catalog) => catalog
+                        .declared_country(id)
+                        .and_then(|value| {
+                            country::ExitCountry::parse(&value.to_ascii_lowercase()).ok()
+                        })
+                        .filter(|cc| cc.is_real()),
+                    None => country::known_exit_country(id),
+                };
+                declared != Some(cc)
+            }),
+            quality(id),
+            id.clone(),
+        )
+    });
+    let mut endpoints = active.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    for id in vote
+        .into_iter()
+        .chain(remembered)
+        .chain(
+            allowed
+                .iter()
+                .find(|tag| tag.as_str() == bez_platform::policy::system_route::TAG)
+                .cloned(),
+        )
+        .chain(order.iter().take(2).cloned())
+        .chain(order.get(turn % order.len().max(1)).cloned())
+    {
+        if allowed.contains(&id) && !endpoints.contains(&id) {
+            endpoints.push(id);
+        }
+    }
+    endpoints.truncate(5);
+    endpoints
+}
+
+pub(super) fn prepare_group_round(
+    ctx: &Context,
+    round: &Value,
+    group: &str,
+    observed: SelectorObservation,
+    remembered: Option<String>,
+    vote: Option<String>,
+    turn: usize,
+) -> Result<GroupRound> {
+    let allowed = ctx
+        .groups
+        .get(group)
+        .ok_or("selector group is unavailable")?;
+    let active = observed_active(&observed, allowed)?;
+    let pending_candidate = vote.clone();
+    let endpoints = shortlist(ctx, round, group, active.as_deref(), remembered, vote, turn);
+    let policy = group_policy(&ctx.policy, group, &ctx.identity.endpoint)?;
+    Ok(GroupRound {
+        group: group.into(),
+        observed,
+        active,
+        pending_candidate,
+        policy,
+        endpoints,
+    })
+}

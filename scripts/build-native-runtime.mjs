@@ -10,6 +10,9 @@ const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..")
 export const components=["bez","bez-tray","bez-native-xray","bez-native-dns"];
 export const rootComponents=["bez-native-xray","bez-native-dns"];
 const workspace="rust/bez-autoheal";
+// Modules of the decision core that only the unprivileged agent uses. A change
+// there must not ask for the administrator password.
+export const agentOnlyCore=["control","journal","probe_plan","route_choice","selector"];
 // Every source the root executables are compiled from. The UI module and the
 // tests of bez-platform are not linked into them.
 export const rootInputs=[
@@ -19,6 +22,9 @@ export const rootInputs=[
  `${workspace}/crates/bez-agent/src/bin/bez-native-dns.rs`,`${workspace}/crates/bez-agent/src/bin/native_dns`,
  `${workspace}/crates/bez-platform`,"config/infrastructure.example.json",
  `:(exclude)${workspace}/crates/bez-platform/src/ui`,`:(exclude)${workspace}/crates/bez-platform/tests`,
+ `${workspace}/crates/bez-core`,`:(exclude)${workspace}/crates/bez-core/tests`,
+ ...agentOnlyCore.flatMap(name=>[name,name+"_tests"]).map(name=>`:(exclude)${workspace}/crates/bez-core/src/${name}.rs`),
+ `${workspace}/crates/bez-domain/Cargo.toml`,`${workspace}/crates/bez-domain/src/lib.rs`,
 ];
 const targets={"macos-arm64":"aarch64-apple-darwin","macos-x64":"x86_64-apple-darwin","linux-x64":"x86_64-unknown-linux-gnu","linux-arm64":"aarch64-unknown-linux-gnu","windows-x64":"x86_64-pc-windows-msvc","windows-arm64":"aarch64-pc-windows-msvc"};
 export function parseArgs(args){

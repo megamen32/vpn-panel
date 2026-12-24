@@ -299,7 +299,12 @@ async fn rotate(State(store): State<Store>, Path(id): Path<i64>) -> Reply {
     tx.commit().await.map_err(db_error)?;
     Ok(Json(json!({"token":token})).into_response())
 }
-async fn settings(State(store): State<Store>, Path(id): Path<i64>, req: Request) -> Reply {
+async fn settings(
+    State(store): State<Store>,
+    Extension(actor): Extension<SessionPrincipal>,
+    Path(id): Path<i64>,
+    req: Request,
+) -> Reply {
     let path = req.uri().path().to_owned();
     let scope = path.ends_with("/endpoint-scope");
     let data = if path.ends_with("/generate") {
@@ -313,6 +318,7 @@ async fn settings(State(store): State<Store>, Path(id): Path<i64>, req: Request)
             Some(s @ ("all" | "working")) => s,
             _ => return Err(BAD),
         };
+        scope_actor(&mut tx, &actor).await?;
         sqlx::query("UPDATE accounts SET endpoint_scope=$2,updated_at=now() WHERE id=$1")
             .bind(id)
             .bind(value)
@@ -369,6 +375,7 @@ async fn grant(
     let all = req.uri().path().ends_with("/grant-all");
     let scope = if all { "all" } else { "working" };
     let mut tx = store.db.begin().await.map_err(db_error)?;
+    scope_actor(&mut tx, &actor).await?;
     sqlx::query("UPDATE accounts SET endpoint_scope=$1,updated_at=now() WHERE role='user'")
         .bind(scope)
         .execute(&mut *tx)
@@ -395,4 +402,18 @@ async fn grant(
         Json(json!({"ok":true,"granted":granted,"users":users,"endpoints":endpoints}))
             .into_response(),
     )
+}
+
+/// Names the admin in this transaction's endpoint_scope_events row (see the
+/// trigger in src/endpoint-scope-audit.ts).
+async fn scope_actor(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &SessionPrincipal,
+) -> Result<(), StatusCode> {
+    sqlx::query("SELECT set_config('bez.scope_actor',$1,true)")
+        .bind(format!("admin-id:{} via bez-panel-server", actor.account_id))
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(())
 }

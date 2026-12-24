@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/bez-core",
     "crates/bez-domain",
     "crates/bez-import",
     "crates/bez-probes",
@@ -23,7 +24,7 @@ rust-version = "1.82"
 async-trait = "0.1"
 clap = { version = "=4.5.20", features = ["derive", "env"] }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 thiserror = "2.0"
 tokio = { version = "=1.42.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = "0.26"

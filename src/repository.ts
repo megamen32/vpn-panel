@@ -1,3 +1,4 @@
+import { withScopeActor } from "./endpoint-scope-audit.js";
 import { randomBytes } from "node:crypto";
 import type { DbPool } from "./db.js";
 import type { Account, ClientRecord, Endpoint } from "./types.js";
@@ -282,10 +283,11 @@ export async function rotateToken(pool: DbPool, accountId: string): Promise<stri
 
 /** Persist the existing All / Working account setting. Filtering happens
  * at subscription rendering, so switching modes never loses candidates. */
-export async function setUserEndpointScope(pool: DbPool, accountId: string, scope: "all" | "working"): Promise<void> {
+export async function setUserEndpointScope(pool: DbPool, accountId: string, scope: "all" | "working", actor?: string): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await withScopeActor(client, actor);
     await client.query(
       "update accounts set endpoint_scope = $2, updated_at = now() where id = $1 and role = 'user'",
       [accountId, scope],
@@ -314,10 +316,11 @@ export type BulkGrantResult = {
   endpoints: number;
 };
 
-export async function grantAllEndpointsToAllUsers(pool: DbPool): Promise<BulkGrantResult> {
+export async function grantAllEndpointsToAllUsers(pool: DbPool, actor?: string): Promise<BulkGrantResult> {
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await withScopeActor(client, actor);
     await client.query("update accounts set endpoint_scope = 'all', updated_at = now() where role = 'user'");
     await client.query("delete from client_profiles");
     const result = await client.query<{ granted: number; users: number; endpoints: number }>(`
@@ -356,10 +359,11 @@ export async function grantAllEndpointsToAllUsers(pool: DbPool): Promise<BulkGra
   }
 }
 
-export async function grantWorkingEndpointsToAllUsers(pool: DbPool): Promise<BulkGrantResult> {
+export async function grantWorkingEndpointsToAllUsers(pool: DbPool, actor?: string): Promise<BulkGrantResult> {
   const client = await pool.connect();
   try {
     await client.query("begin");
+    await withScopeActor(client, actor);
     await client.query("update accounts set endpoint_scope = 'working', updated_at = now() where role = 'user'");
     await client.query("delete from client_profiles");
 

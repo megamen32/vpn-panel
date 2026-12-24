@@ -143,7 +143,7 @@ impl RouteCatalog {
             routes: &self.routes,
         })
         .map_err(|error| error.to_string())?;
-        Ok(crate::runtime_update::hash_bytes(&bytes))
+        Ok(crate::digest::sha256(&bytes))
     }
 
     pub fn validate_binding(&self, revision: &str) -> Result<(), String> {

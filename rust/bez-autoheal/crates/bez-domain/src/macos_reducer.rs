@@ -6,13 +6,16 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 pub type GroupId = String;
 pub type RouteId = String;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct Generation(pub u64);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Strategy {
     LeastPing,
     MaxSpeed,
@@ -20,7 +23,8 @@ pub enum Strategy {
     Balanced,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PromotionStatus {
     Hold,
     ConfirmNext,
@@ -36,25 +40,29 @@ pub enum PromotionStatus {
     Unavailable,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Cooldown {
     pub retry_at_ms: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Vote {
     pub target: RouteId,
     pub at_ms: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PendingPromotion {
     pub target: RouteId,
     pub previous: Option<RouteId>,
     pub generation: Generation,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Default)]
+#[derive(Clone, Debug, Eq, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GroupState {
     pub active: Option<RouteId>,
     pub vote: Option<Vote>,
@@ -62,15 +70,37 @@ pub struct GroupState {
     pub last_status: Option<PromotionStatus>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReducerState {
     pub generation: Generation,
     pub now_ms: u64,
     pub cooldown_ms: u64,
     pub vote_ttl_ms: u64,
     pub groups: BTreeMap<GroupId, GroupState>,
+    #[serde(with = "cooldown_rows")]
     pub cooldowns: BTreeMap<(GroupId, RouteId), Cooldown>,
     pub rollback_failed: bool,
+}
+
+/// A pair cannot be a key in JSON, so the cooldowns travel as rows.
+mod cooldown_rows {
+    use super::{BTreeMap, Cooldown, GroupId, RouteId};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        value: &BTreeMap<(GroupId, RouteId), Cooldown>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.iter().collect::<Vec<_>>().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<(GroupId, RouteId), Cooldown>, D::Error> {
+        Vec::<((GroupId, RouteId), Cooldown)>::deserialize(deserializer)
+            .map(|rows| rows.into_iter().collect())
+    }
 }
 
 impl ReducerState {
@@ -87,14 +117,16 @@ impl ReducerState {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RouteObservation {
     pub route: RouteId,
     pub reachable: bool,
     pub rank: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoundGroup {
     pub group: GroupId,
     pub active: Option<RouteId>,
@@ -164,7 +196,8 @@ pub struct RestoreInput {
     pub interrupted: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Effect {
     Reconnect {
         group: GroupId,
@@ -189,7 +222,8 @@ pub enum Effect {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GroupDecision {
     pub group: GroupId,
     pub active: Option<RouteId>,

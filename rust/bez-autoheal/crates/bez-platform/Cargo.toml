@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 libc = "0.2"
+bez-core = { path = "../bez-core" }
 bez-domain = { path = "../bez-domain" }
 serde.workspace = true
 serde_json.workspace = true

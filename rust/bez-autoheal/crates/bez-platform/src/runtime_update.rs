@@ -71,9 +71,7 @@ fn hex(bytes: &[u8]) -> String {
     }
     result
 }
-pub fn hash_bytes(bytes: &[u8]) -> String {
-    hex(ring::digest::digest(&SHA256, bytes).as_ref())
-}
+pub use bez_core::digest::sha256 as hash_bytes;
 
 fn is_hash(value: &str, len: usize) -> bool {
     value.len() == len

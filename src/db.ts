@@ -25,6 +25,8 @@ export function logPoolClientError(error: Error & { code?: string }): void {
 export function createPool(config: Pick<AppConfig, "databaseUrl">): DbPool {
   const pool = new Pool({
     connectionString: config.databaseUrl,
+    // Named in pg_stat_activity and in endpoint_scope_events.
+    application_name: "vpn-panel-ts",
     max: 10,
   });
   pool.on("error", logPoolClientError);

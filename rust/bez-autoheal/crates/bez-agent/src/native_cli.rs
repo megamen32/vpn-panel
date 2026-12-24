@@ -282,6 +282,7 @@ pub fn supports(args: &[String]) -> bool {
             | "update"
             | "policy-sync"
             | "source"
+            | "decisions"
             | "heal"
             | "browser",
         ) => true,
@@ -347,6 +348,8 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["custom", "show" | "path"]
             | ["heal"]
             | ["heal", "status" | "list"]
+            | ["decisions", "check"]
+            | ["decisions", "check", _]
             | ["source"]
             | ["source", "list"]
             | ["source", "list", "--json"]
@@ -390,6 +393,8 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         ["help" | "--help" | "-h"] => Ok(help().into()),
         ["heal", rest @ ..] => healing::execute(&root, rest),
         ["source", rest @ ..] => sources::execute(&root, rest),
+        ["decisions", "check"] => autoheal::check_decisions(&root, None),
+        ["decisions", "check", file] => autoheal::check_decisions(&root, Some(Path::new(file))),
         ["browser", rest @ ..] => {
             browser::registration(&rest.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
         }
@@ -633,7 +638,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     }
 }
 fn help() -> &'static str {
-    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
+    "Bez — native Rust desktop client\nUsage: bez <command>\n\n  status [--json]          Текущий статус\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через Bez\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить Bez и восстановить сеть\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];

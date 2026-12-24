@@ -1,4 +1,5 @@
 import type { DbPool } from "./db.js";
+import { ENDPOINT_SCOPE_AUDIT_SQL } from "./endpoint-scope-audit.js";
 import { hashPassword } from "./passwords.js";
 import type { AppConfig } from "./config.js";
 import type { SecureConfig } from "./secure-config.js";
@@ -259,6 +260,7 @@ export async function runMigrations(pool: DbPool): Promise<void> {
   await pool.query(`alter table happ_hwids add column if not exists app_version text`);
   await pool.query(`alter table accounts add column if not exists routing_enabled boolean not null default false`);
   await pool.query(`alter table accounts add column if not exists endpoint_scope text not null default 'all' check (endpoint_scope in ('all', 'working'))`);
+  await pool.query(ENDPOINT_SCOPE_AUDIT_SQL);
   await pool.query(`create index if not exists happ_hwids_account_idx on happ_hwids(account_id)`);
 }
 

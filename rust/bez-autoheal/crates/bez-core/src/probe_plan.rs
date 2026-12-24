@@ -4,12 +4,20 @@
 //! It only prepares typed probe inputs. Network access belongs to the
 //! `ProbeExecutor` implementation in the parent module.
 
-use super::ProbeSpec;
 use bez_domain::{CandidateId, Fingerprint, ProbeKind};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProbeSpec {
+    pub candidate: CandidateId,
+    pub kind: ProbeKind,
+    pub target: String,
+    pub timeout_ms: u64,
+    pub network_fingerprint: Fingerprint,
+}
 
 pub const AUTO_NEUTRAL_URL: &str = "https://www.gstatic.com/generate_204";
 pub const LEGACY_WITNESS_URL: &str = "https://t.me/";

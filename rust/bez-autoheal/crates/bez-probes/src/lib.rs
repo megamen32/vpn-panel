@@ -1,10 +1,7 @@
 //! Probe contracts. Executors are adapters; scheduling remains bounded in the runtime.
 
 use async_trait::async_trait;
-use bez_domain::{
-    CandidateId, ErrorClass, Fingerprint, NetworkContext, ProbeKind, ProbeObservation,
-};
-use serde::{Deserialize, Serialize};
+use bez_domain::{CandidateId, ErrorClass, NetworkContext, ProbeKind, ProbeObservation};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -16,23 +13,15 @@ use tokio_rustls::TlsConnector;
 use url::Url;
 use webpki_roots::TLS_SERVER_ROOTS;
 
-pub mod macos_plan;
 pub mod telegram_mtproto;
 pub mod xray_config;
 
+pub use bez_core::probe_plan as macos_plan;
+pub use bez_core::probe_plan::ProbeSpec;
 pub use macos_plan::{
     adaptive_speed_plan, auto_groups, auto_witness, plan_http_probes, AdaptiveSpeedPlan,
     MacosProbeConfig, ProbePlan, ProbePlanError,
 };
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ProbeSpec {
-    pub candidate: CandidateId,
-    pub kind: ProbeKind,
-    pub target: String,
-    pub timeout_ms: u64,
-    pub network_fingerprint: Fingerprint,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProbeRequest {

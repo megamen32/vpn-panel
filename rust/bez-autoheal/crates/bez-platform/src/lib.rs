@@ -1,13 +1,11 @@
 pub mod adapters;
-pub mod diagnostics;
 pub mod line_state;
-pub mod model;
 pub mod persistence;
-pub mod policy;
 pub mod protocol;
 pub mod runtime_update;
 pub mod ui;
 
+pub use bez_core::{diagnostics, model, policy};
 pub use diagnostics::connection;
 pub use model::{config, endpoints, history, network, tunnels};
 pub use policy::{exit_country, hosts as policy_hosts, routing, site_rules, smart_dns};

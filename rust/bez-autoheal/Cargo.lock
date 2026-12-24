@@ -141,6 +141,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 name = "bez-agent"
 version = "0.1.0"
 dependencies = [
+ "bez-core",
  "bez-domain",
  "bez-import",
  "bez-plan",
@@ -154,6 +155,17 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "bez-core"
+version = "0.1.0"
+dependencies = [
+ "bez-domain",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -199,6 +211,7 @@ dependencies = [
 name = "bez-platform"
 version = "0.1.0"
 dependencies = [
+ "bez-core",
  "bez-domain",
  "libc",
  "ring",
@@ -211,6 +224,7 @@ name = "bez-probes"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bez-core",
  "bez-domain",
  "serde",
  "serde_json",
@@ -234,6 +248,7 @@ name = "bez-runtime"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bez-core",
  "bez-domain",
  "bez-platform",
  "bez-probes",

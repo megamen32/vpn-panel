@@ -1,3 +1,4 @@
+import { scopeActor } from "./endpoint-scope-audit.js";
 import crypto from "node:crypto";
 import { runLocalVpnTestMatrix } from "./local-vpn-test-runner.js";
 import { checkMacosToken } from "./macos-token.js";
@@ -1024,14 +1025,14 @@ async function main(): Promise<void> {
     const body = z.object({ scope: z.enum(["all", "working"]) }).parse(request.body);
     const user = await getUser(pool, params.id);
     if (!user) return reply.code(404).send({ error: "user not found" });
-    await setUserEndpointScope(pool, params.id, body.scope);
+    await setUserEndpointScope(pool, params.id, body.scope, scopeActor(account.login, request.ip, request.headers["user-agent"]));
     return { ok: true };
   });
 
   app.post("/api/admin/clients/grant-all", async (request, reply) => {
     const account = await requireRole(pool, request, reply, "admin");
     if (!account) return;
-    const result = await grantAllEndpointsToAllUsers(pool);
+    const result = await grantAllEndpointsToAllUsers(pool, scopeActor(account.login, request.ip, request.headers["user-agent"]));
     request.log.info(
       { admin: account.login, ...result },
       "bulk grant: all endpoints to all users",
@@ -1042,7 +1043,7 @@ async function main(): Promise<void> {
   app.post("/api/admin/clients/grant-working", async (request, reply) => {
     const account = await requireRole(pool, request, reply, "admin");
     if (!account) return;
-    const result = await grantWorkingEndpointsToAllUsers(pool);
+    const result = await grantWorkingEndpointsToAllUsers(pool, scopeActor(account.login, request.ip, request.headers["user-agent"]));
     request.log.info(
       { admin: account.login, ...result },
       "bulk grant: working endpoints to all users",

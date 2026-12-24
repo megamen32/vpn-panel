@@ -24,7 +24,7 @@ pub mod guarded_start_driver;
 #[cfg(unix)]
 pub mod guarded_start_journal;
 pub mod lines;
-pub mod macos_selector;
+pub use bez_core::selector as macos_selector;
 
 pub use macos_selector::{
     prepare_selection, verify_commit, verify_rollback, PreparedSelection, SelectionOutcome,
