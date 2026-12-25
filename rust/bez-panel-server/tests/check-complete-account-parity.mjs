@@ -16,7 +16,8 @@ function exact(source, start, end) {
 }
 const account = exact(pageSource, "export function accountPage(", "\nfunction textList(");
 const legacyQr = exact(pageSource, "function qrModal(", "function flagForEndpoint(");
-const desktop = exact(installSource, "export function desktopInstallSection(", null);
+const desktop = exact(installSource, "export function inviteSection(", null);
+const invite = (await readFile(new URL("../src/presentation_assets/account-invite.html", import.meta.url), "utf8")).trimEnd();
 const links = exact(linksSource, "export function v2boxManagedSubscriptionUrl(", "export function happInstallDeeplink(");
 const platforms = exact(installerSource, "export const desktopPlatforms = ", "export type DesktopPlatform");
 const escape = exact(htmlSource, "export function escapeHtml(", "export function sidebarHtml(");
@@ -26,6 +27,8 @@ const moduleText = [
   escape, links, legacyQr, platforms, desktop, account,
   shell.replace("export function page(", "export function oldPage("),
   'let prepared, calls, title;',
+  'const INVITE_DAYS = 3, BEZ_CLIENT_VERSION = "", invite = ' + JSON.stringify(invite) + ';',
+  'function readsInvites() { return Boolean(prepared.invites); }',
   'function page(t, body) { title=t; return body; }',
   'function issueMacosInstallGrant(account) { assertFixtureAccount(account); calls.push("issue-macos"); return "fixture-mac-grant"; }',
   'function issueWindowsInstallGrant(account) { assertFixtureAccount(account); calls.push("issue-windows"); return "fixture-win-grant"; }',
@@ -53,7 +56,7 @@ const fixtures = [
   dns:{state:"enabled-with-profile",label:"fixture-b",profile:"https://profiles.invalid/sub/fixture-b/smart-dns.mobileconfig"},
   desktop:{ready:[true,false,true,false],mac:"inert-mac <fixture> & '\"'",win:"inert-windows <fixture> & '\"'"}},
   {name:"😀 User", slots:[{label:"Off",available:false}], subscription:"https://panel.invalid/sub/fixture-c/happ-json", qr:"fixture-qr-c",
-  dns:{state:"disabled"}, desktop:{ready:[false,false,false,false],mac:"fixture mac command only",win:"fixture win command only"}},
+  dns:{state:"disabled"}, desktop:{invites:true,ready:[true,false,true,true],mac:"fixture mac command only",win:"fixture win command only"}},
   {name:"ß A", slots:[{label:"HY2",available:true,url:"hysteria2://fixture.invalid:443/?sni=host.invalid#demo"}],
   subscription:"https://panel.invalid/sub/fixture-d/unchanged", qr:"fixture-qr-d",dns:{state:"absent"}},
 ].map((input) => {

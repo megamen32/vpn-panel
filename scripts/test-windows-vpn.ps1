@@ -37,6 +37,13 @@ function Page([string]$Url){
 }
 function Blocked-Opens{(Page 'http://blocked.example/') -ceq '403'}
 function Internet-Opens{@('https://www.gstatic.com/generate_204','https://cp.cloudflare.com/generate_204').Where({(Page $_) -ceq '204'},'First').Count -eq 1}
+# Whether the resolver itself was reached: the tunnel answers by itself, with addresses
+# of 198.18.0.0/15. The name is a real one, an unknown name would look like silence.
+function Heard-By([string]$Resolver){
+ $answer=@(Resolve-DnsName -Name 'example.com' -Type A -Server $Resolver -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object {$_.Type -eq 'A'}|ForEach-Object {$_.IPAddress})
+ Write-Host ($Resolver+' -> '+($answer -join ','))
+ return @($answer|Where-Object {$_ -notmatch '^198\.1[89]\.'}).Count -gt 0
+}
 function Within([int]$Seconds,[scriptblock]$Test,[string]$Otherwise){
  $end=[DateTime]::UtcNow.AddSeconds($Seconds)
  while(-not (& $Test)){
@@ -63,6 +70,7 @@ try{
  $id=[Guid]::NewGuid().ToString()
  if(Blocked-Opens){throw 'the blocked site opens without the VPN'}
  if(-not (Internet-Opens)){throw 'this machine has no internet'}
+ if(-not (Heard-By '8.8.8.8')){throw 'a leak of names would not be seen on this machine'}
 
  Say 'A VPN server on the address of this computer'
  $serverSettings=Join-Path $Work 'server.json'
@@ -112,9 +120,7 @@ try{
 
  Say 'No name leaves the computer'
  foreach($resolver in @('8.8.8.8')+@(Get-DnsClientServerAddress -InterfaceIndex $path.InterfaceIndex -AddressFamily IPv4|ForEach-Object {$_.ServerAddresses})){
-  $answer=@(Resolve-DnsName -Name 'blocked.example' -Type A -Server $resolver -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object {$_.Type -eq 'A'}|ForEach-Object {$_.IPAddress})
-  Write-Host ($resolver+' -> '+($answer -join ','))
-  if(@($answer|Where-Object {$_ -notmatch '^198\.1[89]\.'}).Count){throw ('the resolver '+$resolver+' heard the name of a site')}
+  if(Heard-By $resolver){throw ('the resolver '+$resolver+' heard the name of a site')}
  }
 
  Say 'sing-box is killed, then the whole service'
@@ -154,7 +160,7 @@ try{
  if(Internet-Opens){throw 'the internet opened without the engine'}
  Get-Process -Name 'tunnel','sing-box' -ErrorAction SilentlyContinue|Stop-Process -Force
  foreach($look in 1..4){if(Internet-Opens){throw 'the internet opened while the service starts again'}}
- if(@(Resolve-DnsName -Name 'blocked.example' -Type A -Server '8.8.8.8' -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count){throw 'a name left the computer past the kill switch'}
+ if(Heard-By '8.8.8.8'){throw 'a name left the computer past the kill switch'}
  [void](Client @('connection','vpn'))
  Within 20 {(Blocked-Opens) -and (Internet-Opens)} 'the VPN did not return under the kill switch'
  & sc.exe stop $Service|Out-Null

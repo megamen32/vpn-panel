@@ -37,7 +37,7 @@ fn public_package_is_bound_to_its_receipt() {
     let valid = get("macos-x64");
     fs::write(&file, b"bad").unwrap();
     let changed = get("macos-x64");
-    let invalid = get("linux-x64");
+    let invalid = get("freebsd-x64");
     server.kill().unwrap();
     server.wait().unwrap();
     fs::remove_dir_all(root).unwrap();

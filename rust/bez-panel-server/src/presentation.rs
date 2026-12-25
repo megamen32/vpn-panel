@@ -22,6 +22,7 @@ pub use account::{
     AccountDnsProfileLink, AccountDnsView, AccountPageSections, AccountPageView,
     AccountPageWithDnsSections, AccountSlotView, UnavailableEndpoint,
 };
+pub use account_complete::phone_links;
 
 /// Render the presentation-only /account heading from display data already
 /// obtained by the authenticated caller. Never reads a session or secrets.

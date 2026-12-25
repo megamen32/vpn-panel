@@ -1,17 +1,21 @@
 """pg_virtualenv python3 tests/bootstrap_http.py target/release/bez-panel-server"""
-import datetime, hashlib, hmac, http.client, io, json, os, plistlib, subprocess, sys, zipfile
+import datetime, hashlib, hmac, http.client, io, json, os, plistlib, re, subprocess, sys, zipfile
 from pathlib import Path
 from urllib.parse import quote
 
 env=os.environ
 root=Path(env['PGSYSCONFDIR'])
 assert 'pg_virtualenv.' in str(root) and 'regress' in subprocess.check_output(['psql','-XAtc','show cluster_name'],text=True)
+# The table is made by the older server, its own text is used here.
+invites=re.search(r'BEZ_INVITES_SQL = `(.+?)`',(Path(__file__).parents[3]/'src/bez-invites.ts').read_text(),re.S)[1]
 password=hashlib.scrypt(b'fixture',salt=b'a'*32,n=16384,r=8,p=1).hex()
 subprocess.run(['psql','-Xq','-v','ON_ERROR_STOP=1','-c',f"""
 create table accounts(id bigint primary key,login text,password_hash text,role text,enabled boolean);
 insert into accounts values(1,'demo','scrypt${'a'*32}${password}','user',true);
 create table sessions(id text,account_id bigint,expires_at timestamptz);
 insert into sessions values('demo',1,now()+interval '1 hour');
+insert into accounts values(9,'boss','','admin',true);
+insert into sessions values('boss',9,now()+interval '1 hour');
 create table vpn_clients(id bigint,account_id bigint,enabled boolean);
 create table smart_dns_clients(account_id bigint,client_id text,enabled boolean);
 insert into smart_dns_clients values(1,'Test_DNS',true);
@@ -19,6 +23,7 @@ create table bez_endpoint_reports(account_id bigint,installation uuid,checked_at
 insert into vpn_clients values(1,1,true);
 create table subscription_tokens(client_id bigint,token text,enabled boolean,created_at timestamptz,last_used_at timestamptz);
 insert into subscription_tokens values(1,'demo-token',true,now(),null);
+{invites}
 """],check=True)
 url=f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'],safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 version='1.4.0'
@@ -34,23 +39,119 @@ name='Bez-1.4.0-macos-arm64.pkg'
 (release/(name+'.json')).write_text(json.dumps(dict(schema='bez.desktop.installer.v1',platform=platform,version=version,file=name,size=7,sourceCommit='b'*40,sha256=hashlib.sha256(b'package').hexdigest())))
 
 
-def call(path,token='',data=None,status=200,origin='https://example.org',method=None):
+# The client that finds an invitation in the name of its installer.
+newer=root/'1.5.0'
+newer.mkdir()
+for platform5,name5 in [('windows-x64','Bez-1.5.0-windows-x64.exe'),('linux-x64','BezVPN-1.5.0-linux-x64.tar.gz'),('linux-arm64','BezVPN-1.5.0-linux-arm64.tar.gz')]:
+    text=name5.encode()
+    # The last one is damaged on the disk.
+    (newer/name5).write_bytes(text if platform5!='linux-arm64' else text[::-1])
+    (newer/(name5+'.json')).write_text(json.dumps(dict(schema='bez.desktop.installer.v1',platform=platform5,version='1.5.0',file=name5,size=len(text),sourceCommit='b'*40,sha256=hashlib.sha256(text).hexdigest())))
+
+
+def call(path,token='',data=None,status=200,origin='https://example.org',method=None,sid='demo',headers={}):
     c=http.client.HTTPConnection(address,timeout=15)
     c.request(method or ('POST' if data is not None else 'GET'),path,json.dumps(data) if data is not None else None,
-              {'Content-Type':'application/json','Authorization':'Bearer '+token,'Origin':origin,'Cookie':'vpn_panel_sid=demo'})
+              {'Content-Type':'application/json','Authorization':'Bearer '+token,'Origin':origin,'Cookie':'vpn_panel_sid='+sid})
     r=c.getresponse()
     body=r.read()
     c.close()
     assert r.status==status,(path,r.status,status)
     assert 'no-store' in r.getheader('Cache-Control','')
+    for name,value in headers.items():
+        assert r.getheader(name)==value,(path,name,r.getheader(name))
     return body
 
 
-with subprocess.Popen([sys.argv[1],root,'0','https://example.org'],stdout=subprocess.PIPE,text=True,
-                      env={**env,'BEZ_PANEL_DATABASE_URL':url,'BEZ_DESKTOP_INSTALLERS_DIR':str(root),
-                           'BEZ_BOOTSTRAP_DIR':str(root),'BEZ_CLIENT_VERSION':version}) as proc:
+def server(version):
+    return subprocess.Popen([sys.argv[1],root,'0','https://example.org'],stdout=subprocess.PIPE,text=True,
+                            env={**env,'BEZ_PANEL_DATABASE_URL':url,'BEZ_DESKTOP_INSTALLERS_DIR':str(root),
+                                 'BEZ_BOOTSTRAP_DIR':str(root),'BEZ_CLIENT_VERSION':version})
+
+
+def sql(text):
+    return subprocess.check_output(['psql','-XAtqc',text],text=True).strip()
+
+
+with server('1.5.0') as proc:
     try:
         address=proc.stdout.readline().strip()
+        make='/api/user/invite/'
+        gone=dict(status=410)
+        def invite():
+            made=json.loads(call(make+'self',data={}))
+            assert re.fullmatch(r'https://example\.org/join/[0-9A-Z]{4}(-[0-9A-Z]{4}){3}',made['link'])
+            days=(datetime.datetime.fromisoformat(made['expiresAt'].replace('Z','+00:00'))-datetime.datetime.now(datetime.timezone.utc)).total_seconds()/86400
+            assert 2.99<days<3.01
+            return made['link'],made['link'].removeprefix('https://example.org')
+        # Who may make a link, and for whom.
+        call(make+'self',data={},sid='nobody',status=401)
+        call(make+'self',data={},origin='https://invalid.test',status=403)
+        call(make+'2',data={},status=403)
+        call(make+'2',data={},sid='boss',status=404)
+        call(make+'1',data={},sid='boss')
+        link,path=invite()
+        code=path.split('/')[-1]
+        kept=sql('select string_agg(t::text,\' \') from bez_invites t')
+        assert code not in kept and code.replace('-','') not in kept
+        # Looking takes nothing: messengers open every link they carry.
+        for _ in range(3):
+            shown=call(path,headers={'referrer-policy':'no-referrer','x-robots-tag':'noindex'}).decode()
+            assert 'data-state="fresh" data-ready="windows-x64 linux-x64 linux-arm64"' in shown and 'demo-token' not in shown
+        assert b'<svg' in call(path+'/qr')
+        # The same file for everybody under a name of its own, and never a damaged one.
+        assert call(path.lower()+'/download/windows-x64',headers={'content-disposition':f'attachment; filename="BezVPN-{code}.exe"'})==b'Bez-1.5.0-windows-x64.exe'
+        call(path+'/download/linux-x64',headers={'content-disposition':f'attachment; filename="BezVPN-{code}.tar.gz"'})
+        for missing in ['linux-arm64','macos-x64','..%2f..%2fetc']:
+            call(path+'/download/'+missing,status=404)
+        script=call(path+'/linux').decode()
+        assert f"link='{link}'" in script and subprocess.run(['sh','-n'],input=script,text=True).returncode==0
+        # One device, however often it asks.
+        call(path,data=dict(device='short'),status=400)
+        mine,other=dict(device='device-of-the-person-1'),dict(device='device-of-somebody-else')
+        for _ in range(2):
+            assert json.loads(call(path,data=mine))==dict(schema='bez.native.provision.v1',version='1.5.0',baseUrl='https://example.org',configToken='demo-token')
+        refusal=json.loads(call(path,data=other,**gone))
+        assert refusal['reason']=='used' and 'уже подключила другое устройство' in refusal['error']
+        assert b'data-state="used"' in call(path)
+        call(path+'/download/windows-x64',**gone)
+        told=subprocess.run(['sh'],input=call(path+'/linux').decode(),capture_output=True,text=True)
+        assert told.returncode==1 and 'уже подключила другое устройство' in told.stderr
+        # A phone gets the subscription only after the button.
+        _,phone=invite()
+        first,second=dict(device='phone-number-one-1'),dict(device='phone-number-two-2')
+        call(phone+'/phone',data=first,origin='https://invalid.test',status=403)
+        call(phone+'/phone',data={},status=400)
+        for _ in range(2):
+            got=json.loads(call(phone+'/phone',data=first))
+        assert got['link']=='https://example.org/sub/demo-token/plain' and got['v2box'].startswith('v2box://') and got['happ'].startswith('happ://')
+        call(phone+'/phone',data=second,**gone)
+        call(phone,data=mine,**gone)
+        # Old and invented ones, and an account that is switched off.
+        _,late=invite()
+        sql("update bez_invites set expires_at=now()-interval '1 second' where used_at is null")
+        assert json.loads(call(late,data=mine,**gone))['reason']=='expired' and b'data-state="expired"' in call(late)
+        unknown='/join/0000-0000-0000-0000'
+        call(unknown,status=404)
+        call(unknown,data=mine,status=404)
+        # The spare way in: a login and a password on the client's own page.
+        assert json.loads(call('/install/bez-activate',data=dict(login='demo',password='fixture',platform='client')))['configToken']=='demo-token'
+        call('/install/bez-activate',data=dict(login='demo',password='fixture',platform='linux-x64'),status=400)
+        call('/api/user/bez-installer/linux-x64/self',data={},status=404)
+        _,last=invite()
+        sql('update accounts set enabled=false where id=1')
+        call(last,data=mine,status=404)
+        sql('update accounts set enabled=true where id=1')
+    finally:
+        proc.terminate()
+
+with server(version) as proc:
+    try:
+        address=proc.stdout.readline().strip()
+        # Its installer does not look for a code, so nothing is offered.
+        made=json.loads(call('/api/user/invite/self',data={}))['link'].removeprefix('https://example.org')
+        assert b'data-ready=""' in call(made)
+        call(made+'/download/macos-arm64',status=404)
         activate='/install/bez-activate'
         data=dict(login='demo',password='fixture',platform=platform)
         call(activate,data={**data,'password':'bad'},status=401)

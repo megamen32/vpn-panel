@@ -6,7 +6,7 @@ use axum::response::IntoResponse;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use sha2::{Digest, Sha256};
 
-fn component(value: &str) -> String {
+pub(super) fn component(value: &str) -> String {
     const SET: percent_encoding::AsciiSet = NON_ALPHANUMERIC
         .remove(b'-')
         .remove(b'_')

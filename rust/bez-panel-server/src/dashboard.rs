@@ -65,6 +65,8 @@ pub(super) async fn detail(
         &endpoints?,
         &data,
         &provider?,
+        std::env::var("BEZ_CLIENT_VERSION")
+            .is_ok_and(|version| bez_panel_server::invitation::read_by(&version)),
     );
     Ok(([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response())
 }

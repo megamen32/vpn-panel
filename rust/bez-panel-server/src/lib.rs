@@ -3,6 +3,7 @@ pub mod account_mutation;
 pub mod account_pg_port;
 pub mod account_update;
 pub mod allowlist;
+pub mod invitation;
 pub mod presentation;
 mod presentation_admin;
 pub mod presentation_dashboard;

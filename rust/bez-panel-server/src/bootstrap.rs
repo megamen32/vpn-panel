@@ -2,7 +2,7 @@ use super::{sid, Store, UNAVAILABLE};
 #[path = "support.rs"]
 mod support;
 use crate::{
-    packages::{filename, verified, Catalog},
+    packages::{filename, verified, Catalog, PLATFORMS},
     runtime::bearer,
 };
 use axum::{
@@ -27,6 +27,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 #[path = "device_report.rs"]
 mod device_report;
+#[path = "invites.rs"]
+mod invites;
 #[path = "profiles.rs"]
 mod profiles;
 
@@ -107,6 +109,7 @@ pub(super) fn routes(store: Store, geo: PathBuf, base: String) -> std::io::Resul
         .route("/install/macos.sh", get(install))
         .route("/install/masha-macos.sh", get(install))
         .route("/install/mac-hosts.sh", get(install))
+        .merge(invites::routes())
         .with_state(cfg)
         .layer(axum::middleware::map_response(no_store)))
 }
@@ -306,9 +309,7 @@ async fn install(State(c): State<Shared>, Query(q): Query<Options>, req: Request
         return Ok((StatusCode::UNAUTHORIZED, DENIED).into_response());
     };
     if native {
-        return Ok(private(Json(
-            json!({"schema":"bez.native.provision.v1","version":c.packages.version,"baseUrl":c.base,"configToken":token}),
-        )));
+        return Ok(private(Json(provision(&c, &token))));
     }
     let name = match path {
         "/install/mac-hosts.sh" => "mac-hosts.sh",
@@ -323,6 +324,14 @@ async fn install(State(c): State<Shared>, Query(q): Query<Options>, req: Request
         return Err(UNAVAILABLE);
     }
     Ok(script.replace(MARKER, &token).into_response())
+}
+/// What an installed client needs of an account.
+fn provision(c: &Config, token: &str) -> serde_json::Value {
+    json!({"schema":"bez.native.provision.v1","version":c.packages.version,"baseUrl":c.base.trim_end_matches('/'),"configToken":token})
+}
+/// Installers that still ask for a grant. Linux signs in with an invitation only.
+fn takes_a_grant(platform: &str) -> bool {
+    !platform.starts_with("linux") && PLATFORMS.contains(&platform)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -359,7 +368,7 @@ async fn activate(State(c): State<Shared>, req: Request) -> Reply {
     let Some(data) = input.filter(|d| {
         (1..=128).contains(&d.login.encode_utf16().count())
             && (1..=1024).contains(&d.password.encode_utf16().count())
-            && filename(&c.packages.version, &d.platform).is_some()
+            && (takes_a_grant(&d.platform) || d.platform == "client")
     }) else {
         return Ok(private((
             StatusCode::BAD_REQUEST,
@@ -400,6 +409,10 @@ async fn activate(State(c): State<Shared>, req: Request) -> Reply {
     let Some((_, token)) = owner(&c, id).await? else {
         return Ok(denied());
     };
+    // An installed client signs in from its own page and needs no installer.
+    if data.platform == "client" {
+        return Ok(private(Json(provision(&c, &token))));
+    }
     Ok(private(Json(
         json!({"platform":data.platform,"version":c.packages.version,"grant":issue(&c,data.platform.starts_with("macos"),id,&token)?}),
     )))
@@ -410,7 +423,8 @@ async fn personal(
     headers: HeaderMap,
     _body: axum::body::Bytes,
 ) -> Reply {
-    let Some(name) = filename(&c.packages.version, &platform) else {
+    let Some(name) = filename(&c.packages.version, &platform).filter(|_| takes_a_grant(&platform))
+    else {
         return Ok(private((StatusCode::NOT_FOUND, "Unknown platform")));
     };
     if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())

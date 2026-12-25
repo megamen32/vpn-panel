@@ -2,7 +2,7 @@ use super::{
     super::{bootstrap, sid},
     *,
 };
-use crate::packages::{filename, verified, Catalog};
+use crate::packages::{published, Catalog};
 use axum::{
     http::{header, Uri},
     response::Html,
@@ -61,19 +61,14 @@ async fn ready(platform: &str) -> bool {
     ) else {
         return false;
     };
-    let Some(name) = filename(&version, platform) else {
-        return false;
-    };
-    verified(
+    published(
         &Catalog {
             root: std::path::PathBuf::from(root).join(&version),
             version,
         },
         platform,
-        &name,
     )
     .await
-    .is_ok()
 }
 async fn read(
     State(c): State<Arc<Context>>,
@@ -187,6 +182,8 @@ async fn read(
             windows_arm64,
             macos_command: &macos_command,
             windows_command: &windows_command,
+            invites: std::env::var("BEZ_CLIENT_VERSION")
+                .is_ok_and(|version| bez_panel_server::invitation::read_by(&version)),
         })
     } else {
         None

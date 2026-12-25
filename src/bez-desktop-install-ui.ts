@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { escapeHtml } from "./html.js";
 import { desktopPlatforms, desktopInstallerAvailable } from "./bez-desktop-installers.js";
 import { INVITE_DAYS, readsInvites } from "./bez-invites.js";
@@ -5,34 +6,14 @@ import { BEZ_CLIENT_VERSION } from "./bez-version.js";
 import { bezInstallerCommand } from "./macos-installer.js";
 import { bezWindowsInstallerCommand } from "./windows-installer.js";
 import { issueMacosInstallGrant, issueWindowsInstallGrant } from "./macos-install-grant.js";
+/** One file for both servers, it lies with the newer one. */
+const invite = readFileSync(new URL("../rust/bez-panel-server/src/presentation_assets/account-invite.html", import.meta.url), "utf8").trimEnd();
 /** One link for any device: it finds the system itself and needs no password. */
 export function inviteSection(account: string, admin = false): string {
-  const text = admin
-    ? { title: "Invitation link", about: `Connects one device without a login and password. Valid for ${INVITE_DAYS} days.`, make: "Create a link", failed: "The link was not created", copy: "Copy" }
-    : { title: "Ссылка для подключения", about: `Подключает одно устройство без логина и пароля. Действует ${INVITE_DAYS} дня.`, make: "Создать ссылку", failed: "Ссылка не создалась", copy: "Копировать" };
-  return `<div class="link-item"><strong>${text.title}</strong><p>${text.about}</p>
-    <button class="btn btn-primary btn-sm" type="button" data-invite="/api/user/invite/${escapeHtml(account)}" data-failed="${text.failed}" onclick="makeInvite(this)">${text.make}</button>
-    <div hidden><code style="display:block;overflow-wrap:anywhere;margin:10px 0"></code><button class="btn btn-secondary btn-sm" type="button" onclick="copyText(this.dataset.copy)">${text.copy}</button></div></div>
-    <script>async function askInvite(button) {
-      const answer = await fetch(button.dataset.invite, { method: "POST" }), body = await answer.json();
-      if (!answer.ok) throw new Error(body.error);
-      return body.link;
-    }
-    // The file for one system, already signed in: the site names it after the code.
-    async function personalFile(button) {
-      button.disabled = true;
-      try { location.href = await askInvite(button) + "/download/" + button.dataset.platform; }
-      catch (error) { alert(error.message); }
-      button.disabled = false;
-    }
-    async function makeInvite(button) {
-      const place = button.nextElementSibling, [link, copy] = place.children;
-      button.disabled = true;
-      try {
-        link.textContent = copy.dataset.copy = await askInvite(button); copy.hidden = false;
-      } catch (error) { link.textContent = button.dataset.failed + ": " + error.message; copy.hidden = true; }
-      place.hidden = false; button.disabled = false;
-    }</script>`;
+  const words = admin
+    ? { TITLE: "Invitation link", ABOUT: `Connects one device without a login and password. Valid for ${INVITE_DAYS} days.`, MAKE: "Create a link", FAILED: "The link was not created", COPY: "Copy" }
+    : { TITLE: "Ссылка для подключения", ABOUT: `Подключает одно устройство без логина и пароля. Действует ${INVITE_DAYS} дня.`, MAKE: "Создать ссылку", FAILED: "Ссылка не создалась", COPY: "Копировать" };
+  return Object.entries({ ...words, ACCOUNT: escapeHtml(account) }).reduce((html, [mark, value]) => html.replace(`__${mark}__`, () => value), invite);
 }
 export function desktopInstallSection(input:{baseUrl:string;accountId:string;token:string;admin?:boolean}):string {
   const account = input.admin ? input.accountId : "self";

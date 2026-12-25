@@ -68,6 +68,8 @@ pub struct PreparedAccountInstall<'a> {
     pub windows_arm64: bool,
     pub macos_command: &'a str,
     pub windows_command: &'a str,
+    /// The published client finds the code of an invitation in its own name.
+    pub invites: bool,
 }
 
 /// Complete account page inputs supplied only after authorization; does not
@@ -158,18 +160,28 @@ fn insert_fields(template: &str, fields: &[(&str, &str)]) -> String {
     output
 }
 
+/// What opens a subscription in V2Box and in Happ.
+pub fn phone_links(subscription: &str) -> (String, String) {
+    let managed = managed_subscription(subscription);
+    (
+        format!(
+            "v2box://install-sub?url={}&name=BezVPN",
+            encode_uri_component(&managed)
+        ),
+        format!(
+            "happ://subscription-url/add/{}",
+            base64_url_unpadded(&managed)
+        ),
+    )
+}
+
 fn subscription_card(input: AccountSubscription<'_>) -> String {
     let managed = managed_subscription(input.legacy);
-    let managed_href = html_text(&format!(
-        "v2box://install-sub?url={}&name=BezVPN",
-        encode_uri_component(&managed)
-    ));
+    let (v2box, happ) = phone_links(input.legacy);
+    let managed_href = html_text(&v2box);
     let managed_url = html_text(&managed);
     let legacy = html_text(input.legacy);
-    let happ = html_text(&format!(
-        "happ://subscription-url/add/{}",
-        base64_url_unpadded(&managed)
-    ));
+    let happ = html_text(&happ);
     let qr = input.qr.map_or_else(String::new, |value| {
         insert_fields(
             QR_BUTTON,
@@ -189,10 +201,20 @@ fn subscription_card(input: AccountSubscription<'_>) -> String {
     )
 }
 
-fn installer_row(name: &str, platforms: [(&str, &str, bool); 2], command: &str) -> String {
+fn installer_row(
+    name: &str,
+    platforms: [(&str, &str, bool); 2],
+    command: &str,
+    invites: bool,
+) -> String {
     let rows = platforms.into_iter().map(|(platform, label, available)| {
         if available {
-            format!("<div class=\"link-item-actions\"><a class=\"btn btn-primary btn-sm\" href=\"/install/bez-package/{platform}\">Скачать {label}</a><form method=\"post\" action=\"/api/user/bez-installer/{platform}/self\" style=\"display:inline\"><button class=\"btn btn-secondary btn-sm\" type=\"submit\">Персональная сборка {label}</button></form></div>")
+            let personal = if invites {
+                format!("<button class=\"btn btn-secondary btn-sm\" type=\"button\" data-invite=\"/api/user/invite/self\" data-platform=\"{platform}\" onclick=\"personalFile(this)\">Персональная сборка {label}</button>")
+            } else {
+                format!("<form method=\"post\" action=\"/api/user/bez-installer/{platform}/self\" style=\"display:inline\"><button class=\"btn btn-secondary btn-sm\" type=\"submit\">Персональная сборка {label}</button></form>")
+            };
+            format!("<div class=\"link-item-actions\"><a class=\"btn btn-primary btn-sm\" href=\"/install/bez-package/{platform}\">Скачать {label}</a>{personal}</div>")
         } else {
             format!("<p>{label}: установщик ещё не опубликован</p>")
         }
@@ -209,6 +231,7 @@ fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
             ("macos-x64", "Intel", prepared.macos_x64),
         ],
         prepared.macos_command,
+        false, // its package does not read its own name yet
     );
     let windows = installer_row(
         "Windows",
@@ -217,8 +240,20 @@ fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
             ("windows-arm64", "ARM64", prepared.windows_arm64),
         ],
         prepared.windows_command,
+        prepared.invites,
     );
-    format!("<div class=\"card\"><div class=\"card-header\"><h3>Установка Bez</h3></div><p>Обычный установщик: вход по логину и паролю. Персональный архив: активация без ввода кода, действителен 72 часа. Не пересылайте посторонним.</p>{macos}{windows}<p>Android и iOS: используйте ссылки подписки и подключения ниже. Linux: отдельный установщик Bez пока не выпущен; доступны совместимые конфигурации в разделе подписок.</p></div>")
+    let (invite, linux) = if prepared.invites {
+        (
+            crate::invitation::section("self", false),
+            "BezVPN ставится по ссылке для подключения выше.",
+        )
+    } else {
+        (
+            String::new(),
+            "BezVPN появится в версии 1.5.0, до неё подойдут конфигурации из раздела подписок.",
+        )
+    };
+    format!("<div class=\"card\"><div class=\"card-header\"><h3>Установка Bez</h3></div>{invite}<p>Обычный установщик: вход по логину и паролю. Персональный архив: активация без ввода кода, действителен 72 часа. Не пересылайте посторонним.</p>{macos}{windows}<p>Android и iOS: используйте ссылки подписки и подключения ниже. Linux: {linux}</p></div>")
 }
 
 /// Pure completion of the authorized account page; intentionally unmounted.
@@ -272,6 +307,7 @@ mod tests {
                     windows_arm64: ready[3].as_bool().unwrap(),
                     macos_command: d["mac"].as_str().unwrap(),
                     windows_command: d["win"].as_str().unwrap(),
+                    invites: d.contains_key("invites"),
                 }
             });
             let dns = match case["dns"]["state"].as_str().unwrap() {

@@ -55,7 +55,8 @@ closed_to_proxy() { ! proxied blocked.example site; }
 within 20 opens blocked.example site || fail "an allowed country is closed: $(api /api/egress)"
 echo RU > "$work/country"; bezvpn egress check > "$work/egress.log"
 shut blocked.example && closed_to_proxy || fail "a site opens through a forbidden country: $(api /api/egress)"
-opens direct.example direct || fail "the ban closed the other sites"
+# The engine starts again to close what was open through that country.
+within 5 opens direct.example direct || fail "the ban closed the other sites"
 bezvpn connection local --unverified
 closed_to_proxy && proxied direct.example direct || fail "the ban does not work without the full VPN"
 echo FI > "$work/country"; bezvpn egress check > "$work/egress.log"

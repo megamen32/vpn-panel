@@ -260,6 +260,7 @@ pub fn detail(
     endpoints: &[Value],
     data: &Value,
     provider: &str,
+    invites: bool,
 ) -> String {
     let u = &user.data;
     let id = text(u, "account_id");
@@ -300,7 +301,7 @@ pub fn detail(
     <label>New password<input class="input" name="password" type="password" autocomplete="new-password" placeholder="Leave empty to keep current"></label>
     <label><input type="checkbox" name="enabled" value="true" {}> Enabled</label><h4>Endpoints</h4>{choices}<button class="btn btn-primary">Save changes</button><span id="edit-state"></span></form>
     <p>Endpoint scope: {}</p>{}{}{}</section>
-    <section class="card"><h3>Subscription and setup</h3>{}{imports}<div id="individual-links"></div></section>
+    <section class="card"><h3>Subscription and setup</h3>{}{imports}{}<div id="individual-links"></div></section>
     {}<section class="card"><h3>Happ</h3>{}</section>{}
     <section class="card">{}{}</section></div>{}<script>{}</script>"#,
         if u["enabled"] == true { "checked" } else { "" },
@@ -309,6 +310,11 @@ pub fn detail(
         action("/endpoint-scope?working", "Working endpoints"),
         text(u, "xray_uuid"),
         buttons(base, user),
+        if invites && user.grants.is_some() {
+            crate::invitation::section(&id, true)
+        } else {
+            String::new()
+        },
         dns(u, &api, base),
         happ(data, &api, provider),
         diagnostics(data, &api),
