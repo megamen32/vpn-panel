@@ -12,7 +12,7 @@ bez="$HOME/.local/bin/bezvpn"
 say() { printf '\n== %s\n' "$*"; }
 fail() {
   echo "FAILED: $*" >&2
-  tail -n 40 "$HOME"/Library/Logs/BezVPN*.log 2>/dev/null >&2 || true
+  tail -n 40 "$HOME"/Library/Logs/BezVPN*.log >&2 2>/dev/null || true
   grep -a "$(date +%Y-%m-%d)" /var/log/install.log | tail -n 60 >&2 || true
   ls -la "$state" "$system" "$system/runtime" >&2 || true
   exit 1

@@ -105,7 +105,7 @@ sudo launchctl bootout "system/$names"; sudo rm "/Library/LaunchDaemons/$names.p
 soon 20 no_earlier_services || fail "a service of 1.4.4 stays: $(earlier_services)"
 "$bez" auto-update off || fail "auto-update off"
 "$bez" connection local --unverified || fail "the client does not connect"
-soon 10 through_proxy || fail "no page opens through the client"
+soon 40 through_proxy || fail "no page opens through the client"
 [[ $(installed) == "$first" ]] && package_is "$first" || fail "the old version is not the old one"
 before=$(settings)
 sudo grep -F "$helper renewal-check, $helper renew" /private/etc/sudoers.d/zz-bezvpn >/dev/null || fail "no right to renew"

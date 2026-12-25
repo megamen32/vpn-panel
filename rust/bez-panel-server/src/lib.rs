@@ -23,6 +23,8 @@ pub mod subscription_sqlx;
 pub mod subscription_token;
 pub mod subscription_v2ray;
 pub mod subscription_vless;
+#[cfg(feature = "subscription-pg-sqlx")]
+pub mod telemetry_migration;
 pub mod transition;
 
 pub use presentation_install::{InstallBaseUrl, InvalidInstallBaseUrl};

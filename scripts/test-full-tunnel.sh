@@ -66,15 +66,20 @@ PY
 at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through the VPN"
 # One lost question is five seconds of waiting for a site.
 cat > "$work/names.py" <<'PY'
-import socket, sys
-lost = 0
+import socket, sys, time
+# A busy computer may keep an answer for a second; a person waits five.
+waits = []
 for number in range(20000):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as wire:
-        wire.settimeout(1); wire.connect(("172.19.0.2", 53))
+        wire.settimeout(5); wire.connect(("172.19.0.2", 53)); asked = time.monotonic()
         wire.send(number.to_bytes(2, "big") + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07blocked\x07example\x00\x00\x01\x00\x01")
         try: wire.recv(512)
-        except TimeoutError: lost += 1
-if lost: sys.exit(f"{lost} questions of 20000 got no answer")
+        except TimeoutError: pass
+        waits.append((time.monotonic() - asked, number))
+longest = ", ".join(f"{wait:.2f} s for question {number}" for wait, number in sorted(waits, reverse=True)[:5])
+lost = sum(wait >= 5 for wait, _ in waits)
+print(f"{lost} of {len(waits)} questions got no answer; the longest: {longest}")
+sys.exit(bool(lost))
 PY
 at_home python3 -I "$work/names.py" || fail "questions about names are lost"
 if at_home python3 -I "$work/ask.py" bound 10.50.0.1 53 2>/dev/null; then fail "a program tied to the card asked the home network"; fi

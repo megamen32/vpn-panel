@@ -3553,6 +3553,16 @@ function browserRecoveryView(data, inProgress, stepsWanted = false) {
     toggleDisabled: inProgress || !canHeal || enabled === null || (!enabled && !linked)};
 }
 let browserRecoveryBusy = false;
+/** What changes outside this page (Chrome got the extension, WSL restarted) is
+    read again while it is looked at; an answer older than an action is dropped. */
+async function renewDesktopState() {
+  const before = bezDesktopState, busy = () => browserRecoveryBusy || wslBusy || bezDesktopBusy || changingConnection;
+  if (!before || busy()) return;
+  const data = await request("/api/v1/state").catch(() => null);
+  if (!data || busy() || bezDesktopState !== before) return;
+  applyDesktopCapabilities(data);
+  renderWsl(data); renderBrowserRecovery(data);
+}
 function renderBrowserRecovery(state, stepsWanted = document.getElementById("browser-steps-toggle").getAttribute("aria-expanded") === "true") {
   const el = id => document.getElementById(id);
   const view = browserRecoveryView(state || {}, browserRecoveryBusy, stepsWanted);
@@ -3619,6 +3629,7 @@ setInterval(()=>{if (activePage === "settings" && !document.hidden) refreshGroup
 setInterval(refreshCliUpdate, 5000);
 setInterval(()=>{if (activePage === "advanced" && !document.hidden) refreshDiagnostics();}, 2500);
 setInterval(()=>{if ((activePage === "advanced" || quickCheckAt) && !document.hidden) refreshAutoHeal();}, 5000);
+setInterval(()=>{if (activePage === "advanced" && !document.hidden) renewDesktopState();}, 5000);
 setInterval(()=>{if (updateView && activePage === "advanced" && !document.hidden) refreshUpdate();}, 5000);
 </script>
 </body>

@@ -192,6 +192,8 @@ try {
   await picture("4-extension");
 } catch (error) {
   console.error("FAILED:", error.message);
+  const known = await fetch("http://127.0.0.1:28110/api/v1/state").then(answer => answer.json()).catch(String);
+  console.error("--- the client says about Chrome\n", JSON.stringify(known.browserRecovery ?? known).slice(0, 3000));
   for (const name of ["panel", "chrome"]) console.error(`--- ${name}\n${heard(name).slice(-3000)}`);
   process.exitCode = 1;
 } finally {

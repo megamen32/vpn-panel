@@ -234,8 +234,13 @@ try{
  if($store -and $certificate){$store.Remove($certificate);$store.Dispose()}
  foreach($name in @('BEZ_TEST_RELEASE_KEY','BEZ_RELEASE_VERSION','BEZ_SOURCE_COMMIT','BEZ_DESKTOP_STATE_DIR','BEZ_HOME','BEZ_RUNTIME_ROOT','BEZ_XRAY_CONFIG')){[Environment]::SetEnvironmentVariable($name,$null,'Process')}
  Remove-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BezVPN' -Recurse -ErrorAction SilentlyContinue
- $left=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($Work,[StringComparison]::OrdinalIgnoreCase)})
- if($left.Count -and -not $failed){throw 'programs of the test still run'}
+ # A check for a new version that has just begun ends by itself.
+ for($try=0;$try -lt 40;$try++){
+  $left=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($Work,[StringComparison]::OrdinalIgnoreCase)})
+  if(-not $left.Count){break}
+  Start-Sleep -Milliseconds 500
+ }
+ if($left.Count -and -not $failed){throw ('programs of the test still run: '+(@($left|ForEach-Object {$_.CommandLine}) -join '; '))}
  Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 }
 if($failed){throw $failed}

@@ -122,6 +122,13 @@ jobs:
             pg_virtualenv python3 "tests/${test}_http.py" target/release/bez-panel-server
           done
 
+      - name: Verify native telemetry migrations in disposable PostgreSQL
+        run: |
+          set -o pipefail
+          binary=$(rustup run "$RUST_TOOLCHAIN" cargo test --locked --features subscription-pg-sqlx --test telemetry_migration_pg --no-run --message-format=json | python3 -c 'import json,sys; paths=[x["executable"] for line in sys.stdin if (x:=json.loads(line)).get("reason")=="compiler-artifact" and x.get("target",{}).get("name")=="telemetry_migration_pg" and x.get("profile",{}).get("test") and x.get("executable")]; assert len(paths)==1; print(paths[0])')
+          pgbin="$(dirname "$(ls -d /usr/lib/postgresql/*/bin/initdb | tail -1)")"
+          bash tests/disposable_pg/run_telemetry_sqlx.sh "$pgbin" "$binary"
+
       - name: Install Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
