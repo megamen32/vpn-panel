@@ -18,8 +18,6 @@ const JOURNAL: &str = "tailscale-smart-state.json";
 const RESOLVER_PREFIX: &str = "/etc/resolver/bez-tailscale-";
 const MAX_CAPTURE: u64 = 8 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
-// Read-only NRPT provider work stays below the Windows status/plan 45s caller cap.
-const NRPT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 // Native ARM64 NRPT reads already take about 20s; mutations also change rules
 // and flush the cache. Keep their finite budget separate from ordinary CLI calls.
 const NRPT_MUTATION_TIMEOUT: Duration = Duration::from_secs(45);
@@ -710,7 +708,10 @@ fn powershell_with_timeout(script: &str, data: &Value, timeout: Duration) -> Res
             .map_err(|e| e.to_string())
     }
 }
-const NRPT_READ_SCRIPT: &str = r#"$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; $r=@(Get-DnsClientNrptRule | Where-Object {$_.Comment -eq $p.owner} | ForEach-Object {[ordered]@{name=$_.Name;namespace=@($_.Namespace);servers=@($_.NameServers|ForEach-Object {[Net.IPAddress]::Parse([string]$_).ToString()});comment=$_.Comment}}); ConvertTo-Json -InputObject $r -Depth 5 -Compress"#;
+/// Where Windows keeps the rules that programs add. Asking PowerShell for them
+/// takes from two to thirty seconds, and every change of the mode asks.
+#[cfg(windows)]
+const NRPT_RULES: &str = r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig";
 
 fn normalize_nrpt_rules(value: Value) -> Result<Vec<Value>, String> {
     let mut rules = value
@@ -756,10 +757,41 @@ fn normalize_nrpt_rules(value: Value) -> Result<Vec<Value>, String> {
     Ok(rules)
 }
 
+/// One rule as the registry has it, nothing when somebody else added it.
+#[cfg(any(windows, test))]
+fn nrpt_rule_of(name: &str, comment: &[String], names: &[String], servers: &str) -> Option<Value> {
+    (comment == [OWNER]).then(|| {
+        json!({"name":name,"namespace":names,"comment":OWNER,
+            "servers":servers.split([';', ',', ' ']).filter(|server| !server.is_empty()).collect::<Vec<_>>()})
+    })
+}
+#[cfg(windows)]
 fn nrpt_read() -> Result<Vec<Value>, String> {
-    let value =
-        powershell_with_timeout(NRPT_READ_SCRIPT, &json!({"owner":OWNER}), NRPT_READ_TIMEOUT)?;
-    normalize_nrpt_rules(value)
+    let Some(rules) = super::windows_registry::machine(NRPT_RULES)? else {
+        return Ok(Vec::new());
+    };
+    let ours = rules
+        .children()?
+        .into_iter()
+        .map(|name| {
+            // Another program may remove its rule at any moment.
+            let Some(rule) = rules.child(&name)? else {
+                return Ok(None);
+            };
+            Ok(nrpt_rule_of(
+                &name,
+                &rule.texts("Comment")?,
+                &rule.texts("Name")?,
+                &rule.texts("GenericDNSServers")?.join(";"),
+            ))
+        })
+        .filter_map(Result::transpose)
+        .collect::<Result<Vec<_>, String>>()?;
+    normalize_nrpt_rules(Value::Array(ours))
+}
+#[cfg(not(windows))]
+fn nrpt_read() -> Result<Vec<Value>, String> {
+    Err("the rules of names exist only on Windows".into())
 }
 fn nrpt_apply(plan: &ClientPlan) -> Result<Vec<Value>, String> {
     powershell_with_timeout("$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd()|ConvertFrom-Json; foreach($n in $p.namespaces){ Add-DnsClientNrptRule -Namespace $n -NameServers $p.gateway -Comment $p.owner -ErrorAction Stop | Out-Null }; Clear-DnsClientCache",
@@ -1437,6 +1469,21 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn a_rule_of_the_registry_is_ours_only_by_its_comment() {
+        let names = [".example.com".to_owned()];
+        let rule = nrpt_rule_of("{1}", &[OWNER.into()], &names, "100.64.0.10;fd7a::1").unwrap();
+        assert_eq!(
+            normalize_nrpt_rules(json!([rule])).unwrap(),
+            [
+                json!({"name":"{1}","namespace":[".example.com"],"servers":["100.64.0.10","fd7a::1"],"comment":OWNER})
+            ]
+        );
+        for comment in [vec![], vec!["Tailscale".to_owned()]] {
+            assert!(nrpt_rule_of("{2}", &comment, &names, "100.64.0.10").is_none());
+        }
+    }
+
+    #[test]
     fn nrpt_readback_normalizes_real_ipaddress_objects() {
         let rules = normalize_nrpt_rules(serialized_ipaddress_rules()).unwrap();
         assert_eq!(rules.len(), 2);
@@ -1608,7 +1655,7 @@ mod lifecycle_tests {
         let result = operation();
         eprintln!(
             "{}",
-            json!({"schema":"bez.windows.nrpt.stage.v1","stage":stage,"elapsedMs":started.elapsed().as_millis(),"ok":result.is_ok(),"readDeadlineMs":NRPT_READ_TIMEOUT.as_millis(),"mutationDeadlineMs":NRPT_MUTATION_TIMEOUT.as_millis()})
+            json!({"schema":"bez.windows.nrpt.stage.v1","stage":stage,"elapsedMs":started.elapsed().as_millis(),"ok":result.is_ok(),"mutationDeadlineMs":NRPT_MUTATION_TIMEOUT.as_millis()})
         );
         result
     }
@@ -1684,24 +1731,6 @@ mod lifecycle_tests {
         Ok(())
     }
 
-    #[cfg(windows)]
-    fn verify_native_ipaddress_serialization() -> Result<(), String> {
-        let stub = "function Get-DnsClientNrptRule { [pscustomobject]@{Name='serialization-fixture';Namespace=@($p.namespaces);NameServers=@([Net.IPAddress]::Parse($p.gateway));Comment=$p.owner} };";
-        let projected = powershell(
-            &format!("{stub}{NRPT_READ_SCRIPT}"),
-            &json!({"owner":OWNER,"gateway":"127.0.0.1","namespaces":["bez-nrpt-regression.invalid",".bez-nrpt-regression.invalid"]}),
-        )?;
-        if !nrpt_scope_matches(
-            &normalize_nrpt_rules(projected)?,
-            &nrpt_fixture_plan("127.0.0.1"),
-        ) {
-            return Err(
-                "actual IPAddress serialization did not preserve the exact NRPT scope".into(),
-            );
-        }
-        Ok(())
-    }
-
     /// Real Windows NRPT effects only. This deliberately does not fabricate a
     /// Tailscale peer, approved route, or claim the full Smart transaction passed.
     #[cfg(windows)]
@@ -1723,14 +1752,9 @@ mod lifecycle_tests {
             powershell_with_timeout(
                 "$ErrorActionPreference='Stop'; $r=@(Get-DnsClientNrptRule | Sort-Object Name | ForEach-Object {[ordered]@{name=$_.Name;namespace=@($_.Namespace);servers=@($_.NameServers);comment=$_.Comment}}); ConvertTo-Json -InputObject $r -Depth 5 -Compress",
                 &json!({}),
-                NRPT_READ_TIMEOUT,
+                NRPT_MUTATION_TIMEOUT,
             )
         };
-        nrpt_stage(
-            "ipaddress-serialization",
-            verify_native_ipaddress_serialization,
-        )
-        .expect("verify actual IPAddress serialization before changing DNS policy");
         nrpt_stage(
             "legacy-journal-load",
             verify_native_legacy_nrpt_journal_load,

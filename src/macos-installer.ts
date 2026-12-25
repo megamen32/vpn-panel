@@ -47,11 +47,11 @@ const MACOS_PRIVILEGE_DIRECT_ADDRESSES = [
 
 /** Installer postinstall binds the privileged helper only to the current console user. */
 /**
- * openSetupApp is for the package's own postinstall only. The same script is
- * also shipped as bez-setup-root, which the client runs to repair privileges;
- * that path must not reopen the setup app.
+ * With a site this is the package's own postinstall: it also sets the client up
+ * for the person at the computer. Without it the same script is shipped as
+ * bez-setup-root, which the client runs to repair privileges.
  */
-export function macosPackagePostinstall(options: { openSetupApp?: boolean } = {}): string {
+export function macosPackagePostinstall(options: { site?: string } = {}): string {
   const payload = macosPrivilegeRootSetupShell(macHostsScript(), MACOS_PRIVILEGE_DIRECT_ADDRESSES);
   return `#!/bin/bash
 set -euo pipefail
@@ -67,32 +67,33 @@ fi
 /bin/bash -s -- "$console_user" <<'BEZ_PACKAGE_PRIVILEGES'
 ${payload}
 BEZ_PACKAGE_PRIVILEGES
-${options.openSetupApp ? macosPackageUpgradeOpenShell() : ""}`;
+${options.site ? macosPackageSetupShell(options.site) : ""}`;
 }
 
-/** Tools the upgrade hand-off runs; tests substitute recording fakes. */
-export type MacosUpgradeOpenTools = { dscl: string; launchctl: string; sudo: string; open: string; app: string };
-const MACOS_UPGRADE_OPEN_TOOLS: MacosUpgradeOpenTools = {
-  dscl: "/usr/bin/dscl",
+/** Tools of the set-up step; tests substitute recording fakes. */
+export type MacosSetupTools = { launchctl: string; sudo: string; client: string; applications: string };
+const MACOS_SETUP_TOOLS: MacosSetupTools = {
   launchctl: "/bin/launchctl",
   sudo: "/usr/bin/sudo",
-  open: "/usr/bin/open",
-  app: "/Applications/Bez.app",
+  client: "/Library/Application Support/BezVPN/runtime/bez",
+  applications: "/Applications",
 };
 
 /**
- * The package replaces only the root-owned runtime. A user who already runs
- * Bez keeps the old user runtime until the setup app adopts the packaged build,
- * so the postinstall opens that app in the user's session without waiting for
- * it. A fresh install is left alone: the user opens the app to sign in.
+ * The client sets itself up as the person at the computer: a new one signs in with
+ * the code that the site put into the name of the package ($1), an existing one is
+ * updated and keeps its account. The client shows a failure itself, and the
+ * application repeats the step, so the package stays installed.
  * Expects console_user and console_uid from the postinstall.
  */
-export function macosPackageUpgradeOpenShell(tools: MacosUpgradeOpenTools = MACOS_UPGRADE_OPEN_TOOLS): string {
+export function macosPackageSetupShell(site: string, tools: MacosSetupTools = MACOS_SETUP_TOOLS): string {
   const q = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  return `bez_home="$(${q(tools.dscl)} . -read "/Users/$console_user" NFSHomeDirectory 2>/dev/null | /usr/bin/awk 'NR==1{print $2}' || true)"
-if [[ "$bez_home" == /* && -x "$bez_home/.local/bin/bez" && -f "$bez_home/Library/Application Support/BezVPN/config.json" ]]; then
-  ${q(tools.launchctl)} asuser "$console_uid" ${q(tools.sudo)} -u "$console_user" ${q(tools.open)} -g -a ${q(tools.app)} || echo "Bez: open Bez to finish the update"
+  const earlier = q(tools.applications + "/Bez.app");
+  return `# The application had another name before 1.5.0.
+if [[ -d ${earlier} && ! -L ${earlier} ]] && /usr/bin/grep -Fq com.bezrabotnyi.bez.setup ${earlier}/Contents/Info.plist; then
+  /bin/rm -rf ${earlier}
 fi
+${q(tools.launchctl)} asuser "$console_uid" ${q(tools.sudo)} -u "$console_user" -H ${q(tools.client)} setup --package "$1" ${q(site)} || echo "BezVPN: open BezVPN from Applications to finish"
 `;
 }
 

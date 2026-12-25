@@ -142,14 +142,20 @@ const STAND_INS: &str = "198.18.0.0/15";
 const STAND_INS_6: &str = "fc00::/18";
 /// Addresses of the tunnel's own card.
 const CARD_ADDRESS: &str = "172.19.0.1/30";
+const CARD_ADDRESS_6: &str = "fdfe:dcba:9876::1/126";
 
-/// The resolvers of this computer as they are without us.
+/// The resolvers of this computer as they are without us. The tunnel opens again
+/// when they change, so its own must never be among them.
 pub fn outer_resolvers(found: impl IntoIterator<Item = IpAddr>) -> BTreeSet<IpAddr> {
     found
         .into_iter()
         .filter(|address| match address {
             IpAddr::V4(four) => !four.is_loopback() && !matches!(four.octets(), [172, 19, 0, _]),
-            IpAddr::V6(six) => !six.is_loopback() && six.segments()[0] & 0xffc0 != 0xfe80,
+            IpAddr::V6(six) => {
+                !six.is_loopback()
+                    && six.segments()[0] & 0xffc0 != 0xfe80
+                    && !matches!(six.segments(), [0xfdfe, 0xdcba, 0x9876, ..])
+            }
         })
         .collect()
 }
@@ -213,7 +219,7 @@ pub fn tunnel(
     let mut card = json!([CARD_ADDRESS]);
     let mut stand_ins = json!({"type":"fakeip","tag":"stand-ins","inet4_range":STAND_INS});
     if ipv6 {
-        card = json!([CARD_ADDRESS, "fdfe:dcba:9876::1/126"]);
+        card = json!([CARD_ADDRESS, CARD_ADDRESS_6]);
         stand_ins["inet6_range"] = json!(STAND_INS_6);
     }
     let mut config = json!({
@@ -632,8 +638,12 @@ mod tests {
     }
     #[test]
     fn our_own_resolver_is_not_an_outer_one() {
-        let found = ["127.0.0.53", "172.19.0.2", "192.168.1.1", "::1", "fe80::1"];
-        let outer = outer_resolvers(found.iter().map(|address| address.parse().unwrap()));
+        // systemd-resolved lists both addresses of the card: the one after ours.
+        let ours = [CARD_ADDRESS, CARD_ADDRESS_6]
+            .map(|card| card.split_once("1/").unwrap().0.to_owned() + "2");
+        let others = ["127.0.0.53", "192.168.1.1", "::1", "fe80::1"].map(String::from);
+        let found = ours.iter().chain(&others);
+        let outer = outer_resolvers(found.map(|address| address.parse().unwrap()));
         assert_eq!(outer, ["192.168.1.1".parse().unwrap()].into());
     }
 }

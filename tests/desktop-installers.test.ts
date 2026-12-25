@@ -7,7 +7,7 @@ import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {existsSync} from "node:fs";
 import {copyDesktopInstallers,installerPlatforms,releasePlatforms} from "../scripts/desktop-installer-artifacts.mjs";
-import {parseArgs,renderTemplate,verifyFile,macosNativeComponentSource,windowsInstallerSource,windowsArchiveExtractionSource,carriesIcon,macosIconset,macosAppPlist} from "../scripts/build-desktop-installers.mjs";
+import {parseArgs,verifyFile,macosNativeComponentSource,windowsInstallerSource,windowsArchiveExtractionSource,carriesIcon,macosIconset,macosAppPlist} from "../scripts/build-desktop-installers.mjs";
 const sha="a".repeat(40),version="1.3.0";
 test("release staging CLI parses installer selection without starting a build",()=>{
  const noInstallers=spawnSync(process.execPath,[
@@ -27,7 +27,6 @@ test("release staging CLI parses installer selection without starting a build",(
 test("installer packaging requires HTTPS origin and pinned source",()=>{
  assert.throws(()=>parseArgs(["--platform","windows-x64","--out","out","--commit",sha,"--base-url","http://example.com"]));
  assert.throws(()=>parseArgs(["--platform","windows-x64","--out","out","--commit","main"]));
- assert.equal(renderTemplate("__BASE_URL__ __VERSION__", {BASE_URL:"https://fixture.invalid",VERSION:version}),"https://fixture.invalid 1.3.0");
 });
 test("all desktop packages are bound to exact release bytes and source before publication",async()=>{
  const root=await mkdtemp(path.join(tmpdir(),"bez-packages-"));const source=path.join(root,"source");const target=path.join(root,"target");
@@ -106,7 +105,6 @@ test("Windows installer embeds the complete shared native client and pinned engi
  assert.ok(source.includes('bez.exe" setup --package "$EXEPATH" "https://vpn.example"'));
  assert.doesNotMatch(source,/powershell|\.ps1/i);
  assert.doesNotMatch(source,/File \/r|File \/oname=(?:native-client|config|state|activation)\./);
- assert.equal(renderTemplate("__COMMIT__",{COMMIT:sha}),sha);
 });
 
 
@@ -161,7 +159,7 @@ test("a Windows program without every image of the icon is refused",async()=>{
  for(const size of [16,20,24,32,48,256])assert.ok(sizes.includes(size),"no icon of size "+size);
 });
 test("the macOS application names its icon and every drawing has the size that iconutil expects",async()=>{
- assert.match(macosAppPlist("1.5.0"),/<key>CFBundleIconFile<\/key><string>Bez<\/string>/);
+ assert.match(macosAppPlist("1.5.0"),/<key>CFBundleIconFile<\/key><string>BezVPN<\/string>/);
  assert.match(macosAppPlist("1.5.0"),/<key>CFBundleShortVersionString<\/key><string>1\.5\.0<\/string>/);
  assert.equal(Object.keys(macosIconset).length,10);
  for(const [name,drawing] of Object.entries(macosIconset)){

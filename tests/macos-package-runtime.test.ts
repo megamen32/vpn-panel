@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, symlinkSync, existsSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { macosPrivilegeSetupShell, macosPrivilegeRootSetupShell, macosPackageOwnershipRepairShell } from "../src/macos-privileges.js";
-import { bezMacInstallerScript, macosPackagePostinstall, macosPackageUpgradeOpenShell } from "../src/macos-installer.js";
+import { bezMacInstallerScript, macosPackagePostinstall, macosPackageSetupShell } from "../src/macos-installer.js";
 import { macosPackagedSetupShell } from "../src/macos-packaged-setup.js";
 
 // The user triggered setup keeps a placeholder where the package installer
@@ -238,64 +238,40 @@ test("setup acquires the runtime lock and re-executes the staged candidate befor
 });
 
 
-test("package postinstall hands an existing install to the setup app; privilege repair does not", () => {
-  const packaged = macosPackagePostinstall({ openSetupApp: true });
-  const repair = macosPackagePostinstall();
-  assert.ok(packaged.endsWith(macosPackageUpgradeOpenShell()));
-  assert.doesNotMatch(repair, /Applications\/Bez\.app/);
+test("the package sets the client up as the person at the computer; the repair of rights does not", () => {
+  const site = "https://vpn.example";
+  const packaged = macosPackagePostinstall({ site }), repair = macosPackagePostinstall();
+  assert.ok(packaged.endsWith(macosPackageSetupShell(site)));
+  assert.doesNotMatch(repair, /setup --package/);
   assert.equal(spawnSync("/bin/bash", ["-n"], { input: packaged, encoding: "utf8" }).status, 0);
-  for (const scenario of ["existing", "fresh", "open-fails"]) {
-    const root = mkdtempSync(join(tmpdir(), "bez-upgrade-open-"));
+  for (const scenario of ["first", "after Bez.app", "another Bez.app", "the client fails"]) {
+    const root = mkdtempSync(join(tmpdir(), "bez-package-setup-"));
     try {
-      const home = join(root, "home"), tools = join(root, "tools"), calls = join(root, "calls");
-      mkdirSync(join(home, ".local/bin"), { recursive: true });
-      mkdirSync(join(home, "Library/Application Support/BezVPN"), { recursive: true });
+      const tools = join(root, "tools"), calls = join(root, "calls"), applications = join(root, "Applications");
+      const earlier = join(applications, "Bez.app");
       mkdirSync(tools);
-      writeFileSync(join(home, ".local/bin/bez"), "#!/bin/bash\n", { mode: 0o755 });
-      if (scenario !== "fresh") writeFileSync(join(home, "Library/Application Support/BezVPN/config.json"), "{}");
+      if (scenario.endsWith("Bez.app")) {
+        mkdirSync(join(earlier, "Contents"), { recursive: true });
+        writeFileSync(join(earlier, "Contents/Info.plist"), scenario === "after Bez.app" ? "com.bezrabotnyi.bez.setup" : "org.example.bez");
+      }
       const fake = (name: string, body: string) => {
         writeFileSync(join(tools, name), "#!/bin/bash\n" + body, { mode: 0o755 });
         return join(tools, name);
       };
-      const shell = macosPackageUpgradeOpenShell({
-        dscl: fake("dscl", "[[ \"$*\" == '. -read /Users/fixture NFSHomeDirectory' ]] && echo \"NFSHomeDirectory: " + home + "\"\n"),
-        launchctl: fake("launchctl", "echo \"launchctl $1 $2\" >> " + quote(calls) + "\nexec \"$" + "{@:3}\"\n"),
-        sudo: fake("sudo", "echo \"sudo $1 $2\" >> " + quote(calls) + "\nexec \"$" + "{@:3}\"\n"),
-        open: fake("open", "echo \"open $*\" >> " + quote(calls) + "\nexit " + (scenario === "open-fails" ? 1 : 0) + "\n"),
-        app: "/Applications/Bez.app",
+      const shell = macosPackageSetupShell(site, {
+        launchctl: fake("launchctl", 'echo "launchctl $1 $2" >> ' + quote(calls) + '\nexec "$' + '{@:3}"\n'),
+        sudo: fake("sudo", 'echo "sudo $1 $2 $3" >> ' + quote(calls) + '\nexec "$' + '{@:4}"\n'),
+        client: fake("it's the client", 'printf "%s\\n" "$@" >> ' + quote(calls) + "\nexit " + (scenario === "the client fails" ? 1 : 0) + "\n"),
+        applications,
       });
-      const run = spawnSync("/bin/bash", ["-c", "set -euo pipefail\nconsole_user=fixture\nconsole_uid=501\n" + shell], { encoding: "utf8" });
+      const file = "/Users/one/Загрузки/BezVPN-AAAA-BBBB-CCCC-DDDD (1).pkg";
+      const run = spawnSync("/bin/bash", ["-c", "set -euo pipefail\nconsole_user=one\nconsole_uid=501\n" + shell, "postinstall", file], { encoding: "utf8" });
       assert.equal(run.status, 0, scenario + ": " + run.stderr);
-      const recorded = existsSync(calls) ? readFileSync(calls, "utf8") : "";
-      if (scenario === "fresh") {
-        assert.equal(recorded, "", "a fresh install waits for the user to sign in");
-      } else {
-        assert.equal(recorded, "launchctl asuser 501\nsudo -u fixture\nopen -g -a /Applications/Bez.app\n");
-      }
-      if (scenario === "open-fails") assert.match(run.stdout, /open Bez to finish the update/);
+      assert.equal(readFileSync(calls, "utf8"), ["launchctl asuser 501", "sudo -u one -H", "setup", "--package", file, site, ""].join("\n"));
+      assert.equal(existsSync(earlier), scenario === "another Bez.app");
+      assert.equal(/open BezVPN from Applications/.test(run.stdout), scenario === "the client fails");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }
 });
-
-test("setup app adopts the packaged runtime before it opens an existing install", () => {
-  const swift = readFileSync(new URL("../scripts/desktop/BezSetup.swift.in", import.meta.url), "utf8");
-  const existing = swift.slice(swift.indexOf("FileManager.default.fileExists(atPath:config)"), swift.indexOf("func runtimeCommit"));
-  const adopt = existing.indexOf('self.run(packageRuntime+"/bez",["runtime","bootstrap",packageRuntime])');
-  const web = existing.indexOf('self.run(cli,["web"])');
-  assert.ok(adopt > 0 && web > adopt, "bootstrap from the package must run before the dashboard opens");
-  assert.match(existing, /if self\.packageNeedsAdoption\(\)/);
-  assert.match(swift, /let packageRuntime = "\/Library\/Application Support\/BezVPN\/runtime"/);
-  const needs = swift.slice(swift.indexOf("func packageNeedsAdoption"), swift.indexOf("func applicationShouldTerminate"));
-  assert.match(needs, /\.local\/lib\/bez-rust\/current/);
-  assert.match(needs, /runtimeCommit\(current\) != shipped/);
-  // Every message the setup app shows must exist, or the app crashes on a missing key.
-  const build = readFileSync(new URL("../scripts/build-desktop-installers.mjs", import.meta.url), "utf8");
-  const start = build.indexOf("const ui={");
-  const ui = build.slice(start, build.indexOf("};", start));
-  const used = new Set([...swift.matchAll(/ui\["([A-Za-z]+)"\]/g)].map((m) => m[1]));
-  used.add("upgradeFailed");
-  for (const key of used) assert.match(ui, new RegExp("[{,]" + key + ":\""), "missing setup message " + key);
-});
-

@@ -20,7 +20,7 @@ export function desktopInstallSection(input:{baseUrl:string;accountId:string;tok
   const invites = readsInvites(BEZ_CLIENT_VERSION);
   const text = input.admin ? {
     title: "Install Bez",
-    introduction: "Standard installer: sign in with your login and password. Personal archive: activation without entering a code, valid for 72 hours. Do not share it with others.",
+    introduction: invites ? "Standard installer: sign in with a login and password on the page of BezVPN. Personal installer: signs in by itself, one device within three days. Do not share it or change its name." : "Standard installer: sign in with your login and password. Personal archive: activation without entering a code, valid for 72 hours. Do not share it with others.",
     unavailable: "installer is not published yet",
     download: "Download",
     personal: "Personal installer",
@@ -29,7 +29,7 @@ export function desktopInstallSection(input:{baseUrl:string;accountId:string;tok
     otherPlatforms: "Android and iOS: use the subscription and connection links below. Linux: "+(invites?"BezVPN is installed with the invitation link above.":"BezVPN comes with version 1.5.0; until then use the configurations in the subscriptions section."),
   } : {
     title: "Установка Bez",
-    introduction: "Обычный установщик: вход по логину и паролю. Персональный архив: активация без ввода кода, действителен 72 часа. Не пересылайте посторонним.",
+    introduction: invites ? "Обычный установщик: вход по логину и паролю на странице BezVPN. Персональный: сам входит в вашу подписку, одно устройство за три дня. Не пересылайте его и не меняйте имя файла." : "Обычный установщик: вход по логину и паролю. Персональный архив: активация без ввода кода, действителен 72 часа. Не пересылайте посторонним.",
     unavailable: "установщик ещё не опубликован",
     download: "Скачать",
     personal: "Персональная сборка",
@@ -45,10 +45,10 @@ export function desktopInstallSection(input:{baseUrl:string;accountId:string;tok
     '<div class="link-item"><strong>'+row.title+'</strong>'+row.platforms.map(p=>{
       const label=p.endsWith("arm64")?(row.title==="macOS"?"Apple Silicon":"ARM64"):(row.title==="macOS"?"Intel":"x64");
       if(!desktopInstallerAvailable(p))return '<p>'+label+': '+text.unavailable+'</p>';
-      return '<div class="link-item-actions"><a class="btn btn-primary btn-sm" href="/install/bez-package/'+p+'">'+text.download+' '+label+'</a>'+(invites&&p.startsWith("windows")
+      return '<div class="link-item-actions"><a class="btn btn-primary btn-sm" href="/install/bez-package/'+p+'">'+text.download+' '+label+'</a>'+(invites
         ?'<button class="btn btn-secondary btn-sm" type="button" data-invite="/api/user/invite/'+escapeHtml(account)+'" data-platform="'+p+'" onclick="personalFile(this)">'+text.personal+' '+label+'</button>'
         :'<form method="post" action="/api/user/bez-installer/'+p+'/'+escapeHtml(account)+'" style="display:inline"><button class="btn btn-secondary btn-sm" type="submit">'+text.personal+' '+label+'</button></form>')+'</div>';
-    }).join("")+
-    '<details><summary>'+text.command+'</summary><code style="display:block;overflow-wrap:anywhere">'+escapeHtml(row.command)+'</code><button class="btn btn-secondary btn-sm" data-copy="'+escapeHtml(row.command)+'" onclick="copyText(this.dataset.copy)">'+text.copy+'</button></details></div>'
+    }).join("")+(invites?"":
+    '<details><summary>'+text.command+'</summary><code style="display:block;overflow-wrap:anywhere">'+escapeHtml(row.command)+'</code><button class="btn btn-secondary btn-sm" data-copy="'+escapeHtml(row.command)+'" onclick="copyText(this.dataset.copy)">'+text.copy+'</button></details>')+'</div>'
   ).join("")+'<p>'+text.otherPlatforms+'</p></div>';
 }

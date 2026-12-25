@@ -133,7 +133,6 @@ pub(crate) fn check_account() -> Result<()> {
     Ok(())
 }
 /// The page has nothing to ask about the subscription.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn signed_in() -> bool {
     state_dir().is_ok_and(|root| {
         !root.join(INVITATION_PROBLEM).exists()

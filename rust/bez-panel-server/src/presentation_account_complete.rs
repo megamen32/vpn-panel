@@ -220,7 +220,12 @@ fn installer_row(
         }
     }).collect::<Vec<_>>().concat();
     let command = html_text(command);
-    format!("<div class=\"link-item\"><strong>{name}</strong>{rows}<details><summary>Команда установки</summary><code style=\"display:block;overflow-wrap:anywhere\">{command}</code><button class=\"btn btn-secondary btn-sm\" data-copy=\"{command}\" onclick=\"copyText(this.dataset.copy)\">Копировать</button></details></div>")
+    let command = if invites {
+        String::new()
+    } else {
+        format!("<details><summary>Команда установки</summary><code style=\"display:block;overflow-wrap:anywhere\">{command}</code><button class=\"btn btn-secondary btn-sm\" data-copy=\"{command}\" onclick=\"copyText(this.dataset.copy)\">Копировать</button></details>")
+    };
+    format!("<div class=\"link-item\"><strong>{name}</strong>{rows}{command}</div>")
 }
 
 fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
@@ -231,7 +236,7 @@ fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
             ("macos-x64", "Intel", prepared.macos_x64),
         ],
         prepared.macos_command,
-        false, // its package does not read its own name yet
+        prepared.invites,
     );
     let windows = installer_row(
         "Windows",
@@ -242,18 +247,20 @@ fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
         prepared.windows_command,
         prepared.invites,
     );
-    let (invite, linux) = if prepared.invites {
+    let (invite, about, linux) = if prepared.invites {
         (
             crate::invitation::section("self", false),
+            "Обычный установщик: вход по логину и паролю на странице BezVPN. Персональный: сам входит в вашу подписку, одно устройство за три дня. Не пересылайте его и не меняйте имя файла.",
             "BezVPN ставится по ссылке для подключения выше.",
         )
     } else {
         (
             String::new(),
+            "Обычный установщик: вход по логину и паролю. Персональный архив: активация без ввода кода, действителен 72 часа. Не пересылайте посторонним.",
             "BezVPN появится в версии 1.5.0, до неё подойдут конфигурации из раздела подписок.",
         )
     };
-    format!("<div class=\"card\"><div class=\"card-header\"><h3>Установка Bez</h3></div>{invite}<p>Обычный установщик: вход по логину и паролю. Персональный архив: активация без ввода кода, действителен 72 часа. Не пересылайте посторонним.</p>{macos}{windows}<p>Android и iOS: используйте ссылки подписки и подключения ниже. Linux: {linux}</p></div>")
+    format!("<div class=\"card\"><div class=\"card-header\"><h3>Установка Bez</h3></div>{invite}<p>{about}</p>{macos}{windows}<p>Android и iOS: используйте ссылки подписки и подключения ниже. Linux: {linux}</p></div>")
 }
 
 /// Pure completion of the authorized account page; intentionally unmounted.

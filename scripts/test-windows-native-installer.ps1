@@ -197,7 +197,7 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   Write-Json $config @{hostname=$hostname;runtime=$PayloadDir;pfx=$pfx;password=$password;code=$code;token=$token;ready=$ready;audit=$audit}
   $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=(Get-Command node.exe).Source;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
   $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
-  [void]$info.ArgumentList.Add((Join-Path $PSScriptRoot 'fixtures/windows-native-installer-server.mjs'));[void]$info.ArgumentList.Add($config)
+  [void]$info.ArgumentList.Add((Join-Path $PSScriptRoot 'fixtures/installer-site.mjs'));[void]$info.ArgumentList.Add($config)
   $fixture=[Diagnostics.Process]::new();$fixture.StartInfo=$info
   Assert-True ($fixture.Start()) 'Installer HTTPS fixture did not start'
   $fixtureOut=$fixture.StandardOutput.ReadToEndAsync();$fixtureError=$fixture.StandardError.ReadToEndAsync()

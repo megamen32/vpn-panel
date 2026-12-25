@@ -11,7 +11,6 @@ mod macos_services;
 #[cfg(not(target_os = "macos"))]
 mod plain_services;
 mod root_code;
-#[cfg(not(target_os = "macos"))]
 mod setup;
 mod signed_update;
 #[cfg(windows)]
@@ -38,10 +37,10 @@ pub fn supports(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
         Some("runtime" | "web" | "tray" | "upgrade" | "auto-update" | "setup-privileges")
-    ) || (cfg!(not(target_os = "macos"))
-        && args
-            .first()
-            .is_some_and(|word| word == "setup" || word == "remove"))
+    ) || args
+        .first()
+        .is_some_and(|word| word == "setup" || (cfg!(not(target_os = "macos")) && word == "remove"))
+        || system::opened_as_application(args)
 }
 fn home() -> Result<PathBuf> {
     let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -110,7 +109,8 @@ pub fn execute(args: &[String]) -> Result<String> {
         }
         #[cfg(windows)]
         ["auto-update","watch"]=>windows::watch_updates(),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "macos")]
+        []=>macos::open_application(),
         ["setup",words @ ..]=>setup::setup(words),
         #[cfg(target_os = "linux")]
         ["remove"]=>linux::remove(false),

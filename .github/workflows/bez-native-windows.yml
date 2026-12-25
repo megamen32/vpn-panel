@@ -10,6 +10,7 @@ on:
       - "scripts/build-desktop-installers.mjs"
       - "scripts/test-windows-*.ps1"
       - "scripts/fixtures/windows-*"
+      - "scripts/fixtures/installer-site.mjs"
       - "tests/fixtures/windows-native-readiness.ps1"
       - "tests/fixtures/windows-native-search-identity.ps1"
       - "tests/windows-native-readiness.test.ts"

@@ -69,6 +69,9 @@ pub(super) fn kick_update() -> Result<()> {
 pub(super) fn authorize_components() -> Result<String> {
     Err("На Linux отдельное разрешение не нужно: BezVPN работает от имени пользователя".into())
 }
+pub(super) fn opened_as_application(_args: &[String]) -> bool {
+    false
+}
 /// Opens the page where there is a desktop; over SSH its address is enough.
 pub(super) fn open_dashboard(place: &str) -> Result<()> {
     let desktop = ["WAYLAND_DISPLAY", "DISPLAY"]

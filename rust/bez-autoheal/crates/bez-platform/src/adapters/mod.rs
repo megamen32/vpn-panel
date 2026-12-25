@@ -35,4 +35,6 @@ pub mod windows_network;
 #[cfg(windows)]
 pub mod windows_proxy;
 #[cfg(windows)]
+mod windows_registry;
+#[cfg(windows)]
 pub mod windows_service;

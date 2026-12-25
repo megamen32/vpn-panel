@@ -131,6 +131,54 @@ pub(super) fn ensure_service(label: &str, enable: bool) -> Result<()> {
     }
     Ok(())
 }
+/// The application in /Applications is this very program, started by the Finder.
+pub(super) fn opened_as_application(args: &[String]) -> bool {
+    let inside = || {
+        std::env::current_exe()
+            .is_ok_and(|own| own.to_string_lossy().contains(".app/Contents/MacOS/"))
+    };
+    args.is_empty() && inside()
+}
+/// Opens the page. The package could have been installed while nobody was signed
+/// in to the computer, or by another person: then it is set up for this one first.
+#[cfg(target_os = "macos")]
+pub(super) fn open_application() -> Result<String> {
+    let package = Path::new(ROOT_PACKAGE);
+    let ready = || -> Result<bool> {
+        let shipped = runtime_update::read_manifest(package)?;
+        let own = runtime_update::current_manifest(&runtime_root()?)?;
+        Ok(
+            own.is_some_and(|own| own.source_commit == shipped.source_commit)
+                || setup::older_than_installed(&shipped.version)?,
+        )
+    };
+    let done = ready().and_then(|ready| {
+        if ready {
+            execute(&["web".into()])
+        } else {
+            let site = String::from_utf8(read_small(&package.join("site"), 256)?)?;
+            setup::install(package, setup::From::Site(site.trim()), true)
+        }
+    });
+    if let Err(error) = &done {
+        show_failure(&error.to_string());
+    }
+    done
+}
+/// Nobody reads the output of an installer, so the reason gets a window.
+#[cfg(target_os = "macos")]
+pub(super) fn show_failure(line: &str) {
+    const SHOW: &str = "on run words\nactivate\ndisplay alert \"BezVPN не установился\" message (item 1 of words) as critical giving up after 600\nend run";
+    let shown = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", SHOW, line])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Err(error) = shown {
+        eprintln!("{error}");
+    }
+}
 /// The name people type.
 pub(super) const LAUNCHER: &str = "bez";
 pub(super) const WITH_TRAY: bool = true;

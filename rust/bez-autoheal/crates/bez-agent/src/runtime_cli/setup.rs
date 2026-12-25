@@ -2,7 +2,7 @@
 //! unpacked folder, needs no administrator, and keeps the settings and the
 //! subscriptions of an existing installation.
 //!
-//! On Linux a person starts it, on Windows the packed installer does.
+//! On Linux a person starts it, on Windows and macOS the packed installer does.
 use super::*;
 use bez_platform::policy::join_link::{self, Invitation};
 
@@ -13,11 +13,14 @@ const ENGINE: [&str; 3] = if cfg!(windows) {
 } else {
     ["xray", "geoip.dat", "geosite.dat"]
 };
-/// Carries the full VPN. A package without it still gives a proxy.
-const TUNNEL: &str = if cfg!(windows) {
-    "sing-box.exe"
+/// Carries the full VPN. A package without it still gives a proxy. On macOS the
+/// administrator's part has it already.
+const TUNNEL: Option<&str> = if cfg!(windows) {
+    Some("sing-box.exe")
+} else if cfg!(target_os = "macos") {
+    None
 } else {
-    "sing-box"
+    Some("sing-box")
 };
 /// What a new installation starts with.
 const FIRST_SETTINGS: [(&str, &str); 5] = [
@@ -30,30 +33,33 @@ const FIRST_SETTINGS: [(&str, &str); 5] = [
 
 /// Where the subscription comes from.
 #[derive(Clone, Copy)]
-enum From<'a> {
+pub(super) enum From<'a> {
     Link(&'a str),
     /// The site gave the file a name with a one-time code in it.
     Package {
         file: &'a str,
         site: &'a str,
     },
+    /// The person signs in later, on the page.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Site(&'a str),
     Nothing,
 }
 
 /// Linux keeps the engine in a folder of its own beside the programs.
 fn engine_folder(programs: &Path) -> Result<PathBuf> {
-    let folder = if cfg!(windows) {
-        programs.to_owned()
-    } else {
+    let folder = if cfg!(target_os = "linux") {
         programs
             .parent()
             .ok_or("не найдена папка распакованного архива")?
             .join("engine")
+    } else {
+        programs.to_owned()
     };
     match ENGINE.iter().find(|name| !folder.join(name).is_file()) {
         None => Ok(folder),
         Some(name) => Err(format!(
-            "в распакованном архиве нет файла engine/{name}: распакуйте архив целиком и запустите setup из него"
+            "в распакованном архиве нет файла {name}: распакуйте архив целиком и запустите setup из него"
         )
         .into()),
     }
@@ -73,7 +79,7 @@ fn new_engine(engine: &Path, bin: &Path) -> Result<Vec<String>> {
     };
     ENGINE
         .into_iter()
-        .chain([TUNNEL])
+        .chain(TUNNEL)
         .filter(|name| engine.join(name).is_file())
         .filter_map(|name| match same(name) {
             Ok(true) => None,
@@ -93,7 +99,7 @@ fn private_folder(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn older_than_installed(package: &str) -> Result<bool> {
+pub(super) fn older_than_installed(package: &str) -> Result<bool> {
     Ok(runtime_update::current_manifest(&runtime_root()?)?
         .is_some_and(|installed| bez_platform::policy::release::newer(&installed.version, package)))
 }
@@ -108,13 +114,22 @@ pub(super) fn setup(words: &[&str]) -> Result<String> {
         _ => Err("setup [ссылка]".into()),
     };
     if let (["--package", ..], Err(error)) = (words, &answer) {
-        // The packed installer has a window and we do not, so it shows this.
-        let line = error.to_string().replace(['\r', '\n'], " ");
-        let _ = fs::write(programs.join("error.txt"), wide_text(&line));
+        tell(&programs, &error.to_string().replace(['\r', '\n'], " "));
     }
     answer
 }
+/// Windows: the packed installer has a window and we do not, so it shows this.
+fn tell(programs: &Path, line: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = programs;
+        macos::show_failure(line);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = fs::write(programs.join("error.txt"), wide_text(line));
+}
 /// As the installer reads it: UTF-16 with its mark.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn wide_text(line: &str) -> Vec<u8> {
     format!("\u{feff}{line}")
         .encode_utf16()
@@ -135,7 +150,7 @@ fn programs() -> Result<PathBuf> {
         .to_owned())
 }
 
-fn install(programs: &Path, from: From, desktop: bool) -> Result<String> {
+pub(super) fn install(programs: &Path, from: From, desktop: bool) -> Result<String> {
     stop_latch()?;
     let engine = engine_folder(programs)?;
     let package = runtime_update::verify_bundle(programs)?;
@@ -176,7 +191,7 @@ fn install(programs: &Path, from: From, desktop: bool) -> Result<String> {
     if desktop && update_enabled()? {
         ensure_service(UPDATE_LABEL, false)?;
     }
-    if desktop && matches!(from, From::Package { .. }) {
+    if desktop && matches!(from, From::Package { .. } | From::Site(_)) {
         system::open_dashboard(if native_cli::signed_in() {
             ""
         } else {
@@ -189,7 +204,8 @@ fn install(programs: &Path, from: From, desktop: bool) -> Result<String> {
         "Весь компьютер через VPN: один раз выполните bezvpn vpn setup, нужен пароль администратора\n"
     };
     Ok(format!(
-        "{done}BezVPN установлен. Страница управления: http://127.0.0.1:28110/\nВ терминале: bezvpn on, bezvpn off, bezvpn status\n{everything}"
+        "{done}BezVPN установлен. Страница управления: http://127.0.0.1:28110/\nВ терминале: {name} on, {name} off, {name} status\n{everything}",
+        name = system::LAUNCHER
     ))
 }
 
@@ -200,6 +216,11 @@ fn subscribe(root: &Path, from: From) -> Result<String> {
     match from {
         From::Nothing => Ok(String::new()),
         From::Link(link) => command(&["source", "add", link]),
+        From::Site(site) => {
+            let origin = join_link::site(site).ok_or("в установщике нет адреса сайта")?;
+            write_private(&root.join(native_cli::HOME_SITE), origin.as_bytes())?;
+            Ok(String::new())
+        }
         From::Package { file, site } => {
             let origin = join_link::site(site).ok_or("в установщике нет адреса сайта")?;
             write_private(&root.join(native_cli::HOME_SITE), origin.as_bytes())?;
@@ -229,10 +250,10 @@ mod tests {
     fn an_incomplete_package_is_refused() {
         let root = std::env::temp_dir().join(format!("bez-setup-{}", std::process::id()));
         let programs = root.join("client");
-        let engine = if cfg!(windows) {
-            programs.clone()
-        } else {
+        let engine = if cfg!(target_os = "linux") {
             root.join("engine")
+        } else {
+            programs.clone()
         };
         for folder in [&programs, &engine, &root.join("bin")] {
             fs::create_dir_all(folder).unwrap();
@@ -241,7 +262,7 @@ mod tests {
             fs::write(engine.join(name), "x").unwrap();
         }
         let error = engine_folder(&programs).unwrap_err().to_string();
-        assert!(error.contains("engine/geosite.dat"), "{error}");
+        assert!(error.contains("geosite.dat"), "{error}");
         fs::write(engine.join("geosite.dat"), "x").unwrap();
         assert_eq!(engine_folder(&programs).unwrap(), engine);
 

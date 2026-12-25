@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
+// The site of the packed installers, for the checks on Windows and macOS.
 // The actual package keeps its production origin. Only its disposable runner
 // resolves that one hostname to this local, authenticated fixture.
 export async function startInstallerFixture(config) {
@@ -52,7 +53,7 @@ export async function startInstallerFixture(config) {
   try {
     for (const address of config.addresses ?? ['127.0.0.1', '::1']) {
       if (!['127.0.0.1', '::1'].includes(address)) throw Error('Fixture must bind only loopback');
-      const server = https.createServer({pfx: fs.readFileSync(config.pfx), passphrase: config.password}, handler);
+      const server = https.createServer(config.pfx ? {pfx: fs.readFileSync(config.pfx), passphrase: config.password} : {cert: fs.readFileSync(config.cert), key: fs.readFileSync(config.key)}, handler);
       server.requestTimeout = 15000; server.headersTimeout = 10000;
       servers.push(server);
       await new Promise((resolve, reject) => {server.once('error', reject); server.listen({host: address, port: config.port ?? 443, ipv6Only: address === '::1'}, resolve);});

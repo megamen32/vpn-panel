@@ -1,0 +1,90 @@
+name: Bez native macOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/bez-autoheal/**"
+      - "config/**"
+      - "src/bez-version.ts"
+      - "src/macos-*.ts"
+      - "scripts/build-desktop-installers.mjs"
+      - "scripts/build-native-runtime.mjs"
+      - "scripts/test-macos-*.sh"
+      - "scripts/fixtures/installer-site.mjs"
+      - "scripts/desktop/dependencies.json"
+      - ".github/workflows/bez-native-macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bez-native-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: "1.82.0"
+
+jobs:
+  package:
+    if: ${{ github.event.repository.private == false }}
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - platform: macos-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install the supported Rust toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --target "${{ matrix.target }}"
+
+      # The installer build works offline from the lock file afterwards.
+      - name: Fetch locked dependencies
+        run: |
+          cargo fetch --locked --target "${{ matrix.target }}" --manifest-path rust/bez-autoheal/Cargo.toml
+          npm ci
+          npm run build
+
+      - name: Test the client on macOS
+        working-directory: rust/bez-autoheal
+        run: cargo test --locked --workspace --target-dir "$RUNNER_TEMP/tests"
+
+      - name: Build the package
+        run: |
+          node scripts/build-desktop-installers.mjs --platform "${{ matrix.platform }}" \
+            --out "$RUNNER_TEMP/installers" --commit "$GITHUB_SHA"
+
+      - name: Install the package and use it
+        timeout-minutes: 15
+        run: scripts/test-macos-package.sh "$(ls "$RUNNER_TEMP"/installers/*/*.pkg)"
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: bez-${{ matrix.platform }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/installers/*/*.pkg
+            ${{ runner.temp }}/installers/*/*.pkg.json
+          if-no-files-found: error
+          retention-days: 7

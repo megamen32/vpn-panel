@@ -2,6 +2,8 @@
 use super::*;
 use bez_platform::adapters::windows_native as os;
 
+/// The name people type.
+pub(super) const LAUNCHER: &str = "bez";
 pub(super) const WITH_TRAY: bool = true;
 /// Where Windows keeps its list of the programs of this user.
 const PROGRAM_ENTRY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\BezVPN";
@@ -53,6 +55,9 @@ pub(super) fn ensure_service(label: &str, _enable: bool) -> Result<()> {
         &environment,
     )?;
     Ok(())
+}
+pub(super) fn opened_as_application(_args: &[String]) -> bool {
+    false
 }
 pub(super) fn open_dashboard(place: &str) -> Result<()> {
     #[link(name = "shell32")]

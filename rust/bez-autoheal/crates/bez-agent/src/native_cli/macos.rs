@@ -148,12 +148,7 @@ pub(super) fn restore_proxy(root: &Path) -> Result<()> {
             "service proxies",
             Box::new(|| {
                 if root.join("service-proxies.plist").exists() {
-                    checked(
-                        &root.join("network-services"),
-                        &["restore-proxies"],
-                        None,
-                        15,
-                    )?;
+                    checked(&network_tool(root), &["restore-proxies"], None, 15)?;
                     if root.join("service-proxies.plist").exists() {
                         return Err("service proxy restoration not verified".into());
                     }
@@ -219,27 +214,13 @@ fn ensure_guard_supervisor(root: &Path) -> Result<()> {
     let config: Value =
         serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
     let guarded = egress::enabled(&config);
-    let path = xray_job()?;
-    let raw = checked(
-        Path::new("/usr/bin/plutil"),
-        &[
-            "-convert",
-            "json",
-            "-o",
-            "-",
-            path.to_str().ok_or("invalid launchd path")?,
-        ],
-        None,
-        4,
-    )?;
-    let value: Value = serde_json::from_str(&raw)?;
-    if value["Label"] != LABEL {
-        return Err("unexpected Xray launchd label".into());
-    }
+    let first = xray_job()?.symlink_metadata().is_err();
+    let value = xray_job_value(root)?;
     let args: Vec<String> = serde_json::from_value(value["ProgramArguments"].clone())?;
     // Off updates leave inactive launchd jobs alone. The next explicit On must
     // still refresh a native TUN/proxy supervisor, even with the egress guard off.
-    if !guarded
+    if !first
+        && !guarded
         && !args
             .first()
             .is_some_and(|value| value.ends_with("/bez-native-xray"))
@@ -418,6 +399,38 @@ pub(super) fn xray_job() -> Result<PathBuf> {
         .join("Library/LaunchAgents")
         .join(format!("{LABEL}.plist")))
 }
+/// The launchd job of the engine, or the one that a new installation starts with.
+fn xray_job_value(root: &Path) -> Result<Value> {
+    let path = xray_job()?;
+    if path.symlink_metadata().is_err() {
+        let log = home()?.join("Library/Logs/BezVPN.log");
+        return Ok(json!({
+            "Label": LABEL,
+            "ProgramArguments": [root.join("bin/xray"), "run", "-config", root.join("config.json")],
+            "RunAtLoad": true,
+            "KeepAlive": true,
+            "StandardOutPath": log,
+            "StandardErrorPath": log,
+        }));
+    }
+    let raw = checked(
+        Path::new("/usr/bin/plutil"),
+        &[
+            "-convert",
+            "json",
+            "-o",
+            "-",
+            path.to_str().ok_or("invalid launchd path")?,
+        ],
+        None,
+        4,
+    )?;
+    let value: Value = serde_json::from_str(&raw)?;
+    if value["Label"] != LABEL {
+        return Err("unexpected Xray launchd label".into());
+    }
+    Ok(value)
+}
 pub(super) fn native_tun_arguments(args: &[String]) -> bool {
     args.iter().any(|a| a.ends_with("/native-xray.py"))
         || (args
@@ -458,23 +471,7 @@ fn xray_job_is_native() -> Result<bool> {
     Ok(native_tun_arguments(&args))
 }
 fn write_xray_job(root: &Path, native: bool) -> Result<()> {
-    let path = xray_job()?;
-    let raw = checked(
-        Path::new("/usr/bin/plutil"),
-        &[
-            "-convert",
-            "json",
-            "-o",
-            "-",
-            path.to_str().ok_or("invalid launchd path")?,
-        ],
-        None,
-        4,
-    )?;
-    let mut value: Value = serde_json::from_str(&raw)?;
-    if value["Label"] != LABEL {
-        return Err("unexpected Xray launchd label".into());
-    }
+    let mut value = xray_job_value(root)?;
     // launchd must reap the entire owned process group if the supervisor dies.
     value["AbandonProcessGroup"] = json!(false);
     value["ProgramArguments"] = if native {
@@ -518,6 +515,10 @@ fn write_xray_job(root: &Path, native: bool) -> Result<()> {
         4,
     );
     remove_if_exists(&temp)?;
+    let path = xray_job()?;
+    let jobs = path.parent().ok_or("launchd folder absent")?;
+    fs::create_dir_all(jobs)?;
+    fs::create_dir_all(home()?.join("Library/Logs"))?;
     atomic_write(&path, convert?.as_bytes())
 }
 fn native_interface(root: &Path) -> Result<Option<String>> {
@@ -958,6 +959,15 @@ pub(super) fn vpn_on(root: &Path, requested: &str) -> Result<()> {
     }
     Ok(())
 }
+/// The package has it; an installation that came without a package has its own.
+fn network_tool(root: &Path) -> PathBuf {
+    let packaged = Path::new(SUPPORT).join("runtime/network-services");
+    if packaged.is_file() {
+        packaged
+    } else {
+        root.join("network-services")
+    }
+}
 fn valid_service_id(id: &str) -> Result<()> {
     if id.len() != 36
         || !id.bytes().enumerate().all(|(i, b)| {
@@ -973,12 +983,7 @@ fn valid_service_id(id: &str) -> Result<()> {
     Ok(())
 }
 pub(super) fn network_payload(root: &Path) -> Result<Value> {
-    let rows: Value = serde_json::from_str(&checked(
-        &root.join("network-services"),
-        &["list"],
-        None,
-        8,
-    )?)?;
+    let rows: Value = serde_json::from_str(&checked(&network_tool(root), &["list"], None, 8)?)?;
     if !rows.is_array() {
         return Err("network service snapshot is not an array".into());
     }
@@ -1008,12 +1013,7 @@ pub(super) fn change_network_service(root: &Path, p: &Value) -> Result<String> {
         }
         .ok_or("invalid proxy port")?
         .to_string();
-        checked(
-            &root.join("network-services"),
-            &["proxy", id, mode, &port],
-            None,
-            20,
-        )?;
+        checked(&network_tool(root), &["proxy", id, mode, &port], None, 20)?;
     } else if action == "dns"
         && row["canDns"] == true
         && matches!(mode, "smart" | "auto" | "custom" | "restore")
@@ -1046,7 +1046,7 @@ pub(super) fn change_network_service(root: &Path, p: &Value) -> Result<String> {
                     }
                 }
                 checked(
-                    &root.join("network-services"),
+                    &network_tool(root),
                     &args.iter().map(String::as_str).collect::<Vec<_>>(),
                     None,
                     20,
