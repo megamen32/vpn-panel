@@ -1,11 +1,12 @@
 //! What a person sets for one network by hand on the page: its proxy and its
 //! DNS servers. macOS allows this to an administrator of the computer without a
-//! password. What was there before lies in a file of that person.
+//! password, but only through its own `networksetup`. What was there before lies
+//! in a file of that person.
 use super::mac_network::{Now, Preferences, Service, PLIST};
-use super::mac_proxy::{failure, Result};
+use super::mac_proxy::{failure, Failure, Result};
 use bez_core::policy::mac_proxy::{
-    choose, given_back, unfinished, unknown_pac, Fields, Mode, Records, Values, DNS_ADDRESSES,
-    DNS_PORT, GROUPS,
+    amounts_to, choose, given_back, orders, unfinished, unknown_pac, Fields, Mode, Records, Values,
+    DNS_ADDRESSES, DNS_PORT,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -93,58 +94,91 @@ fn save(file: &Path, records: &Records) -> Result<()> {
     let bytes = (PLIST.write)(&value).map_err(|_| failed())?;
     crate::line_state::write_atomic(file, &bytes).map_err(|_| failed())
 }
-fn finish(preferences: &Preferences) -> Result<()> {
-    preferences.commit()?;
-    preferences.apply()
+/// Tells the tool of macOS. It may say "done" of what it did not do, so whoever
+/// calls this looks at the settings afterwards.
+fn tell(orders: &[Vec<String>]) -> Result<()> {
+    for order in orders {
+        let done = std::process::Command::new("/usr/sbin/networksetup")
+            .args(order)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|_| failure("system_settings_error", "networksetup"))?;
+        let words = [done.stdout, done.stderr].concat();
+        if String::from_utf8_lossy(&words).contains("admin privileges") {
+            return Err(failure("permission_denied", "networksetup"));
+        }
+        if !done.status.success() {
+            return Err(Failure {
+                native: done.status.code().map(i64::from),
+                ..failure("system_settings_error", "networksetup")
+            });
+        }
+    }
+    Ok(())
 }
-fn chosen(preferences: &Preferences, id: &str) -> Result<Service> {
-    preferences
+fn chosen(id: &str) -> Result<Service> {
+    Preferences::open(NAME)?
         .present()?
         .into_iter()
         .find(|service| service.id == id && service.enabled() && service.kind() != "VPN")
         .ok_or_else(|| failure("service_gone", "select_service"))
 }
-fn set_proxy(file: &Path, id: &str, mode: Mode, port: u16) -> Result<()> {
-    let mut preferences = Preferences::open_to_change(NAME)?;
-    preferences.lock(true)?;
-    let part = chosen(&preferences, id)?
+fn proxy_of(id: &str) -> Result<(String, Fields)> {
+    let service = chosen(id)?;
+    let part = service
         .proxies()
         .ok_or_else(|| failure("service_gone", "read_proxy"))?;
-    let (current, previous) = (part.read(), saved(file)?);
+    Ok((service.name(), part.read()))
+}
+fn bring_proxy(id: &str, wanted: &Fields) -> Result<()> {
+    let (name, now) = proxy_of(id)?;
+    tell(&orders(&name, &now, wanted))?;
+    amounts_to(&proxy_of(id)?.1, wanted)
+        .then_some(())
+        .ok_or_else(|| failure("system_settings_error", "read_proxy"))
+}
+fn set_proxy(file: &Path, id: &str, mode: Mode, port: u16) -> Result<()> {
+    let ((_, current), previous) = (proxy_of(id)?, saved(file)?);
     let (next, record) = choose(id, &current, &previous, mode, port);
     let mut records = previous.clone();
     records.insert(id.into(), record);
     save(file, &records)?;
-    let keys = GROUPS.concat();
-    let changed = part.write(&keys, &next).and_then(|()| finish(&preferences));
-    if changed.is_err() {
-        let back = part
-            .write(&keys, &current)
-            .and_then(|()| finish(&preferences));
-        if back.is_ok() {
-            save(file, &previous)?;
-        }
+    let changed = bring_proxy(id, &next);
+    if changed.is_err() && bring_proxy(id, &current).is_ok() {
+        save(file, &previous)?;
     }
     changed
 }
-/// Without addresses the network decides again.
-fn set_dns(id: &str, addresses: &[&str]) -> Result<()> {
-    let mut preferences = Preferences::open_to_change(NAME)?;
-    preferences.lock(true)?;
-    let part = chosen(&preferences, id)?
+fn dns_of(id: &str) -> Result<(String, Fields)> {
+    let service = chosen(id)?;
+    let part = service
         .dns()
         .ok_or_else(|| failure("service_gone", "read_dns"))?;
-    let current = part.read();
-    let mut next = Fields::new();
-    if !addresses.is_empty() {
-        next.insert(DNS_ADDRESSES.into(), json!(addresses));
-    }
-    let keys = [DNS_ADDRESSES, DNS_PORT];
-    let changed = part.write(&keys, &next).and_then(|()| finish(&preferences));
+    Ok((service.name(), part.read()))
+}
+fn bring_dns(id: &str, addresses: &[&str]) -> Result<()> {
+    let name = dns_of(id)?.0;
+    let words = if addresses.is_empty() {
+        &["Empty"]
+    } else {
+        addresses
+    };
+    let order = [&["-setdnsservers", &name], words].concat();
+    tell(&[order.into_iter().map(str::to_owned).collect()])?;
+    let now = dns_of(id)?.1;
+    let asked = now.get(DNS_ADDRESSES).cloned().unwrap_or(json!([]));
+    (asked == json!(addresses) && !now.contains_key(DNS_PORT))
+        .then_some(())
+        .ok_or_else(|| failure("system_settings_error", "read_dns"))
+}
+/// Without addresses the network decides again.
+fn set_dns(id: &str, addresses: &[&str]) -> Result<()> {
+    let before = dns_of(id)?.1;
+    let changed = bring_dns(id, addresses);
     if changed.is_err() {
-        let _ = part
-            .write(&keys, &current)
-            .and_then(|()| finish(&preferences));
+        let before = before.get(DNS_ADDRESSES).and_then(Value::as_array);
+        let before = before.into_iter().flatten().filter_map(Value::as_str);
+        let _ = bring_dns(id, &before.collect::<Vec<_>>());
     }
     changed
 }
@@ -162,19 +196,15 @@ fn restore(file: &Path) -> Result<()> {
     if records.is_empty() {
         return save(file, &records);
     }
-    let mut preferences = Preferences::open_to_change(NAME)?;
-    preferences.lock(false)?;
-    let mut changed = false;
-    for service in preferences.all()? {
+    let mut elsewhere = records.keys().collect::<Vec<_>>();
+    for service in Preferences::open(NAME)?.present()? {
+        elsewhere.retain(|id| **id != service.id);
         if let (Some(record), Some(part)) = (records.get(&service.id), service.proxies()) {
-            if let Some(next) = given_back(&part.read(), record) {
-                part.write(&GROUPS.concat(), &next)?;
-                changed = true;
+            let now = part.read();
+            if let Some(next) = given_back(&now, record) {
+                tell(&orders(&service.name(), &now, &next))?;
             }
         }
-    }
-    if changed {
-        finish(&preferences)?;
     }
     let now = all_proxies(&Preferences::open(NAME)?)?;
     let left = unfinished(&records, &now);
@@ -187,6 +217,8 @@ fn restore(file: &Path) -> Result<()> {
         .any(|(id, record)| now.get(id).is_some_and(|now| unknown_pac(now, record)));
     let code = if unknown {
         "unknown_pac"
+    } else if left.keys().all(|id| elsewhere.contains(&id)) {
+        "other_place"
     } else {
         "external_change"
     };
@@ -202,6 +234,7 @@ fn words_for_people(code: &str) -> &'static str {
             "В старом снимке не подтверждён адрес PAC, часть настроек прокси сохранена как есть"
         }
         "external_change" => "Часть настроек прокси изменил кто-то другой, они сохранены как есть",
+        "other_place" => "Прокси осталось вернуть в другом сетевом размещении Mac: перейдите в него и выключите BezVPN ещё раз",
         "invalid_request" => "Некорректная настройка сети",
         _ => "macOS не применила настройки сети",
     }

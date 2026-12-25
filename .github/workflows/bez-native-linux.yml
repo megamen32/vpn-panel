@@ -5,24 +5,30 @@ on:
     branches: [main]
     paths:
       - "rust/bez-autoheal/**"
+      - "rust/bez-panel-server/**"
       - "config/**"
       - "src/bez-version.ts"
       - "scripts/build-native-runtime.mjs"
       - "scripts/*-linux-*.sh"
       - "scripts/build-test-update.sh"
       - "scripts/fixtures/*.sh"
+      - "scripts/test-sign-in.sh"
+      - "scripts/fixtures/sign-in.mjs"
       - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-linux.yml"
   pull_request:
     branches: [main]
     paths:
       - "rust/bez-autoheal/**"
+      - "rust/bez-panel-server/**"
       - "config/**"
       - "src/bez-version.ts"
       - "scripts/build-native-runtime.mjs"
       - "scripts/*-linux-*.sh"
       - "scripts/build-test-update.sh"
       - "scripts/fixtures/*.sh"
+      - "scripts/test-sign-in.sh"
+      - "scripts/fixtures/sign-in.mjs"
       - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-linux.yml"
   workflow_dispatch:
@@ -166,3 +172,51 @@ jobs:
           path: ${{ runner.temp }}/release
           if-no-files-found: error
           retention-days: 14
+
+  # The button of the client, the site and back, with nobody's real password.
+  sign-in:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+
+      - name: Take the client that was just packed
+        uses: actions/download-artifact@v4
+        with:
+          name: bez-linux-x64
+          path: ${{ runner.temp }}/package
+
+      - name: Build the panel
+        working-directory: rust/bez-panel-server
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup run "$RUST_TOOLCHAIN" cargo build --locked --features subscription-pg-sqlx
+
+      - name: Sign in through a real Chrome
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet --no-install-recommends dbus-user-session postgresql-common postgresql
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          systemctl --user start dbus.socket
+          scripts/test-sign-in.sh "$RUNNER_TEMP"/package/BezVPN-*.tar.gz \
+            rust/bez-panel-server/target/debug/bez-panel-server "$RUNNER_TEMP/pictures"
+
+      - name: Keep the pictures of the pages
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bezvpn-sign-in
+          path: ${{ runner.temp }}/pictures/*.png
+          if-no-files-found: ignore
+          retention-days: 7

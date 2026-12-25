@@ -66,7 +66,11 @@ function Install-Bez {
     try {
       Stop-BezEarlierPage
       Save-BezAccount
-      $done = Start-Process -FilePath $installer -Wait -PassThru
+      # `-Wait` would also wait for the client that the installer has started,
+      # and that one stays. Without the handle there is no exit code later.
+      $done = Start-Process -FilePath $installer -PassThru
+      [void]$done.Handle
+      $done.WaitForExit()
       if ($done.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $BezClient)) { throw 'BezVPN was not installed; the earlier version stays' }
     } catch {
       if ($running -and (Test-Path -LiteralPath $BezEarlier)) { Invoke-BezEarlier 'connection', $connection }

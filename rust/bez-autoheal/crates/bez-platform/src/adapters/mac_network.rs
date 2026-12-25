@@ -25,16 +25,6 @@ use system_configuration_sys::schema_definitions::{kSCEntNetDNS, kSCEntNetProxie
 extern "C" {
     fn SCError() -> c_int;
 }
-#[link(name = "Security", kind = "framework")]
-extern "C" {
-    fn AuthorizationCreate(
-        rights: *const c_void,
-        environment: *const c_void,
-        flags: u32,
-        authorization: *mut AuthorizationRef,
-    ) -> i32;
-    fn AuthorizationFree(authorization: AuthorizationRef, flags: u32) -> i32;
-}
 const ACCESS_ERROR: c_int = 1003;
 
 fn refused(stage: &str) -> Failure {
@@ -151,7 +141,6 @@ pub const PLIST: Codec = Codec {
 
 pub struct Preferences {
     item: CFType,
-    authorization: AuthorizationRef,
     locked: bool,
 }
 impl Preferences {
@@ -161,42 +150,8 @@ impl Preferences {
         let item = unsafe { SCPreferencesCreate(null(), name.as_concrete_TypeRef(), null()) };
         Ok(Self {
             item: owned(item).ok_or_else(|| refused("sc-open"))?,
-            authorization: null(),
             locked: false,
         })
-    }
-    /// For a person: macOS lets an administrator of the computer change the
-    /// network of the place they are in, and refuses everybody else.
-    pub fn open_to_change(name: &str) -> Result<Self> {
-        let name = CFString::new(name);
-        let mut authorization = null();
-        let answer = unsafe { AuthorizationCreate(null(), null(), 0, &mut authorization) };
-        if answer != 0 {
-            return Err(Failure {
-                native: Some(answer.into()),
-                ..failure("permission_denied", "authorization")
-            });
-        }
-        let item = unsafe {
-            SCPreferencesCreateWithAuthorization(
-                null(),
-                name.as_concrete_TypeRef(),
-                null(),
-                authorization,
-            )
-        };
-        match owned(item) {
-            Some(item) => Ok(Self {
-                item,
-                authorization,
-                locked: false,
-            }),
-            None => {
-                let error = refused("sc-open");
-                unsafe { AuthorizationFree(authorization, 0) };
-                Err(error)
-            }
-        }
     }
     fn raw(&self) -> SCPreferencesRef {
         self.item.as_CFTypeRef()
@@ -239,9 +194,6 @@ impl Preferences {
 impl Drop for Preferences {
     fn drop(&mut self) {
         self.unlock();
-        if !self.authorization.is_null() {
-            unsafe { AuthorizationFree(self.authorization, 0) };
-        }
     }
 }
 fn services(list: CFTypeRef) -> Result<Vec<Service>> {

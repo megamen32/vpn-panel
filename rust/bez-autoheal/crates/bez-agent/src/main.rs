@@ -102,8 +102,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if native_cli::available() && std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_none() {
-        let path = native_cli::state_dir().map_err(|e| -> Box<dyn std::error::Error> { e })?;
-        std::env::set_var("BEZ_DESKTOP_STATE_DIR", &path);
+        // The administrator's part asks a new version who it is without any home.
+        if let Ok(path) = native_cli::state_dir() {
+            std::env::set_var("BEZ_DESKTOP_STATE_DIR", &path);
+        }
     }
     if runtime_cli::supports(&arguments) {
         let output =

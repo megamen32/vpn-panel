@@ -479,12 +479,58 @@ pub fn given_back(current: &Fields, record: &Record) -> Option<Fields> {
 pub fn unfinished(saved: &Records, now: &Values) -> Records {
     let done = |id: &str, record: &Record| {
         now.get(id)
-            .is_some_and(|now| equal_whole(now, &record.original))
+            .is_some_and(|now| amounts_to(now, &record.original))
     };
     saved
         .iter()
         .filter(|(id, record)| !done(id, record))
         .map(|(id, record)| (id.clone(), record.clone()))
+        .collect()
+}
+/// Off is off: macOS keeps the address of a proxy that is switched off, and
+/// nobody misses one that was not there before.
+pub fn amounts_to(now: &Fields, wanted: &Fields) -> bool {
+    GROUPS.iter().all(|group| same_group(now, wanted, group))
+}
+fn same_group(now: &Fields, wanted: &Fields, group: &[&str]) -> bool {
+    let off = |fields: &Fields| fields.get(group[0]).and_then(number).unwrap_or(0) == 0;
+    let nowhere = group[1..].iter().all(|key| !wanted.contains_key(*key));
+    let address = nowhere || equal(now, wanted, &group[1..]);
+    equal(now, wanted, group) || off(now) && off(wanted) && address
+}
+/// What macOS's own `networksetup` has to be told to come from `now` to
+/// `wanted`. It lets an administrator do this without a password, any other
+/// program would have to ask for one every time.
+pub fn orders(service: &str, now: &Fields, wanted: &Fields) -> Vec<Vec<String>> {
+    const NAMES: [(&str, &str); 5] = [
+        ("-setwebproxy", "-setwebproxystate"),
+        ("-setsecurewebproxy", "-setsecurewebproxystate"),
+        ("-setsocksfirewallproxy", "-setsocksfirewallproxystate"),
+        ("-setautoproxyurl", "-setautoproxystate"),
+        ("", "-setproxyautodiscovery"),
+    ];
+    let word = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        value => value.to_string(),
+    };
+    let order = |name: &str, rest: Vec<String>| [vec![name.into(), service.into()], rest].concat();
+    let changed = GROUPS
+        .iter()
+        .zip(NAMES)
+        .filter(|(group, _)| !same_group(now, wanted, group));
+    changed
+        .flat_map(|(group, (place, switch))| {
+            let on = |fields: &Fields| fields.get(group[0]).and_then(number) == Some(1);
+            let address = group[1..].iter().map(|key| wanted.get(*key).map(word));
+            let address = address.collect::<Option<Vec<_>>>().unwrap_or_default();
+            // A new address switches the proxy on by itself.
+            let moved = !address.is_empty() && !equal(now, wanted, &group[1..]);
+            let state = if on(wanted) { "on" } else { "off" };
+            let turned = on(wanted) != (moved || on(now));
+            let moved = moved.then(|| order(place, address));
+            let turned = turned.then(|| order(switch, vec![state.into()]));
+            moved.into_iter().chain(turned)
+        })
         .collect()
 }
 /// The first versions did not write down the address of the PAC file, so it
@@ -552,6 +598,73 @@ mod tests {
         [("service".to_owned(), Service { proxy, eligible })].into()
     }
 
+    // `networksetup` as far as it matters here.
+    fn obeyed(mut now: Fields, orders: &[Vec<String>]) -> Fields {
+        for order in orders {
+            let words = order.iter().map(String::as_str).collect::<Vec<_>>();
+            let kind = |name: &str| match name {
+                name if name.starts_with("-setweb") => "HTTP",
+                name if name.starts_with("-setsecure") => "HTTPS",
+                _ => "SOCKS",
+            };
+            match words[..] {
+                [name, "Wi-Fi", host, port] => {
+                    let kind = kind(name);
+                    now.insert(format!("{kind}Enable"), json!(1));
+                    now.insert(format!("{kind}Proxy"), json!(host));
+                    let port = port.parse::<u16>().unwrap();
+                    now.insert(format!("{kind}Port"), json!(port));
+                }
+                ["-setautoproxyurl", "Wi-Fi", address] => {
+                    now.insert("ProxyAutoConfigEnable".into(), json!(1));
+                    now.insert(PAC_ADDRESS.into(), json!(address));
+                }
+                [name, "Wi-Fi", state @ ("on" | "off")] => {
+                    let key = match name {
+                        "-setautoproxystate" => "ProxyAutoConfigEnable".into(),
+                        "-setproxyautodiscovery" => "ProxyAutoDiscoveryEnable".into(),
+                        name => format!("{}Enable", kind(name)),
+                    };
+                    now.insert(key, json!(i32::from(state == "on")));
+                }
+                _ => panic!("{words:?}"),
+            }
+        }
+        now
+    }
+
+    #[test]
+    fn the_own_tool_of_macos_brings_every_choice_and_the_way_back() {
+        let office = fields(
+            json!({"HTTPEnable": 1, "HTTPProxy": "office", "HTTPPort": 3128,
+            "SOCKSEnable": 0, "SOCKSProxy": "old", "SOCKSPort": 1080}),
+        );
+        for start in [Fields::new(), before(), office] {
+            let (mut now, mut records) = (start.clone(), Records::new());
+            for mode in [Mode::Http, Mode::Off, Mode::Socks, Mode::Http] {
+                let (next, record) = choose("a", &now, &records, mode, 10809);
+                now = obeyed(now.clone(), &orders("Wi-Fi", &now, &next));
+                assert!(amounts_to(&now, &next), "{now:?} {next:?}");
+                assert_eq!(orders("Wi-Fi", &now, &next), Vec::<Vec<String>>::new());
+                records.insert("a".into(), record);
+            }
+            let next = given_back(&now, &records["a"]).unwrap();
+            now = obeyed(now.clone(), &orders("Wi-Fi", &now, &next));
+            let left = unfinished(&records, &[("a".to_owned(), now.clone())].into());
+            assert!(left.is_empty(), "{start:?} {now:?}");
+        }
+        let on = desired(&Fields::new(), Mode::Socks, 10808);
+        let orders = orders("My \"Wi-Fi\"", &Fields::new(), &on);
+        assert_eq!(
+            orders,
+            [[
+                "-setsocksfirewallproxy",
+                "My \"Wi-Fi\"",
+                "127.0.0.1",
+                "10808"
+            ]]
+        );
+    }
     #[test]
     fn our_settings_come_and_go_and_the_rest_is_not_touched() {
         let now = network(before(), true);
