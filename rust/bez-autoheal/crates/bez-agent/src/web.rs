@@ -2263,6 +2263,7 @@ mod tests {
     use super::*;
     use bez_domain::{CandidateState, NetworkContext, NetworkKind, SelectorState};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[cfg(target_os = "linux")]
     use tokio::time::{sleep, Duration};
 
     #[test]
@@ -2538,6 +2539,7 @@ mod tests {
         assert!(!response.body.contains("accepted"));
     }
 
+    #[cfg(target_os = "linux")]
     async fn request(address: std::net::SocketAddr, request: &str) -> String {
         let mut stream = TcpStream::connect(address).await.expect("connect");
         let request = request.replace("127.0.0.1:28110", &format!("127.0.0.1:{}", address.port()));
@@ -2547,6 +2549,7 @@ mod tests {
         String::from_utf8(response).expect("utf8")
     }
 
+    #[cfg(target_os = "linux")]
     async fn post_json(
         address: std::net::SocketAddr,
         target: &str,
@@ -2609,6 +2612,9 @@ mod tests {
         assert_eq!(bodies[0], bodies[1], "there is one web page, not two");
     }
 
+    // On macOS and Windows the installed client answers these requests instead of
+    // the controller, so there is nothing to look at there.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn serves_state_and_dispatches_one_typed_action() {
         let (commands, mut received) = mpsc::channel(1);
@@ -2667,6 +2673,9 @@ mod tests {
         task.await.expect("server task").expect("server result");
     }
 
+    // On macOS and Windows the installed client answers these requests instead of
+    // the controller, so there is nothing to look at there.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn serves_v1_contract_state_session_and_guarded_action() {
         let (commands, mut received) = mpsc::channel(1);

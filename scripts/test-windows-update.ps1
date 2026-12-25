@@ -114,7 +114,7 @@ try{
  $env:BEZ_RUNTIME_ROOT=Join-Path $App 'runtime';$env:BEZ_XRAY_CONFIG=Join-Path $App 'config.json'
  $bez=Join-Path $OldFolder 'bez.exe'
  [void](Client @('setup','--no-desktop'))
- foreach($pair in @(@('native-client.json',(@{schema='bez.native.client.v1';baseUrl=$origin;configToken='a-key';version='0.9.1'}|ConvertTo-Json -Compress)),@('endpoint',"auto-maxspeed`n"),@('auto-update',"enabled=0`n"),@('site-routing.json','{"schema":2,"siteOverrides":{},"groupOverrides":{}}'))){
+ foreach($pair in @(@('native-client.json',(@{schema='bez.native.client.v1';baseUrl=$origin;configToken='a-key';version='0.9.1'}|ConvertTo-Json -Compress)),@('endpoint',"auto-maxspeed`n"),@('auto-by-default',"1`n"),@('auto-update',"enabled=0`n"),@('site-routing.json','{"schema":2,"siteOverrides":{},"groupOverrides":{}}'))){
   [IO.File]::WriteAllText((Join-Path $App $pair[0]),$pair[1],$Utf8)
  }
  $settings=Settings;$engineBefore=Sum (Join-Path $App 'bin\xray.exe')
@@ -139,7 +139,8 @@ try{
  Within 120 {(Page-Is $NewCommit) -and (Tray-Is $NewCommit)} 'the new version did not come'
  if((Installed) -cne $NewCommit){throw 'the programs are not the new ones'}
  if((Sum (Join-Path $App 'bin\xray.exe')) -cne (Sum (Join-Path $NewFolder 'xray.exe'))){throw 'the engine is not the new one'}
- if((Settings) -cne $settings){throw 'the update changed the settings'}
+ $after=Settings
+ if($after -cne $settings){throw ('the update changed the settings: '+$settings+' -> '+$after)}
 
  Say 'An update that was cut off'
  $bez=Join-Path $NewFolder 'bez.exe'

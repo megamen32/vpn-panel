@@ -68,7 +68,7 @@ jobs:
 
       - name: Test the client on macOS
         working-directory: rust/bez-autoheal
-        run: cargo test --locked --workspace --target-dir "$RUNNER_TEMP/tests"
+        run: cargo test --locked --workspace --no-fail-fast --target-dir "$RUNNER_TEMP/tests"
 
       - name: Build the package
         run: |

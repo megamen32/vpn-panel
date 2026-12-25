@@ -2139,7 +2139,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn native_runner_uses_the_canonical_runtime_sibling() {
-        let root = fixture();
+        // The temporary folder of macOS is itself behind a link.
+        let root = fixture().canonicalize().unwrap();
         let release = root.join("release");
         fs::create_dir(&release).unwrap();
         fs::write(release.join("bez"), b"fixture cli").unwrap();

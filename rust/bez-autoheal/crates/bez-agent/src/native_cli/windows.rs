@@ -74,12 +74,17 @@ fn engine_identity(root: &Path) -> Result<u32> {
     egress::owned_child_pid(root, &revision)
 }
 /// Whether the running engine leaves through the network card, past the tunnel
-/// it carries.
-fn keeps_past_tunnels(root: &Path) -> bool {
-    fs::read(root.join("native-xray-proxy-state.json"))
+/// it carries, just when it has to, and works by the present configuration. One
+/// with another configuration ends by itself a moment later, and nobody starts
+/// it again.
+fn works_as_asked(root: &Path, past_tunnels: bool) -> Result<bool> {
+    let revision = hash_bytes(&read_file(&root.join("config.json"), MAX_FILE, false)?);
+    Ok(fs::read(root.join("native-xray-proxy-state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|state| state["pastTunnels"] == true)
+        .is_some_and(|state| {
+            state["pastTunnels"] == past_tunnels && state["configRevision"] == revision
+        }))
 }
 pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
     progress::step(root, ProgressStage::Connecting);
@@ -89,7 +94,7 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
         stop_daemon(root)?;
     }
     let past_tunnels = full_tunnel::requested(root)?.is_some();
-    if loaded(root)? && keeps_past_tunnels(root) != past_tunnels {
+    if loaded(root)? && !works_as_asked(root, past_tunnels)? {
         stop_daemon(root)?;
     }
     if !loaded(root)? {

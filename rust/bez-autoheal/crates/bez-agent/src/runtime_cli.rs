@@ -1310,6 +1310,8 @@ mod tests {
                     Err(error) => panic!("HTTP fixture accept failed: {error}"),
                 }
             };
+            // On macOS a connection does not wait when its listener does not.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .unwrap();
