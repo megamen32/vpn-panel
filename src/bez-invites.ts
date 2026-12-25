@@ -5,7 +5,7 @@ import QRCode from "qrcode";
 import type { DbPool } from "./db.js";
 import { accountFromRequest } from "./auth.js";
 import { bundleByAccount, happDeeplink, subscriptionUrl, v2boxDeeplink } from "./subscriptions.js";
-import { desktopInstallerAvailable, desktopInstallerPath, desktopPlatforms, type DesktopPlatform } from "./bez-desktop-installers.js";
+import { clientProvision, desktopInstallerAvailable, desktopInstallerPath, desktopPlatforms, type DesktopPlatform } from "./bez-desktop-installers.js";
 import { BEZ_CLIENT_VERSION } from "./bez-version.js";
 import { invitePage } from "./invite-page.js";
 
@@ -159,6 +159,6 @@ export function registerInviteRoutes(app: FastifyInstance, deps: { pool: DbPool;
     if ("refused" in taken) return refuse(reply, taken.refused);
     const bundle = await bundleByAccount(pool, taken.accountId);
     if (!bundle) return refuse(reply, "unknown");
-    return closed(reply).send({ schema: "bez.native.provision.v1", version: BEZ_CLIENT_VERSION, baseUrl: base, configToken: bundle.token });
+    return closed(reply).send(clientProvision(base, bundle.token));
   });
 }

@@ -11,6 +11,7 @@ pub mod exit_country;
 pub mod first_choice;
 pub mod full_tunnel;
 pub mod hosts;
+pub mod join_link;
 pub mod log_limits;
 pub mod main_status;
 pub mod release;

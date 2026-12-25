@@ -5,6 +5,8 @@
 # `$work/country` holds the answer, `$work/world.pem` is its certificate.
 # `github.com` gives the files of `$work/releases`; the home router does not know
 # its address, as if the site were closed in this network.
+# `panel.example` is a site with accounts: an invitation is good for the first
+# device that uses it, `$work/account.json` is the configuration it gives.
 # The caller sets `work` (a folder), `xray` and `fail`.
 id=7c1d3c3e-3d53-4d5b-9f0e-6d2a9a1c1f11
 six=; [[ ! -e /proc/net/if_inet6 ]] || six=yes
@@ -27,7 +29,7 @@ the_world() {
   at_home ip link set card0 up; outside ip link set home up
   at_home ip route add default via 10.50.0.1
   if [[ $six ]]; then at_home ip -6 route add default via fd50::1; fi
-  for address in 93.184.0.5 93.184.0.10 93.184.0.20 93.184.0.30 1.1.1.1; do outside ip addr add $address/32 dev lo; done
+  for address in 93.184.0.5 93.184.0.10 93.184.0.20 93.184.0.30 93.184.0.40 1.1.1.1; do outside ip addr add $address/32 dev lo; done
   if [[ $six ]]; then outside ip addr add 2a00:1450::10/128 dev lo nodad; fi
   # Most systems check the way back of every packet.
   at_home sysctl -qw net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.card0.rp_filter=2
@@ -36,12 +38,12 @@ the_world() {
   echo 'hosts: files dns' > /etc/netns/bvhome/nsswitch.conf
   names() { outside dnsmasq --keep-in-foreground --no-resolv --no-hosts --bind-interfaces --pid-file= --log-queries --log-facility="$work/$1.log" --listen-address="$2" "${@:3}" & }
   # The router answers a blocked site with its own address, as a home Smart DNS does.
-  names home-names 10.50.0.1 --address=/blocked.example/10.50.0.9 --address=/direct.example/93.184.0.20 --address=/server.example/93.184.0.5 --address=/nas.lan/10.50.0.9
-  names far-names 1.1.1.1 --address=/blocked.example/93.184.0.10 --address=/direct.example/93.184.0.20 --address=/github.com/93.184.0.30
+  names home-names 10.50.0.1 --address=/blocked.example/10.50.0.9 --address=/direct.example/93.184.0.20 --address=/server.example/93.184.0.5 --address=/nas.lan/10.50.0.9 --address=/panel.example/93.184.0.40
+  names far-names 1.1.1.1 --address=/blocked.example/93.184.0.10 --address=/direct.example/93.184.0.20 --address=/github.com/93.184.0.30 --address=/panel.example/93.184.0.40
   echo FI > "$work/country"
-  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1,DNS:server.example,DNS:github.com -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1,DNS:server.example,DNS:github.com,DNS:panel.example -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
   cat > "$work/world.py" <<'PY'
-import http.server, pathlib, socket, socketserver, ssl, sys, threading
+import http.server, json, pathlib, socket, socketserver, ssl, sys, threading
 here = pathlib.Path(sys.argv[1])
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -73,6 +75,27 @@ class Releases(http.server.SimpleHTTPRequestHandler):
 releases = http.server.ThreadingHTTPServer(("93.184.0.30", 443), Releases)
 releases.socket = safe.wrap_socket(releases.socket, server_side=True)
 start(releases)
+class Panel(Page):
+    taken = {}
+    def answer(self, code, body):
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        given = lambda key: self.answer(200, {"schema": "bez.native.provision.v1", "version": "1.5.0", "baseUrl": "https://panel.example", "configToken": key})
+        if self.path == "/install/bez-activate":
+            return given("GGGG") if asked["login"] == "me" and asked["password"] == 'pass "\\ word' else self.answer(401, {"error": "no"})
+        device = asked["device"]
+        if self.taken.setdefault(self.path, device) != device: return self.answer(410, {"error": "used", "reason": "used"})
+        given(self.path[-4:])
+    def do_GET(self):
+        # The key is the end of the code: an account without servers ends in NNNN.
+        if self.path.startswith("/api/user/client-xray-config") and self.headers["Authorization"] == "Bearer GGGG":
+            return self.answer(200, (here / "account.json").read_bytes())
+        self.answer(404, {"error": "nothing here"})
+panel = http.server.ThreadingHTTPServer(("93.184.0.40", 443), Panel)
+panel.socket = safe.wrap_socket(panel.socket, server_side=True)
+start(panel)
 if sys.argv[2:]: start(Six(("2a00:1450::10", 80), Page), "six")
 start(socketserver.ThreadingUDPServer(("93.184.0.10", 7), Echo))
 PY

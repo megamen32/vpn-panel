@@ -4,6 +4,7 @@
 use super::configuration::{materialize, validate_config, SavedFiles};
 use super::*;
 use bez_import::sources::{self, Change, Choice, Kept, Sources};
+use bez_platform::policy::join_link::{self, Invitation};
 
 const FILE: &str = "sources.json";
 const REFRESH_AFTER_MS: u64 = 12 * 60 * 60 * 1000;
@@ -132,6 +133,9 @@ fn host(url: &str) -> &str {
 
 /// A link to a list, or the servers themselves as text.
 fn add(root: &Path, input: &str, name: Option<&str>) -> Result<String> {
+    if let Some(invitation) = Invitation::read(input) {
+        return invitation::join(root, &invitation, false);
+    }
     let state = load(root)?;
     let input = input.trim();
     let is_address = input.starts_with("https://") || input.starts_with("http://");
@@ -307,7 +311,7 @@ fn save(root: &Path, state: &Sources, next: Sources) -> Result<Sources> {
 }
 
 /// A server that was picked by hand may leave with its subscription.
-fn still_there(endpoint: &str, config: &Value) -> String {
+pub(super) fn still_there(endpoint: &str, config: &Value) -> String {
     let automatic = matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced");
     if automatic || candidates(config).iter().any(|tag| tag == endpoint) {
         endpoint.to_owned()
@@ -317,13 +321,14 @@ fn still_there(endpoint: &str, config: &Value) -> String {
 }
 
 /// For the page: everything but the addresses and the keys.
-fn view(state: &Sources, account: bool) -> Value {
+fn view(state: &Sources, account: bool, site: Option<String>) -> Value {
     let used = sources::in_use(state)
         .iter()
         .map(|server| server.tag.clone())
         .collect::<std::collections::BTreeSet<_>>();
     json!({
         "account": account,
+        "site": site,
         "choice": state.choice,
         "sources": state.sources.iter().map(|source| json!({
             "id": source.id,
@@ -350,7 +355,7 @@ pub(super) fn execute(root: &Path, parts: &[&str]) -> Result<String> {
         save(root, &state, next)
     };
     match parts {
-        ["list", "--json"] => Ok(format!("{}\n", view(&load(root)?, has_account(root)))),
+        ["list", "--json"] => Ok(format!("{}\n", view(&load(root)?, has_account(root), invitation::site()))),
         [] | ["list"] => {
             let state = load(root)?;
             if state.sources.is_empty() {
@@ -378,6 +383,17 @@ pub(super) fn execute(root: &Path, parts: &[&str]) -> Result<String> {
         }
         ["add", input] => add(root, input, None),
         ["add", input, name] => add(root, input, Some(name)),
+        ["join", link] | ["join", link, "--replace"] => {
+            let invitation = Invitation::read(link)
+                .ok_or("Это не ссылка для подключения, она выглядит так: https://сайт/join/код")?;
+            invitation::join(root, &invitation, parts.len() == 3)
+        }
+        ["login", site, name] => {
+            let mut password = String::new();
+            std::io::stdin().read_line(&mut password)?;
+            login(root, site, name, password.trim_end_matches(['\r', '\n']))
+        }
+        ["login", site, name, password] => login(root, site, name, password),
         ["refresh"] => refresh(root, |_| true),
         ["refresh-due"] => refresh_due(root),
         ["refresh", id] => refresh(root, |source| source.id == *id),
@@ -396,8 +412,13 @@ pub(super) fn execute(root: &Path, parts: &[&str]) -> Result<String> {
             apply(Change::Choose(Choice::from((*choice).to_owned())))?;
             done("Выбор сохранён")
         }
-        _ => Err("bez source list|add <ссылка> [название]|refresh [id]|rename <id> <название>|remove <id>|use all|own|<id>".into()),
+        _ => Err("bez source list|add <ссылка> [название]|join <ссылка> [--replace]|login <сайт> <логин>|refresh [id]|rename <id> <название>|remove <id>|use all|own|<id>".into()),
     }
+}
+
+fn login(root: &Path, site: &str, name: &str, password: &str) -> Result<String> {
+    let site = join_link::site(site).ok_or("Нужен адрес сайта, например vpn.example")?;
+    invitation::login(root, &site, name, password)
 }
 
 /// Whether this client is signed in to the panel at all.
@@ -505,7 +526,7 @@ mod tests {
     /// Protects the key inside the address: the page never receives it.
     #[test]
     fn the_page_sees_the_host_but_not_the_key() {
-        let shown = view(&state(), true).to_string();
+        let shown = view(&state(), true, None).to_string();
         assert!(shown.contains("sub.example"));
         for secret in ["secret-key", "one@", "5f6f3c43", "outbound"] {
             assert!(!shown.contains(secret), "{secret}");

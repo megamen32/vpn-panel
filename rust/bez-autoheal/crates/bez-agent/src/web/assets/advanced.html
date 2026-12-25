@@ -608,12 +608,18 @@
 <div class="controls"><button type="button" class="secondary" id="site-portable-export">Экспорт</button><button type="button" class="secondary" id="site-portable-import">Импорт</button><button type="button" class="secondary" id="site-portable-reset">Вернуть рекомендации</button><button type="button" class="secondary" id="site-portable-sync">Обновить рекомендации</button></div>
 <p id="site-portable-status" class="notice" role="status"></p></details></section>
     <section class="panel" id="sources"><h2>Подписки</h2>
-<p class="hint">Сюда можно добавить подписку другого VPN. Её серверы встанут рядом с вашими, и Bez сам выберет лучший.</p>
+<p class="hint">Сюда можно вставить ссылку для подключения с сайта BezVPN или подписку другого VPN: её серверы встанут рядом с вашими, и Bez сам выберет лучший.</p>
 <div id="source-list"></div>
 <label class="row" for="source-choice" id="source-choice-row" hidden><span>Откуда брать серверы</span><select id="source-choice"></select></label>
-<form id="source-form"><label for="source-input">Ссылка на подписку</label>
+<form id="source-form"><label for="source-input">Ссылка</label>
 <textarea id="source-input" rows="2" required spellcheck="false" autocomplete="off" placeholder="https://… или сами серверы: vless://…, по одному в строке"></textarea>
 <div class="controls"><input type="text" id="source-name" maxlength="80" placeholder="Название, если хотите" aria-label="Название подписки"><button class="secondary" type="submit">Добавить</button></div></form>
+<details id="site-login"><summary>Войти по логину и паролю</summary>
+<form id="site-login-form"><p class="hint">Если ссылки для подключения нет. Логин и пароль те же, что на сайте BezVPN.</p>
+<div class="group-fields"><label>Сайт<input type="text" id="site-login-site" required spellcheck="false" autocapitalize="off" placeholder="vpn.example"></label>
+<label>Логин<input type="text" id="site-login-name" required maxlength="128" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+<label>Пароль<input type="password" id="site-login-password" required maxlength="1024" autocomplete="current-password"></label></div>
+<button class="secondary" type="submit">Войти</button></form></details>
 <p id="source-notice" class="notice" role="status" aria-live="polite"></p></section>
     <section class="panel" id="exit-country-settings">
       <h2>Страна выхода</h2>
@@ -1930,6 +1936,8 @@ function renderSources(data){
   const select=document.getElementById("source-choice");
   select.replaceChildren(...choices.map(([value,label])=>new Option(label,value)));
   select.value=data.choice;
+  const site=document.getElementById("site-login-site");
+  if(!site.value)site.value=data.site||"";
 }
 async function loadSources(){
   try{renderSources(await request("/api/sources"))}
@@ -1948,7 +1956,40 @@ async function changeSources(body,busy){
 document.getElementById("source-form").addEventListener("submit",async event=>{
   event.preventDefault();
   const input=document.getElementById("source-input"),name=document.getElementById("source-name");
+  if(invitationSite(input.value)){if(await joinSite(input.value.trim()))input.value="";return}
   if(await changeSources({action:"add",input:input.value,name:name.value},"Скачиваю подписку и проверяю серверы…")){input.value="";name.value=""}
+});
+function invitationSite(link){
+  const found=/^https:\/\/([a-z0-9.:-]+)\/join\/[a-z0-9-]{16,40}\/*(?:[?#].*)?$/i.exec(link.trim());
+  return found?found[1].toLowerCase():"";
+}
+// Any page may open this one with a link in the address, so the site is named
+// and nothing happens without an answer.
+async function joinSite(link){
+  const site=invitationSite(link),output=document.getElementById("source-notice");
+  let now;
+  try{now=await request("/api/sources")}catch(error){output.textContent=error.message;return false}
+  const before=now.site?"\n\nСейчас здесь подписка с сайта "+now.site+", новая её заменит.":"";
+  if(!window.confirm("Подключить этот компьютер к сайту "+site+"? Его серверы увидят, какие сайты вы открываете через VPN."+before))return false;
+  return changeSources({action:"join",input:link,replace:Boolean(now.site)},"Подключаюсь к сайту "+site+"…");
+}
+function invitedHere(){
+  if(!location.hash.startsWith("#join="))return;
+  let link="";
+  try{link=decodeURIComponent(location.hash.slice(6))}catch{}
+  history.replaceState(null,"","#sources");showPage(true);
+  if(invitationSite(link))joinSite(link);
+  else document.getElementById("source-notice").textContent="Ссылка для подключения неполная. Скопируйте её ещё раз целиком и вставьте сюда.";
+}
+document.getElementById("site-login-form").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const field=name=>document.getElementById("site-login-"+name),password=field("password").value;
+  const site=field("site").value.trim();
+  field("password").value="";
+  let now;
+  try{now=await request("/api/sources")}catch(error){document.getElementById("source-notice").textContent=error.message;return}
+  if(now.site&&!window.confirm("Сейчас здесь подписка с сайта "+now.site+". Заменить её подпиской с сайта "+site+"?"))return;
+  await changeSources({action:"login",site,login:field("name").value,password},"Вхожу на сайт "+site+"…");
 });
 document.getElementById("source-choice").addEventListener("change",event=>changeSources({action:"use",choice:event.target.value},"Переключаю серверы…"));
 document.getElementById("source-list").addEventListener("click",event=>{
@@ -3358,8 +3399,9 @@ tailscaleSmartEl("tailscale-smart-apply").onclick=()=>changeTailscaleSmart("appl
 tailscaleSmartEl("tailscale-smart-restore").onclick=()=>changeTailscaleSmart("restore");
 // end tailscale smart controls
 
-window.addEventListener("hashchange", ()=>showPage(true));
+window.addEventListener("hashchange", ()=>{invitedHere();showPage(true)});
 applyDesktopCapabilities(null);
+invitedHere();
 showPage(Boolean(location.hash));
 refresh();
 refreshCliUpdate();

@@ -464,7 +464,7 @@ impl SavedFiles {
     pub(super) fn take(root: &Path, names: &[&str]) -> Result<Self> {
         Self::capture(root, names, loaded(root)?)
     }
-    fn capture(root: &Path, names: &[&str], was_loaded: bool) -> Result<Self> {
+    pub(super) fn capture(root: &Path, names: &[&str], was_loaded: bool) -> Result<Self> {
         let backup = root.join(format!(".native-rollback-{}", secure_token()?));
         fs::create_dir(&backup)?;
         #[cfg(unix)]

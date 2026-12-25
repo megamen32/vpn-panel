@@ -23,6 +23,7 @@ mod first_choice;
 #[cfg(not(target_os = "macos"))]
 pub(crate) mod full_tunnel;
 mod healing;
+mod invitation;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod launchctl_state;
 mod log_limits;

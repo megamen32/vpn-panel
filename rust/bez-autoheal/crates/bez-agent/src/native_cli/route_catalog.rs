@@ -5,8 +5,8 @@ use bez_platform::runtime_update::hash_bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-const CATALOG: &str = "route-catalog.json";
-const BINDINGS: &str = "route-catalog-bindings.json";
+pub(super) const CATALOG: &str = "route-catalog.json";
+pub(super) const BINDINGS: &str = "route-catalog-bindings.json";
 const ENDPOINT_LABELS: &str = "endpoint-labels.json";
 const CATALOG_LIMIT: u64 = 1_048_576;
 

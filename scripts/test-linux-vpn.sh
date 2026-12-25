@@ -143,6 +143,36 @@ boot
 within 30 opens blocked.example site || fail "the VPN did not return after a restart with the kill switch"
 bezvpn off; opens direct.example direct || fail "off did not open the internet"
 
+say "An invitation of a site"
+kept() { inside cat "$home/.local/share/bezvpn/$1"; }
+# The account has the same server under a name of its own.
+python3 -I - <(kept config-base.json) <(kept config.json) > "$work/account.json" <<'PY'
+import json, sys
+base, now = (json.load(open(path)) for path in sys.argv[1:])
+server = next(o for o in now["outbounds"] if o["protocol"] == "vless") | {"tag": "account-server"}
+base["outbounds"].insert(0, server)
+for balancer in base["routing"]["balancers"]: balancer |= {"selector": ["account-server"], "fallbackTag": "account-server"}
+print(json.dumps(base))
+PY
+link=https://panel.example/join/AAAA-BBBB-CCCC
+bezvpn source add "$link-GGGG" || fail "the invitation did not sign in"
+bezvpn source remove "$(bezvpn source list | cut -d' ' -f1)" || fail "the old subscription does not leave"
+bezvpn connection local --unverified
+proxied blocked.example site || fail "the server of the account does not work"
+[[ $(bezvpn source list --json) == *'"site":"panel.example"'* ]] || fail "the page does not name the site of the account"
+bezvpn source add "$link-GGGG" | grep -q 'уже подключён' || fail "the same link does not work twice on the same computer"
+reason=$(bezvpn source add "$link-NNNN" 2>&1) && fail "the account was replaced without a question"
+[[ $reason == *--replace* ]] || fail "the way to replace the account is not named: $reason"
+if bezvpn source join "$link-NNNN" --replace 2> /dev/null; then fail "an account without servers was accepted"; fi
+kept native-client.json | grep -q GGGG || fail "the earlier account did not return"
+proxied blocked.example site || fail "the earlier connection did not return"
+at_home curl --silent --noproxy '*' --max-time 5 --cacert "$work/world.pem" --data '{"device":"somebody-else-1"}' "https://panel.example/join/AAAABBBBCCCCTTTT" > /dev/null
+reason=$(bezvpn source join "$link-TTTT" --replace 2>&1) && fail "a used link was accepted"
+[[ $reason == *"другом устройстве"* ]] || fail "a used link is not explained: $reason"
+reason=$(echo wrong | bezvpn source login panel.example me 2>&1) && fail "a wrong password was accepted"
+[[ $reason == *"не подошли"* ]] || fail "a wrong password is not explained: $reason"
+echo 'pass "\ word' | bezvpn source login panel.example me | grep -q 'уже подключён' || fail "the login and the password do not work"
+
 say "Remove"
 bezvpn connection vpn --unverified
 bezvpn remove --settings || fail "remove"

@@ -49,12 +49,16 @@ function noStore(reply: any) {
 function issue(platform: DesktopPlatform, accountId: string, token: string) {
   return platform.startsWith("macos") ? issueMacosInstallGrant(accountId, token) : issueWindowsInstallGrant(accountId, token);
 }
+/** What an installed client needs of an account. */
+export function clientProvision(baseUrl: string, configToken: string) {
+  return {schema:"bez.native.provision.v1",version:BEZ_CLIENT_VERSION,baseUrl:new URL(baseUrl).origin,configToken};
+}
 export function registerDesktopInstallerRoutes(app: FastifyInstance, deps: {pool: DbPool; baseUrl: string}) {
   // Bounded per-address throttling plus a global concurrency bound for scrypt.
   const attempts = new Map<string, {start: number; count: number}>();
   let authenticating = 0;
   let packaging = 0;
-  const activation = z.object({login:z.string().min(1).max(128), password:z.string().min(1).max(1024), platform:activatedSchema}).strict();
+  const activation = z.object({login:z.string().min(1).max(128), password:z.string().min(1).max(1024), platform:activatedSchema.or(z.literal("client"))}).strict();
   app.post("/install/bez-activate", {bodyLimit:8192}, async (request, reply) => {
     noStore(reply);
     const parsed = activation.safeParse(request.body);
@@ -78,6 +82,8 @@ export function registerDesktopInstallerRoutes(app: FastifyInstance, deps: {pool
       const account = await accountForCredentials(deps.pool,data.login,data.password,"user");
       const bundle = account ? await bundleByAccount(deps.pool,account.id) : null;
       if (!account || !bundle) return reply.code(401).send({error:"Incorrect login or password, or account unavailable"});
+      // An installed client signs in from its own page and needs no installer.
+      if (data.platform === "client") return clientProvision(deps.baseUrl,bundle.token);
       return {grant:issue(data.platform,account.id,bundle.token),platform:data.platform,version:BEZ_CLIENT_VERSION};
     } finally { authenticating--; }
   });

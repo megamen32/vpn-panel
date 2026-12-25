@@ -51,3 +51,36 @@ test("a failed refresh, a plain address and pasted servers are told apart", () =
   assert.deepEqual(pasted("source-list").all("button").map(button => button.dataset.sourceAction), ["rename", "remove"]);
   assert.equal(show({ account: true, choice: "all", sources: [] })("source-choice-row").hidden, true);
 });
+
+const asked = async (hash: string, now: { site: string | null }, answer: boolean) => {
+  const nodes = new Map<string, Node>(), questions: string[] = [], sent: unknown[] = [];
+  const byId = (id: string) => nodes.get(id) ?? nodes.set(id, new Node(id)).get(id)!;
+  const location = { hash };
+  runInNewContext(page.slice(page.indexOf("function invitationSite("), page.indexOf('document.getElementById("site-login-form").addEventListener')) + "\ninvitedHere();", {
+    location, history: { replaceState: (_: null, __: string, next: string) => { location.hash = next; } }, showPage: () => undefined,
+    window: { confirm: (text: string) => { questions.push(text); return answer; } },
+    request: async () => now, changeSources: async (body: unknown) => { sent.push({ ...body as object }); return true; },
+    document: { getElementById: byId },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  return { questions, sent, hash: location.hash, notice: byId("source-notice").textContent };
+};
+
+test("a link from another page signs in only after the answer to a question that names the site", async () => {
+  const link = "https://vpn.example/join/0ABC-DEFG-HJKM-NPQR", hash = "#join=" + encodeURIComponent(link);
+  const yes = await asked(hash, { site: null }, true);
+  assert.match(yes.questions[0], /к сайту vpn\.example\?/);
+  assert.deepEqual(yes.sent, [{ action: "join", input: link, replace: false }]);
+  assert.equal(yes.hash, "#sources");
+  assert.equal((await asked("#join=" + encodeURIComponent(link + "?from=chat#x"), { site: null }, true)).questions.length, 1);
+  const replaced = await asked(hash, { site: "old.example" }, true);
+  assert.match(replaced.questions[0], /подписка с сайта old\.example, новая её заменит/);
+  assert.deepEqual(replaced.sent, [{ action: "join", input: link, replace: true }]);
+  assert.deepEqual((await asked(hash, { site: null }, false)).sent, []);
+  for (const bad of ["https://a@evil.example/join/0ABC-DEFG-HJKM-NPQR", "https://vpn.example/sub/token", "%E0%A4%A"]) {
+    const refused = await asked("#join=" + bad, { site: null }, true);
+    assert.deepEqual([refused.questions, refused.sent], [[], []], bad);
+    assert.match(refused.notice, /неполная/);
+  }
+  assert.equal((await asked("#sources", { site: null }, true)).hash, "#sources");
+});

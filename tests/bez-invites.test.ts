@@ -9,9 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
-import { desktopInstallerAvailable, desktopPlatforms } from "../src/bez-desktop-installers.js";
+import { desktopInstallerAvailable, desktopPlatforms, registerDesktopInstallerRoutes } from "../src/bez-desktop-installers.js";
 import { newInviteCode, readInviteCode, readsInvites, registerInviteRoutes } from "../src/bez-invites.js";
 import { inviteSection } from "../src/bez-desktop-install-ui.js";
+import { hashPassword } from "../src/passwords.js";
 import { runMigrations } from "../src/migrations.js";
 import { BEZ_CLIENT_VERSION } from "../src/bez-version.js";
 import { postgresAvailable, withPostgres } from "./fixtures/isolated-postgres.js";
@@ -54,6 +55,7 @@ test("the way of an invitation", { skip: !postgresAvailable, timeout: 45000 }, (
   const app = Fastify();
   await app.register(cookie);
   registerInviteRoutes(app, { pool, baseUrl: "https://vpn.example/", installers: () => desktopPlatforms.filter(desktopInstallerAvailable) });
+  registerDesktopInstallerRoutes(app, { pool, baseUrl: "https://vpn.example/" });
   const origin = "https://vpn.example";
   const invite = (account: string, session?: string, from = origin) =>
     app.inject({ method: "POST", url: "/api/user/invite/" + account, headers: { origin: from }, cookies: session ? { vpn_panel_sid: session } : {} });
@@ -136,6 +138,12 @@ test("the way of an invitation", { skip: !postgresAvailable, timeout: 45000 }, (
     const unknown = "/join/" + newInviteCode();
     assert.equal((await page(unknown)).statusCode, 404);
     assert.equal((await take(unknown, first)).statusCode, 404);
+
+    // The spare way in: the client's own page asks for a login and a password.
+    await pool.query("update accounts set password_hash = $1 where id = 102", [await hashPassword("a password")]);
+    const signIn = (password: string) => app.inject({ method: "POST", url: "/install/bez-activate", payload: { login: "user", password, platform: "client" } });
+    assert.deepEqual((await signIn("a password")).json(), { schema: "bez.native.provision.v1", version: BEZ_CLIENT_VERSION, baseUrl: origin, configToken: "token-of-user" });
+    assert.equal((await signIn("another")).statusCode, 401);
 
     // A switched off account gives nothing.
     const last = new URL((await invite("self", "user-session")).json().link).pathname;

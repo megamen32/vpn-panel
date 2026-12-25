@@ -1,6 +1,7 @@
 //! Subscriptions of other VPNs on the page: what is there, add, refresh,
 //! rename, remove and the choice of whose servers to use.
 use super::*;
+use bez_platform::policy::join_link::Invitation;
 
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
@@ -19,7 +20,21 @@ fn command(payload: &serde_json::Value) -> Option<Vec<String>> {
     };
     let action = payload["action"].as_str()?;
     let rest = match action {
+        // An account comes only through the question that names its site.
+        "add" if Invitation::read(&text("input")?).is_some() => return None,
         "add" => vec![text("input")?, text("name").unwrap_or_default()],
+        // The page has already asked the person, naming the site.
+        "join" if payload["replace"] == true => vec![text("input")?, "--replace".into()],
+        "join" => vec![text("input")?],
+        "login" => vec![
+            text("site")?,
+            text("login")?,
+            // A password may begin or end with a space.
+            payload["password"]
+                .as_str()
+                .filter(|password| !password.is_empty())?
+                .to_owned(),
+        ],
         "refresh" => text("id").into_iter().collect(),
         "rename" => vec![text("id")?, text("name")?],
         "remove" => vec![text("id")?],
@@ -84,11 +99,27 @@ mod tests {
             command(&json!({"action":"refresh"})).unwrap(),
             ["source", "refresh"]
         );
+        let link = "https://vpn.example/join/0ABC-DEFG-HJKM-NPQR";
+        assert_eq!(
+            command(&json!({"action":"join","input":link})).unwrap(),
+            ["source", "join", link]
+        );
+        assert_eq!(
+            command(&json!({"action":"join","input":link,"replace":true})).unwrap(),
+            ["source", "join", link, "--replace"]
+        );
+        let login = json!({"action":"login","site":"vpn.example","login":"me","password":" p "});
+        assert_eq!(
+            command(&login).unwrap(),
+            ["source", "login", "vpn.example", "me", " p "]
+        );
         for bad in [
             json!({"action":"add","input":" "}),
             json!({"action":"remove"}),
             json!({"action":"rename","id":"source-1"}),
             json!({"action":"list"}),
+            json!({"action":"add","input":format!("{link}?from=chat")}),
+            json!({"action":"login","site":"vpn.example","login":"me","password":""}),
             json!({}),
         ] {
             assert_eq!(command(&bad), None);
