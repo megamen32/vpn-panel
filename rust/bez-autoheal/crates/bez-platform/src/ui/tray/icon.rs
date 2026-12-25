@@ -1,5 +1,5 @@
 //! Pure two-axis macOS icon plan. No routing or connection settings are changed.
-//! The left sign is the tombstone of the application icon: empty when BezVPN is
+//! The left sign is the tombstone of the application icon: empty when Bez is
 //! off, half filled for smart routing, filled when all traffic goes through it.
 use super::DesktopTraySnapshot;
 use serde::Serialize;
@@ -168,8 +168,8 @@ pub fn icon_plan(state: &IconState) -> IconPlan {
             },
         ]
     };
-    let accessibility_label = format!("BezVPN. {routing_label}. {connection_label}");
-    let mut tooltip = format!("BezVPN\n{routing_label}\n{connection_label}");
+    let accessibility_label = format!("Bez. {routing_label}. {connection_label}");
+    let mut tooltip = format!("Bez\n{routing_label}\n{connection_label}");
     if !state.observation_available {
         tooltip.push_str("\nТекущее состояние недоступно");
     }

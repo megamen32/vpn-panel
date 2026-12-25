@@ -9,7 +9,7 @@ test("server-88 generator consumes only the durable active projection after LAN 
     readFile(new URL("../src/cli/_gen-server88-config.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/server88-config.ts", import.meta.url), "utf8"),
   ]);
-  assert.match(source, /const activeProjection\s*=\s*await loadActiveServiceCatalogProjection\(\)/);
+  assert.match(source, /const \{ projection: activeProjection, lanRules \}\s*=\s*await loadActiveServiceCatalogForLan\(\)/);
   assert.match(source, /renderServer88Config\(base, regional,[\s\S]*serviceCatalog: activeProjection/);
   assert.doesNotMatch(source + assembler, /loadServiceCatalog|loadRestrictedServicesCatalog|restricted-services/);
   const { base, regional } = server88FixtureInputs();

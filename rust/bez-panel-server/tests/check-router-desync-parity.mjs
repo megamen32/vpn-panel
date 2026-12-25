@@ -29,7 +29,7 @@ const shell = legacy.adminLayout("__unknown__", adminBody)
   'class="sidebar-link "', 'class="sidebar-link ' + active + '"',
 );
 assert.equal(shell.split(adminBody).length, 2);
-assert.equal(shell.split(active).length, 9);
+assert.equal(shell.split(active).length, 8);
 const body = capture.routerDesyncPage({ reachable: false, error: errorMarker });
 assert.equal(body.split(errorMarker).length, 2);
 
@@ -41,7 +41,7 @@ if (executable === "--refresh-snapshot") {
   assert.equal(await readFile(asset("router-desync-unavailable"), "utf8"), body);
   if (executable) {
     const run = (...args) => execFileSync(executable, args, { encoding: "utf8" });
-    for (const path of ["/admin", "/admin/tests", "/admin/vps", "/admin/devices", "/admin/network",
+    for (const path of ["/admin", "/admin/tests", "/admin/vps", "/admin/network",
       "/admin/smart-dns", "/admin/router/desync", "/install", "unknown-route"]) {
       assert.equal(run("sidebar", path), legacy.adminLayout(path, "<p>fixture</p>"));
     }

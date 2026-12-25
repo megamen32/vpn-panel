@@ -56,6 +56,14 @@ fn read_json(path: &PathBuf) -> io::Result<Value> {
 
 pub fn run(args: &[String]) -> io::Result<()> {
     let bad = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
+    if let [lookup, option, path] = args {
+        if lookup == "--lookups" && option == "--fixture" && !path.is_empty() {
+            let fixture = read_json(&absolute(path)?)?;
+            let requests = benchmark_plan::lookup_requests(&fixture).map_err(bad)?;
+            println!("{}", serde_json::to_string(&requests)?);
+            return Ok(());
+        }
+    }
     let (fixture, output, template) = options(args).map_err(bad)?;
     let fixture = absolute(fixture)?;
     let output = absolute(output)?;

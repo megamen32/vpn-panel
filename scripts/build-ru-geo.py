@@ -20,6 +20,10 @@ source format (plain JSON). sing-box 1.12 removed the legacy geosite/geoip
 rule fields and 1.13 dropped them outright, so a sing-box client expresses
 the Russian exception as a rule set instead of a geo code, and the source
 format is used because it needs no sing-box compiler on the build host.
+
+Set BEZ_RU_GEO_ENGINE to the absolute path of a reviewed bez-plan binary to
+use the Rust transformation. Explicit native failures do not fall back;
+downloads, destination writes and validators remain in this adapter.
 """
 from __future__ import annotations
 
@@ -300,6 +304,59 @@ def validate_singbox_sets(out_dir: str) -> None:
                 raise SystemExit(f"{name} carries an empty rule")
 
 
+def derived_assets(geoip_raw, geosite_raw):
+    with open(geoip_raw, "rb") as handle:
+        geoip = extract(handle.read(), set(GEOIP_CODES))
+    with open(geosite_raw, "rb") as handle:
+        geosite = extract(handle.read(), set(GEOSITE_CODES))
+    rules: list[str] = []
+    buckets: dict[str, list[str]] = {"domain": [], "domain_suffix": [], "domain_keyword": []}
+    for payload in (body for field, wire, body in iter_fields(geosite) if field == 1 and wire == 2):
+        rules.extend(domain_rules(payload))
+        for name, values in singbox_domain_rules(payload).items():
+            buckets[name].extend(values)
+    if not rules:
+        raise SystemExit("the RU geosite entry carries no usable domain rules")
+    cidrs = singbox_ip_cidrs(geoip, "RU")
+    if not cidrs:
+        raise SystemExit("the RU geoip entry carries no usable address ranges")
+    return geoip, geosite, rules, buckets, cidrs
+
+
+def rust_assets(engine, geoip_raw, geosite_raw, work):
+    if not os.path.isabs(engine):
+        raise SystemExit("RU geo Rust engine requires an absolute path")
+    # Python's ipaddress changed the spelling of IPv4-mapped IPv6 across runtimes.
+    mapped = "dotted" if "." in ipaddress.IPv6Address("::ffff:192.0.2.1").compressed else "hex"
+    with tempfile.TemporaryDirectory(prefix="native.", dir=work) as staging:
+        try:
+            result = subprocess.run(
+                [engine, "ru-geo-build", geoip_raw, geosite_raw, staging, mapped],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120, check=True,
+            )
+            data = json.loads(result.stdout)
+            rules, buckets, cidrs, skipped = (data[key] for key in ("domains", "buckets", "cidrs", "skipped"))
+            if not isinstance(buckets, dict) or set(buckets) != {"domain", "domain_suffix", "domain_keyword"}:
+                raise ValueError("invalid native domain buckets")
+            if not rules or not cidrs or any(
+                not isinstance(items, list) or not all(isinstance(item, str) for item in items)
+                for items in (rules, cidrs, *buckets.values())
+            ) or not isinstance(skipped, list) or any(type(count) is not int or count < 0 for count in skipped):
+                raise ValueError("invalid native routing metadata")
+            with open(os.path.join(staging, "geoip.dat"), "rb") as handle:
+                geoip = handle.read()
+            with open(os.path.join(staging, "geosite.dat"), "rb") as handle:
+                geosite = handle.read()
+            if not geoip or not geosite:
+                raise ValueError("invalid staged native databases")
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+            raise SystemExit("RU geo Rust engine failed; no assets were published") from None
+    for count in skipped:
+        if count:
+            print(f"skipped {count} keyword/regexp entries", file=sys.stderr)
+    return geoip, geosite, rules, buckets, cidrs
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default="/etc/vpn-panel/xray-geo-ru")
@@ -315,20 +372,12 @@ def main() -> int:
         download(GEOIP_URLS, geoip_raw, args.proxy or None)
         download(GEOSITE_URLS, geosite_raw, args.proxy or None)
 
-        with open(geoip_raw, "rb") as handle:
-            geoip = extract(handle.read(), {code.upper() for code in GEOIP_CODES})
-        with open(geosite_raw, "rb") as handle:
-            geosite_raw_bytes = handle.read()
-        geosite = extract(geosite_raw_bytes, {code.upper() for code in GEOSITE_CODES})
-        # The plain Xray subscription inlines the Russian domains instead of
-        # referring to a geosite category, so the same list is written next to
-        # the databases.
-        rules: list[str] = []
-        for field, wire, payload in iter_fields(geosite):
-            if field == 1 and wire == 2 and payload is not None:
-                rules.extend(domain_rules(payload))
-        if not rules:
-            raise SystemExit("the RU geosite entry carries no usable domain rules")
+        engine = os.environ.get("BEZ_RU_GEO_ENGINE")
+        if engine is None:
+            assets = derived_assets(geoip_raw, geosite_raw)
+        else:
+            assets = rust_assets(engine, geoip_raw, geosite_raw, work)
+        geoip, geosite, rules, singbox_domain_buckets, singbox_cidrs = assets
         domains = json.dumps({"built_at": "", "domains": rules}, ensure_ascii=False)
 
         out_dir = args.out
@@ -356,18 +405,10 @@ def main() -> int:
         # and one that carries the Russian address ranges. The source format
         # is used because it is read straight from the panel's own public URL
         # and needs no sing-box compiler here.
-        singbox_domain_buckets: dict[str, list[str]] = {"domain": [], "domain_suffix": [], "domain_keyword": []}
-        for field, wire, payload in iter_fields(geosite):
-            if field == 1 and wire == 2 and payload is not None:
-                for name, values in singbox_domain_rules(payload).items():
-                    singbox_domain_buckets[name].extend(values)
         singbox_domains = {
             "version": 3,
             "rules": [{name: singbox_domain_buckets[name] for name in ("domain", "domain_suffix", "domain_keyword")}],
         }
-        singbox_cidrs = singbox_ip_cidrs(geoip, "RU")
-        if not singbox_cidrs:
-            raise SystemExit("the RU geoip entry carries no usable address ranges")
         singbox_ips = {"version": 3, "rules": [{"ip_cidr": singbox_cidrs}]}
         for name, payload in (
             ("singbox-ru-domains.json", json.dumps(singbox_domains, ensure_ascii=False)),

@@ -1,5 +1,7 @@
 //! Detached shape of the sing-box document over already prepared policy.
-//! DNS, routes, inbound options and endpoint rendering remain caller-owned.
+//! Explicit wire projection; endpoint admission and routing effects remain caller-owned.
+#[path = "subscription_sing_box_http.rs"]
+pub mod http;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
@@ -305,4 +307,63 @@ mod wire_tests {
             SerializationError::InvalidPreparedPolicy
         );
     }
+}
+
+/// Construct the existing subscription policy without changing endpoint
+/// admission or ranking. RU rule sets are served by the configured panel; a
+/// Full configuration does not depend on fetching them.
+pub fn standard_sing_box_subscription(
+    endpoints: Vec<PreparedEndpoint<'_, serde_json::Value>>,
+    mode: Mode,
+    public_base_url: &str,
+) -> Result<serde_json::Value, SerializationError> {
+    use serde_json::json;
+
+    let dns = json!({
+        "servers": [
+            {"type":"local","tag":"local"},
+            {"type":"https","tag":"remote","server":"1.1.1.1","detour":"proxy"},
+            {"type":"https","tag":"bootstrap","server":"1.1.1.1","path":"/dns-query"}
+        ],
+        "rules": [{"ip_is_private":true,"server":"local"},{"server":"remote","strategy":"ipv4_only"}],
+        "final":"remote",
+    });
+    let inbounds =
+        json!([{"type":"mixed","tag":"mixed-in","listen":"127.0.0.1","listen_port":2080}]);
+    let mut rules = vec![json!({"ip_is_private":true,"outbound":"direct"})];
+    if mode == Mode::Ru {
+        rules.extend([
+            json!({"rule_set":"geosite-ru","outbound":"direct"}),
+            json!({"rule_set":"geoip-ru","outbound":"direct"}),
+        ]);
+    }
+
+    let mut route = json!({
+        "default_domain_resolver":{"server":"bootstrap","strategy":"ipv4_only"},
+        "rules":rules,
+        "final":"proxy",
+        "auto_detect_interface":true,
+    });
+    if mode == Mode::Ru {
+        let base = public_base_url.trim_end_matches('/');
+        route["rule_set"] = json!([
+            {"type":"remote","tag":"geosite-ru","format":"source","url":format!("{base}/geo/singbox-ru-domains.json"),"download_detour":"direct","update_interval":"24h"},
+            {"type":"remote","tag":"geoip-ru","format":"source","url":format!("{base}/geo/singbox-ru-ips.json"),"download_detour":"direct","update_interval":"24h"}
+        ]);
+    }
+    serialize_sing_box(
+        endpoints,
+        mode,
+        public_base_url,
+        PreparedPolicy {
+            dns,
+            route,
+            inbounds,
+            urltest_options: Some(UrlTestOptions {
+                url: "https://www.gstatic.com/generate_204",
+                interval: "30s",
+                tolerance: 50,
+            }),
+        },
+    )
 }

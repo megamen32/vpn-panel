@@ -1,5 +1,7 @@
-import { scopeActor } from "./endpoint-scope-audit.js";
+import {assertLegacyCatalogOwner,ServiceCatalogOwnerConflictError} from "./service-catalog-owner-fence.js";
+import {FixtureLegacySecureState,LegacySecureOwnerConflict,sameFixtureSecureOrigin} from "./secure-owner-adapter.js";
 import crypto from "node:crypto";
+import { isIPv6 } from "node:net";
 import { runLocalVpnTestMatrix } from "./local-vpn-test-runner.js";
 import { checkMacosToken } from "./macos-token.js";
 import { checkBearerKey } from "./api-key.js";
@@ -9,7 +11,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readFile } from "node:fs/promises";
 import fastify from "fastify";
-import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
 import formbody from "@fastify/formbody";
 import QRCode from "qrcode";
@@ -72,7 +74,6 @@ import { registerMacosRoutes } from "./macos-api.js";
 import { macosInstallerScript } from "./macos-installer.js";
 import { registerWindowsRoutes } from "./windows-api.js";
 import { registerDesktopInstallerRoutes } from "./bez-desktop-installers.js";
-import { registerInviteRoutes } from "./bez-invites.js";
 import { registerBezSupportRoutes, getBezDeviceReports } from "./bez-support.js";
 import {
   happAddInstall,
@@ -82,7 +83,7 @@ import {
   happInstallDeeplink,
   happUpdateInstall,
 } from "./happ-api.js";
-import { accountPage, adminPage, installPage, landingPage, loginPage, smartDnsPage, testsPage, userDetailPage, vpsPage, xrayPolicyPage } from "./pages.js";
+import { accountPage, adminPage, smartDnsPage, testsPage, userDetailPage, vpsPage } from "./pages.js";
 import { deServerConfig, serverConfig, clientsForEndpoint } from "./xray-configs.js";
 import {
   getSystemStats,
@@ -118,6 +119,7 @@ import {
   loadServiceCatalog,
   normalizeServiceWorkIn,
   saveServiceCatalog,
+  serviceCatalogPath,
   ServiceCatalogRevisionConflictError,
   validateServiceCatalog,
   validateServiceTargetCapabilities,
@@ -372,10 +374,102 @@ function asArray(value: string | string[] | undefined): string[] {
   return Array.isArray(value) ? value : [value];
 }
 
+/** Load canonical assets once at startup. A compiled package never falls
+ * back to checkout files. */
+function readPublicPage(name: "landing" | "install" | "login-body" | "page-shell"): Promise<string> {
+  const asset = import.meta.url.endsWith(".ts")
+    ? "../rust/bez-panel-server/src/presentation_assets/" + name + ".html"
+    : "./public-" + name + ".html";
+  return readFile(new URL(asset, import.meta.url), "utf8");
+}
+
+export async function registerPublicLandingRoute(app: FastifyInstance): Promise<void> {
+  const html = await readPublicPage("landing");
+  app.get("/", async (_request: FastifyRequest, reply: FastifyReply) => reply.type("text/html").send(html));
+}
+
+const installOriginMarker = "https://bez-install-origin-fixture.invalid";
+
+// Same deliberately small grammar as Rust's InstallBaseUrl. Do not use
+// WHATWG normalization: it can hide raw controls, credentials or shell syntax.
+function safeInstallBaseUrl(input: string): string | undefined {
+  const base = input.replace(/\/+$/, "");
+  const scheme = /^https?:\/\//i.exec(base);
+  if (!scheme || /[^\x21-\x7e]/.test(base)) return undefined;
+  const rest = base.slice(scheme[0].length);
+  const slash = rest.indexOf("/");
+  const authority = slash < 0 ? rest : rest.slice(0, slash);
+  const pathname = slash < 0 ? "" : rest.slice(slash + 1);
+  if (!/^(?:[A-Za-z0-9._~\/:@!&()*+,;=-]|%[0-9A-Fa-f]{2})*$/.test(pathname)) return undefined;
+  const validPort = (port: string) => /^[0-9]+$/.test(port) && Number(port) <= 65535;
+  if (authority.startsWith("[")) {
+    const parsed = /^\[([0-9A-Fa-f:.]+)\](?::([0-9]+))?$/.exec(authority);
+    if (!parsed || !isIPv6(parsed[1]) || (parsed[2] !== undefined && !validPort(parsed[2]))) return undefined;
+  } else {
+    const [host, port, ...extra] = authority.split(":");
+    const labels = host.replace(/\.$/, "").split(".");
+    if (extra.length || labels.some(label => !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label))
+      || (port !== undefined && !validPort(port))) return undefined;
+  }
+  return base;
+}
+
+export async function registerPublicInstallRoute(app: FastifyInstance, configuredBaseUrl: string): Promise<void> {
+  const base = safeInstallBaseUrl(configuredBaseUrl);
+  const template = await readPublicPage("install");
+  const parts = template.split(installOriginMarker);
+  if (parts.length !== 3) throw new Error("Invalid packaged installation guide");
+  // Base is shell-quote safe, and '&' is the only HTML metacharacter admitted.
+  const html = base === undefined ? undefined : parts.join(base.replaceAll("&", "&amp;"));
+  app.get("/install", async (_request: FastifyRequest, reply: FastifyReply) => {
+    if (html === undefined) return reply.code(503).type("text/plain").send("Installation guide unavailable");
+    return reply.type("text/html").send(html);
+  });
+}
+
+type LoginPresentation = (kind: "admin" | "user", error?: "bad credentials") => string;
+
+/** Preload only the fixed four pages that the existing Fastify handlers show.
+ * This boundary never examines request data, credentials or session state. */
+export async function loadLoginPresentation(): Promise<LoginPresentation> {
+  const [shell, body] = await Promise.all([readPublicPage("page-shell"), readPublicPage("login-body")]);
+  const marker = {
+    pageTitle: "__BEZ_PAGE_TITLE_45B4__",
+    pageBody: "__BEZ_PAGE_BODY_45B4__",
+    title: "__BEZ_LOGIN_TITLE_45B4__",
+    subtitle: "__BEZ_LOGIN_SUBTITLE_45B4__",
+    action: "__BEZ_LOGIN_ACTION_45B4__",
+    error: "__BEZ_LOGIN_ERROR_45B4__",
+  };
+  if ([marker.pageTitle, marker.pageBody].some(part => shell.split(part).length !== 2)
+    || [marker.title, marker.subtitle, marker.action, marker.error].some(part => body.split(part).length !== 2)) {
+    throw new Error("Invalid packaged login presentation");
+  }
+  const alert = '<div class="tag tag-error" style="margin-bottom:16px;justify-content:center">bad credentials</div>';
+  function compile(title: string, subtitle: string, action: string) {
+    const template = body.replace(marker.title, title).replace(marker.subtitle, subtitle).replace(marker.action, action);
+    const page = shell.replace(marker.pageTitle, title);
+    return {
+      initial: page.replace(marker.pageBody, () => template.replace(marker.error, "")),
+      failed: page.replace(marker.pageBody, () => template.replace(marker.error, alert)),
+    };
+  }
+  const pages = {
+    admin: compile("BezVPN Admin", "Administrative access", "/api/admin/login"),
+    user: compile("BezVPN", "VPN access", "/api/user/login"),
+  };
+  return (kind, error) => error === "bad credentials" ? pages[kind].failed : pages[kind].initial;
+}
 async function main(): Promise<void> {
+  await assertLegacyCatalogOwner(serviceCatalogPath());
   const config = loadAppConfig();
+  // Explicit disposable fixture mode only; the normal legacy startup is
+  // unchanged. The adapter rejects real configured paths before creating PG.
+  const guardedSecure = process.env.VPN_PANEL_LEGACY_SECURE_FIXTURE === "1"
+    ? await FixtureLegacySecureState.open(config.secureConfigPath)
+    : null;
   const pool = createPool(config);
-  const secure = await loadSecureConfig(config.secureConfigPath);
+  const secure = guardedSecure?.view ?? await loadSecureConfig(config.secureConfigPath);
   const secureConfigPath = config.secureConfigPath;
 
   // Save secure config back to disk (used by VPS CRUD)
@@ -383,10 +477,15 @@ async function main(): Promise<void> {
     const { writeFile } = await import("node:fs/promises");
     await writeFile(path, JSON.stringify(cfg, null, 2), "utf8");
   }
+  async function mutateSecureVps(change: (next: SecureConfig) => void): Promise<void> {
+    if (guardedSecure) { await guardedSecure.mutate(change); return; }
+    change(secure);
+    await saveSecureConfig(secure, secureConfigPath);
+  }
   // Auto-migrate legacy vps → vps_list
   if (secure.vps_list.length === 0 && secure.vps.host) {
     const legacyId = secure.vps.host.replace(/[^a-zA-Z0-9-]/g, "-").toLowerCase();
-    secure.vps_list.push({
+    await mutateSecureVps(next => { next.vps_list.push({
       id: legacyId,
       host: secure.vps.host,
       port: secure.vps.port,
@@ -395,8 +494,7 @@ async function main(): Promise<void> {
       private_key: secure.vps.private_key || "",
       passphrase: secure.vps.passphrase || "",
       label: secure.vps.label || "VPS",
-    });
-    await saveSecureConfig(secure, secureConfigPath);
+    }); });
     console.log(`Migrated legacy vps → vps_list: ${legacyId} (${secure.vps.host})`);
   }
 
@@ -447,12 +545,12 @@ async function main(): Promise<void> {
     return checkApiKey(request, config.healthApiKey);
   }
 
-  app.get("/", async (_request, reply) => reply.type("text/html").send(landingPage(config.publicBaseUrl)));
-  app.get("/install", async (_request, reply) => reply.type("text/html").send(installPage(config.publicBaseUrl)));
+  const loginPage = await loadLoginPresentation();
+  await registerPublicLandingRoute(app);
+  await registerPublicInstallRoute(app, config.publicBaseUrl);
   registerMacosRoutes(app, { baseUrl: config.publicBaseUrl, pool, secure });
   registerWindowsRoutes(app, { baseUrl: config.publicBaseUrl, pool });
   registerDesktopInstallerRoutes(app, {baseUrl:config.publicBaseUrl,pool});
-  registerInviteRoutes(app, {baseUrl:config.publicBaseUrl,pool});
   registerBezSupportRoutes(app, {baseUrl:config.publicBaseUrl,pool});
 
   const macosInstaller = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -740,7 +838,7 @@ async function main(): Promise<void> {
     try {
       await saveServiceCatalog(updated, undefined, { expectedRevision: revision, allowMissingExpectedRevision: !draft.persisted });
     } catch (error: unknown) {
-      if (error instanceof ServiceCatalogRevisionConflictError) {
+      if (error instanceof ServiceCatalogRevisionConflictError || error instanceof ServiceCatalogOwnerConflictError) {
         return reply.code(409).send({ error: error.message });
       }
       throw error;
@@ -1027,14 +1125,14 @@ async function main(): Promise<void> {
     const body = z.object({ scope: z.enum(["all", "working"]) }).parse(request.body);
     const user = await getUser(pool, params.id);
     if (!user) return reply.code(404).send({ error: "user not found" });
-    await setUserEndpointScope(pool, params.id, body.scope, scopeActor(account.login, request.ip, request.headers["user-agent"]));
+    await setUserEndpointScope(pool, params.id, body.scope);
     return { ok: true };
   });
 
   app.post("/api/admin/clients/grant-all", async (request, reply) => {
     const account = await requireRole(pool, request, reply, "admin");
     if (!account) return;
-    const result = await grantAllEndpointsToAllUsers(pool, scopeActor(account.login, request.ip, request.headers["user-agent"]));
+    const result = await grantAllEndpointsToAllUsers(pool);
     request.log.info(
       { admin: account.login, ...result },
       "bulk grant: all endpoints to all users",
@@ -1045,7 +1143,7 @@ async function main(): Promise<void> {
   app.post("/api/admin/clients/grant-working", async (request, reply) => {
     const account = await requireRole(pool, request, reply, "admin");
     if (!account) return;
-    const result = await grantWorkingEndpointsToAllUsers(pool, scopeActor(account.login, request.ip, request.headers["user-agent"]));
+    const result = await grantWorkingEndpointsToAllUsers(pool);
     request.log.info(
       { admin: account.login, ...result },
       "bulk grant: working endpoints to all users",
@@ -2218,24 +2316,26 @@ async function main(): Promise<void> {
   app.post("/api/admin/vps/config", async (request, reply) => {
     const account = await requireRole(pool, request, reply, "admin");
     if (!account) return;
+    if (guardedSecure && !sameFixtureSecureOrigin(request.headers, config.publicBaseUrl)) return reply.code(403).send({ error: "Origin rejected" });
     const body = request.body as { label?: string; host?: string; port?: number; username?: string; password?: string; private_key?: string };
-    if (!body.host || !body.label) return reply.code(400).send({ error: "Host and label are required" });
+    const {host,label}=body;
+    if (!host || !label) return reply.code(400).send({ error: "Host and label are required" });
     try {
-      const id = body.host.replace(/[^a-zA-Z0-9-]/g, "-").toLowerCase();
+      const id = host.replace(/[^a-zA-Z0-9-]/g, "-").toLowerCase();
       if (secure.vps_list.find(v => v.id === id)) return reply.code(400).send({ error: "VPS with this host already exists" });
-      secure.vps_list.push({
+      await mutateSecureVps(next => { next.vps_list.push({
         id,
-        host: body.host,
+        host,
         port: body.port || 22,
         username: body.username || "root",
         password: body.password || "",
         private_key: body.private_key || "",
         passphrase: "",
-        label: body.label,
-      });
-      await saveSecureConfig(secure, secureConfigPath);
+        label,
+      }); });
       return { ok: true, id };
     } catch (err) {
+      if (err instanceof LegacySecureOwnerConflict) return reply.code(409).send({ error: err.message });
       return reply.code(500).send({ error: String(err) });
     }
   });
@@ -2298,12 +2398,13 @@ async function main(): Promise<void> {
   app.put("/api/admin/vps/config", async (request, reply) => {
     const account = await requireRole(pool, request, reply, "admin");
     if (!account) return;
+    if (guardedSecure && !sameFixtureSecureOrigin(request.headers, config.publicBaseUrl)) return reply.code(403).send({ error: "Origin rejected" });
     const body = request.body as { id?: string; label?: string; host?: string; port?: number; username?: string; password?: string; private_key?: string };
     if (!body.id) return reply.code(400).send({ error: "VPS id is required" });
     const idx = secure.vps_list.findIndex(v => v.id === body.id);
     if (idx === -1) return reply.code(404).send({ error: "VPS not found" });
     const existing = secure.vps_list[idx];
-    secure.vps_list[idx] = {
+    await mutateSecureVps(next => { next.vps_list[idx] = {
       ...existing,
       label: body.label || existing.label,
       host: body.host || existing.host,
@@ -2311,21 +2412,20 @@ async function main(): Promise<void> {
       username: body.username || existing.username,
       password: body.password !== undefined ? body.password : existing.password,
       private_key: body.private_key !== undefined ? body.private_key : existing.private_key,
-    };
-    await saveSecureConfig(secure, secureConfigPath);
+    }; });
     return { ok: true };
   });
 
   app.delete("/api/admin/vps/config", async (request, reply) => {
     const account = await requireRole(pool, request, reply, "admin");
     if (!account) return;
+    if (guardedSecure && !sameFixtureSecureOrigin(request.headers, config.publicBaseUrl)) return reply.code(403).send({ error: "Origin rejected" });
     const body = request.body as { id?: string };
     if (!body.id) return reply.code(400).send({ error: "VPS id is required" });
     const idx = secure.vps_list.findIndex(v => v.id === body.id);
     if (idx === -1) return reply.code(404).send({ error: "VPS not found" });
     if (secure.vps_list.length <= 1) return reply.code(400).send({ error: "Cannot delete the last VPS" });
-    secure.vps_list.splice(idx, 1);
-    await saveSecureConfig(secure, secureConfigPath);
+    await mutateSecureVps(next => { next.vps_list.splice(idx, 1); });
     return { ok: true };
   });
 
@@ -2508,7 +2608,7 @@ async function main(): Promise<void> {
     // A bundle whose endpoints the format cannot carry is a problem of the
     // client configuration, not a failure of the panel: the client shows the
     // reason to the user, and the operator sees it in the log.
-    const status = error instanceof SmartDnsPolicyConflictError
+    const status = error instanceof SmartDnsPolicyConflictError || error instanceof LegacySecureOwnerConflict
       ? 409
       : error instanceof z.ZodError
       ? 400

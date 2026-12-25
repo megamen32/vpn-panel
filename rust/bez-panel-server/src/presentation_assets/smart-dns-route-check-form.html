@@ -1,0 +1,15 @@
+<div class="card" id="smart-dns-check">
+      <div class="card-header"><h3>Check a URL or domain</h3></div>
+      <form method="get" action="/admin/smart-dns#smart-dns-check" style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">
+        <div class="form-group" style="flex:1 1 340px;margin-bottom:0">
+          <label>URL / domain</label>
+          <input class="input" id="smart-dns-check-input" name="check" placeholder="telegram.org / https://chatgpt.com / ya.ru" value="@@VALUE@@" @@FOCUS@@>
+        </div>
+        <button class="btn btn-primary" type="submit">Check the route</button>
+        <button class="btn btn-secondary" type="button" onclick="quickVpnRoute('vpn')">+ VPN</button>
+        <button class="btn btn-quiet" type="button" onclick="quickVpnRoute('direct')">+ Direct</button>
+      </form>
+      <p style="margin:8px 0 0;font-size:12px;color:var(--text-muted)">The quick buttons update the selected DNS and VPN scopes; delivery is shown below.</p>
+      <p style="margin:10px 0 0;font-size:13px;color:var(--text-muted)">Examples: <a href="/admin/smart-dns?check=antigravity.google#smart-dns-check">Antigravity (VUSA)</a> · <a href="/admin/smart-dns?check=chatgpt.com#smart-dns-check">ChatGPT</a> · <a href="/admin/smart-dns?check=instagram.com#smart-dns-check">Instagram (LAN only)</a> · <a href="/admin/smart-dns?check=ya.ru#smart-dns-check">ya.ru (direct)</a></p>
+      @@VERDICT@@
+    </div>

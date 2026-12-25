@@ -1,0 +1,640 @@
+[
+  {
+    "id": "defaults",
+    "secure": {
+      "nodes": [],
+      "vps_list": []
+    },
+    "overrides": null,
+    "edge": null,
+    "approvedOutput": null,
+    "display": {
+      "targetsPath": "/fixture/smart-edge-targets.json",
+      "state": {
+        "activeEdgeId": "vusa"
+      },
+      "targets": [
+        {
+          "id": "finland",
+          "label": "finland / Helsinki edge",
+          "sshHost": "192.0.2.16",
+          "sshUser": "root",
+          "publicIp": "192.0.2.16",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "fi-vpn.example.com"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": "www.google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            }
+          ]
+        },
+        {
+          "id": "vpn2",
+          "label": "vpn2 / DE edge",
+          "sshHost": "vpn2.example.com",
+          "sshUser": "root",
+          "publicIp": "192.0.2.15",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "vpn2.example.com",
+            "cdn.example.net",
+            "cdn2.example.net",
+            "vd.example.com"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            },
+            {
+              "sni": ".v.gptadmin.example.com",
+              "backend": "127.0.0.1:8445"
+            },
+            {
+              "sni": "tg.example.com",
+              "backend": "127.0.0.1:8447"
+            },
+            {
+              "sni": "ya.ru",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "smart-us.runet.example.com",
+              "backend": "192.0.2.17:443"
+            },
+            {
+              "sni": "full-us.runet.example.com",
+              "backend": "192.0.2.17:443"
+            }
+          ]
+        },
+        {
+          "id": "vusa",
+          "label": "vusa / US edge",
+          "sshHost": "vusa.example.com",
+          "sshUser": "root",
+          "publicIp": "192.0.2.10",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "vusa.example.com",
+            "tgweb.example.net",
+            "vusa-cdn.example.net"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            },
+            {
+              "sni": "www.google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "smart-de.runet.example.com",
+              "backend": "192.0.2.17:443"
+            },
+            {
+              "sni": "full-de.runet.example.com",
+              "backend": "192.0.2.17:443"
+            }
+          ]
+        }
+      ]
+    },
+    "capabilities": [
+      {
+        "id": "finland",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "fi"
+      },
+      {
+        "id": "vpn2",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "proxy"
+      },
+      {
+        "id": "vusa",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "us-auto",
+        "dedicatedPublicDnsProfile": "vusa"
+      }
+    ]
+  },
+  {
+    "id": "known-vps",
+    "secure": {
+      "nodes": [],
+      "vps_list": [
+        {
+          "id": "vusa",
+          "host": "vusa.example.com",
+          "label": "Known fixture",
+          "username": "fixture-admin",
+          "port": 22,
+          "password": "SYNTHETIC-NEVER-EXPORT",
+          "private_key": "SYNTHETIC-NEVER-EXPORT",
+          "passphrase": "SYNTHETIC-NEVER-EXPORT"
+        }
+      ]
+    },
+    "overrides": null,
+    "edge": {
+      "activeEdgeId": "unknown"
+    },
+    "approvedOutput": null,
+    "display": {
+      "targetsPath": "/fixture/smart-edge-targets.json",
+      "state": {
+        "activeEdgeId": "vusa"
+      },
+      "targets": [
+        {
+          "id": "vusa",
+          "label": "Known fixture",
+          "sshHost": "vusa.example.com",
+          "sshUser": "fixture-admin",
+          "publicIp": "192.0.2.10",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "vusa.example.com",
+            "tgweb.example.net",
+            "vusa-cdn.example.net"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            },
+            {
+              "sni": "www.google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "smart-de.runet.example.com",
+              "backend": "192.0.2.17:443"
+            },
+            {
+              "sni": "full-de.runet.example.com",
+              "backend": "192.0.2.17:443"
+            }
+          ]
+        }
+      ]
+    },
+    "capabilities": [
+      {
+        "id": "vusa",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "us-auto",
+        "dedicatedPublicDnsProfile": "vusa"
+      }
+    ]
+  },
+  {
+    "id": "unknown-vps",
+    "secure": {
+      "nodes": [],
+      "vps_list": [
+        {
+          "id": "fixture-unknown",
+          "host": "unknown.example.test",
+          "label": "Unknown fixture",
+          "username": "fixture-admin",
+          "port": 22,
+          "password": "SYNTHETIC-NEVER-EXPORT",
+          "private_key": "SYNTHETIC-NEVER-EXPORT",
+          "passphrase": "SYNTHETIC-NEVER-EXPORT"
+        }
+      ]
+    },
+    "overrides": null,
+    "edge": null,
+    "approvedOutput": null,
+    "display": {
+      "targetsPath": "/fixture/smart-edge-targets.json",
+      "state": {
+        "activeEdgeId": "finland"
+      },
+      "targets": [
+        {
+          "id": "finland",
+          "label": "Unknown fixture",
+          "sshHost": "unknown.example.test",
+          "sshUser": "fixture-admin",
+          "publicIp": "192.0.2.16",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "fi-vpn.example.com"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": "www.google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            }
+          ]
+        }
+      ]
+    },
+    "capabilities": [
+      {
+        "id": "finland",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "fi"
+      }
+    ]
+  },
+  {
+    "id": "override-replace",
+    "secure": {
+      "nodes": [],
+      "vps_list": []
+    },
+    "overrides": [
+      {
+        "id": "vusa",
+        "sshHost": "fixture.example.test",
+        "publicIp": "203.0.113.8",
+        "sshUser": "test-user",
+        "label": "Replacement",
+        "ownSni": [
+          "one.example.test"
+        ],
+        "specialRoutes": [
+          {
+            "sni": " special.example.test ",
+            "backend": " 127.0.0.1:1234 ",
+            "label": "omitted"
+          }
+        ],
+        "private_key": "SYNTHETIC-NEVER-EXPORT",
+        "password": "SYNTHETIC-NEVER-EXPORT"
+      },
+      {
+        "id": "a-2",
+        "sshHost": "2.example.test",
+        "publicIp": "203.0.113.2"
+      },
+      {
+        "id": "a-10",
+        "sshHost": "10.example.test",
+        "publicIp": "203.0.113.10"
+      }
+    ],
+    "edge": {
+      "activeEdgeId": "a-2",
+      "lastAction": "validate",
+      "lastActionAt": "2026-01-01T00:00:00Z",
+      "lastActionStatus": "ok",
+      "lastActionOutput": "synthetic safe output",
+      "lastPrimaryIp": "SYNTHETIC-NEVER-EXPORT"
+    },
+    "approvedOutput": "synthetic safe output",
+    "display": {
+      "targetsPath": "/fixture/smart-edge-targets.json",
+      "state": {
+        "activeEdgeId": "a-2",
+        "lastAction": "validate",
+        "lastActionStatus": "ok",
+        "lastActionOutput": "synthetic safe output"
+      },
+      "targets": [
+        {
+          "id": "a-10",
+          "label": "a-10",
+          "sshHost": "10.example.test",
+          "sshUser": "root",
+          "publicIp": "203.0.113.10",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": []
+        },
+        {
+          "id": "a-2",
+          "label": "a-2",
+          "sshHost": "2.example.test",
+          "sshUser": "root",
+          "publicIp": "203.0.113.2",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": []
+        },
+        {
+          "id": "finland",
+          "label": "finland / Helsinki edge",
+          "sshHost": "192.0.2.16",
+          "sshUser": "root",
+          "publicIp": "192.0.2.16",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "fi-vpn.example.com"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": "www.google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            }
+          ]
+        },
+        {
+          "id": "vpn2",
+          "label": "vpn2 / DE edge",
+          "sshHost": "vpn2.example.com",
+          "sshUser": "root",
+          "publicIp": "192.0.2.15",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "vpn2.example.com",
+            "cdn.example.net",
+            "cdn2.example.net",
+            "vd.example.com"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            },
+            {
+              "sni": ".v.gptadmin.example.com",
+              "backend": "127.0.0.1:8445"
+            },
+            {
+              "sni": "tg.example.com",
+              "backend": "127.0.0.1:8447"
+            },
+            {
+              "sni": "ya.ru",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "smart-us.runet.example.com",
+              "backend": "192.0.2.17:443"
+            },
+            {
+              "sni": "full-us.runet.example.com",
+              "backend": "192.0.2.17:443"
+            }
+          ]
+        },
+        {
+          "id": "vusa",
+          "label": "Replacement",
+          "sshHost": "fixture.example.test",
+          "sshUser": "test-user",
+          "publicIp": "203.0.113.8",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "one.example.test"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": "special.example.test",
+              "backend": "127.0.0.1:1234"
+            }
+          ]
+        }
+      ]
+    },
+    "capabilities": [
+      {
+        "id": "a-10",
+        "publicDnsEdge": false,
+        "lanEgress": false
+      },
+      {
+        "id": "a-2",
+        "publicDnsEdge": false,
+        "lanEgress": false
+      },
+      {
+        "id": "finland",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "fi"
+      },
+      {
+        "id": "vpn2",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "proxy"
+      },
+      {
+        "id": "vusa",
+        "publicDnsEdge": false,
+        "lanEgress": false
+      }
+    ]
+  },
+  {
+    "id": "ignore-incomplete",
+    "secure": {
+      "nodes": [],
+      "vps_list": []
+    },
+    "overrides": {
+      "targets": [
+        {
+          "id": "invalid",
+          "sshHost": "",
+          "publicIp": "203.0.113.2"
+        }
+      ]
+    },
+    "edge": null,
+    "approvedOutput": null,
+    "display": {
+      "targetsPath": "/fixture/smart-edge-targets.json",
+      "state": {
+        "activeEdgeId": "vusa"
+      },
+      "targets": [
+        {
+          "id": "finland",
+          "label": "finland / Helsinki edge",
+          "sshHost": "192.0.2.16",
+          "sshUser": "root",
+          "publicIp": "192.0.2.16",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "fi-vpn.example.com"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": "www.google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            }
+          ]
+        },
+        {
+          "id": "vpn2",
+          "label": "vpn2 / DE edge",
+          "sshHost": "vpn2.example.com",
+          "sshUser": "root",
+          "publicIp": "192.0.2.15",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "vpn2.example.com",
+            "cdn.example.net",
+            "cdn2.example.net",
+            "vd.example.com"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            },
+            {
+              "sni": ".v.gptadmin.example.com",
+              "backend": "127.0.0.1:8445"
+            },
+            {
+              "sni": "tg.example.com",
+              "backend": "127.0.0.1:8447"
+            },
+            {
+              "sni": "ya.ru",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "smart-us.runet.example.com",
+              "backend": "192.0.2.17:443"
+            },
+            {
+              "sni": "full-us.runet.example.com",
+              "backend": "192.0.2.17:443"
+            }
+          ]
+        },
+        {
+          "id": "vusa",
+          "label": "vusa / US edge",
+          "sshHost": "vusa.example.com",
+          "sshUser": "root",
+          "publicIp": "192.0.2.10",
+          "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+          "ownSni": [
+            "vusa.example.com",
+            "tgweb.example.net",
+            "vusa-cdn.example.net"
+          ],
+          "ownBackend": "127.0.0.1:8444",
+          "edgeBackend": "127.0.0.1:9443",
+          "specialRoutes": [
+            {
+              "sni": ".t.gptadmin.example.com",
+              "backend": "127.0.0.1:8446"
+            },
+            {
+              "sni": "www.google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "google.com",
+              "backend": "127.0.0.1:23443"
+            },
+            {
+              "sni": "smart-de.runet.example.com",
+              "backend": "192.0.2.17:443"
+            },
+            {
+              "sni": "full-de.runet.example.com",
+              "backend": "192.0.2.17:443"
+            }
+          ]
+        }
+      ]
+    },
+    "capabilities": [
+      {
+        "id": "finland",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "fi"
+      },
+      {
+        "id": "vpn2",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "proxy"
+      },
+      {
+        "id": "vusa",
+        "publicDnsEdge": true,
+        "lanEgress": true,
+        "lanBalancerTag": "us-auto",
+        "dedicatedPublicDnsProfile": "vusa"
+      }
+    ]
+  }
+]

@@ -34,7 +34,11 @@ sh -n "$panel_dir/deploy/router/telegram-transparent-lane.init"
 python3 -m json.tool "$panel_dir/deploy/server-88/telegram-transparent-lane.json" >/dev/null
 
 if [[ "$mode" == --dry-run ]]; then
-  (cd "$panel_dir" && npm run --silent validate:telegram-lane >/dev/null)
+  if [[ -n "${BEZ_PANEL_NATIVE_VALIDATOR_PACKAGE:-}" ]]; then
+    node "$script_dir/verify-panel-native-validator.mjs" "$panel_dir" "$BEZ_PANEL_NATIVE_VALIDATOR_PACKAGE" >/dev/null
+  else
+    (cd "$panel_dir" && npm run --silent validate:telegram-lane >/dev/null)
+  fi
   echo "Telegram transparent lane: validation-only; no remote changes"
   exit 0
 fi
@@ -47,6 +51,9 @@ if [[ "$mode" == --rollback ]]; then
 fi
 
 [[ "${TELEGRAM_TPROXY_LIVE_APPROVED:-0}" == 1 ]] || die "--apply requires TELEGRAM_TPROXY_LIVE_APPROVED=1"
+if [[ -n "${BEZ_PANEL_NATIVE_VALIDATOR_PACKAGE:-}" ]]; then
+  node "$script_dir/verify-panel-native-validator.mjs" "$panel_dir" "$BEZ_PANEL_NATIVE_VALIDATOR_PACKAGE" >/dev/null
+fi
 bash "$script_dir/verify-router-planner.sh" "$router"
 
 tmp_config="$(mktemp)"

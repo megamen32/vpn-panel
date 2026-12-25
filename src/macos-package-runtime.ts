@@ -70,3 +70,22 @@ bez_package_runtime_diagnose() {
   echo "bez: переустановите пакет Bez — установщик восстанавливает права пакета; вручную: sudo chown -R root:wheel '/Library/Application Support/BezVPN' && sudo chmod -R a+rX '/Library/Application Support/BezVPN/runtime'" >&2
 }
 `;
+
+/** The fixed root proxy component must remain independent of the Python runtime. */
+export const macosPrivilegedComponentGuardShell = String.raw`bez_privileged_component_trusted() (
+  local component="$1" path metadata uid mode
+  [[ "$component" == "/Library/Application Support/BezVPN/bez-network-control" ]] || return 1
+  for path in /Library "/Library/Application Support" "/Library/Application Support/BezVPN"; do
+    [[ -d "$path" && ! -L "$path" ]] || return 1
+    metadata="$(stat -f '%u:%Lp' "$path")" || return 1
+    IFS=: read -r uid mode <<< "$metadata"
+    [[ "$uid" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    (( (8#$mode & 0022) == 0 )) || return 1
+  done
+  [[ -f "$component" && ! -L "$component" && -x "$component" ]] || return 1
+  metadata="$(stat -f '%u:%Lp' "$component")" || return 1
+  IFS=: read -r uid mode <<< "$metadata"
+  [[ "$uid" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+  (( (8#$mode & 0022) == 0 ))
+)
+`;

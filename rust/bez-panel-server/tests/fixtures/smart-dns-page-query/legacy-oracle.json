@@ -1,0 +1,99 @@
+[
+  {
+    "raw": null,
+    "query": {},
+    "check": null,
+    "error": null
+  },
+  {
+    "raw": "",
+    "query": {},
+    "check": null,
+    "error": null
+  },
+  {
+    "raw": "check=+HTTPS%3A%2F%2Fexample.test%2Fx+&edgeMessage=%3Cunsafe%3E&edgeError=bad",
+    "query": {
+      "check": " HTTPS://example.test/x ",
+      "edgeMessage": "<unsafe>",
+      "edgeError": "bad"
+    },
+    "check": {
+      "input": " HTTPS://example.test/x ",
+      "host": "example.test",
+      "route": "proxy",
+      "localRoute": "direct",
+      "publicRoute": "proxy",
+      "publicEdgeProfile": "public",
+      "reason": "runtime profile default",
+      "matched": null,
+      "vpnRoute": "unknown",
+      "vpnMatched": null,
+      "dimensions": {
+        "internalDns": "direct",
+        "externalDns": "proxy",
+        "lan": "direct",
+        "vpn": "unknown"
+      }
+    },
+    "error": null
+  },
+  {
+    "raw": "check=%20%20",
+    "query": {
+      "check": "  "
+    },
+    "check": null,
+    "error": null
+  },
+  {
+    "raw": "check=.",
+    "query": {
+      "check": "."
+    },
+    "check": null,
+    "error": "cannot parse host"
+  },
+  {
+    "raw": "check=foo&check=bar",
+    "error": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"check\"\n    ],\n    \"message\": \"Invalid input: expected string, received array\"\n  }\n]"
+  },
+  {
+    "raw": "edgeError=x&edgeMessage=a&edgeError=y&edgeMessage=b",
+    "error": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"edgeMessage\"\n    ],\n    \"message\": \"Invalid input: expected string, received array\"\n  },\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"edgeError\"\n    ],\n    \"message\": \"Invalid input: expected string, received array\"\n  }\n]"
+  },
+  {
+    "raw": "unknown=x&unknown=y&check=example.test",
+    "query": {
+      "check": "example.test"
+    },
+    "check": {
+      "input": "example.test",
+      "host": "example.test",
+      "route": "proxy",
+      "localRoute": "direct",
+      "publicRoute": "proxy",
+      "publicEdgeProfile": "public",
+      "reason": "runtime profile default",
+      "matched": null,
+      "vpnRoute": "unknown",
+      "vpnMatched": null,
+      "dimensions": {
+        "internalDns": "direct",
+        "externalDns": "proxy",
+        "lan": "direct",
+        "vpn": "unknown"
+      }
+    },
+    "error": null
+  },
+  {
+    "raw": "edgeMessage=&edgeError=",
+    "query": {
+      "edgeMessage": "",
+      "edgeError": ""
+    },
+    "check": null,
+    "error": null
+  }
+]

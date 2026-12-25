@@ -42,13 +42,13 @@ test("policy streaming passes the edge token through a pipe without local files 
 set -Eeuo pipefail
 panel_policy_path=/panel-policy.json
 policy_path=/policy.json
-policy_exporter=/usr/local/lib/vpn-panel/bez-panel-server
+transport_renderer=/fixture/tsx
+policy_exporter_source=/fixture/exporter.ts
 policy_helper=/fixture/apply.py
 smart_dns_sync_url=http://10.77.0.11:30130/api/internal/smart-dns/clients
 panel_edge_auth_token() { printf '%s' 'fixture-edge-token'; }
 mktemp() { echo 'unexpected local secret file' >&2; return 99; }
 policy_ssh() {
-  [[ "$*" == *"bez-panel-server' export-smart-dns-policy --file"* ]] || return 97
   [[ "$*" != *fixture-edge-token* && "$*" != *--rawfile* ]] || return 98
   printf '%s' '{"rules":[],"edgeAuth":{"token":"old"}}'
 }
@@ -174,7 +174,7 @@ test("--staging uses helper source install, secure streams, staging options, and
 joined="$*"
 printf '%s\\n' "$joined" >>"$SSH_LOG"
 case "$joined" in
-  *"bez-panel-server' export-smart-dns-policy --file"*"| jq -ec --slurpfile base"*) printf '%s\\n' '{"rules":[],"policyRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
+  *"src/cli/export-smart-dns-policy.ts"*"--file"*"| jq -ec --slurpfile base"*) printf '%s\\n' '{"rules":[],"policyRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
   *"http://supervisor/addons/00000000_bezrabotnyi_transparent_smart_edge/options"*) body="$(cat)"; printf 'PAYLOAD %s\\n' "$body" >>"$SSH_LOG"; printf '%s\\n' '{"result":"ok"}'; exit 0 ;;
   *"http://supervisor/addons/00000000_bezrabotnyi_transparent_smart_edge/info"*) printf '%s\\n' '{"result":"ok","data":{"state":"started","options":{"require_singbox_config":true,"dns_port":1053,"edge_port":10443}}}' ;;
   *"vpnuser@10.77.0.11"*"cat --"*) printf '%s\\n' '{"defaultClientId":"lan","clients":{"lan":{"enabled":true}},"rules":[]}' ;;
@@ -238,7 +238,7 @@ test("failed staging canary restores data/source and stops a newly installed app
 joined="$*"
 printf '%s\\n' "$joined" >>"$SSH_LOG"
 case "$joined" in
-  *"bez-panel-server' export-smart-dns-policy --file"*"| jq -ec --slurpfile base"*) printf '%s\\n' '{"rules":[],"policyRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
+  *"src/cli/export-smart-dns-policy.ts"*"--file"*"| jq -ec --slurpfile base"*) printf '%s\\n' '{"rules":[],"policyRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' ;;
   *"http://supervisor/addons/00000000_bezrabotnyi_transparent_smart_edge/options"*) body="$(cat)"; printf 'PAYLOAD %s\\n' "$body" >>"$SSH_LOG"; printf '%s\\n' '{"result":"ok"}'; exit 0 ;;
   *"http://supervisor/addons/00000000_bezrabotnyi_transparent_smart_edge/info"*) printf '%s\\n' '{"result":"ok","data":{"state":"started","options":{"require_singbox_config":true,"dns_port":1053,"edge_port":10443}}}' ;;
   *"vpnuser@10.77.0.11"*"cat --"*) printf '%s\\n' '{"defaultClientId":"lan","clients":{"lan":{"enabled":true}},"rules":[]}' ;;

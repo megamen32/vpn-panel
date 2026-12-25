@@ -1,0 +1,11 @@
+import {resolve} from 'node:path';
+import assert from 'node:assert/strict';
+process.env.VPN_PANEL_INFRA_CONFIG=resolve('config/infrastructure.example.json');
+const {macosSingBoxSubscription,singBoxSubscription}=await import('../src/subscriptions.js');
+const endpoint=(id:string)=>({id,label:id,kind:'hysteria2',address:'example.invalid',port:443,profile_id:null,enabled:true,sort_order:0,config:{public_catalog:true}});
+const rule=(id:string,match:string,text:string,through:string[],conditions=['vpn'])=>({id,match,text,through,conditions});
+const rules=[rule('a','suffix','b.invalid',['vpn2']),rule('b','suffix','a.invalid',['vusa']),rule('c','suffix','b.invalid',['vpn2']),rule('d','exact','a.invalid',['vpn2']),rule('e','suffix','local.invalid',['direct']),rule('f','exact','exact.invalid',['direct']),rule('g','set','geosite:ru',['direct']),rule('h','suffix','dns-only.invalid',['vpn2'],['externalDns'])];
+const rows=[['fake-hy'],['fake-hy','de-httpupgrade']].map(ids=>{const bundle={accountId:'1',clientId:'2',displayName:'Synthetic',login:'fixture',xrayUuid:'00000000-0000-4000-8000-000000000003',token:'fake-token',endpoints:ids.map(endpoint)} as any;
+const base=singBoxSubscription(bundle,{} as any,{mode:'all'});const expected=macosSingBoxSubscription(bundle,{} as any,{rules} as any);
+assert.equal((expected.route as any).final,'direct');return {base,rules,expected}});
+console.log(JSON.stringify(rows));

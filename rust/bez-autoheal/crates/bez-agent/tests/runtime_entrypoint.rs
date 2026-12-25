@@ -2,6 +2,7 @@ use std::process::Command;
 
 fn bez() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_bez"));
+    command.env_remove("BEZ_NATIVE_CLI");
     // A directory cannot be parsed as a JSON state file. Read-only and
     // unsupported commands must not touch the obsolete CLI state at all.
     command.env("BEZ_CLI_STATE_PATH", std::env::temp_dir());
@@ -19,9 +20,6 @@ fn native_help_does_not_read_legacy_state() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("Usage:"));
 }
 
-/// On macOS and Windows a status always describes the installed client; the
-/// test of the installed facts below covers it.
-#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
 fn native_status_does_not_read_legacy_state() {
     let result = bez().arg("status").output().unwrap();
@@ -45,13 +43,11 @@ fn native_probe_reaches_native_entrypoint() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("service=telegram"));
 }
 
-/// On macOS and Windows the client is always there and this command is real.
-#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
 fn missing_platform_effect_fails_without_reading_or_writing_shadow_state() {
     let result = bez().args(["connection", "smart-dns"]).output().unwrap();
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("ещё не настроен"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("platform adapter"));
 }
 
 #[test]
@@ -132,8 +128,65 @@ fn version_matches_installed_cli_and_auto_updater_contract() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1.3.3");
 }
 
-/// The bridge to the old script answers only where there is no client.
-#[cfg(not(any(target_os = "macos", windows)))]
+#[test]
+fn installed_wrapper_preserves_human_cli_and_json_is_explicit() {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = std::env::temp_dir().join(format!(
+        "bez-native-wrapper-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let adapter = dir.join("legacy.sh");
+    fs::write(
+        &adapter,
+        "#!/bin/sh\nprintf 'LEGACY:%s:%s\\n' \"$1\" \"$2\"\n",
+    )
+    .unwrap();
+    for (args, expected) in [
+        (vec!["status"], "LEGACY:status:"),
+        (vec!["endpoint", "list"], "LEGACY:endpoint:list"),
+        (vec!["help"], "LEGACY:help:"),
+        (vec!["--help"], "LEGACY:help:"),
+    ] {
+        let output = bez()
+            .env("BEZ_NATIVE_CLI", &adapter)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+    }
+    fs::write(dir.join("state"), "mode=smart\n").unwrap();
+    fs::write(dir.join("endpoint"), "auto-maxspeed\n").unwrap();
+    fs::write(dir.join("proxy-mode"), "mode=socks\n").unwrap();
+    fs::write(dir.join("ports"), "socks=28108\nhttp=28109\n").unwrap();
+    let output = bez()
+        .env("BEZ_NATIVE_CLI", &adapter)
+        .env("BEZ_DESKTOP_STATE_DIR", &dir)
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(state["schema"], "bez.native.status.v1");
+    assert_eq!(state["desktop"]["selectedEndpoint"], "auto-maxspeed");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn native_telemetry_and_proxy_use_user_state_without_bash() {
     use std::fs;
@@ -155,6 +208,7 @@ fn native_telemetry_and_proxy_use_user_state_without_bash() {
     let run = |arguments: &[&str]| {
         let output = bez()
             .env("BEZ_DESKTOP_STATE_DIR", &dir)
+            .env("BEZ_NATIVE_CLI", "/nonexistent/bez-no-legacy")
             .args(arguments)
             .output()
             .unwrap();
@@ -168,13 +222,13 @@ fn native_telemetry_and_proxy_use_user_state_without_bash() {
     assert_eq!(run(&["telemetry", "status"]), "off\n");
     assert_eq!(
         run(&["telemetry", "on"]),
-        "BezVPN: телеметрия endpoint-проверок включена\n"
+        "bez: телеметрия endpoint-проверок включена\n"
     );
     assert_eq!(run(&["telemetry", "status"]), "on\n");
     assert_eq!(fs::read_to_string(dir.join("telemetry")).unwrap(), "on\n");
     assert_eq!(
         run(&["telemetry", "off"]),
-        "BezVPN: телеметрия endpoint-проверок выключена\n"
+        "bez: телеметрия endpoint-проверок выключена\n"
     );
     assert_eq!(run(&["telemetry", "status"]), "off\n");
     assert_eq!(
@@ -216,6 +270,7 @@ fn installed_native_commands_have_no_shell_dependency() {
     let run = |arguments: &[&str]| {
         let output = bez()
             .env("BEZ_DESKTOP_STATE_DIR", &dir)
+            .env("BEZ_NATIVE_CLI", "/nonexistent/no-shell")
             .args(arguments)
             .output()
             .unwrap();

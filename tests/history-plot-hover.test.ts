@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { readFileSync } from "node:fs";
+import { macosBezWebUiPython } from "../src/macos-installer.js";
 
 // Hovering anywhere over a history chart must show the nearest real sample:
 // native <title> tips on 2 px dots never appeared in the client's web view.
 function historySource(): string {
-  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
-  const start = page.indexOf("const historyView = {");
-  const end = page.indexOf('document.getElementById("history-group").addEventListener', start);
+  const python = macosBezWebUiPython(JSON.stringify("https://candidate.invalid"), JSON.stringify("placeholder"));
+  const start = python.indexOf("const historyView = {");
+  const end = python.indexOf('document.getElementById("history-group").addEventListener', start);
   assert.ok(start >= 0 && end > start);
-  return page.slice(start, end);
+  return python.slice(start, end);
 }
 function node(tag: string): any {
   return {tag, textContent: "", children: [] as any[], dataset: {}, style: {}, attrs: {} as Record<string,string>, className: "", hidden: false,
@@ -41,29 +41,8 @@ test("history chart shows the nearest sample, value and time wherever the pointe
   const guide = svg.children.find((n: any) => n.attrs.class === "hover-guide");
   assert.equal(guide.attrs.visibility, "visible");
   svg.onpointermove({clientX: at(3450), clientY: 100});
-  assert.match(text(tip), /Сервер не отвечал/);
+  assert.match(text(tip), /Маршрут недоступен/);
   svg.onpointerleave({});
   assert.equal(tip.hidden, true);
   assert.equal(guide.attrs.visibility, "hidden");
-});
-
-test("a chart of the connection names the server, breaks where it was silent and tells why it changed", () => {
-  const document = {createElement: node, createElementNS: (_: string, tag: string) => node(tag), getElementById: () => node("div")};
-  const c: any = {document};
-  runInNewContext(historySource() + `
-const story={changes:[{at:1500,from:"a",to:"b",why:"прежний сервер перестал отвечать"}],name:id=>id.toUpperCase()};
-plot=historyPlot([[1000,10,"a"],[1200,11,"a"],[1500,30,"b"],[1600,31,"b"]],'Задержка','мс','#abc',900,4000,[[1500,false,"a"],[1500,true,"b"]],false,"",story);`, c);
-  const svg = c.plot.children.find((n: any) => n.tag === "svg");
-  const tip = c.plot.children.find((n: any) => n.className === "history-tip");
-  const line = svg.children.find((n: any) => n.attrs.class === "trend-line").attrs.d;
-  assert.equal(line.split("M").length - 1, 2, "the line does not cross the silence");
-  assert.equal(svg.children.filter((n: any) => n.attrs.class === "server-change").length, 1);
-  assert.equal(svg.children.filter((n: any) => /не отвечал/.test(text(n))).length, 1);
-  const at = (t: number) => 20 + (43 + (t - 900) / 3100 * (420 - 43 - 12)) * 2;
-  svg.onpointermove({clientX: at(1510), clientY: 100});
-  assert.match(text(tip), /30 мс/);
-  assert.match(text(tip), /A → B\. Прежний сервер перестал отвечать\./);
-  svg.onpointermove({clientX: at(1000), clientY: 100});
-  assert.match(text(tip), /10 мс.* A$/);
-  assert.doesNotMatch(text(tip), /→/);
 });

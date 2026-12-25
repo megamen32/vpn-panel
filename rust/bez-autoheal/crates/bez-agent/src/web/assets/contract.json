@@ -2,7 +2,7 @@
   "schema": "bez.desktop.contract.v1",
   "stateSchema": "bez.desktop.state.v1",
   "contractVersion": 1,
-  "clientVersion": "1.4.4",
+  "clientVersion": "1.4.5",
   "profiles": [
     {
       "id": "smart",
@@ -112,10 +112,10 @@
     "sync": "Синхронизировать hosts"
   },
   "statusLabels": {
-    "ready": "BezVPN: подключено",
-    "off": "BezVPN: выключено",
-    "degraded": "BezVPN: проверьте соединение",
-    "unknown": "BezVPN: состояние неизвестно"
+    "ready": "Bez: подключено",
+    "off": "Bez: выключено",
+    "degraded": "Bez: проверьте соединение",
+    "unknown": "Bez: состояние неизвестно"
   },
   "confirmationUi": {
     "title": "Предупреждение",
@@ -174,9 +174,6 @@
     "browser-integration": {
       "value": "boolean"
     },
-    "browser-extension-folder": {
-      "value": "none"
-    },
     "heal": {
       "value": "boolean"
     },
@@ -217,7 +214,7 @@
       "id": "release",
       "kind": "status",
       "labelPath": "clientVersion",
-      "labelPrefix": "BezVPN "
+      "labelPrefix": "Bez "
     },
     {
       "id": "update-state",
@@ -240,7 +237,7 @@
     {
       "id": "open",
       "kind": "action",
-      "label": "Открыть BezVPN",
+      "label": "Открыть Bez",
       "local": "open"
     },
     {
@@ -364,7 +361,7 @@
         {
           "id": "stop-all-bez-tunnels",
           "kind": "action",
-          "label": "Остановить все туннели BezVPN",
+          "label": "Остановить все туннели Bez",
           "action": "stop-all-bez-tunnels"
         }
       ]
@@ -378,7 +375,7 @@
     {
       "id": "upgrade",
       "kind": "action",
-      "label": "Обновить BezVPN",
+      "label": "Обновить Bez",
       "action": "upgrade"
     },
     {

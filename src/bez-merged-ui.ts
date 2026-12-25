@@ -26,6 +26,18 @@ export const BEZ_BROWSER_RECOVERY_HTML = String.raw`<section id="browser-recover
 
 export const BEZ_MERGED_UI_JS = String.raw`
 /* merged-ui:start */
+// Local mode serves only applications set to its HTTP/SOCKS proxy: a green
+// "running" there read as if the whole computer went through Bez.
+function headerStatus(data) {
+  if (!data.running) return {text: "Bez выключен", ok: false};
+  const smartDns = data.smartDns;
+  const localOnly = data.scope === "local" && !(data.vpn && data.vpn.running === true)
+    && data.activeProxy !== "http" && data.activeProxy !== "socks"
+    && !(smartDns && smartDns.configured && (smartDns.running || !smartDns.perService));
+  return localOnly
+    ? {text: "Только приложения с прокси, браузер идёт мимо Bez. Для всего трафика выберите Global или VPN", ok: false}
+    : {text: "Bez запущен", ok: true};
+}
 const pacLabels = {off: "PAC выключен", bez: "PAC Bez", external: "Сторонний PAC", unknown: "PAC неизвестен"};
 const pacText = diagnostics => (pacLabels[diagnostics.pac] || pacLabels.unknown) + " / WPAD " +
   (diagnostics.wpad === true ? "вкл." : diagnostics.wpad === false ? "выкл." : "неизвестно");

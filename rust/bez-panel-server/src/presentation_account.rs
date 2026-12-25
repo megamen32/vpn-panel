@@ -2,7 +2,7 @@
 
 const TEMPLATE: &str = include_str!("presentation_assets/account-header.html");
 
-fn initials(display_name: &str) -> String {
+pub(super) fn initials(display_name: &str) -> String {
     // Match the legacy JavaScript: split only on spaces, use each first UTF-16
     // code unit, uppercase, then take two code units. Invalid standalone
     // surrogates become U+FFFD in the UTF-8 response just as in Node.

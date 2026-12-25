@@ -6,9 +6,8 @@ import path from "node:path";
 import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {existsSync} from "node:fs";
-import {copyDesktopInstallers,installerPlatforms,packageName,releasePlatforms} from "../scripts/desktop-installer-artifacts.mjs";
-import {parseArgs,verifyFile,windowsInstallerSource,windowsArchiveExtractionSource,carriesIcon,macosIconset,macosAppPlist} from "../scripts/build-desktop-installers.mjs";
-import {installerFilename,type DesktopPlatform} from "../src/bez-desktop-installers.js";
+import {copyDesktopInstallers,installerPlatforms} from "../scripts/desktop-installer-artifacts.mjs";
+import {parseArgs,renderTemplate,verifyFile,macosNativeComponentSource,windowsInstallerSource,windowsArchiveExtractionSource,carriesIcon,macosIconset,macosAppPlist} from "../scripts/build-desktop-installers.mjs";
 const sha="a".repeat(40),version="1.3.0";
 test("release staging CLI parses installer selection without starting a build",()=>{
  const noInstallers=spawnSync(process.execPath,[
@@ -28,6 +27,7 @@ test("release staging CLI parses installer selection without starting a build",(
 test("installer packaging requires HTTPS origin and pinned source",()=>{
  assert.throws(()=>parseArgs(["--platform","windows-x64","--out","out","--commit",sha,"--base-url","http://example.com"]));
  assert.throws(()=>parseArgs(["--platform","windows-x64","--out","out","--commit","main"]));
+ assert.equal(renderTemplate("__BASE_URL__ __VERSION__", {BASE_URL:"https://fixture.invalid",VERSION:version}),"https://fixture.invalid 1.3.0");
 });
 test("all desktop packages are bound to exact release bytes and source before publication",async()=>{
  const root=await mkdtemp(path.join(tmpdir(),"bez-packages-"));const source=path.join(root,"source");const target=path.join(root,"target");
@@ -46,20 +46,11 @@ test("all desktop packages are bound to exact release bytes and source before pu
   await assert.rejects(verifyFile(windows,"0".repeat(64)),/SHA-256 mismatch/);
  }finally{await rm(root,{recursive:true,force:true})}
 });
-test("the build and the site name one file for a version: BezVPN since 1.5.0, Bez before",()=>{
- const name=(version:string,platform:DesktopPlatform)=>{const file=packageName(version,platform);assert.equal(installerFilename(version,platform),file);return file;};
- assert.equal(name("1.4.5","windows-x64"),"Bez-1.4.5-windows-x64.exe");
- assert.equal(name("1.5.0","windows-x64"),"BezVPN-1.5.0-windows-x64.exe");
- assert.equal(name("1.10.0","macos-arm64"),"BezVPN-1.10.0-macos-arm64.pkg");
- assert.equal(name("2.0.0","linux-arm64"),"BezVPN-2.0.0-linux-arm64.tar.gz");
-});
 test("a release can publish an explicit subset of desktop packages",async()=>{
- assert.equal(installerPlatforms(undefined),undefined);
- assert.deepEqual(releasePlatforms("1.4.5"),["macos-arm64","macos-x64","windows-arm64","windows-x64"]);
- assert.deepEqual(releasePlatforms("1.5.0").slice(4),["linux-arm64","linux-x64"]);
+ assert.deepEqual(installerPlatforms(undefined),["macos-arm64","macos-x64","windows-arm64","windows-x64"]);
  assert.deepEqual(installerPlatforms("macos-x64, macos-arm64"),["macos-arm64","macos-x64"]);
  assert.throws(()=>installerPlatforms(""),/platform/);
- assert.throws(()=>installerPlatforms("macos-arm64,linux-x86"),/platform/);
+ assert.throws(()=>installerPlatforms("macos-arm64,linux-x64"),/platform/);
  assert.throws(()=>installerPlatforms("macos-arm64,macos-arm64"),/platform/);
  const root=await mkdtemp(path.join(tmpdir(),"bez-packages-subset-"));const source=path.join(root,"source");
  try{
@@ -72,23 +63,59 @@ test("a release can publish an explicit subset of desktop packages",async()=>{
   const target=path.join(root,"target"),platforms=installerPlatforms("macos-arm64,macos-x64");
   assert.deepEqual(await copyDesktopInstallers(source,target,{commit:sha,version,platforms}),platforms);
   assert.deepEqual((await readdir(path.join(target,"desktop-installers",version))).sort(),["Bez-1.3.0-macos-arm64.pkg","Bez-1.3.0-macos-arm64.pkg.json","Bez-1.3.0-macos-x64.pkg","Bez-1.3.0-macos-x64.pkg.json"]);
-  await assert.rejects(copyDesktopInstallers(source,path.join(root,"all"),{commit:sha,version}),/All desktop/);
+  await assert.rejects(copyDesktopInstallers(source,path.join(root,"all"),{commit:sha,version}),/All four/);
   const incomplete=installerPlatforms("macos-x64,windows-x64");
   await assert.rejects(copyDesktopInstallers(source,path.join(root,"mixed"),{commit:sha,version,platforms:incomplete}),/Every requested/);
  }finally{await rm(root,{recursive:true,force:true})}
 });
 
+test("Windows setup form parses as PowerShell without executing setup", {skip:!process.env.BEZ_PWSH && process.platform!=="win32"},async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),"bez-setup-parser-"));
+ try{
+  const harness=path.join(dir,"parse.ps1");
+  await writeFile(harness, "param([string]$Source)\n$tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors);if($errors.Count){$errors|ForEach-Object {$_.Message};exit 1}");
+  for(const file of ["scripts/desktop/bez-setup.ps1.in","scripts/desktop/bez-native-install.ps1"]){
+   const result=spawnSync(process.env.BEZ_PWSH||"powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-File",harness,path.resolve(file)],{encoding:"utf8",timeout:10000});
+   assert.equal(result.status,0,file+"\n"+result.stdout+result.stderr);
+  }
+ }finally{await rm(dir,{recursive:true,force:true})}
+});
+
+import {bezMacInstallerScript} from "../src/macos-installer.js";
+import {macNetworkTool} from "../src/macos-network-services.js";
+import {macosSmartDnsPreferences} from "../src/macos-smart-dns.js";
+import {macosNetworkControlSwift} from "../src/macos-network-control.js";
+
+test("packaged Swift sources match the exact generated CLI heredoc bytes", () => {
+  const cli=bezMacInstallerScript("https://fixture.invalid","fixture-token");
+  const entries=[
+    ["network-services","BEZ_SERVICE_SWIFT",macNetworkTool],
+    ["smart-dns-preferences","BEZ_SMART_DNS_SWIFT",macosSmartDnsPreferences],
+    ["bez-network-control","BEZ_NETWORK_CONTROL_SWIFT",macosNetworkControlSwift],
+  ];
+  for(const [name,marker,source] of entries){
+    const start=cli.indexOf("<<'"+marker+"'\n");
+    assert.ok(start>=0,"missing generated heredoc "+marker);
+    const bodyStart=start+("<<'"+marker+"'\n").length;
+    const end=cli.indexOf("\n"+marker+"\n",bodyStart);
+    assert.ok(end>bodyStart,"missing heredoc terminator "+marker);
+    const staged=cli.slice(bodyStart,end)+"\n";
+    assert.equal(macosNativeComponentSource(name,source),staged,name);
+  }
+  assert.throws(()=>macosNativeComponentSource("unknown",""),/Unknown/);
+});
+
 
 test("Windows installer embeds the complete shared native client and pinned engine without personal files", () => {
- const source=windowsInstallerSource({artifact:"out/Bez.exe",payload:"work/native",icon:"icon/app.ico",site:"https://vpn.example"});
- for(const name of ["bez.exe","bez-tray.exe","bez-native-xray.exe","bez-native-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json"]){
+ const source=windowsInstallerSource({artifact:"out/Bez.exe",script:"work/setup.ps1",core:"scripts/desktop/bez-native-install.ps1",payload:"work/native",icon:"icon/app.ico"});
+ for(const name of ["bez.exe","bez-tray.exe","bez-native-xray.exe","bez-native-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json"]){
   assert.ok(source.includes("File /oname="+name+" "), "missing complete payload component "+name);
  }
  assert.ok(source.includes('Icon "icon/app.ico"'));
  assert.match(source,/RequestExecutionLevel user/);
- assert.ok(source.includes('bez.exe" setup --package "$EXEPATH" "https://vpn.example"'));
- assert.doesNotMatch(source,/powershell|\.ps1/i);
+ assert.match(source,/File \/oname=bez-native-install.ps1/);
  assert.doesNotMatch(source,/File \/r|File \/oname=(?:native-client|config|state|activation)\./);
+ assert.equal(renderTemplate("__COMMIT__",{COMMIT:sha}),sha);
 });
 
 
@@ -112,10 +139,12 @@ test("Windows engine ZIP extraction is independent of Archive module discovery",
 
 test("NSIS compile-time paths retain Windows separators and literal dollars",()=>{
  const artifact=String.raw`D:\native space Ω $TEMP $$\Bez.exe`;
- const payload=String.raw`D:\native space Ω $TEMP $$`;
- const source=windowsInstallerSource({artifact,payload,icon:"fixture/app.ico",site:"https://vpn.example"});
+ const script=String.raw`D:\native space Ω $TEMP $$\setup.ps1`;
+ const core=String.raw`D:\native space Ω $TEMP $$\core.ps1`;
+ const source=windowsInstallerSource({artifact,script,core,payload:"fixture/native",icon:"fixture/app.ico"});
  assert.ok(source.includes('OutFile "'+artifact+'"'));
- assert.ok(source.includes('File /oname=bez.exe "'+path.join(payload,"bez.exe")+'"'));
+ assert.ok(source.includes('File /oname=setup.ps1 "'+script+'"'));
+ assert.ok(source.includes('File /oname=bez-native-install.ps1 "'+core+'"'));
 });
 
 import {verifyWindowsInstallerCompiler} from "../scripts/test-windows-installer-compiler.mjs";
@@ -143,7 +172,7 @@ test("a Windows program without every image of the icon is refused",async()=>{
  for(const size of [16,20,24,32,48,256])assert.ok(sizes.includes(size),"no icon of size "+size);
 });
 test("the macOS application names its icon and every drawing has the size that iconutil expects",async()=>{
- assert.match(macosAppPlist("1.5.0"),/<key>CFBundleIconFile<\/key><string>BezVPN<\/string>/);
+ assert.match(macosAppPlist("1.5.0"),/<key>CFBundleIconFile<\/key><string>Bez<\/string>/);
  assert.match(macosAppPlist("1.5.0"),/<key>CFBundleShortVersionString<\/key><string>1\.5\.0<\/string>/);
  assert.equal(Object.keys(macosIconset).length,10);
  for(const [name,drawing] of Object.entries(macosIconset)){

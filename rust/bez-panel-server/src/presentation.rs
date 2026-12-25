@@ -9,6 +9,29 @@
 mod account;
 #[path = "presentation_account_complete.rs"]
 mod account_complete;
+#[path = "presentation_admin_tests.rs"]
+mod admin_tests;
+#[path = "presentation_admin.rs"]
+mod admin_tests_chrome;
+#[path = "presentation_admin_tests_native.rs"]
+mod admin_tests_native;
+#[path = "presentation_admin_user.rs"]
+mod admin_user;
+
+pub use admin_user::{
+    admin_user_readonly_html, AdminUserDeviceCounts, AdminUserEndpoint, AdminUserEndpointScope,
+    AdminUserEndpointState, AdminUserHapp, AdminUserReadOnlyView, AdminUserSmartDns,
+};
+
+pub use admin_tests_native::{
+    admin_tests_readonly_html, AdminTestMatrixDetails, AdminTestPurpose, AdminTestsDashboardView,
+    InvalidAdminTestsDashboard,
+};
+
+pub use admin_tests::{
+    admin_test_endpoint_order, admin_tests_status_html, AdminTestEndpoint, AdminTestHealth,
+    AdminTestsView,
+};
 
 pub use account_complete::{
     authorized_account_html, AccountPreparedInputError, AccountQrReference, AccountSubscription,
@@ -22,7 +45,6 @@ pub use account::{
     AccountDnsProfileLink, AccountDnsView, AccountPageSections, AccountPageView,
     AccountPageWithDnsSections, AccountSlotView, UnavailableEndpoint,
 };
-pub use account_complete::phone_links;
 
 /// Render the presentation-only /account heading from display data already
 /// obtained by the authenticated caller. Never reads a session or secrets.
@@ -36,15 +58,6 @@ pub fn account_header(display_name: &str, slot_availability: &[bool]) -> String 
 /// presentation-only API, not an HTTP route or an authentication adapter.
 pub fn page_with_static_body(title: &str, template: &'static str) -> String {
     crate::presentation_shell::page(title, template)
-}
-
-pub use crate::presentation_shell::html_text;
-
-/// An admin page inside the shared menu. The caller escapes everything that
-/// people typed; the title is escaped here.
-pub fn admin_page(title: &str, path: &str, trusted_body: &str) -> String {
-    let layout = crate::presentation_admin::admin_layout(path, trusted_body);
-    crate::presentation_shell::page(title, &layout)
 }
 
 /// Fixed public content. Neither Host, Origin nor a configured base URL can
@@ -68,3 +81,51 @@ mod tests {
         assert!(!html.contains("${"));
     }
 }
+
+#[path = "presentation_service_catalog.rs"]
+mod service_catalog;
+pub use service_catalog::service_catalog_editor_html;
+
+#[path = "presentation_smart_dns.rs"]
+mod smart_dns;
+pub use smart_dns::{smart_dns_draft_section_html, SmartDnsDraft, SmartDnsDraftError};
+
+#[path = "presentation_smart_dns_delivery.rs"]
+mod smart_dns_delivery;
+pub use smart_dns_delivery::smart_dns_delivery_section_html;
+
+#[path = "presentation_smart_dns_sections.rs"]
+mod smart_dns_sections;
+pub use smart_dns_sections::{smart_dns_page_sections, SmartDnsPageSections, SmartDnsPageSectionsInput};
+
+#[path = "presentation_smart_dns_geo.rs"]
+mod smart_dns_geo;
+pub use smart_dns_geo::SmartDnsNotices;
+
+#[path = "presentation_smart_dns_rules.rs"]
+mod smart_dns_rules;
+
+#[path = "presentation_smart_dns_edge.rs"]
+mod smart_dns_edge;
+
+#[path = "presentation_smart_dns_restricted.rs"]
+mod smart_dns_restricted;
+pub use smart_dns_restricted::SmartDnsRestricted;
+
+#[path = "presentation_smart_dns_page.rs"]
+mod smart_dns_page;
+pub use smart_dns_page::{smart_dns_page_html, SmartDnsPageInput, SmartDnsPageInputError};
+#[path = "presentation_admin_tests_active.rs"]
+mod admin_tests_active;
+pub use admin_tests_active::{admin_tests_active_html,admin_tests_active_html_with_speed,AdminTestScore};
+
+// Candidate exact interactive admin-user detail frame.
+#[cfg(all(feature = "native-install-grants", feature = "subscription-pg-sqlx"))]
+#[path = "presentation_admin_detail_frame.rs"]
+pub mod admin_detail_frame;
+
+#[cfg(all(feature = "native-install-grants", feature = "subscription-pg-sqlx"))]
+#[path = "presentation_admin_dashboard.rs"]
+mod admin_dashboard;
+#[cfg(all(feature = "native-install-grants", feature = "subscription-pg-sqlx"))]
+pub use admin_dashboard::admin_dashboard_html;

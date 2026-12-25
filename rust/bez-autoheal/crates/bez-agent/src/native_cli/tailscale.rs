@@ -110,14 +110,51 @@ fn call(invoke: &mut Invoke<'_>, action: &str, config: Option<&ClientConfig>) ->
     verify_response(&value, action)?;
     Ok(value)
 }
+// Exact pre-Tailscale native helper emitted by the installer, with owner UID
+// normalized. Only this positively identified trusted script is legacy; command
+// failures or unknown/new helper bodies can never prove absence of a journal.
+const LEGACY_HELPER_SHA256: &str =
+    "d07760dea650c6a07339a4979463b70c6b5de21fd70c9221f5637c93c1bc53b5";
+fn known_legacy_helper() -> Result<bool> {
+    let path = Path::new(HELPER);
+    trusted_root_executable(path)?;
+    if fs::metadata(path)?.len() > 131_072 {
+        return Ok(false);
+    }
+    let Ok(script) = String::from_utf8(read_file(path, 131_072, false)?) else {
+        return Ok(false);
+    };
+    let canonical = script.replace(
+        &format!("--owner-uid {}", uid()),
+        "--owner-uid __BEZ_PROXY_UID__",
+    );
+    Ok(
+        bez_platform::runtime_update::hash_bytes(format!("{}\n", canonical.trim_end()).as_bytes())
+            == LEGACY_HELPER_SHA256,
+    )
+}
+fn invoke(action: &str, config: Option<&ClientConfig>) -> Result<Value> {
+    #[cfg(windows)]
+    return windows::tailscale_invoke(action, config);
+    if action == "status" && known_legacy_helper()? {
+        return Ok(
+            json!({"schema":"bez.tailscale-smart.v1","action":"tailscale-smart-status",
+            "uid":uid(),"verified":true,"capability":"unsupported","legacyHelperSha256":LEGACY_HELPER_SHA256,
+            "configured":false,"active":false,"source":"trusted-root-helper-dispatch"}),
+        );
+    }
+    let input = config.map(serde_json::to_vec).transpose()?;
+    let result = privileged(&format!("tailscale-smart-{action}"), input.as_deref(), 60)?;
+    Ok(serde_json::from_str(&result.stdout)?)
+}
 fn conflicts(root: &Path) -> Result<Vec<String>> {
     let mut blockers = Vec::new();
     if root.join("service-smart-dns").try_exists()? {
-        blockers.push("local_bez_conflict: выключите локальный Smart DNS через обычное управление BezVPN перед включением Tailscale Smart".into());
+        blockers.push("local_bez_conflict: выключите локальный Smart DNS через обычное управление Bez перед включением Tailscale Smart".into());
     }
     if root.join("vpn-native").try_exists()? {
         blockers.push(
-            "local_bez_conflict: выключите локальный VPN/TUN BezVPN перед включением Tailscale Smart"
+            "local_bez_conflict: выключите локальный VPN/TUN Bez перед включением Tailscale Smart"
                 .into(),
         );
     }
@@ -163,6 +200,9 @@ fn unavailable(root: &Path, error: &dyn std::fmt::Display) -> Value {
 fn status_with(root: &Path, invoke: &mut Invoke<'_>) -> Result<Value> {
     let state = (|| -> Result<Value> {
         let mut value = call(invoke, "status", None)?;
+        if value["capability"] == "unsupported" {
+            return Err("Установленный привилегированный компонент не поддерживает Tailscale Smart; обновите пакет Bez".into());
+        }
         if value["configured"] != true || cfg!(windows) {
             let config = selected_config(root)?;
             value = call(invoke, "status", Some(&config))?;
@@ -246,6 +286,14 @@ fn command_with(root: &Path, payload: &Value, invoke: &mut Invoke<'_>) -> Result
 }
 fn restore_with(root: &Path, invoke: &mut Invoke<'_>) -> Result<()> {
     let value = call(invoke, "status", None)?;
+    if value["capability"] == "unsupported" {
+        if value["legacyHelperSha256"] == LEGACY_HELPER_SHA256 && !root.join(MARKER).try_exists()? {
+            return Ok(());
+        }
+        return Err(
+            "Tailscale Smart helper cannot verify restoration of the existing state".into(),
+        );
+    }
     if value["configured"] == true {
         restore_verified(root, invoke)?;
     } else if value["configured"] == false && value["active"] == false {
@@ -269,24 +317,25 @@ fn system_dns_clear_with(root: &Path, invoke: &mut Invoke<'_>) -> bool {
     if value["configured"] != false || value["active"] != false || value["available"] == false {
         return false;
     }
-    value["capability"].is_null() || value["capability"] == "configuration-required"
+    if value["capability"] == "unsupported" {
+        value["legacyHelperSha256"] == LEGACY_HELPER_SHA256
+            && value["source"] == "trusted-root-helper-dispatch"
+    } else {
+        value["capability"].is_null() || value["capability"] == "configuration-required"
+    }
 }
 pub(super) fn system_dns_clear(root: &Path) -> bool {
-    // Without a helper nothing of ours can hold the system DNS.
-    !system::TAILSCALE_HELPER || system_dns_clear_with(root, &mut system::tailscale_invoke)
+    system_dns_clear_with(root, &mut invoke)
 }
 
 pub(super) fn status(root: &Path) -> Result<Value> {
-    status_with(root, &mut system::tailscale_invoke)
+    status_with(root, &mut invoke)
 }
 pub(super) fn command(root: &Path, payload: &Value) -> Result<Value> {
-    command_with(root, payload, &mut system::tailscale_invoke)
+    command_with(root, payload, &mut invoke)
 }
 pub(super) fn restore_if_configured(root: &Path) -> Result<()> {
-    if !system::TAILSCALE_HELPER {
-        return Ok(());
-    }
-    restore_with(root, &mut system::tailscale_invoke)
+    restore_with(root, &mut invoke)
 }
 
 #[cfg(test)]
@@ -381,6 +430,23 @@ mod tests {
                 "{field}: {value}"
             );
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn tailscale_system_dns_clear_allows_only_the_exact_verified_legacy_exception() {
+        let root = root();
+        let mut value = response("status", false, false);
+        value["capability"] = json!("unsupported");
+        value["legacyHelperSha256"] = json!(LEGACY_HELPER_SHA256);
+        value["source"] = json!("trusted-root-helper-dispatch");
+        let mut invoke = |_: &str, _: Option<&ClientConfig>| Ok(value.clone());
+        assert!(system_dns_clear_with(&root, &mut invoke));
+        fs::write(root.join(MARKER), b"{}").unwrap();
+        assert!(!system_dns_clear_with(&root, &mut invoke));
+        fs::remove_file(root.join(MARKER)).unwrap();
+        value["legacyHelperSha256"] = json!("changed");
+        let mut invoke = |_: &str, _: Option<&ClientConfig>| Ok(value.clone());
+        assert!(!system_dns_clear_with(&root, &mut invoke));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -536,6 +602,20 @@ mod tests {
         }
         let mut invoke = |_: &str, _: Option<&ClientConfig>| Ok(wrong.clone());
         assert!(restore_with(&root, &mut invoke).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tailscale_lifecycle_allows_only_verified_legacy_capability_without_a_marker() {
+        let root = root();
+        let mut legacy = response("status", false, false);
+        legacy["capability"] = json!("unsupported");
+        legacy["legacyHelperSha256"] = json!(LEGACY_HELPER_SHA256);
+        let mut invoke = |_: &str, _: Option<&ClientConfig>| Ok(legacy.clone());
+        restore_with(&root, &mut invoke).unwrap();
+        fs::write(root.join(MARKER), b"{}").unwrap();
+        assert!(restore_with(&root, &mut invoke).is_err());
+        assert!(root.join(MARKER).exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

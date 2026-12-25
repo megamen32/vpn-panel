@@ -55,9 +55,369 @@ struct Manifest {
     import_sha256: Option<String>,
 }
 
-#[path = "history_store/folder.rs"]
-mod folder;
-use folder::*;
+/// A checked directory handle anchors every Unix file operation. In particular,
+/// a symlink substitution of the path cannot redirect a write after checking it.
+struct Directory {
+    path: PathBuf,
+    handle: File,
+}
+fn failure(error: impl std::fmt::Display) -> String {
+    format!("diagnostic history: {error}")
+}
+fn check_owner(meta: &Metadata, private: bool) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mask = if private { 0o077 } else { 0o022 };
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & mask != 0 {
+            return Err(failure("unsafe file owner or permissions"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (meta, private);
+    Ok(())
+}
+fn file_meta(file: &File, private: bool, allow_links: bool) -> Result<Metadata> {
+    let meta = file.metadata().map_err(failure)?;
+    if !meta.is_file() {
+        return Err(failure("expected a regular file"));
+    }
+    check_owner(&meta, private)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !allow_links && meta.nlink() != 1 {
+            return Err(failure("hard-linked state is not allowed"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = allow_links;
+    Ok(meta)
+}
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+#[cfg(unix)]
+fn c_name(name: &str) -> Result<std::ffi::CString> {
+    if !valid_name(name) {
+        return Err(failure("unsafe archive path"));
+    }
+    std::ffi::CString::new(name).map_err(failure)
+}
+impl Directory {
+    fn open(path: &Path) -> Result<Self> {
+        let before = fs::symlink_metadata(path).map_err(failure)?;
+        if before.file_type().is_symlink() || !before.is_dir() {
+            return Err(failure("unsafe history directory"));
+        }
+        check_owner(&before, false)?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0200_0000 | 0x0020_0000);
+        }
+        let handle = options.open(path).map_err(failure)?;
+        check_owner(&handle.metadata().map_err(failure)?, false)?;
+        Ok(Self {
+            path: path.into(),
+            handle,
+        })
+    }
+    fn child(&self, name: &str, create: bool) -> Result<Self> {
+        if !valid_name(name) {
+            return Err(failure("unsafe archive directory name"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let name_c = c_name(name)?;
+            if create
+                && unsafe { libc::mkdirat(self.handle.as_raw_fd(), name_c.as_ptr(), 0o700) } != 0
+            {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(failure(error));
+                }
+            }
+            let fd = unsafe {
+                libc::openat(
+                    self.handle.as_raw_fd(),
+                    name_c.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return Err(failure(io::Error::last_os_error()));
+            }
+            let handle = unsafe { File::from_raw_fd(fd) };
+            check_owner(&handle.metadata().map_err(failure)?, false)?;
+            Ok(Self {
+                path: self.path.join(name),
+                handle,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let path = self.path.join(name);
+            if create {
+                match fs::create_dir(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+            Self::open(&path)
+        }
+    }
+    fn open_file(&self, name: &str, write: bool, create_new: bool) -> io::Result<File> {
+        if !valid_name(name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsafe history path",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let name = std::ffi::CString::new(name)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            let flags = if write {
+                libc::O_RDWR | libc::O_CREAT
+            } else {
+                libc::O_RDONLY
+            };
+            let flags = flags | if create_new { libc::O_EXCL } else { 0 };
+            let fd = unsafe {
+                libc::openat(
+                    self.handle.as_raw_fd(),
+                    name.as_ptr(),
+                    flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                    0o600,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(unsafe { File::from_raw_fd(fd) })
+        }
+        #[cfg(not(unix))]
+        {
+            let path = self.path.join(name);
+            if fs::symlink_metadata(&path)
+                .is_ok_and(|meta| meta.file_type().is_symlink() || !meta.is_file())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unsafe history file",
+                ));
+            }
+            let mut options = OpenOptions::new();
+            options
+                .read(true)
+                .write(write)
+                .create(write)
+                .create_new(create_new);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.custom_flags(0x0020_0000);
+                if write && !create_new {
+                    options.share_mode(0);
+                }
+            }
+            options.open(path)
+        }
+    }
+    fn read(&self, name: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        self.read_file(name, limit, false)
+    }
+    fn blob(&self, hash: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        if !valid_hash(hash) {
+            return Err(failure("invalid archive blob reference"));
+        }
+        // An interrupted no-replace publication may leave its temporary hard
+        // link. Immutable data is safe to read only after verifying its name
+        // against the complete bytes; mutable state still requires one link.
+        let bytes = self.read_file(hash, limit, true)?;
+        if bytes
+            .as_ref()
+            .is_some_and(|bytes| hash_bytes(bytes) != hash)
+        {
+            return Err(failure("archive blob integrity check failed"));
+        }
+        Ok(bytes)
+    }
+    fn read_file(&self, name: &str, limit: usize, allow_links: bool) -> Result<Option<Vec<u8>>> {
+        let file = match self.open_file(name, false, false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(failure(error)),
+        };
+        let meta = file_meta(&file, false, allow_links)?;
+        if meta.len() > limit as u64 {
+            return Err(failure("file exceeds bounded read limit"));
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        file.take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failure)?;
+        if bytes.len() > limit {
+            return Err(failure("file exceeds bounded read limit"));
+        }
+        Ok(Some(bytes))
+    }
+    fn sync(&self) -> Result<()> {
+        #[cfg(unix)]
+        self.handle.sync_all().map_err(failure)?;
+        Ok(())
+    }
+    fn remove(&self, name: &str) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            if let Ok(name) = c_name(name) {
+                unsafe {
+                    libc::unlinkat(self.handle.as_raw_fd(), name.as_ptr(), 0);
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = fs::remove_file(self.path.join(name));
+        }
+    }
+    fn install(&self, name: &str, bytes: &[u8], immutable: bool) -> Result<()> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let temporary = format!(
+            ".history-{}-{}-{}",
+            std::process::id(),
+            super::utc_stamp().replace(':', ""),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let result = (|| {
+            let mut file = self.open_file(&temporary, true, true).map_err(failure)?;
+            file.write_all(bytes)
+                .and_then(|_| file.sync_all())
+                .map_err(failure)?;
+            #[cfg(unix)]
+            {
+                use std::os::fd::AsRawFd;
+                let source = c_name(&temporary)?;
+                let target = c_name(name)?;
+                let fd = self.handle.as_raw_fd();
+                let status = unsafe {
+                    if immutable {
+                        libc::linkat(fd, source.as_ptr(), fd, target.as_ptr(), 0)
+                    } else {
+                        libc::renameat(fd, source.as_ptr(), fd, target.as_ptr())
+                    }
+                };
+                if status != 0 {
+                    return Err(failure(io::Error::last_os_error()));
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if immutable {
+                    fs::hard_link(self.path.join(&temporary), self.path.join(name))
+                        .map_err(failure)?;
+                } else {
+                    fs::rename(self.path.join(&temporary), self.path.join(name))
+                        .map_err(failure)?;
+                }
+            }
+            self.remove(&temporary);
+            self.sync()
+        })();
+        self.remove(&temporary);
+        result
+    }
+    fn put(&self, bytes: &[u8]) -> Result<Chunk> {
+        let sha256 = hash_bytes(bytes);
+        match self.blob(&sha256, super::FILE_LIMIT as usize)? {
+            Some(existing) if existing != bytes => {
+                return Err(failure("immutable archive hash conflict"))
+            }
+            Some(_) => {}
+            None => self.install(&sha256, bytes, true)?,
+        }
+        Ok(Chunk {
+            sha256,
+            bytes: bytes.len(),
+        })
+    }
+    fn chunks(&self, bytes: &[u8]) -> Result<Vec<Chunk>> {
+        bytes
+            .chunks(BLOB_LIMIT)
+            .map(|part| self.put(part))
+            .collect()
+    }
+    fn load_chunks(&self, chunks: &[Chunk]) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        for chunk in chunks {
+            if !valid_hash(&chunk.sha256)
+                || chunk.bytes == 0
+                || chunk.bytes > BLOB_LIMIT
+                || bytes.len() + chunk.bytes > LEGACY_LIMIT
+            {
+                return Err(failure("invalid archive chunk bounds"));
+            }
+            let part = self
+                .blob(&chunk.sha256, BLOB_LIMIT)?
+                .ok_or_else(|| failure("archive chunk missing"))?;
+            if part.len() != chunk.bytes {
+                return Err(failure("archive chunk integrity check failed"));
+            }
+            bytes.extend_from_slice(&part);
+        }
+        Ok(bytes)
+    }
+}
+
+#[cfg(windows)]
+const BUSY: io::ErrorKind = io::ErrorKind::PermissionDenied;
+#[cfg(target_os = "macos")]
+const BUSY: io::ErrorKind = io::ErrorKind::NotFound;
+fn lock(root: &Directory) -> Result<File> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let file = match root.open_file("endpoint-diagnostics-history.lock", true, false) {
+            Ok(file) => file,
+            // Windows refuses while another writer holds the file. macOS answers
+            // "not found" to one of several writers that create it at once.
+            #[cfg(any(windows, target_os = "macos"))]
+            Err(error) if error.kind() == BUSY && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(error) => return Err(failure(error)),
+        };
+        file_meta(&file, true, false)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::WouldBlock {
+                    return Err(failure(error));
+                }
+                if Instant::now() >= deadline {
+                    return Err(failure("another writer owns the history lock"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        }
+        return Ok(file);
+    }
+}
 fn valid_hash(value: &str) -> bool {
     value.len() == 64
         && value
@@ -172,9 +532,151 @@ fn visit(
 fn payload(archive: &Directory, entry: &Manifest) -> Result<Value> {
     normalized(Some(&archive.load_chunks(&entry.payload)?))
 }
-#[path = "history_store/archive.rs"]
-mod archive;
-use archive::*;
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArchiveReference {
+    schema: String,
+    key: String,
+    record_sha256: String,
+    manifest: String,
+}
+const REFERENCE_SCHEMA: &str = "bez.history.reference.v1";
+const MAX_COMMITS_PER_WRITE: usize = 2; // An explicit import and one cold batch.
+
+fn is_committed(archive: &Directory, hash: &str) -> Result<bool> {
+    if !valid_hash(hash) {
+        return Err(failure("invalid history commit reference"));
+    }
+    let expected = format!("bez.history.commit.v1\n{hash}\n");
+    // A marker can retain its temporary link after interrupted publication.
+    // Its complete expected content is known from the manifest digest.
+    let value = archive.read_file(&format!("commit-{hash}"), 128, true)?;
+    match value {
+        None => Ok(false),
+        Some(value) if value == expected.as_bytes() => Ok(true),
+        Some(_) => Err(failure("invalid history commit marker")),
+    }
+}
+fn mark_committed(archive: &Directory, hash: &str) -> Result<()> {
+    if !is_committed(archive, hash)? {
+        archive.install(
+            &format!("commit-{hash}"),
+            format!("bez.history.commit.v1\n{hash}\n").as_bytes(),
+            true,
+        )?;
+    }
+    Ok(())
+}
+fn recover_commits(archive: &Directory, active: &Value) -> Result<()> {
+    let commits = match active.get("archiveCommitSet") {
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| failure("invalid archive commit set"))?
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|hash| valid_hash(hash))
+                    .map(str::to_owned)
+                    .ok_or_else(|| failure("invalid archive commit reference"))
+            })
+            .collect::<Result<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    if commits.len() > MAX_COMMITS_PER_WRITE {
+        return Err(failure("archive commit set exceeds transaction bounds"));
+    }
+    let mut expected = active["archiveHead"].as_str().map(str::to_owned);
+    let commits = if commits.is_empty() {
+        expected.clone().into_iter().collect::<Vec<_>>()
+    } else {
+        commits
+    };
+    // Validate every member against the committed head before creating markers.
+    // One active CAS can make both the import and the following cold batch live.
+    for hash in commits.iter().rev() {
+        if expected.as_deref() != Some(hash.as_str()) {
+            return Err(failure("archive commit set does not match active history"));
+        }
+        expected = manifest(archive, hash)?.0.previous;
+    }
+    for hash in &commits {
+        mark_committed(archive, hash)?;
+    }
+    Ok(())
+}
+fn reference(archive: &Directory, kind: &str, key: &str) -> Result<Option<ArchiveReference>> {
+    let directory = archive.child(kind, false)?;
+    let name = hash_bytes(key.as_bytes());
+    let Some(bytes) = directory.read(&name, 2048)? else {
+        return Ok(None);
+    };
+    let value: ArchiveReference =
+        serde_json::from_slice(&bytes).map_err(|_| failure("invalid history index record"))?;
+    if value.schema != REFERENCE_SCHEMA
+        || value.key != key
+        || !valid_hash(&value.manifest)
+        || !valid_hash(&value.record_sha256)
+    {
+        return Err(failure("history index identity mismatch"));
+    }
+    Ok(Some(value))
+}
+fn register_reference(
+    archive: &Directory,
+    kind: &str,
+    key: &str,
+    record_sha256: &str,
+    hash: &str,
+) -> Result<()> {
+    let directory = archive.child(kind, true)?;
+    archive.sync()?;
+    if let Some(previous) = reference(archive, kind, key)? {
+        if previous.manifest == hash && previous.record_sha256 == record_sha256 {
+            return Ok(());
+        }
+        if is_committed(archive, &previous.manifest)? {
+            if previous.record_sha256 != record_sha256 {
+                return Err(failure("committed history index conflicts with record"));
+            }
+            return Ok(());
+        }
+        // A staged pointer whose batch never became active is not a commit.
+        // It can be replaced under the same OS writer lock on a later retry.
+    }
+    let value = ArchiveReference {
+        schema: REFERENCE_SCHEMA.into(),
+        key: key.into(),
+        record_sha256: record_sha256.into(),
+        manifest: hash.into(),
+    };
+    directory.install(
+        &hash_bytes(key.as_bytes()),
+        &serde_json::to_vec(&value).map_err(failure)?,
+        false,
+    )
+}
+fn archived_run(archive: &Directory, id: &str) -> Result<Option<Value>> {
+    let Some(reference) = reference(archive, "run-index", id)? else {
+        return Ok(None);
+    };
+    if !is_committed(archive, &reference.manifest)? {
+        return Ok(None);
+    }
+    let entry = manifest(archive, &reference.manifest)?.0;
+    let data = payload(archive, &entry)?;
+    let run = data["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["id"] == id)
+        .ok_or_else(|| failure("history index points to a missing run"))?;
+    if hash_bytes(&serde_json::to_vec(run).map_err(failure)?) != reference.record_sha256 {
+        return Err(failure("history index run checksum mismatch"));
+    }
+    Ok(Some(run.clone()))
+}
+
 fn sum(target: &mut Value, incoming: &Value, field: &str) -> Result<()> {
     target[field] = json!(target[field]
         .as_u64()
@@ -349,9 +851,143 @@ fn archive_batch(
     Ok(hash)
 }
 
-#[path = "history_store/import.rs"]
-mod import;
-use import::*;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ImportRequest {
+    schema: String,
+    path: String,
+    sha256: String,
+}
+fn import_request(root: &Directory) -> Result<Option<(ImportRequest, Vec<u8>)>> {
+    let Some(bytes) = root.read(IMPORT, 4096)? else {
+        return Ok(None);
+    };
+    let request: ImportRequest =
+        serde_json::from_slice(&bytes).map_err(|_| failure("invalid explicit import request"))?;
+    if request.schema != "bez.history.import.v1" || !valid_hash(&request.sha256) {
+        return Err(failure("invalid explicit import schema or checksum"));
+    }
+    let parts = Path::new(&request.path)
+        .components()
+        .map(|part| match part {
+            Component::Normal(value) => value
+                .to_str()
+                .filter(|name| valid_name(name))
+                .map(str::to_owned)
+                .ok_or_else(|| failure("unsafe import path")),
+            _ => Err(failure("unsafe import path")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if parts.len() < 2 || parts.first().map(String::as_str) != Some("backups") {
+        return Err(failure("explicit import must name a file below backups"));
+    }
+    let mut directory = root.child(&parts[0], false)?;
+    for part in &parts[1..parts.len() - 1] {
+        directory = directory.child(part, false)?;
+    }
+    let source = directory
+        .read(parts.last().unwrap(), LEGACY_LIMIT)?
+        .ok_or_else(|| failure("import source missing"))?;
+    if hash_bytes(&source) != request.sha256 {
+        return Err(failure("import source checksum changed"));
+    }
+    Ok(Some((request, source)))
+}
+fn import_receipt(
+    request: &ImportRequest,
+    source_bytes: usize,
+    hash: &str,
+    days: impl Iterator<Item = String>,
+) -> Value {
+    json!({"schema":"bez.history.import-result.v1","status":"imported","path":request.path,
+        "sha256":request.sha256,"sourceBytes":source_bytes,"archiveManifest":hash,"days":days.collect::<Vec<_>>()})
+}
+fn apply_import(
+    root: &Directory,
+    archive: &Directory,
+    active: &mut Value,
+) -> Result<Option<Value>> {
+    let Some((request, source)) = import_request(root)? else {
+        return Ok(None);
+    };
+    if let Some(index) = reference(archive, "import-index", &request.sha256)? {
+        if is_committed(archive, &index.manifest)? {
+            let entry = manifest(archive, &index.manifest)?.0;
+            if index.record_sha256 != request.sha256
+                || entry.import_sha256.as_deref() != Some(request.sha256.as_str())
+            {
+                return Err(failure("import index does not match archived source"));
+            }
+            return Ok(Some(import_receipt(
+                &request,
+                source.len(),
+                &index.manifest,
+                entry.days.keys().cloned(),
+            )));
+        }
+    }
+    let wrapper: Value =
+        serde_json::from_slice(&source).map_err(|_| failure("invalid import JSON"))?;
+    if wrapper["schema"] != "bez.history.daily.v1"
+        || !wrapper["days"].is_object()
+        || wrapper["days"]
+            .as_object()
+            .is_some_and(|days| days.values().any(|day| !day.is_object()))
+        || !wrapper["sourceSha256"].as_str().is_some_and(valid_hash)
+    {
+        return Err(failure("invalid daily import wrapper"));
+    }
+    let data = json!({"runs":[],"daily":wrapper["days"]});
+    // A caller may retry the same import. A different source for an already
+    // archived legacy day is an explicit conflict, not a second contribution.
+    let imported_days = data["daily"].as_object().unwrap();
+    if active["runs"].as_array().unwrap().iter().any(|run| {
+        run["finishedAt"]
+            .as_str()
+            .and_then(|stamp| stamp.get(..10))
+            .map(str::to_owned)
+            .or_else(|| {
+                run["finishedAtUnixMs"]
+                    .as_u64()
+                    .map(|millis| super::format_utc(millis / 1000)[..10].to_owned())
+            })
+            .is_some_and(|day| imported_days.contains_key(&day))
+    }) {
+        return Err(failure("import overlaps a day represented by active runs"));
+    }
+    visit(archive, active["archiveHead"].as_str(), |_, entry| {
+        if entry.days.keys().any(|day| imported_days.contains_key(day)) {
+            return Err(failure("import overlaps an existing archived day"));
+        }
+        Ok(true)
+    })?;
+    if active["daily"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .any(|day| imported_days.contains_key(day))
+    {
+        return Err(failure("import overlaps an active day"));
+    }
+    let head = archive_batch(
+        archive,
+        active["archiveHead"].as_str(),
+        &data,
+        Some(&source),
+        Some(&request.sha256),
+    )?;
+    active["archiveHead"] = json!(head);
+    active["archiveCommitSet"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(head));
+    Ok(Some(import_receipt(
+        &request,
+        source.len(),
+        &head,
+        imported_days.keys().cloned(),
+    )))
+}
 fn compare_and_swap(root: &Directory, expected: Option<&[u8]>, bytes: &[u8]) -> Result<()> {
     if bytes.len() > ACTIVE_LIMIT {
         return Err(failure("recent history exceeds its byte budget"));
@@ -639,5 +1275,599 @@ pub(super) fn since(path: &Path, from: u64) -> Result<Value> {
 }
 
 #[cfg(test)]
-#[path = "history_store/tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "bez-history-store-{}-{}-{}",
+                std::process::id(),
+                super::super::utc_stamp().replace(':', ""),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            Self(path)
+        }
+        fn dir(&self) -> Directory {
+            Directory::open(&self.0).unwrap()
+        }
+        fn write(&self, bytes: &[u8]) {
+            self.dir().install(ACTIVE, bytes, false).unwrap();
+        }
+        fn json(&self, value: &Value) {
+            self.write(&serde_json::to_vec(value).unwrap());
+        }
+        fn archive(&self) -> Directory {
+            self.dir().child(ARCHIVE, false).unwrap()
+        }
+        fn files(&self) -> usize {
+            fs::read_dir(self.0.join(ARCHIVE))
+                .unwrap()
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .is_ok_and(|entry| entry.file_name().to_str().is_some_and(valid_hash))
+                })
+                .count()
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn run(id: usize) -> Value {
+        json!({"id":format!("run-{id}"),"source":"maxspeed","startedAt":"2026-12-09T10:00:00Z",
+            "finishedAt":"2026-12-09T10:00:01Z","network":{"key":"net-a","label":"saved"},
+            "configRevision":"revision-a","error":null,
+            "results":[{"group":"configured-group","endpoint":"route-a","reachable":true,"latencyMs":12,"speedMbps":25.0}]})
+    }
+    fn day() -> Value {
+        json!({"runs":42,"failedRuns":2,"routes":{},"networks":{"net-old":{"runs":42,"failedRuns":2,
+            "network":{"key":"net-old","label":"Original network"},"routes":{"old-group":{"old-route":{
+                "samples":40,"succeeded":39,"latencyMs":[480.0,40],"speedMbps":[1000.0,40]}}}}}})
+    }
+
+    #[test]
+    fn actual_eight_mib_boundary_recovers_exact_bytes_and_selected_day_after_restart() {
+        let fixture = Fixture::new();
+        let mut old_day = day();
+        old_day["unknownLegacyData"] = json!("");
+        let mut data = json!({"runs":[run(1)],"daily":{"2026-11-30":old_day}});
+        let overhead = serde_json::to_vec(&data).unwrap().len();
+        data["daily"]["2026-11-30"]["unknownLegacyData"] =
+            json!("x".repeat(super::super::FILE_LIMIT as usize + 1 - overhead));
+        let original = serde_json::to_vec(&data).unwrap();
+        assert_eq!(original.len(), super::super::FILE_LIMIT as usize + 1);
+        fixture.write(&original);
+        append(&fixture.0, run(2)).unwrap();
+        let current = fixture.dir().read(ACTIVE, ACTIVE_LIMIT).unwrap().unwrap();
+        assert!(current.len() < ACTIVE_LIMIT);
+        assert_eq!(recent(&fixture.0).unwrap()["runs"], json!([run(2), run(1)]));
+
+        // Reopen everything from disk, including the full original byte backup.
+        let state = recent(&fixture.0).unwrap();
+        let archive = fixture.archive();
+        let (entry, _) = manifest(&archive, state["archiveHead"].as_str().unwrap()).unwrap();
+        assert_eq!(entry.source_sha256, Some(hash_bytes(&original)));
+        assert_eq!(archive.load_chunks(&entry.original).unwrap(), original);
+        assert!(entry.original.iter().all(|chunk| chunk.bytes <= BLOB_LIMIT));
+        assert_eq!(
+            diagnostics(&fixture.0, "day:2026-11-30", "all").unwrap()["daily"]["2026-11-30"],
+            data["daily"]["2026-11-30"]
+        );
+        let catalogue = diagnostics(&fixture.0, "", "all").unwrap();
+        assert_eq!(
+            catalogue["daily"]["2026-11-30"]["networks"]["net-old"]["network"]["label"],
+            "Original network"
+        );
+        assert!(serde_json::to_vec(&catalogue).unwrap().len() < 4096);
+        let count = fixture.files();
+        append(&fixture.0, run(2)).unwrap();
+        assert_eq!(
+            fixture.dir().read(ACTIVE, ACTIVE_LIMIT).unwrap().unwrap(),
+            current
+        );
+        assert_eq!(fixture.files(), count);
+    }
+
+    #[test]
+    fn raw_run_rotation_preserves_order_identity_metrics_and_archive_access() {
+        let fixture = Fixture::new();
+        let runs = (0..330).rev().map(run).collect::<Vec<_>>();
+        // The historical bare array is still supported.
+        fixture.json(&json!(runs));
+        append(&fixture.0, run(330)).unwrap();
+        let recent = recent(&fixture.0).unwrap();
+        assert_eq!(recent["runs"].as_array().unwrap().len(), RETAIN_RUNS);
+        assert_eq!(recent["runs"][0], run(330));
+        let all = since(&fixture.0, 0).unwrap();
+        assert_eq!(
+            all["runs"],
+            json!((0..331).rev().map(run).collect::<Vec<_>>())
+        );
+        let selected = diagnostics(&fixture.0, "run-0", "all").unwrap();
+        assert_eq!(
+            selected["runs"].as_array().unwrap().last().unwrap(),
+            &run(0)
+        );
+        let summary = diagnostics(&fixture.0, "day:2026-12-09", "all").unwrap();
+        let archived = 331 - RETAIN_RUNS;
+        assert_eq!(summary["archivedRuns"].as_array().unwrap().len(), archived);
+        assert!(diagnostics(&fixture.0, "", "all").unwrap()["archivedRuns"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(summary["daily"]["2026-12-09"]["runs"], archived);
+        assert_eq!(
+            summary["daily"]["2026-12-09"]["networks"]["net-a"]["routes"]["configured-group"]
+                ["route-a"]["speedMbps"],
+            json!([25.0 * archived as f64, archived])
+        );
+        assert!(
+            since(&fixture.0, 1_798_000_000).unwrap()["runs"]
+                .as_array()
+                .unwrap()
+                .len()
+                <= MAX_RUNS
+        );
+        let bytes = fixture.dir().read(ACTIVE, ACTIVE_LIMIT).unwrap().unwrap();
+        append(&fixture.0, run(0)).unwrap();
+        assert_eq!(
+            fixture.dir().read(ACTIVE, ACTIVE_LIMIT).unwrap().unwrap(),
+            bytes
+        );
+        let mut changed = run(0);
+        changed["error"] = json!("different result");
+        assert!(append(&fixture.0, changed)
+            .unwrap_err()
+            .contains("different content"));
+    }
+
+    #[test]
+    fn archived_latest_speed_keeps_selected_network_and_completion_filters() {
+        let fixture = Fixture::new();
+        let runs = (0..330)
+            .rev()
+            .map(|id| {
+                let mut value = run(id);
+                if id > 1 {
+                    value["network"]["key"] = json!("net-b");
+                }
+                if id == 1 {
+                    value["contextChanged"] = json!(true);
+                }
+                value
+            })
+            .collect::<Vec<_>>();
+        fixture.json(&json!(runs));
+        let mut next = run(330);
+        next["network"]["key"] = json!("net-b");
+        append(&fixture.0, next).unwrap();
+        let selected = diagnostics(&fixture.0, "latest-speed", "net-a").unwrap();
+        assert_eq!(
+            selected["runs"].as_array().unwrap().last().unwrap(),
+            &run(0)
+        );
+        assert_eq!(selected["runs"].as_array().unwrap().len(), RETAIN_RUNS + 1);
+        let unknown = diagnostics(&fixture.0, "latest-speed", "unknown").unwrap();
+        assert_eq!(unknown["runs"].as_array().unwrap().len(), RETAIN_RUNS);
+    }
+
+    #[test]
+    fn byte_budget_rotates_before_count_limit_and_keeps_more_than_thirty_days() {
+        let fixture = Fixture::new();
+        let days = (1..=31)
+            .map(|day_number| (format!("2026-10-{day_number:02}"), day()))
+            .chain((1..=9).map(|day_number| (format!("2026-11-{day_number:02}"), day())))
+            .collect::<Map<_, _>>();
+        let mut previous = run(1);
+        previous["opaque"] = json!("a".repeat(3 * 1024 * 1024));
+        let mut next = run(2);
+        next["opaque"] = json!("b".repeat(3 * 1024 * 1024));
+        fixture.json(&json!({"runs":[previous],"daily":days}));
+        append(&fixture.0, next.clone()).unwrap();
+        assert_eq!(recent(&fixture.0).unwrap()["runs"], json!([next]));
+        assert!(fs::metadata(fixture.0.join(ACTIVE)).unwrap().len() <= ACTIVE_LIMIT as u64);
+        let catalogue = diagnostics(&fixture.0, "", "all").unwrap();
+        assert_eq!(catalogue["daily"].as_object().unwrap().len(), 41);
+        assert_eq!(
+            diagnostics(&fixture.0, "day:2026-10-01", "all").unwrap()["daily"]["2026-10-01"],
+            day()
+        );
+        assert_eq!(
+            diagnostics(&fixture.0, "run-1", "all").unwrap()["runs"][1],
+            previous
+        );
+    }
+
+    #[test]
+    fn interrupted_staging_is_idempotent_and_stale_cas_preserves_concurrent_data() {
+        let fixture = Fixture::new();
+        let data = json!({"runs":[run(1)],"daily":{"2026-11-30":day()}});
+        let original = serde_json::to_vec(&data).unwrap();
+        fixture.write(&original);
+        let archive = fixture.dir().child(ARCHIVE, true).unwrap();
+        let cold = json!({"runs":[],"daily":data["daily"]});
+        let staged = archive_batch(&archive, None, &cold, Some(&original), None).unwrap();
+        let (staged_manifest, _) = manifest(&archive, &staged).unwrap();
+        fs::hard_link(
+            archive.path.join(&staged),
+            archive.path.join(".history-crash-manifest"),
+        )
+        .unwrap();
+        fs::hard_link(
+            archive.path.join(&staged_manifest.payload[0].sha256),
+            archive.path.join(".history-crash-payload"),
+        )
+        .unwrap();
+        let count = fixture.files();
+        // Simulate process death here: the active file still references no stage.
+        assert_eq!(
+            fixture.dir().read(ACTIVE, LEGACY_LIMIT).unwrap().unwrap(),
+            original
+        );
+        append(&fixture.0, run(2)).unwrap();
+        assert_eq!(recent(&fixture.0).unwrap()["archiveHead"], staged);
+        assert_eq!(fixture.files(), count);
+        let committed = fixture.dir().read(ACTIVE, ACTIVE_LIMIT).unwrap().unwrap();
+        assert!(compare_and_swap(&fixture.dir(), Some(&original), b"{}")
+            .unwrap_err()
+            .contains("changed"));
+        assert_eq!(
+            fixture.dir().read(ACTIVE, ACTIVE_LIMIT).unwrap().unwrap(),
+            committed
+        );
+    }
+
+    #[test]
+    fn new_appends_and_duplicate_lookup_do_not_scan_the_old_catalogue() {
+        let fixture = Fixture::new();
+        fixture.json(&json!((0..330).rev().map(run).collect::<Vec<_>>()));
+        append(&fixture.0, run(330)).unwrap();
+        let mut state = recent(&fixture.0).unwrap();
+        let archive = fixture.archive();
+        let (mut head, _) = manifest(&archive, state["archiveHead"].as_str().unwrap()).unwrap();
+        // An older catalogue is deliberately unreadable. New writes and direct
+        // duplicate lookup must not visit it (nor a valid catalogue over the
+        // browse limit); browsing still reports the archive failure honestly.
+        head.previous = Some("f".repeat(64));
+        state["archiveHead"] = json!(
+            archive
+                .put(&serde_json::to_vec(&head).unwrap())
+                .unwrap()
+                .sha256
+        );
+        state["archiveCommitSet"] = json!([]);
+        fixture.json(&state);
+        assert!(diagnostics(&fixture.0, "", "all").is_err());
+        append(&fixture.0, run(331)).unwrap();
+        append(&fixture.0, run(0)).unwrap();
+        let current = recent(&fixture.0).unwrap();
+        assert_eq!(current["runs"][0], run(331));
+        assert_eq!(current["runs"].as_array().unwrap().len(), RETAIN_RUNS + 1);
+        assert_eq!(archived_run(&archive, "run-0").unwrap(), Some(run(0)));
+    }
+
+    #[test]
+    fn restart_commits_every_batch_and_replaces_only_uncommitted_index_pointers() {
+        let fixture = Fixture::new();
+        let archive = fixture.dir().child(ARCHIVE, true).unwrap();
+        let source = serde_json::to_vec(&json!({"schema":"bez.history.daily.v1",
+            "sourceSha256":"a".repeat(64),"days":{"2026-11-29":day()}}))
+        .unwrap();
+        let source_hash = hash_bytes(&source);
+        let imported = archive_batch(
+            &archive,
+            None,
+            &json!({"runs":[],"daily":{"2026-11-29":day()}}),
+            Some(&source),
+            Some(&source_hash),
+        )
+        .unwrap();
+        let rotated = archive_batch(
+            &archive,
+            Some(&imported),
+            &json!({"runs":[run(1)],"daily":{}}),
+            None,
+            None,
+        )
+        .unwrap();
+        fixture.json(&json!({"runs":[run(2)],"daily":{},"archiveFormat":1,
+            "archiveHead":rotated,"archiveCommitSet":[imported,rotated]}));
+        assert!(!is_committed(&archive, &imported).unwrap());
+        assert!(!is_committed(&archive, &rotated).unwrap());
+        // The active CAS succeeded but the process died before either marker.
+        append(&fixture.0, run(1)).unwrap();
+        assert!(is_committed(&archive, &imported).unwrap());
+        assert!(is_committed(&archive, &rotated).unwrap());
+        assert_eq!(recent(&fixture.0).unwrap()["runs"], json!([run(2)]));
+        let imported_reference = reference(&archive, "import-index", &source_hash)
+            .unwrap()
+            .unwrap();
+        assert_eq!(imported_reference.manifest, imported);
+        assert!(is_committed(&archive, &imported_reference.manifest).unwrap());
+        assert_eq!(
+            diagnostics(&fixture.0, "day:2026-11-29", "all").unwrap()["daily"]["2026-11-29"],
+            day()
+        );
+
+        let retry = Fixture::new();
+        let archive = retry.dir().child(ARCHIVE, true).unwrap();
+        let abandoned = archive_batch(
+            &archive,
+            None,
+            &json!({"runs":[run(7)],"daily":{}}),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!is_committed(&archive, &abandoned).unwrap());
+        let mut replacement = run(7);
+        replacement["replacement"] = json!(true);
+        append(&retry.0, replacement.clone()).unwrap();
+        assert_eq!(recent(&retry.0).unwrap()["runs"], json!([replacement]));
+        // A later rotation may replace the stale pointer from the failed CAS.
+        let mut active = recent(&retry.0).unwrap();
+        active["runs"] = json!((100..421)
+            .rev()
+            .map(run)
+            .chain([replacement.clone()])
+            .collect::<Vec<_>>());
+        retry.json(&active);
+        append(&retry.0, run(421)).unwrap();
+        let committed = reference(&archive, "run-index", "run-7").unwrap().unwrap();
+        assert_ne!(committed.manifest, abandoned);
+        assert!(is_committed(&archive, &committed.manifest).unwrap());
+        assert_eq!(archived_run(&archive, "run-7").unwrap(), Some(replacement));
+    }
+
+    #[test]
+    fn independent_writers_do_not_overwrite_each_other() {
+        let fixture = Fixture::new();
+        let workers = (0..12)
+            .map(|id| {
+                let path = fixture.0.clone();
+                std::thread::spawn(move || append(&path, run(id)))
+            })
+            .collect::<Vec<_>>();
+        for worker in workers {
+            worker.join().unwrap().unwrap();
+        }
+        let state = recent(&fixture.0).unwrap();
+        assert_eq!(state["runs"].as_array().unwrap().len(), 12);
+        let ids = state["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| run["id"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(ids.len(), 12);
+        #[cfg(unix)]
+        {
+            let root = fixture.dir();
+            let guard = lock(&root).unwrap();
+            assert!(append(&fixture.0, run(99))
+                .unwrap_err()
+                .contains("another writer"));
+            drop(guard);
+            append(&fixture.0, run(99)).unwrap();
+        }
+    }
+
+    #[test]
+    fn explicit_daily_import_checks_hash_and_is_lossless_idempotent_and_opt_in() {
+        let fixture = Fixture::new();
+        let backup = fixture
+            .dir()
+            .child("backups", true)
+            .unwrap()
+            .child("known-recovery", true)
+            .unwrap();
+        let source = serde_json::to_vec(&json!({"schema":"bez.history.daily.v1","sourceSha256":"a".repeat(64),"days":{"2026-11-29":day()}})).unwrap();
+        backup.install("daily.json", &source, true).unwrap();
+        append(&fixture.0, run(1)).unwrap();
+        assert!(diagnostics(&fixture.0, "", "all").unwrap()["daily"]
+            .as_object()
+            .unwrap()
+            .is_empty());
+        let mut request = json!({"schema":"bez.history.import.v1","path":"backups/known-recovery/daily.json","sha256":"b".repeat(64)});
+        fixture
+            .dir()
+            .install(IMPORT, &serde_json::to_vec(&request).unwrap(), false)
+            .unwrap();
+        append(&fixture.0, run(2)).unwrap();
+        let failed = recent(&fixture.0).unwrap();
+        assert_eq!(failed["runs"][0], run(2));
+        assert_eq!(failed["historyImport"]["status"], "error");
+        assert!(failed["historyImport"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("checksum"));
+        request["sha256"] = json!(hash_bytes(&source));
+        fixture
+            .dir()
+            .install(IMPORT, &serde_json::to_vec(&request).unwrap(), false)
+            .unwrap();
+        append(&fixture.0, run(2)).unwrap();
+        assert_eq!(
+            diagnostics(&fixture.0, "day:2026-11-29", "all").unwrap()["daily"]["2026-11-29"],
+            day()
+        );
+        let current = recent(&fixture.0).unwrap();
+        assert_eq!(current["historyImport"]["status"], "imported");
+        assert_eq!(current["historyImport"]["sha256"], request["sha256"]);
+        assert_eq!(current["historyImport"]["days"], json!(["2026-11-29"]));
+        let (entry, _) =
+            manifest(&fixture.archive(), current["archiveHead"].as_str().unwrap()).unwrap();
+        assert_eq!(entry.import_sha256, Some(hash_bytes(&source)));
+        assert_eq!(
+            fixture.archive().load_chunks(&entry.original).unwrap(),
+            source
+        );
+        let count = fixture.files();
+        append(&fixture.0, run(3)).unwrap();
+        assert_eq!(fixture.files(), count);
+        assert_eq!(
+            diagnostics(&fixture.0, "day:2026-11-29", "all").unwrap()["daily"]["2026-11-29"]
+                ["runs"],
+            42
+        );
+        request["path"] = json!("backups/../endpoint-diagnostics-history.json");
+        fixture
+            .dir()
+            .install(IMPORT, &serde_json::to_vec(&request).unwrap(), false)
+            .unwrap();
+        append(&fixture.0, run(4)).unwrap();
+        assert!(recent(&fixture.0).unwrap()["historyImport"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("unsafe import path"));
+        fixture
+            .dir()
+            .install(IMPORT, b"{bad request", false)
+            .unwrap();
+        append(&fixture.0, run(5)).unwrap();
+        let malformed = recent(&fixture.0).unwrap();
+        assert_eq!(malformed["runs"][0], run(5));
+        assert_eq!(malformed["historyImport"]["status"], "error");
+        let conflict = serde_json::to_vec(&json!({"schema":"bez.history.daily.v1","sourceSha256":"c".repeat(64),"days":{"2026-11-29":day()}})).unwrap();
+        backup.install("conflict.json", &conflict, true).unwrap();
+        request["path"] = json!("backups/known-recovery/conflict.json");
+        request["sha256"] = json!(hash_bytes(&conflict));
+        fixture
+            .dir()
+            .install(IMPORT, &serde_json::to_vec(&request).unwrap(), false)
+            .unwrap();
+        for id in [6, 7] {
+            append(&fixture.0, run(id)).unwrap();
+        }
+        let overlap = recent(&fixture.0).unwrap();
+        assert_eq!(overlap["runs"][0], run(7));
+        assert_eq!(overlap["runs"].as_array().unwrap().len(), 7);
+        assert!(overlap["historyImport"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("overlaps"));
+        assert_eq!(
+            diagnostics(&fixture.0, "day:2026-11-29", "all").unwrap()["daily"]["2026-11-29"]
+                ["runs"],
+            42
+        );
+
+        let active_day = serde_json::to_vec(&json!({"schema":"bez.history.daily.v1",
+            "sourceSha256":"d".repeat(64),"days":{"2026-12-09":day()}}))
+        .unwrap();
+        backup
+            .install("active-day.json", &active_day, true)
+            .unwrap();
+        request["path"] = json!("backups/known-recovery/active-day.json");
+        request["sha256"] = json!(hash_bytes(&active_day));
+        fixture
+            .dir()
+            .install(IMPORT, &serde_json::to_vec(&request).unwrap(), false)
+            .unwrap();
+        append(&fixture.0, run(8)).unwrap();
+        let rejected = recent(&fixture.0).unwrap();
+        assert_eq!(rejected["runs"][0], run(8));
+        assert_eq!(rejected["historyImport"]["status"], "error");
+        assert!(rejected["historyImport"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("represented by active runs"));
+    }
+
+    #[test]
+    fn corrupt_archive_and_invalid_or_too_large_legacy_are_explicit_errors() {
+        let fixture = Fixture::new();
+        for bytes in [
+            b"null".as_slice(),
+            b"{bad",
+            b"{\"runs\":false}",
+            b"{\"runs\":[],\"archiveFormat\":2}",
+        ] {
+            fixture.write(bytes);
+            assert!(recent(&fixture.0).is_err());
+            assert!(append(&fixture.0, run(1)).is_err());
+            assert_eq!(fs::read(fixture.0.join(ACTIVE)).unwrap(), bytes);
+        }
+        fixture.json(&json!({"runs":[run(1)],"daily":{"2026-11-30":day()}}));
+        append(&fixture.0, run(2)).unwrap();
+        let state = recent(&fixture.0).unwrap();
+        let archive = fixture.archive();
+        let (entry, _) = manifest(&archive, state["archiveHead"].as_str().unwrap()).unwrap();
+        let mut malformed = entry.clone();
+        malformed.payload[0].bytes = usize::MAX;
+        let bad_hash = archive
+            .put(&serde_json::to_vec(&malformed).unwrap())
+            .unwrap()
+            .sha256;
+        let mut bad_state = state.clone();
+        bad_state["archiveHead"] = json!(bad_hash);
+        fixture.json(&bad_state);
+        assert!(diagnostics(&fixture.0, "", "all")
+            .unwrap_err()
+            .contains("chunk bounds"));
+        fixture.json(&state);
+        archive
+            .install(&entry.payload[0].sha256, b"corrupt", false)
+            .unwrap();
+        assert!(diagnostics(&fixture.0, "day:2026-11-30", "all")
+            .unwrap_err()
+            .contains("integrity"));
+        assert_eq!(recent(&fixture.0).unwrap()["runs"][0], run(2));
+        let mut large = File::create(fixture.0.join(ACTIVE)).unwrap();
+        large.write_all(b"[").unwrap();
+        large.set_len(LEGACY_LIMIT as u64 + 1).unwrap();
+        assert!(recent(&fixture.0)
+            .unwrap_err()
+            .contains("bounded read limit"));
+        assert_eq!(
+            fs::metadata(fixture.0.join(ACTIVE)).unwrap().len(),
+            LEGACY_LIMIT as u64 + 1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_hardlinks_fifos_and_writable_files_cannot_redirect_history() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let fixture = Fixture::new();
+        let outside = Fixture::new();
+        outside.json(&json!({"runs":[],"daily":{}}));
+        let expected = fs::read(outside.0.join(ACTIVE)).unwrap();
+        for name in [ACTIVE, "endpoint-diagnostics-history.lock"] {
+            let _ = fs::remove_file(fixture.0.join(name));
+            symlink(outside.0.join(ACTIVE), fixture.0.join(name)).unwrap();
+            assert!(append(&fixture.0, run(1)).is_err());
+            assert_eq!(fs::read(outside.0.join(ACTIVE)).unwrap(), expected);
+            fs::remove_file(fixture.0.join(name)).unwrap();
+        }
+        symlink(&outside.0, fixture.0.join(ARCHIVE)).unwrap();
+        assert!(append(&fixture.0, run(1)).is_err());
+        fs::remove_file(fixture.0.join(ARCHIVE)).unwrap();
+        let alias = fixture.0.join("alias");
+        symlink(&outside.0, &alias).unwrap();
+        assert!(append(&alias, run(1)).is_err());
+        fs::hard_link(outside.0.join(ACTIVE), fixture.0.join(ACTIVE)).unwrap();
+        assert!(append(&fixture.0, run(1)).is_err());
+        fs::remove_file(fixture.0.join(ACTIVE)).unwrap();
+        let fifo =
+            std::ffi::CString::new(fixture.0.join(ACTIVE).as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(append(&fixture.0, run(1)).is_err());
+        fs::remove_file(fixture.0.join(ACTIVE)).unwrap();
+        fixture.json(&json!({"runs":[],"daily":{}}));
+        fs::set_permissions(fixture.0.join(ACTIVE), fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(append(&fixture.0, run(1)).is_err());
+        assert_eq!(fs::read(outside.0.join(ACTIVE)).unwrap(), expected);
+    }
+}

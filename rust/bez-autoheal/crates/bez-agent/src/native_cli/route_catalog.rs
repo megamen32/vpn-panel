@@ -5,8 +5,8 @@ use bez_platform::runtime_update::hash_bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub(super) const CATALOG: &str = "route-catalog.json";
-pub(super) const BINDINGS: &str = "route-catalog-bindings.json";
+const CATALOG: &str = "route-catalog.json";
+const BINDINGS: &str = "route-catalog-bindings.json";
 const ENDPOINT_LABELS: &str = "endpoint-labels.json";
 const CATALOG_LIMIT: u64 = 1_048_576;
 
@@ -215,14 +215,11 @@ pub(super) fn candidate_rows(root: &Path, config: &Value, ids: Vec<String>) -> V
         .and_then(|value| validated_endpoint_labels(&value))
         .unwrap_or_default();
     let inventory = load_bound(root, config).ok().flatten();
-    let foreign = super::sources::load(root).unwrap_or_default();
     ids.into_iter().map(|id| {
-        let imported = bez_import::sources::label(&foreign, &id);
         let label = labels.get(&id).map(String::as_str)
             .or_else(|| inventory.as_ref().filter(|bound| bound.is_bound(&id))
                 .and_then(|bound| bound.catalog.route(&id)).map(|route| route.label.as_str()))
-            .or(imported.as_deref());
-        let label = bez_platform::policy::server_name::server_name(&id, label);
+            .unwrap_or(&id);
         json!({"id":id,"tag":id,"label":label,"eligible":true,"latencyMs":null,"speedMbps":null})
     }).collect()
 }
@@ -386,7 +383,7 @@ mod tests {
         sync_endpoint_labels(&root, &json!({}));
         assert_eq!(
             candidate_rows(&root, &config(), ids)[0]["label"],
-            "Финляндия · через реле, Хельсинки"
+            "fi-helsinki-relay"
         );
         fs::remove_dir_all(root).unwrap();
     }

@@ -47,11 +47,11 @@ const MACOS_PRIVILEGE_DIRECT_ADDRESSES = [
 
 /** Installer postinstall binds the privileged helper only to the current console user. */
 /**
- * With a site this is the package's own postinstall: it also sets the client up
- * for the person at the computer. Without it the same script is shipped as
- * bez-setup-root, which the client runs to repair privileges.
+ * openSetupApp is for the package's own postinstall only. The same script is
+ * also shipped as bez-setup-root, which the client runs to repair privileges;
+ * that path must not reopen the setup app.
  */
-export function macosPackagePostinstall(options: { site?: string } = {}): string {
+export function macosPackagePostinstall(options: { openSetupApp?: boolean } = {}): string {
   const payload = macosPrivilegeRootSetupShell(macHostsScript(), MACOS_PRIVILEGE_DIRECT_ADDRESSES);
   return `#!/bin/bash
 set -euo pipefail
@@ -67,33 +67,33 @@ fi
 /bin/bash -s -- "$console_user" <<'BEZ_PACKAGE_PRIVILEGES'
 ${payload}
 BEZ_PACKAGE_PRIVILEGES
-${options.site ? macosPackageSetupShell(options.site) : ""}`;
+${options.openSetupApp ? macosPackageUpgradeOpenShell() : ""}`;
 }
 
-/** Tools of the set-up step; tests substitute recording fakes. */
-export type MacosSetupTools = { launchctl: string; sudo: string; client: string; applications: string };
-const MACOS_SETUP_TOOLS: MacosSetupTools = {
+/** Tools the upgrade hand-off runs; tests substitute recording fakes. */
+export type MacosUpgradeOpenTools = { dscl: string; launchctl: string; sudo: string; open: string; app: string };
+const MACOS_UPGRADE_OPEN_TOOLS: MacosUpgradeOpenTools = {
+  dscl: "/usr/bin/dscl",
   launchctl: "/bin/launchctl",
   sudo: "/usr/bin/sudo",
-  client: "/Library/Application Support/BezVPN/runtime/bez",
-  applications: "/Applications",
+  open: "/usr/bin/open",
+  app: "/Applications/Bez.app",
 };
 
 /**
- * The client sets itself up as the person at the computer: a new one signs in with
- * the code that the site put into the name of the package ($1), an existing one is
- * updated and keeps its account. The client shows a failure itself, and the
- * application repeats the step, so the package stays installed.
+ * The package replaces only the root-owned runtime. A user who already runs
+ * Bez keeps the old user runtime until the setup app adopts the packaged build,
+ * so the postinstall opens that app in the user's session without waiting for
+ * it. A fresh install is left alone: the user opens the app to sign in.
  * Expects console_user and console_uid from the postinstall.
  */
-export function macosPackageSetupShell(site: string, tools: MacosSetupTools = MACOS_SETUP_TOOLS): string {
+export function macosPackageUpgradeOpenShell(tools: MacosUpgradeOpenTools = MACOS_UPGRADE_OPEN_TOOLS): string {
   const q = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  const earlier = q(tools.applications + "/Bez.app");
-  return `# The application had another name before 1.5.0.
-if [[ -d ${earlier} && ! -L ${earlier} ]] && /usr/bin/grep -Fq com.bezrabotnyi.bez.setup ${earlier}/Contents/Info.plist; then
-  /bin/rm -rf ${earlier}
+  return `bez_home="$(${q(tools.dscl)} . -read "/Users/$console_user" NFSHomeDirectory 2>/dev/null | /usr/bin/awk 'NR==1{print $2}' || true)"
+if [[ "$bez_home" == /* && -x "$bez_home/.local/bin/bez" && -f "$bez_home/Library/Application Support/BezVPN/config.json" ]]; then
+  # sudo keeps root's HOME, and open hands it to the app; the client must see the user's.
+  ${q(tools.launchctl)} asuser "$console_uid" ${q(tools.sudo)} -u "$console_user" /usr/bin/env HOME="$bez_home" ${q(tools.open)} -g -a ${q(tools.app)} || echo "Bez: open Bez to finish the update"
 fi
-${q(tools.launchctl)} asuser "$console_uid" ${q(tools.sudo)} -u "$console_user" -H ${q(tools.client)} setup --package "$1" ${q(site)} || echo "BezVPN: open BezVPN from Applications to finish"
 `;
 }
 
@@ -1114,7 +1114,6 @@ function renderModeGuidance(data, profileKey, connection) {
 ${BEZ_SUPPORT_JS}
 function render(data) {
   renderSupport(data.support);
-  renderConnectionProblem(data.connectionCheck);
   renderExitCountry(data);
   if (activePage === "advanced") renderRouteHistory(data);
   if (activePage === "dashboard") renderDashboardQuality(data);
@@ -1128,8 +1127,9 @@ function render(data) {
   current = data;
   updateLatestEndpointChecks(data.measurements);
   const running = data.running;
-  document.getElementById("status-dot").classList.toggle("running", running);
-  document.getElementById("status-text").textContent = running ? "Bez запущен" : "Bez выключен";
+  const header = headerStatus(data);
+  document.getElementById("status-dot").classList.toggle("running", header.ok);
+  document.getElementById("status-text").textContent = header.text;
   renderPacFacts(data);
   renderWsl(bezDesktopState); renderBrowserRecovery(bezDesktopState);
   watchTransition(renderTransition(data.transition) || changingConnection);
@@ -2505,12 +2505,12 @@ def append_auto_heal_log(event, payload):
 def endpoint_selection(config):
     candidates = endpoint_candidates(config)
     try:
-        selected = ENDPOINT_STATE.read_text(encoding="utf-8").strip() or "auto-balanced"
+        selected = ENDPOINT_STATE.read_text(encoding="utf-8").strip() or "auto-maxspeed"
     except OSError:
-        selected = "auto-balanced"
-    if selected not in ("auto", "auto-balanced", "auto-maxspeed") and selected not in candidates:
-        selected = "auto-balanced"
-    return ("auto" if selected in ("auto", "auto-balanced", "auto-maxspeed") else "manual", selected)
+        selected = "auto-maxspeed"
+    if selected not in ("auto", "auto-maxspeed") and selected not in candidates:
+        selected = "auto-maxspeed"
+    return ("auto" if selected in ("auto", "auto-maxspeed") else "manual", selected)
 
 
 __BEZ_NETWORK_IDENTITY_PYTHON__
@@ -4815,8 +4815,8 @@ balancer_tags = {str(item.get("tag")) for item in routing.get("balancers", [])}
 proxy_balancer = "bez-de" if "bez-de" in balancer_tags else "bez-all"
 if proxy_balancer not in balancer_tags:
     raise SystemExit("custom policy requires a Bez proxy balancer")
-endpoint = (endpoint_path.read_text(encoding="utf-8").strip() if endpoint_path.exists() else "") or "auto-balanced"
-if endpoint not in ("auto", "auto-balanced", "auto-maxspeed"):
+endpoint = (endpoint_path.read_text(encoding="utf-8").strip() if endpoint_path.exists() else "") or "auto-maxspeed"
+if endpoint not in ("auto", "auto-maxspeed"):
     if endpoint not in outbound_tags:
         raise SystemExit(f"unknown Bez endpoint: {endpoint}")
 
@@ -4870,14 +4870,14 @@ dns_guard = {"ruleTag": "bez-dns-no-host", "type": "field", "inboundTag": ["bez-
              "ip": ["192.0.2.1/32"], "outboundTag": "block"}
 if any(item.get("tag") == "block" for item in config.get("outbounds", [])):
     routing["rules"].insert(2, dns_guard)
-if endpoint not in ("auto", "auto-balanced", "auto-maxspeed"):
+if endpoint not in ("auto", "auto-maxspeed"):
     for rule in routing["rules"]:
         if rule.pop("balancerTag", None) is not None:
             rule["outboundTag"] = endpoint
 # Keep the balancer and individual endpoint checks on the same running engine
 # as user traffic, including in native TUN mode where only it owns the utun.
 checks = []
-if endpoint in ("auto", "auto-balanced", "auto-maxspeed"):
+if endpoint in ("auto", "auto-maxspeed"):
     groups = dict.fromkeys(rule["balancerTag"] for rule in routing["rules"] if "balancerTag" in rule)
     checks.extend(("bez-canary-" + tag, "balancerTag", tag) for tag in groups)
 checks.extend(("bez-canary-node-" + item["tag"], "outboundTag", item["tag"])
@@ -5741,7 +5741,7 @@ status_bez() {
   local selected active
   selected="$(endpoint_selection)"
   case "$selected" in
-    auto|auto-balanced|auto-maxspeed)
+    auto|auto-maxspeed)
       echo "Endpoint: $(endpoint_auto_label "$selected")"
       active="$(active_endpoint_selection || true)"
       [[ -z "$active" ]] || echo "Active endpoint: $active"
@@ -5780,17 +5780,12 @@ endpoint_selection() {
   if [[ -r "$ENDPOINT_STATE" ]]; then
     head -n 1 "$ENDPOINT_STATE"
   else
-    echo auto-balanced
+    echo auto-maxspeed
   fi
 }
 ${macosCountryShell}
-endpoint_is_auto() { [[ "$1" == auto || "$1" == auto-balanced || "$1" == auto-maxspeed ]]; }
 endpoint_auto_label() {
-  case "$1" in
-    auto-balanced) echo "Auto" ;;
-    auto-maxspeed) echo "Auto (maxSpeed)" ;;
-    *) echo "Auto (leastPing)" ;;
-  esac
+  if [[ "$1" == auto-maxspeed ]]; then echo "Auto (maxSpeed)"; else echo "Auto (leastPing)"; fi
 }
 enable_endpoint_auto_checks() {
   "$BEZ_PYTHON" - "$APP_DIR/auto-heal.json" <<'PY'
@@ -5814,15 +5809,15 @@ set_endpoint_bez() {
   local endpoint="$1" previous tmp
   installed || die "run bez install first"
   read_ports || die "Bez proxy ports are unavailable"
-  if ! endpoint_is_auto "$endpoint" && ! endpoint_candidates | grep -Fxq "$endpoint"; then
+  if [[ "$endpoint" != auto && "$endpoint" != auto-maxspeed ]] && ! endpoint_candidates | grep -Fxq "$endpoint"; then
     die "unknown endpoint '$endpoint'; run: bez endpoint list"
   fi
   previous="$(endpoint_selection)"
   tmp="$(mktemp "$APP_DIR/.endpoint.XXXXXX")"
   printf '%s\n' "$endpoint" > "$tmp"
   chmod 600 "$tmp"
-  if endpoint_is_auto "$endpoint"; then
-    if endpoint_is_auto "$previous"; then
+  if [[ "$endpoint" == auto || "$endpoint" == auto-maxspeed ]]; then
+    if [[ "$previous" == auto || "$previous" == auto-maxspeed ]]; then
       mv "$tmp" "$ENDPOINT_STATE"
       enable_endpoint_auto_checks
       echo "bez: endpoint selection is $(endpoint_auto_label "$endpoint")"
@@ -5843,7 +5838,7 @@ set_endpoint_bez() {
     wait_proxy || true
     die "endpoint '$endpoint' did not pass the traffic check; restored '$previous'"
   fi
-  if endpoint_is_auto "$endpoint"; then
+  if [[ "$endpoint" == auto || "$endpoint" == auto-maxspeed ]]; then
     enable_endpoint_auto_checks
     echo "bez: endpoint selection is $(endpoint_auto_label "$endpoint")"
   else
@@ -5856,11 +5851,10 @@ endpoint_bez() {
     status) endpoint_selection ;;
     list) endpoint_candidates ;;
     auto)
-      case "${"$"}{2:-balanced}" in
-        balanced) set_endpoint_bez auto-balanced ;;
+      case "${"$"}{2:-maxspeed}" in
         leastping) set_endpoint_bez auto ;;
         maxspeed) set_endpoint_bez auto-maxspeed ;;
-        *) die "usage: bez endpoint auto [balanced|leastping|maxspeed]" ;;
+        *) die "usage: bez endpoint auto [leastping|maxspeed]" ;;
       esac
       ;;
     *) set_endpoint_bez "$action" ;;
@@ -6169,7 +6163,7 @@ help_bez() {
   Smart            — только нужные сервисы через VPN, остальное напрямую.
   Full             — весь внешний TCP/UDP через VPN, LAN/private напрямую.
   Custom           — твои правила из custom-policy.json поверх Smart.
-  Endpoint Auto     — bez endpoint auto, выбор по HTTPS-замерам (или leastping, maxspeed).
+  Endpoint Auto     — bez endpoint auto leastping|maxspeed, выбор по HTTPS-замерам.
   Endpoint manual   — один выбранный маршрут до возврата в Auto.
   bez vpn on        включить нативный TUN Xray, с резервом через sing-box.
   bez vpn on xray   включить и проверить нативный TUN Xray.

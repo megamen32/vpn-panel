@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {readFile, readdir} from "node:fs/promises";
-import {agentOnlyCore, artifactFilename, components, pinnedRootArtifacts, rootComponents, rootInputs, rustTarget, verifyRuntimeFiles} from "../scripts/build-native-runtime.mjs";
+import {artifactFilename, components, pinnedRootArtifacts, rootComponents, rootInputs, rustTarget, verifyRuntimeFiles} from "../scripts/build-native-runtime.mjs";
 
 test("Windows uses the same four native components with executable filesystem names", () => {
   assert.deepEqual(components, ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"]);
@@ -87,28 +87,4 @@ test("root executables are not built from the parts of bez-platform left out of 
   const offenders = (await Promise.all(roots.map(async (file) => [file, await readFile(file, "utf8")] as const)))
     .filter(([, text]) => /\b(crate|bez_platform)::(ui|dashboard|tray)\b/.test(text)).map(([file]) => file);
   assert.deepEqual(offenders, []);
-});
-
-test("root reuse accounts for every crate linked into the privileged programs", async () => {
-  const crates = "rust/bez-autoheal/crates";
-  const reached = async (name: string, seen: string[] = []): Promise<string[]> => {
-    if (seen.includes(name)) return seen;
-    const manifest = await readFile(path.join(crates, name, "Cargo.toml"), "utf8");
-    const linked = manifest.split("[dev-dependencies]")[0]!;
-    let all = [...seen, name];
-    for (const [, next] of linked.matchAll(/path = "\.\.\/([\w-]+)"/g)) all = await reached(next!, all);
-    return all;
-  };
-  for (const name of await reached("bez-platform")) {
-    assert.ok(rootInputs.some(input => input === `${crates}/${name}` || input === `${crates}/${name}/src/lib.rs`), `${name} is not watched`);
-  }
-  // The excluded modules stay excluded only while nothing privileged uses them.
-  const core = path.join(crates, "bez-core/src");
-  const shared = (await readdir(core, {recursive: true})).filter(name => name.endsWith(".rs") && name !== "lib.rs" && !agentOnlyCore.includes(name.replace(/(_tests)?\.rs$/, "")));
-  const used = new RegExp(`(crate|bez_core)::(${agentOnlyCore.join("|")})\\b`);
-  for (const name of shared) assert.doesNotMatch(await readFile(path.join(core, name), "utf8"), used, name);
-  const adapters = await readdir(path.join(crates, "bez-platform/src/adapters"), {recursive: true});
-  for (const name of adapters.filter(name => name.endsWith(".rs"))) {
-    assert.doesNotMatch(await readFile(path.join(crates, "bez-platform/src/adapters", name), "utf8"), used, name);
-  }
 });

@@ -8,9 +8,14 @@ import {
 } from "./smart-dns-policy.js";
 import { compileDnsRoutingRules, migrateLegacySmartDnsPolicyToRoutingRules } from "./routing-rules.js";
 
+/** Canonical policy input shared by the compatibility renderer and the native boundary. */
+export function openWrtRoutingRules(policy: SmartDnsPolicy) {
+  return policy.rules ?? migrateLegacySmartDnsPolicyToRoutingRules(policy);
+}
+
 /** Domains that OpenWrt must synthesize to the LAN Xray SNI gateway. */
 export function openWrtLocalAddressDomains(policy: SmartDnsPolicy): string[] {
-  return [...new Set(compileDnsRoutingRules(policy.rules ?? migrateLegacySmartDnsPolicyToRoutingRules(policy), "internalDns")
+  return [...new Set(compileDnsRoutingRules(openWrtRoutingRules(policy), "internalDns")
     .filter((rule) => rule.through[0] !== "direct")
     .map((rule) => rule.text))].sort();
 }

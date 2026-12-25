@@ -1,0 +1,85 @@
+{
+  "page": [
+    "ttlHours",
+    "escapeHtml(manualTermText)",
+    "statusTag",
+    "detectedBlock",
+    "detectedNote",
+    "sourceSelect",
+    "escapeHtml(manualTermText)",
+    "input.entries.length",
+    "rows",
+    "escapeHtml(input.panelBaseUrl)"
+  ],
+  "status-ok": [
+    "escapeHtml(input.message || \"saved\")"
+  ],
+  "status-error": [
+    "escapeHtml(input.message || \"unknown\")"
+  ],
+  "detect-public": [
+    "escapeHtml(input.detectedIp)",
+    "escapeHtml(input.detectedIp)",
+    "ALLOWLIST_SOURCES.auto",
+    "escapeHtml(input.detectedIp)",
+    "ALLOWLIST_SOURCES.manual",
+    "escapeHtml(manualTermText)"
+  ],
+  "detect-nonpublic": [
+    "escapeHtml(input.detectedIp)",
+    "escapeHtml(scopeLabel(detectedScope))",
+    "escapeHtml(scopeReason(detectedScope))"
+  ],
+  "detect-note": [
+    "entryKind(detectedEntry) === \"manual\" ? \"manual\" : \"auto-seeded\""
+  ],
+  "row": [
+    "rowClass",
+    "escapeHtml(entry.ip)",
+    "typeCell",
+    "dueCell",
+    "seenCell",
+    "sourceCell",
+    "confirm",
+    "escapeHtml(entry.ip)",
+    "escapeHtml(entry.ip)"
+  ],
+  "type-permanent": [
+    "escapeHtml(manualTerm(win))"
+  ],
+  "due-window-passed": [
+    "escapeHtml(formatDuration(idle))",
+    "escapeHtml(formatLocalTime(expiresAt))"
+  ],
+  "due-near-window": [
+    "escapeHtml(formatDuration(left))",
+    "escapeHtml(formatLocalTime(expiresAt))"
+  ],
+  "due-window": [
+    "escapeHtml(formatDuration(left))",
+    "escapeHtml(formatLocalTime(expiresAt))",
+    "escapeHtml(formatDuration(idle))"
+  ],
+  "due-expired": [
+    "escapeHtml(formatLocalTime(until))"
+  ],
+  "due-ttl": [
+    "escapeHtml(formatDuration(remaining))",
+    "escapeHtml(formatLocalTime(until))"
+  ],
+  "seen": [
+    "escapeHtml(formatLocalTime(entry.lastSeen))",
+    "escapeHtml(formatDuration(input.serverNow - entry.lastSeen))"
+  ],
+  "source": [
+    "escapeHtml(entry.source)",
+    "sourceNote ? ` <span class=\"muted\">${escapeHtml(sourceNote)}</span>` : \"\""
+  ],
+  "source-note": [
+    "escapeHtml(sourceNote)"
+  ],
+  "option": [
+    "escapeHtml(opt.value)",
+    "escapeHtml(opt.label)"
+  ]
+}

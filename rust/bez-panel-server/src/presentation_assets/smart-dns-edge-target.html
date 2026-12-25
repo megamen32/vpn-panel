@@ -1,0 +1,18 @@
+<div class="card" style="border-color:@@BORDER@@">
+    <div class="card-header">
+      <h3>@@LABEL@@</h3>
+      <span class="tag @@TAG@@">@@ROLE@@</span>
+    </div>
+    <div style="display:grid;grid-template-columns:140px 1fr;gap:7px;font-size:13px">
+      <div style="color:var(--text-muted)">target</div><div><code>@@ID@@</code></div>
+      <div style="color:var(--text-muted)">ssh</div><div><code>@@SSH_USER@@@@@SSH_HOST@@</code></div>
+      <div style="color:var(--text-muted)">edge IP</div><div><code>@@IP@@</code></div>
+      <div style="color:var(--text-muted)">stream config</div><div><code>@@CONFIG@@</code></div>
+    </div>
+    <details style="margin-top:10px"><summary>routes</summary><pre style="white-space:pre-wrap;font-size:12px">@@ROUTES@@</pre></details>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+      <form method="post" action="/api/admin/smart-edge/deploy"><input type="hidden" name="targetId" value="@@DEPLOY_ID@@"><button class="btn btn-primary btn-sm" type="submit">Deploy / repair here</button></form>
+      @@SELECT@@
+      <form method="post" action="/api/admin/smart-edge/validate"><input type="hidden" name="targetId" value="@@VALIDATE_ID@@"><button class="btn btn-secondary btn-sm" type="submit">Validate</button></form>
+    </div>
+  </div>

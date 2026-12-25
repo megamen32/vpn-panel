@@ -6,7 +6,7 @@ function Invoke-NativeTransportAcceptance([string]$Bez,[string]$App,[string]$Dir
  [void][IO.Directory]::CreateDirectory($Directory)
  $result=[ordered]@{
   schema='bez.windows.transport.v1';localHttpsPassed=$false;httpConnectPassed=$false
-  systemProxyReadbackPassed=$false;systemProxyConsumerPassed=$false;deadExitRestoredNetwork=$false
+  systemProxyReadbackPassed=$false;systemProxyConsumerPassed=$false
   proxyRestored=$false;engineStopped=$false;settingsRestored=$false;passed=$false
  }
  $saved=@{}
@@ -36,11 +36,6 @@ $request.CertificateExtensions.Add($san.Build())
 $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false,$false,0,$true))
 $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature,$true))
 $cert=$request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddHours(1))
-# Windows TLS refuses a key that lives only in memory. A PFX import puts it into
-# a key container of this user, which goes away together with the certificate.
-$pfx=$cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx,$Proof)
-$cert.Dispose()
-$cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx,$Proof,[Security.Cryptography.X509Certificates.X509KeyStorageFlags]::DefaultKeySet)
 $certificate=Join-Path $root 'tls-origin.pem'
 [IO.File]::WriteAllText($certificate,$cert.ExportCertificatePem(),$Utf8)
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
@@ -105,7 +100,7 @@ try {
    $socks=$reservations[0].LocalEndpoint.Port;$http=$reservations[1].LocalEndpoint.Port
   } finally {foreach($listener in $reservations){$listener.Stop()}}
   $config=[ordered]@{
-   log=@{loglevel='info'}
+   log=@{loglevel='warning'}
    dns=@{hosts=@{'bez-transport.invalid'='127.0.0.1'};servers=@('localhost')}
    api=@{tag='bez-api';services=@('RoutingService')}
    inbounds=@(
@@ -139,9 +134,7 @@ try {
   $result.httpConnectPassed=$true
   [void](Invoke-Bounded -File $Bez -Arguments @('connection','http') -Seconds 25)
   $status=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/status' -TimeoutSec 10 -NoProxy
-  $seen='connection='+$status.connection+' proxyManaged='+$status.proxyManaged+' running='+$status.running+' proxyError='+$(if($status.PSObject.Properties['proxyError']){$status.proxyError}else{'-'})+' journal='+(Test-Path -LiteralPath (Join-Path $App 'windows-proxy.json'))+' set='+(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings').ProxyEnable
-  # This route names the kind of the system proxy, /api/v1/state says 'global'.
-  Assert-True ($status.connection -ceq 'http' -and $status.proxyManaged -eq $true) ('WinINet proxy was not owned and verified by the native Windows adapter: '+$seen)
+  Assert-True ($status.connection -ceq 'global' -and $status.proxyManaged -eq $true) 'WinINet proxy was not owned and verified by the native Windows adapter'
   $journal=[IO.File]::ReadAllText((Join-Path $App 'windows-proxy.json'))|ConvertFrom-Json
   Assert-True ($journal.applied.server -ceq ('http=127.0.0.1:'+$http+';https=127.0.0.1:'+$http)) 'Windows adapter applied an unexpected system proxy'
   $result.systemProxyReadbackPassed=$true
@@ -176,33 +169,7 @@ public static class BezSystemProxyConsumer {
   Assert-True ($response.Stdout -ceq $proof) 'System-proxy consumer did not complete verified HTTPS through the Windows adapter'
   $result.systemProxyConsumerPassed=$true
   $result.enginePid=$engine.childPid
-  # Every VPN server is dead while the ordinary internet works. The client must
-  # give the network back by itself and name the reason in one sentence.
-  $verified=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 10 -NoProxy
-  Assert-True ($verified.connectionCheck.status -ceq 'confirmed' -and $null -eq $verified.connectionCheck.problem) 'A working system proxy was not confirmed'
-  [void](Invoke-Bounded -File $Bez -Arguments @('connection','off') -Seconds 25)
-  $lane=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$lane.Start();$lanePort=$lane.LocalEndpoint.Port;$lane.Stop()
-  $dead=[ordered]@{};foreach($key in $config.Keys){$dead[$key]=$config[$key]}
-  $dead.inbounds=@($config.inbounds)+@(@{tag='bez-canary-node-dead-server';listen='127.0.0.1';port=$lanePort;protocol='socks';settings=@{auth='noauth'}})
-  $dead.outbounds=@($config.outbounds)+@(@{tag='dead-server';protocol='vless';settings=@{vnext=@(@{address='127.0.0.1';port=9;users=@(@{id='00000000-0000-4000-8000-000000000001';encryption='none'})})}})
-  $dead.routing=[ordered]@{domainStrategy='AsIs';balancers=@();rules=@($config.routing.rules)+@(@{type='field';inboundTag=@('bez-canary-node-dead-server');outboundTag='dead-server'})}
-  Write-Json (Join-Path $App 'config.json') $dead
-  Write-Json (Join-Path $App 'config-base.json') $dead
-  $refused=Invoke-Bounded -File $Bez -Arguments @('connection','http') -Seconds 90 -AllowFailure
-  Assert-True ($refused.Code -ne 0) 'A connection without a single working server was reported as connected'
-  $after=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -TimeoutSec 10 -NoProxy
-  Assert-True ($after.connectionCheck.problem -ceq 'no-exit' -and $after.connectionCheck.lastIncident.mode -ceq 'global') ('The dead server was not named: '+($after.connectionCheck|ConvertTo-Json -Compress))
-  Assert-True (-not [string]::IsNullOrWhiteSpace($after.connectionCheck.message) -and $after.statusLabel -clike ('*'+$after.connectionCheck.message)) 'The tray and page do not show the reason'
-  Assert-True ($after.connection -ceq 'local' -and -not (Test-Path -LiteralPath (Join-Path $App 'windows-proxy.json'))) 'The system proxy still points at a dead connection'
-  $result.deadExitRestoredNetwork=$true
- }catch{
-  $errors.Add($_.Exception.Message)
-  # The run's artifacts are not always reachable, so the reason goes to its log.
-  # Everything here belongs to this fixture: no account, server or person.
-  foreach($path in @((Join-Path $Directory 'tls-errors.log'),(Join-Path $App 'native-xray-proxy-state.json'),(Join-Path $App 'config.json'))+@(Get-ChildItem -Path (Join-Path $App 'runtime-jobs\*.log')|ForEach-Object {$_.FullName})){
-   try{Write-Host ('== '+[IO.Path]::GetFileName($path));Get-Content -LiteralPath $path -Tail 40|Write-Host}catch{Write-Host 'absent'}
-  }
- }finally{
+ }catch{$errors.Add($_.Exception.Message)}finally{
   try {
    [void](Invoke-Bounded -File $Bez -Arguments @('connection','off') -Seconds 25)
    [void](Invoke-Bounded -File $Bez -Arguments @('runtime','stop') -Seconds 20)

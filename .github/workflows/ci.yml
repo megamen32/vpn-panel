@@ -61,5 +61,26 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Build and typecheck
-        run: npm run build
+      - name: Verify the registry operator with the CI-built planner
+        run: |
+          case "$BEZ_PLAN_TEST_BIN" in /*) ;; *) echo "absolute planner path required" >&2; exit 1 ;; esac
+          test -f "$BEZ_PLAN_TEST_BIN"
+          test -x "$BEZ_PLAN_TEST_BIN"
+          planner_sha=$(sha256sum "$BEZ_PLAN_TEST_BIN" | cut -d' ' -f1)
+          BEZ_REGISTRY_FIXTURE_PLANNER="$BEZ_PLAN_TEST_BIN" node --import tsx --test tests/reconcile-vps-registry-owner-fixture.test.ts
+          test "$planner_sha" = "$(sha256sum "$BEZ_PLAN_TEST_BIN" | cut -d' ' -f1)"
+          printf 'registry fixture GREEN source=%s run=%s planner_sha256=%s\n' "$BEZ_SOURCE_COMMIT" "$GITHUB_RUN_ID" "$planner_sha"
+
+      - name: Build and typecheck the Linux panel package
+        run: |
+          planner_sha=$(sha256sum "$BEZ_PLAN_TEST_BIN" | cut -d' ' -f1)
+          npm run build:panel-linux -- --planner "$BEZ_PLAN_TEST_BIN" \
+            --planner-sha256 "$planner_sha" --revision "$BEZ_SOURCE_COMMIT"
+
+      - name: Verify the native validator in the built Linux package
+        env:
+          BEZ_PANEL_LINUX_FIXTURE_PACKAGE: ${{ github.workspace }}/dist/native-panel
+          BEZ_REQUIRE_PANEL_LINUX_PACKAGE: "1"
+        run: |
+          node --import tsx --test --test-name-pattern='existing CI-built Linux package' \
+            tests/panel-linux-telegram-package.test.ts

@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+import {readFile,writeFile,mkdir,chmod,copyFile,readdir,stat,rm,lstat} from "node:fs/promises";
+import {createHash} from "node:crypto";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {verifyRelease} from "./bez-release-lib.mjs";
+import path from "node:path";
+import {fileURLToPath,pathToFileURL} from "node:url";
+const run=promisify(execFile);
+const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
+const ui={title:"Установка Bez",heading:"Bez для вашего компьютера",login:"Логин",password:"Пароль",status:"Статус установки",install:"Установить и подключить",hint:"Войдите в свой аккаунт VPN Panel. Телеметрия и удалённая поддержка включаются отдельно в настройках.",activationReady:"Персональная активация загружена. Можно установить Bez без ввода пароля.",invalidActivation:"Файл активации не подходит. Войдите по логину и паролю.",progress:"Устанавливаем Bez. Это может занять несколько минут.",complete:"Bez установлен. Открываем приложение.",failed:"Установка не завершилась. Проверьте логин, доступ к панели и повторите попытку. Диагностика доступна в Bez."};
+export function parseArgs(args){
+ const out={root:sourceRoot,baseUrl:"https://vpn.example.com"};
+ for(let i=0;i<args.length;i++){
+  const key=({"--root":"root","--out":"out","--platform":"platform","--base-url":"baseUrl","--commit":"commit","--makensis":"makensis"})[args[i]];
+  if(!key||!args[i+1])throw Error("Usage: build-desktop-installers.mjs --platform macos-arm64|macos-x64|windows-x64|windows-arm64 --out DIR --commit SHA [--root DIR] [--makensis PATH]");
+  out[key]=args[++i];
+ }
+ if(!/^(macos|windows)-(arm64|x64)$/.test(out.platform||"")||!/^[0-9a-f]{40}$/.test(out.commit||"")||!out.out)throw Error("Platform, source commit and output directory are required");
+ const base=new URL(out.baseUrl);
+ if(base.protocol!=="https:"||base.username||base.password||base.search||base.hash||base.pathname!=="/")throw Error("HTTPS origin required");
+ out.baseUrl=base.origin;
+ return out;
+}
+/** Match the exact here-doc bytes written by the installed CLI. */
+export function macosNativeComponentSource(name,source){
+ if(!["network-services","smart-dns-preferences","bez-network-control"].includes(name))throw Error("Unknown macOS native component: "+name);
+ return ["smart-dns-preferences","bez-network-control"].includes(name)?source.trimEnd()+"\n":source+"\n";
+}
+/** The packaged runtime must stay root-owned and readable for the desktop user.
+ * The python runtime ships with private 0700 directories, so the installed
+ * package would be unreadable for the user that runs the client.
+ */
+export async function normalizePayloadModes(root){
+ const pending=[root];
+ while(pending.length){
+  const directory=pending.pop();
+  for(const entry of await readdir(directory,{withFileTypes:true})){
+   const full=path.join(directory,entry.name);
+   if(entry.isSymbolicLink())continue;
+   if(entry.isDirectory()){await chmod(full,0o755);pending.push(full);continue;}
+   if(!entry.isFile())continue;
+   const mode=(await lstat(full)).mode&0o777;
+   await chmod(full,(mode&0o111)?0o755:0o644);
+  }
+ }
+}
+export function renderTemplate(template,values){
+ return template.replace(/__(BASE_URL|VERSION|PLATFORM|UI_B64)__/g,(_,key)=>values[key]);
+}
+export async function verifyFile(file,expected){
+ const data=await readFile(file);
+ const actual=createHash("sha256").update(data).digest("hex");
+ if(actual!==expected)throw Error("Dependency SHA-256 mismatch: "+path.basename(file));
+ return actual;
+}
+async function download(asset,dir,name){
+ const file=path.join(dir,name);
+ try{await verifyFile(file,asset.sha256);return file}catch{}
+ await run("curl",["--fail","--location","--retry","2","--connect-timeout","10","--max-time","180",asset.url,"--output",file],{timeout:200000,maxBuffer:1024*1024});
+ await verifyFile(file,asset.sha256);return file;
+}
+export async function buildInstaller(options){
+ const {root,platform,commit,baseUrl}=options;
+ let sourceReceipt;
+ try{sourceReceipt=JSON.parse(await readFile(path.join(root,"bez-release.json"),"utf8"))}catch(error){if(error.code!=="ENOENT")throw error}
+ if(sourceReceipt){await verifyRelease(root,{expectedCommit:commit,importModules:false})}
+ else{
+  const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();
+  const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();
+  if(head!==commit||dirty)throw Error("Build installers only from a verified release or clean exact source commit");
+ }
+ const out=path.resolve(options.out),work=path.join(out,".build-"+platform);
+ const {BEZ_CLIENT_VERSION:version}=await import(pathToFileURL(path.join(root,"dist/bez-version.js")).href);
+ await mkdir(work,{recursive:true});await mkdir(path.join(out,version),{recursive:true});
+ const values={BASE_URL:baseUrl,VERSION:version,PLATFORM:platform,UI_B64:Buffer.from(JSON.stringify(ui)).toString("base64")};
+ let artifact,signing="unsigned";
+ if(platform.startsWith("windows")){
+  const template=await readFile(path.join(root,"scripts/desktop/bez-setup.ps1.in"),"utf8");
+  const script=path.join(work,"setup.ps1");
+  await writeFile(script,Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from(renderTemplate(template,values))]));
+  artifact=path.join(out,version,"Bez-"+version+"-"+platform+".exe");
+  const nsi=[
+   "Unicode true","Name \"Bez\"","OutFile \""+artifact.replaceAll("\\","/")+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
+   "Section","InitPluginsDir","SetOutPath \"$PLUGINSDIR\"","File /oname=setup.ps1 \""+script.replaceAll("\\","/")+"\"",
+   "StrCpy $0 \"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\"",
+   "IfFileExists \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\" 0 +2",
+   "StrCpy $0 \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\"",
+   "ExecWait '\"$0\" -NoProfile -ExecutionPolicy Bypass -STA -File \"$PLUGINSDIR\\setup.ps1\" -ActivationPath \"$EXEDIR\\activation.bezactivation\"' $1",
+   "SetErrorLevel $1","SectionEnd",""
+  ].join("\n");
+  const input=path.join(work,"setup.nsi");await writeFile(input,nsi);
+  await run(options.makensis||process.env.MAKENSIS||"makensis",["-V2",input],{timeout:60000,maxBuffer:1024*1024});
+ }else{
+  if(process.platform!=="darwin")throw Error("macOS package requires Apple's native toolchain");
+  const arch=platform.endsWith("arm64")?"arm64":"x86_64";
+  const pins=JSON.parse(await readFile(path.join(root,"scripts/desktop/dependencies.json"),"utf8")).macos[platform.split("-")[1]];
+  const payload=path.join(work,"payload"),runtime=path.join(payload,"Library/Application Support/BezVPN/runtime");
+  await rm(payload,{recursive:true,force:true});
+  await mkdir(runtime,{recursive:true});
+  const python=await download(pins.python,work,"python.tar.gz");
+  await run("tar",["-xzf",python,"-C",runtime],{timeout:60000});
+  const xray=await download(pins.xray,work,"xray.zip");
+  const xr=path.join(work,"xray");await mkdir(xr,{recursive:true});await run("unzip",["-o","-q",xray,"-d",xr]);
+  await copyFile(path.join(xr,"xray"),path.join(runtime,"xray"));await chmod(path.join(runtime,"xray"),0o755);
+  const sb=await download(pins.singbox,work,"singbox.tar.gz");
+  const sbRoot=path.join(work,"singbox");await mkdir(sbRoot,{recursive:true});await run("tar",["-xzf",sb,"-C",sbRoot]);
+  const sbDir=(await readdir(sbRoot)).find(x=>x.startsWith("sing-box-"));
+  await copyFile(path.join(sbRoot,sbDir,"sing-box"),path.join(runtime,"sing-box"));await chmod(path.join(runtime,"sing-box"),0o755);
+  const {macNetworkTool}=await import(pathToFileURL(path.join(root,"dist/macos-network-services.js")).href);
+  const {macosSmartDnsPreferences}=await import(pathToFileURL(path.join(root,"dist/macos-smart-dns.js")).href);
+  const {macosNetworkControlSwift}=await import(pathToFileURL(path.join(root,"dist/macos-network-control.js")).href);
+  for(const [name,source] of [["network-services",macNetworkTool],["smart-dns-preferences",macosSmartDnsPreferences],["bez-network-control",macosNetworkControlSwift]]){
+   const input=path.join(runtime,name+".swift");await writeFile(input,macosNativeComponentSource(name,source));
+   await run("xcrun",["swiftc","-target",arch+"-apple-macos12.0",input,"-o",path.join(runtime,name)],{timeout:180000,maxBuffer:1024*1024});
+  }
+  const app=path.join(payload,"Applications/Bez.app/Contents");
+  await mkdir(path.join(app,"MacOS"),{recursive:true});
+  const setup=renderTemplate(await readFile(path.join(root,"scripts/desktop/BezSetup.swift.in"),"utf8"),values);
+  const input=path.join(work,"BezSetup.swift");await writeFile(input,setup);
+  await run("xcrun",["swiftc","-target",arch+"-apple-macos12.0",input,"-o",path.join(app,"MacOS/Bez")],{timeout:180000,maxBuffer:1024*1024});
+  const plist='<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.bezrabotnyi.bez.setup</string><key>CFBundleName</key><string>Bez</string><key>CFBundleExecutable</key><string>Bez</string><key>CFBundleShortVersionString</key><string>'+version+'</string><key>CFBundleVersion</key><string>'+version+'</string><key>NSHighResolutionCapable</key><true/><key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Bez Activation</string><key>CFBundleTypeExtensions</key><array><string>bezactivation</string></array><key>CFBundleTypeRole</key><string>Viewer</string></dict></array></dict></plist>';
+  await writeFile(path.join(app,"Info.plist"),plist);
+  const scripts=path.join(work,"package-scripts");await mkdir(scripts,{recursive:true});
+  const {macosPackagePostinstall}=await import(pathToFileURL(path.join(root,"dist/macos-installer.js")).href);
+  if(typeof macosPackagePostinstall!=="function")throw Error("Package privilege setup generator is missing");
+  await writeFile(path.join(scripts,"postinstall"),macosPackagePostinstall(),{mode:0o755});
+  // The recommended ownership maps every system domain file to root:wheel, so
+  // the installed runtime stays trusted. "preserve" would archive the ownership
+  // of the builder and leave the package untrusted for the desktop user.
+  await normalizePayloadModes(payload);
+  artifact=path.join(out,version,"Bez-"+version+"-"+platform+".pkg");
+  await run("pkgbuild",["--root",payload,"--scripts",scripts,"--identifier","com.bezrabotnyi.bez","--version",version,"--install-location","/","--ownership","recommended",artifact],{timeout:180000,maxBuffer:1024*1024});
+ }
+ const bytes=await readFile(artifact),receipt={schema:"bez.desktop.installer.v1",sourceCommit:commit,version,platform,file:path.basename(artifact),size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),signing};
+ await writeFile(artifact+".json",JSON.stringify(receipt,null,2)+"\n");
+ return receipt;
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ try{console.log(JSON.stringify(await buildInstaller(parseArgs(process.argv.slice(2))),null,2))}
+ catch(error){console.error(error.message);if(error.stderr)console.error(String(error.stderr));process.exitCode=1}
+}

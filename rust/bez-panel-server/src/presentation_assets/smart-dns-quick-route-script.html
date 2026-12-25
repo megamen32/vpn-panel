@@ -1,0 +1,13 @@
+<script>
+    function quickVpnRoute(mode) {
+      const input = document.getElementById('smart-dns-check-input');
+      const value = input && input.value ? input.value.trim() : '';
+      if (!value) { if (input) input.focus(); return; }
+      const form = document.createElement('form');
+      form.method = 'post';
+      form.action = '/api/admin/smart-dns/quick-vpn-route';
+      const add = function(name, value) { const field = document.createElement('input'); field.type = 'hidden'; field.name = name; field.value = value; form.appendChild(field); };
+      add('input', value); add('mode', mode); add('revision', @@REVISION@@);
+      document.body.appendChild(form); form.submit();
+    }
+  </script>

@@ -1,0 +1,74 @@
+{
+  "times": [
+    {
+      "input": "2026-01-01",
+      "result": 1767225600000
+    },
+    {
+      "input": "2026-01-01T00:00:00Z",
+      "result": 1767225600000
+    },
+    {
+      "input": "2026-01-01T00:00:00.1Z",
+      "result": 1767225600100
+    },
+    {
+      "input": "2026-01-01T00:00:00.123456Z",
+      "result": 1767225600123
+    },
+    {
+      "input": "2024-02-29T12:34:56.789+03:00",
+      "result": 1709199296789
+    },
+    {
+      "input": "2026-01-01T00:00:00-03:30",
+      "result": 1767238200000
+    },
+    {
+      "input": "1969-12-31T23:59:59.999Z",
+      "result": -1
+    },
+    {
+      "input": "2000-02-29T00:00Z",
+      "result": 951782400000
+    },
+    {
+      "input": "2026-01-01T01:02:03+0300",
+      "result": 1767218523000
+    },
+    {
+      "input": "not-date",
+      "result": null
+    },
+    {
+      "input": "2026-13-01",
+      "result": null
+    },
+    {
+      "input": "2026-01-01T99:00:00Z",
+      "result": null
+    }
+  ],
+  "urls": [
+    {
+      "input": "https://example.test",
+      "result": true
+    },
+    {
+      "input": "https://bücher.example/a",
+      "result": true
+    },
+    {
+      "input": "http://example.test",
+      "result": false
+    },
+    {
+      "input": "not-url",
+      "result": false
+    },
+    {
+      "input": "https://",
+      "result": false
+    }
+  ]
+}

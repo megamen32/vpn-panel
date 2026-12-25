@@ -9,6 +9,8 @@ use bez_domain::{codex, geo, infrastructure, openai};
 use std::error::Error;
 use std::io::{self, Read};
 mod durable;
+pub mod proxy5_cache_health;
+pub mod telegram_probe_schedule;
 
 pub const MAX_INPUT_BYTES: usize = 256 * 1024;
 pub const MAX_OPENAI_INPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -25,6 +27,14 @@ fn read_input(reader: impl Read, limit: usize) -> Result<Vec<u8>, Box<dyn Error>
         return Err(invalid("planner JSON input exceeds command size limit"));
     }
     Ok(input)
+}
+
+/// Parse, validate and calculate one plan. No effects are performed here.
+pub fn plan_json(input: &[u8]) -> Result<String, Box<dyn Error>> {
+    if input.len() > MAX_INPUT_BYTES {
+        return Err(invalid("planner JSON input exceeds 256 KiB"));
+    }
+    dispatch(input, None)
 }
 
 fn dispatch(input: &[u8], required_family: Option<&str>) -> Result<String, Box<dyn Error>> {
@@ -66,6 +76,126 @@ pub fn execute(arguments: &[String], reader: impl Read) -> Result<Option<String>
     let Some(command) = arguments.first().map(String::as_str) else {
         return Ok(None);
     };
+    if command == "xray-regional-route" {
+        if arguments.len() != 2 || arguments[1] != "--json" {
+            return Err(invalid("expected xray-regional-route --json"));
+        }
+        let input = read_input(reader, MAX_INPUT_BYTES)?;
+        let facts: bez_domain::xray_regional_route::RegionalFacts = serde_json::from_slice(&input)?;
+        let plan = bez_domain::xray_regional_route::plan_regional_routes(&facts);
+        return Ok(Some(format!("{}\n", serde_json::to_string(&plan)?)));
+    }
+    if command == "lan-vusa-edge-plan" {
+        if arguments.len() != 2 || arguments[1] != "--json" {
+            return Err(invalid("expected lan-vusa-edge-plan --json"));
+        }
+        let input = read_input(reader, MAX_INPUT_BYTES)?;
+        let rules: Vec<bez_domain::lan_vusa_edge_plan::RuleMetadata> =
+            serde_json::from_slice(&input)?;
+        let plan = bez_domain::lan_vusa_edge_plan::plan_vusa_edge(&rules);
+        return Ok(Some(format!("{}\n", serde_json::to_string(&plan)?)));
+    }
+    if command == "lan-us-selector" {
+        if arguments.len() != 2 || arguments[1] != "--json" {
+            return Err(invalid("expected lan-us-selector --json"));
+        }
+        let input = read_input(reader, MAX_INPUT_BYTES)?;
+        let facts: bez_domain::lan_us_selector::UsPoolFacts = serde_json::from_slice(&input)?;
+        let plan = bez_domain::lan_us_selector::select_us_lane(&facts);
+        return Ok(Some(format!("{}\n", serde_json::to_string(&plan)?)));
+    }
+    if command == "lan-lane-selection" {
+        if arguments.len() != 2 || arguments[1] != "--json" {
+            return Err(invalid("expected lan-lane-selection --json"));
+        }
+        let input = read_input(reader, MAX_INPUT_BYTES)?;
+        let candidates: Vec<bez_domain::lan_lane_selection::LaneCandidate> =
+            serde_json::from_slice(&input)?;
+        let indices = bez_domain::lan_lane_selection::select_lane_candidates(&candidates);
+        return Ok(Some(format!("{}\n", serde_json::to_string(&indices)?)));
+    }
+    if command == "service-catalog-projection" {
+        use bez_domain::service_catalog::active_projection;
+        let with_lan_rules = arguments.len() == 3 && arguments[2] == "--with-lan-rules";
+        if arguments.get(1).map(String::as_str) != Some("--json")
+            || (arguments.len() != 2 && !with_lan_rules)
+        {
+            return Err(invalid(
+                "expected service-catalog-projection --json [--with-lan-rules]",
+            ));
+        }
+        let input = read_input(reader, MAX_INPUT_BYTES)?;
+        let value: serde_json::Value = serde_json::from_slice(&input)?;
+        let output = if with_lan_rules {
+            active_projection::project_lan_rules(&value)
+        } else {
+            active_projection::validate_projection(&value)
+        }
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        return Ok(Some(format!("{output}\n")));
+    }
+    if command == "service-catalog-save-revision" {
+        if arguments.len() != 2 || arguments[1] != "--json" {
+            return Err(invalid("expected service-catalog-save-revision --json"));
+        }
+        let input = read_input(reader, 8 * 1024)?;
+        let value: serde_json::Value = serde_json::from_slice(&input)?;
+        let malformed = || invalid("invalid catalog save revision observation");
+        let fields = value
+            .as_object()
+            .filter(|fields| fields.len() == 4)
+            .ok_or_else(malformed)?;
+        let current = match fields.get("currentRevision").ok_or_else(malformed)? {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(value) => Some(value.as_str()),
+            _ => return Err(malformed()),
+        };
+        let expected = fields
+            .get("expectedRevision")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(malformed)?;
+        let bootstrap = fields
+            .get("allowMissingExpectedRevision")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(malformed)?;
+        let now = fields
+            .get("now")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(malformed)?;
+        let decision = bez_domain::service_catalog::plan_draft_save_revision(
+            current, expected, bootstrap, now,
+        )
+        .map_err(|_| invalid("unsupported catalog revision or timestamp"))?;
+        return Ok(Some(format!("{}\n", serde_json::to_string(&decision)?)));
+    }
+    if command == "service-catalog-plan" {
+        if arguments.len() != 2 || arguments[1] != "--json" {
+            return Err(invalid("expected service-catalog-plan --json"));
+        }
+        let input = read_input(reader, MAX_INPUT_BYTES)?;
+        let request: bez_domain::service_catalog::PlanRequest = serde_json::from_slice(&input)?;
+        let output = bez_domain::service_catalog::plan(&request).map_err(invalid)?;
+        return Ok(Some(format!("{output}\n")));
+    }
+    if command == "router-firewall-diff" {
+        if arguments.len() != 2 || arguments[1] != "--json" {
+            return Err(invalid("expected router-firewall-diff --json"));
+        }
+        let input = read_input(reader, MAX_GEO_INPUT_BYTES)?;
+        let request = serde_json::from_slice(&input)?;
+        let change = bez_domain::router_firewall::compare(&request);
+        return Ok(Some(format!("{}\n", serde_json::to_string(&change)?)));
+    }
+    if command == "openwrt-dns-rules" {
+        if arguments.len() != 2 || arguments[1] != "--json" {
+            return Err(invalid("expected openwrt-dns-rules --json"));
+        }
+        let input = read_input(reader, 4 * 1024 * 1024)?;
+        let request: bez_domain::openwrt_dns::Request = serde_json::from_slice(&input)?;
+        return bez_domain::openwrt_dns::render(&request)
+            .map(Some)
+            .map_err(invalid);
+    }
     if command == "sync-path" {
         if arguments.len() != 3
             || arguments[1] != "--"
@@ -161,6 +291,30 @@ mod tests {
     }
 
     #[test]
+    fn input_is_bounded_before_parsing() {
+        let exact = vec![b' '; MAX_INPUT_BYTES];
+        assert_eq!(
+            read_input(Cursor::new(exact), MAX_INPUT_BYTES)
+                .unwrap()
+                .len(),
+            MAX_INPUT_BYTES
+        );
+        let mut oversized = Cursor::new(vec![b' '; MAX_INPUT_BYTES + 100]);
+        assert!(read_input(&mut oversized, MAX_INPUT_BYTES).is_err());
+        assert_eq!(oversized.position(), (MAX_INPUT_BYTES + 1) as u64);
+        assert!(plan_json(&vec![b' '; MAX_INPUT_BYTES + 1]).is_err());
+        let mut openai_oversized = Cursor::new(vec![b' '; MAX_OPENAI_INPUT_BYTES + 10]);
+        assert!(execute(&args(&["openai-plan", "--json"]), &mut openai_oversized).is_err());
+        assert_eq!(
+            openai_oversized.position(),
+            (MAX_OPENAI_INPUT_BYTES + 1) as u64
+        );
+        let mut geo_oversized = Cursor::new(vec![b' '; MAX_GEO_INPUT_BYTES + 10]);
+        assert!(execute(&args(&["geo-plan", "--json"]), &mut geo_oversized).is_err());
+        assert_eq!(geo_oversized.position(), (MAX_GEO_INPUT_BYTES + 1) as u64);
+    }
+
+    #[test]
     fn large_history_command_cannot_expand_other_families_budget() {
         assert!(execute(
             &args(&["openai-plan", "--json"]),
@@ -179,30 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn input_is_bounded_before_parsing() {
-        let exact = vec![b' '; MAX_INPUT_BYTES];
-        assert_eq!(
-            read_input(Cursor::new(exact), MAX_INPUT_BYTES)
-                .unwrap()
-                .len(),
-            MAX_INPUT_BYTES
-        );
-        let mut oversized = Cursor::new(vec![b' '; MAX_INPUT_BYTES + 100]);
-        assert!(read_input(&mut oversized, MAX_INPUT_BYTES).is_err());
-        assert_eq!(oversized.position(), (MAX_INPUT_BYTES + 1) as u64);
-        assert!(dispatch(&vec![b' '; MAX_INPUT_BYTES + 1], None).is_err());
-        let mut openai_oversized = Cursor::new(vec![b' '; MAX_OPENAI_INPUT_BYTES + 10]);
-        assert!(execute(&args(&["openai-plan", "--json"]), &mut openai_oversized).is_err());
-        assert_eq!(
-            openai_oversized.position(),
-            (MAX_OPENAI_INPUT_BYTES + 1) as u64
-        );
-        let mut geo_oversized = Cursor::new(vec![b' '; MAX_GEO_INPUT_BYTES + 10]);
-        assert!(execute(&args(&["geo-plan", "--json"]), &mut geo_oversized).is_err());
-        assert_eq!(geo_oversized.position(), (MAX_GEO_INPUT_BYTES + 1) as u64);
-    }
-
-    #[test]
     fn malformed_or_unsupported_requests_cannot_produce_a_plan() {
         for input in [
             b"null".as_slice(),
@@ -212,7 +342,7 @@ mod tests {
             br#"{"family":"not_supported","schema_version":1}"#.as_slice(),
             br#"{"family":"dual_edge","schema_version":2}"#.as_slice(),
         ] {
-            assert!(dispatch(input, None).is_err());
+            assert!(plan_json(input).is_err());
         }
     }
 }

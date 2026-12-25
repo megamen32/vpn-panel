@@ -25,11 +25,7 @@ pub fn cookie_for_lookup(cookie: Option<&str>) -> Option<&str> {
 
 /// `eligible_role` must come from the trusted store after strict session expiry
 /// and enabled-account checks. No request header or caller-supplied role is trusted.
-pub fn require_role(
-    eligible_role: Option<Role>,
-    required: Role,
-    accept: Option<&str>,
-) -> Admission {
+pub fn require_role(eligible_role: Option<Role>, required: Role, accept: Option<&str>) -> Admission {
     if eligible_role == Some(required) {
         return Admission::Allow;
     }
@@ -59,11 +55,7 @@ mod tests {
 
     #[test]
     fn only_missing_and_empty_cookies_skip_the_lookup() {
-        for (input, expected) in [
-            (None, None),
-            (Some(""), None),
-            (Some(" fixture "), Some(" fixture ")),
-        ] {
+        for (input, expected) in [(None, None), (Some(""), None), (Some(" fixture "), Some(" fixture "))] {
             assert_eq!(cookie_for_lookup(input), expected);
         }
     }
@@ -153,24 +145,15 @@ pub async fn read_session<S: SessionStore>(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Logout {
-    ClearCookie {
-        name: &'static str,
-        path: &'static str,
-    },
+    ClearCookie { name: &'static str, path: &'static str },
 }
 
 /// Clear on successful delete or on an absent cookie, never upon store error.
-pub async fn end_session<S: SessionStore>(
-    store: &S,
-    cookie: Option<&str>,
-) -> Result<Logout, S::Error> {
+pub async fn end_session<S: SessionStore>(store: &S, cookie: Option<&str>) -> Result<Logout, S::Error> {
     if let Some(id) = cookie_for_lookup(cookie) {
         store.revoke(SessionId(id)).await?;
     }
-    Ok(Logout::ClearCookie {
-        name: COOKIE_NAME,
-        path: "/",
-    })
+    Ok(Logout::ClearCookie { name: COOKIE_NAME, path: "/" })
 }
 
 #[cfg(test)]
@@ -187,27 +170,17 @@ mod session_store_tests {
     impl SessionStore for Fake {
         type Error = &'static str;
 
-        async fn find_eligible(
-            &self,
-            id: SessionId<'_>,
-        ) -> Result<Option<SessionPrincipal>, Self::Error> {
+        async fn find_eligible(&self, id: SessionId<'_>) -> Result<Option<SessionPrincipal>, Self::Error> {
             assert_eq!(id.as_parameter(), " fixture ");
             self.events.borrow_mut().push("lookup");
-            if self.fails {
-                return Err("unavailable");
-            }
-            Ok(self.eligible.then(|| SessionPrincipal {
-                account_id: "fixture-account".into(),
-                role: Role::User,
-            }))
+            if self.fails { return Err("unavailable"); }
+            Ok(self.eligible.then(|| SessionPrincipal { account_id: "fixture-account".into(), role: Role::User }))
         }
 
         async fn revoke(&self, id: SessionId<'_>) -> Result<(), Self::Error> {
             assert_eq!(id.as_parameter(), " fixture ");
             self.events.borrow_mut().push("revoke");
-            if self.fails {
-                return Err("unavailable");
-            }
+            if self.fails { return Err("unavailable"); }
             Ok(())
         }
     }
@@ -215,11 +188,7 @@ mod session_store_tests {
     #[tokio::test]
     async fn lookup_skips_only_empty_or_missing_and_preserves_store_result() {
         for (eligible, fails) in [(false, false), (true, false), (false, true)] {
-            let store = Fake {
-                events: RefCell::new(vec![]),
-                eligible,
-                fails,
-            };
+            let store = Fake { events: RefCell::new(vec![]), eligible, fails };
             for cookie in [None, Some("")] {
                 assert_eq!(read_session(&store, cookie).await, Ok(None));
             }
@@ -228,10 +197,7 @@ mod session_store_tests {
             if fails {
                 assert_eq!(actual, Err("unavailable"));
             } else {
-                assert_eq!(
-                    actual.unwrap().map(|value| value.role),
-                    eligible.then_some(Role::User)
-                );
+                assert_eq!(actual.unwrap().map(|value| value.role), eligible.then_some(Role::User));
             }
             assert_eq!(*store.events.borrow(), ["lookup"]);
         }
@@ -239,16 +205,9 @@ mod session_store_tests {
 
     #[tokio::test]
     async fn revoke_before_cookie_clear_and_never_clear_on_store_error() {
-        let clear = Logout::ClearCookie {
-            name: COOKIE_NAME,
-            path: "/",
-        };
+        let clear = Logout::ClearCookie { name: COOKIE_NAME, path: "/" };
         for fails in [false, true] {
-            let store = Fake {
-                events: RefCell::new(vec![]),
-                eligible: false,
-                fails,
-            };
+            let store = Fake { events: RefCell::new(vec![]), eligible: false, fails };
             for cookie in [None, Some("")] {
                 assert_eq!(end_session(&store, cookie).await, Ok(clear));
             }
@@ -346,22 +305,9 @@ pub async fn issue_session<S: SessionIssuer>(
         return Ok(SessionIssue::Denied);
     }
     let token = issuer.new_session_token(SESSION_TOKEN_BYTES)?;
-    issuer
-        .insert_session(
-            SessionId(&token),
-            &principal.account_id,
-            SESSION_TTL_SECONDS,
-        )
-        .await?;
-    let destination = match role {
-        Role::Admin => "/admin",
-        Role::User => "/account",
-    };
-    Ok(SessionIssue::Issued {
-        session: IssuedSession(token),
-        cookie: SESSION_COOKIE,
-        destination,
-    })
+    issuer.insert_session(SessionId(&token), &principal.account_id, SESSION_TTL_SECONDS).await?;
+    let destination = match role { Role::Admin => "/admin", Role::User => "/account" };
+    Ok(SessionIssue::Issued { session: IssuedSession(token), cookie: SESSION_COOKIE, destination })
 }
 
 #[cfg(test)]
@@ -378,17 +324,9 @@ mod session_issuer_tests {
     impl SessionIssuer for Fake {
         type Error = &'static str;
 
-        async fn verify_for_role(
-            &self,
-            _: &str,
-            _: &str,
-            _: Role,
-        ) -> Result<Option<SessionPrincipal>, Self::Error> {
+        async fn verify_for_role(&self, _: &str, _: &str, _: Role) -> Result<Option<SessionPrincipal>, Self::Error> {
             self.events.borrow_mut().push("verify");
-            Ok(self.found.map(|role| SessionPrincipal {
-                account_id: "fixture".into(),
-                role,
-            }))
+            Ok(self.found.map(|role| SessionPrincipal { account_id: "fixture".into(), role }))
         }
 
         fn new_session_token(&self, bytes: usize) -> Result<String, Self::Error> {
@@ -397,36 +335,20 @@ mod session_issuer_tests {
             Ok("fixture-cookie".into())
         }
 
-        async fn insert_session(
-            &self,
-            id: SessionId<'_>,
-            account_id: &str,
-            ttl: u32,
-        ) -> Result<(), Self::Error> {
+        async fn insert_session(&self, id: SessionId<'_>, account_id: &str, ttl: u32) -> Result<(), Self::Error> {
             assert_eq!(id.as_parameter(), "fixture-cookie");
             assert_eq!(account_id, "fixture");
             assert_eq!(ttl, 2_592_000);
             self.events.borrow_mut().push("insert");
-            if self.fails {
-                Err("synthetic unavailable")
-            } else {
-                Ok(())
-            }
+            if self.fails { Err("synthetic unavailable") } else { Ok(()) }
         }
     }
 
     #[tokio::test]
     async fn denied_and_wrong_role_never_generate_or_insert() {
         for found in [None, Some(Role::User)] {
-            let fixture = Fake {
-                found,
-                fails: false,
-                events: RefCell::new(vec![]),
-            };
-            assert!(matches!(
-                issue_session(&fixture, Role::Admin, "fixture-login", "fixture-password").await,
-                Ok(SessionIssue::Denied)
-            ));
+            let fixture = Fake { found, fails: false, events: RefCell::new(vec![]) };
+            assert!(matches!(issue_session(&fixture, Role::Admin, "fixture-login", "fixture-password").await, Ok(SessionIssue::Denied)));
             assert_eq!(*fixture.events.borrow(), ["verify"]);
         }
     }
@@ -434,43 +356,20 @@ mod session_issuer_tests {
     #[tokio::test]
     async fn issued_only_after_insert_with_strict_cookie_and_exact_redirect() {
         for (role, expected) in [(Role::Admin, "/admin"), (Role::User, "/account")] {
-            let fixture = Fake {
-                found: Some(role),
-                fails: false,
-                events: RefCell::new(vec![]),
-            };
-            let Ok(SessionIssue::Issued {
-                session,
-                cookie,
-                destination,
-            }) = issue_session(&fixture, role, "fixture-login", "fixture-password").await
-            else {
-                panic!("expected successful issuance");
-            };
+            let fixture = Fake { found: Some(role), fails: false, events: RefCell::new(vec![]) };
+            let Ok(SessionIssue::Issued { session, cookie, destination }) =
+                issue_session(&fixture, role, "fixture-login", "fixture-password").await
+            else { panic!("expected successful issuance"); };
             assert_eq!(*fixture.events.borrow(), ["verify", "generate", "insert"]);
             assert_eq!(destination, expected);
             assert_eq!(session.as_cookie_value(), "fixture-cookie");
-            assert_eq!(
-                cookie,
-                SessionCookiePolicy {
-                    name: "vpn_panel_sid",
-                    path: "/",
-                    http_only: true,
-                    secure: true,
-                    same_site: SameSite::Strict,
-                    max_age_seconds: 2_592_000,
-                }
-            );
+            assert_eq!(cookie, SessionCookiePolicy {
+                name: "vpn_panel_sid", path: "/", http_only: true, secure: true,
+                same_site: SameSite::Strict, max_age_seconds: 2_592_000,
+            });
         }
-        let fixture = Fake {
-            found: Some(Role::User),
-            fails: true,
-            events: RefCell::new(vec![]),
-        };
-        assert!(matches!(
-            issue_session(&fixture, Role::User, "fixture-login", "fixture-password").await,
-            Err("synthetic unavailable")
-        ));
+        let fixture = Fake { found: Some(Role::User), fails: true, events: RefCell::new(vec![]) };
+        assert!(matches!(issue_session(&fixture, Role::User, "fixture-login", "fixture-password").await, Err("synthetic unavailable")));
         assert_eq!(*fixture.events.borrow(), ["verify", "generate", "insert"]);
     }
 }

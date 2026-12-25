@@ -68,8 +68,6 @@ pub struct PreparedAccountInstall<'a> {
     pub windows_arm64: bool,
     pub macos_command: &'a str,
     pub windows_command: &'a str,
-    /// The published client finds the code of an invitation in its own name.
-    pub invites: bool,
 }
 
 /// Complete account page inputs supplied only after authorization; does not
@@ -160,28 +158,18 @@ fn insert_fields(template: &str, fields: &[(&str, &str)]) -> String {
     output
 }
 
-/// What opens a subscription in V2Box and in Happ.
-pub fn phone_links(subscription: &str) -> (String, String) {
-    let managed = managed_subscription(subscription);
-    (
-        format!(
-            "v2box://install-sub?url={}&name=BezVPN",
-            encode_uri_component(&managed)
-        ),
-        format!(
-            "happ://subscription-url/add/{}",
-            base64_url_unpadded(&managed)
-        ),
-    )
-}
-
 fn subscription_card(input: AccountSubscription<'_>) -> String {
     let managed = managed_subscription(input.legacy);
-    let (v2box, happ) = phone_links(input.legacy);
-    let managed_href = html_text(&v2box);
+    let managed_href = html_text(&format!(
+        "v2box://install-sub?url={}&name=BezVPN",
+        encode_uri_component(&managed)
+    ));
     let managed_url = html_text(&managed);
     let legacy = html_text(input.legacy);
-    let happ = html_text(&happ);
+    let happ = html_text(&format!(
+        "happ://subscription-url/add/{}",
+        base64_url_unpadded(&managed)
+    ));
     let qr = input.qr.map_or_else(String::new, |value| {
         insert_fields(
             QR_BUTTON,
@@ -201,34 +189,61 @@ fn subscription_card(input: AccountSubscription<'_>) -> String {
     )
 }
 
+struct InstallerText {
+    account: String,
+    title: &'static str,
+    intro: &'static str,
+    unavailable: &'static str,
+    download: &'static str,
+    personal: &'static str,
+    command: &'static str,
+    copy: &'static str,
+    other_platforms: &'static str,
+}
+fn installer_text(admin: Option<&str>) -> InstallerText {
+    match admin {
+        Some(id) => InstallerText {
+            account: html_text(id),
+            title: "Install Bez",
+            intro: "Standard installer: sign in with your login and password. Personal archive: activation without entering a code, valid for 72 hours. Do not share it with others.",
+            unavailable: "installer is not published yet",
+            download: "Download",
+            personal: "Personal installer",
+            command: "Installation command",
+            copy: "Copy",
+            other_platforms: "Android and iOS: use the subscription and connection links below. Linux: a standalone Bez installer is not available yet; compatible configurations are available in the subscriptions section.",
+        },
+        None => InstallerText {
+            account: "self".into(),
+            title: "Установка Bez",
+            intro: "Обычный установщик: вход по логину и паролю. Персональный архив: активация без ввода кода, действителен 72 часа. Не пересылайте посторонним.",
+            unavailable: "установщик ещё не опубликован",
+            download: "Скачать",
+            personal: "Персональная сборка",
+            command: "Команда установки",
+            copy: "Копировать",
+            other_platforms: "Android и iOS: используйте ссылки подписки и подключения ниже. Linux: отдельный установщик Bez пока не выпущен; доступны совместимые конфигурации в разделе подписок.",
+        },
+    }
+}
 fn installer_row(
     name: &str,
     platforms: [(&str, &str, bool); 2],
     command: &str,
-    invites: bool,
+    text: &InstallerText,
 ) -> String {
-    let rows = platforms.into_iter().map(|(platform, label, available)| {
+    let rows = platforms.into_iter().map(|(platform,label,available)| {
         if available {
-            let personal = if invites {
-                format!("<button class=\"btn btn-secondary btn-sm\" type=\"button\" data-invite=\"/api/user/invite/self\" data-platform=\"{platform}\" onclick=\"personalFile(this)\">Персональная сборка {label}</button>")
-            } else {
-                format!("<form method=\"post\" action=\"/api/user/bez-installer/{platform}/self\" style=\"display:inline\"><button class=\"btn btn-secondary btn-sm\" type=\"submit\">Персональная сборка {label}</button></form>")
-            };
-            format!("<div class=\"link-item-actions\"><a class=\"btn btn-primary btn-sm\" href=\"/install/bez-package/{platform}\">Скачать {label}</a>{personal}</div>")
+            format!("<div class=\"link-item-actions\"><a class=\"btn btn-primary btn-sm\" href=\"/install/bez-package/{platform}\">{} {label}</a><form method=\"post\" action=\"/api/user/bez-installer/{platform}/{}\" style=\"display:inline\"><button class=\"btn btn-secondary btn-sm\" type=\"submit\">{} {label}</button></form></div>",text.download,text.account,text.personal)
         } else {
-            format!("<p>{label}: установщик ещё не опубликован</p>")
+            format!("<p>{label}: {}</p>",text.unavailable)
         }
     }).collect::<Vec<_>>().concat();
     let command = html_text(command);
-    let command = if invites {
-        String::new()
-    } else {
-        format!("<details><summary>Команда установки</summary><code style=\"display:block;overflow-wrap:anywhere\">{command}</code><button class=\"btn btn-secondary btn-sm\" data-copy=\"{command}\" onclick=\"copyText(this.dataset.copy)\">Копировать</button></details>")
-    };
-    format!("<div class=\"link-item\"><strong>{name}</strong>{rows}{command}</div>")
+    format!("<div class=\"link-item\"><strong>{name}</strong>{rows}<details><summary>{}</summary><code style=\"display:block;overflow-wrap:anywhere\">{command}</code><button class=\"btn btn-secondary btn-sm\" data-copy=\"{command}\" onclick=\"copyText(this.dataset.copy)\">{}</button></details></div>",text.command,text.copy)
 }
-
-fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
+fn render_installer_card(prepared: PreparedAccountInstall<'_>, admin: Option<&str>) -> String {
+    let text = installer_text(admin);
     let macos = installer_row(
         "macOS",
         [
@@ -236,7 +251,7 @@ fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
             ("macos-x64", "Intel", prepared.macos_x64),
         ],
         prepared.macos_command,
-        prepared.invites,
+        &text,
     );
     let windows = installer_row(
         "Windows",
@@ -245,22 +260,16 @@ fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
             ("windows-arm64", "ARM64", prepared.windows_arm64),
         ],
         prepared.windows_command,
-        prepared.invites,
+        &text,
     );
-    let (invite, about, linux) = if prepared.invites {
-        (
-            crate::invitation::section("self", false),
-            "Обычный установщик: вход по логину и паролю на странице BezVPN. Персональный: сам входит в вашу подписку, одно устройство за три дня. Не пересылайте его и не меняйте имя файла.",
-            "BezVPN ставится по ссылке для подключения выше.",
-        )
-    } else {
-        (
-            String::new(),
-            "Обычный установщик: вход по логину и паролю. Персональный архив: активация без ввода кода, действителен 72 часа. Не пересылайте посторонним.",
-            "BezVPN появится в версии 1.5.0, до неё подойдут конфигурации из раздела подписок.",
-        )
-    };
-    format!("<div class=\"card\"><div class=\"card-header\"><h3>Установка BezVPN</h3></div>{invite}<p>{about}</p>{macos}{windows}<p>Android и iOS: используйте ссылки подписки и подключения ниже. Linux: {linux}</p></div>")
+    format!("<div class=\"card\"><div class=\"card-header\"><h3>{}</h3></div><p>{}</p>{macos}{windows}<p>{}</p></div>",text.title,text.intro,text.other_platforms)
+}
+fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
+    render_installer_card(prepared, None)
+}
+#[cfg(all(feature = "native-install-grants", feature = "subscription-pg-sqlx"))]
+pub(super) fn admin_installer_card(prepared: PreparedAccountInstall<'_>, account: &str) -> String {
+    render_installer_card(prepared, Some(account))
 }
 
 /// Pure completion of the authorized account page; intentionally unmounted.
@@ -314,7 +323,6 @@ mod tests {
                     windows_arm64: ready[3].as_bool().unwrap(),
                     macos_command: d["mac"].as_str().unwrap(),
                     windows_command: d["win"].as_str().unwrap(),
-                    invites: d.contains_key("invites"),
                 }
             });
             let dns = match case["dns"]["state"].as_str().unwrap() {

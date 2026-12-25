@@ -1,6 +1,6 @@
 import { Resolver } from "node:dns/promises";
 import { Buffer } from "node:buffer";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, rename, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -319,26 +319,63 @@ function runCurl(url: string, lane: ProbeLane, attempt: number): Promise<ProbeAt
   });
 }
 
-export function aggregateProbeAttempts(attempts: ProbeAttemptEvidence[]): ProbeLaneResult {
-  if (!attempts.length) return skippedProbe("no attempts configured");
-  const successful = attempts.filter((attempt) => attempt.reachable);
-  const representative = [...successful].sort((left, right) => (left.latencyMs ?? Number.MAX_SAFE_INTEGER) - (right.latencyMs ?? Number.MAX_SAFE_INTEGER))[0]
-    ?? attempts.at(-1)!;
+type AttemptDecision = {
+  successes: number; representative: number | null; lastFailure: number | null; stability: ProbeStability;
+};
+
+function legacyAttemptDecision(attempts: ProbeAttemptEvidence[]): AttemptDecision {
+  if (!attempts.length) return { successes: 0, representative: null, lastFailure: null, stability: "skipped" };
+  const successful = attempts.flatMap(({ reachable }, index) => reachable ? [index] : []);
+  const representative = [...successful].sort((a, b) =>
+    (attempts[a].latencyMs ?? Number.MAX_SAFE_INTEGER) - (attempts[b].latencyMs ?? Number.MAX_SAFE_INTEGER))[0]
+    ?? attempts.length - 1;
   const failures = attempts.length - successful.length;
-  // A single timeout is insufficient evidence for down, even when this helper is used outside the CLI's minimum-two-attempt contract.
   const stability: ProbeStability = failures === 0 ? "stable" : successful.length > 0 || attempts.length === 1 ? "flaky" : "down";
-  const lastFailure = [...attempts].reverse().find((attempt) => !attempt.reachable);
+  const reverseFailure = [...attempts].reverse().findIndex((attempt) => !attempt.reachable);
+  return { successes: successful.length, representative, lastFailure: reverseFailure < 0 ? null : attempts.length - 1 - reverseFailure, stability };
+}
+
+export function aggregateProbeAttempts(attempts: ProbeAttemptEvidence[], decision = legacyAttemptDecision(attempts)): ProbeLaneResult {
+  if (decision.representative === null) return skippedProbe("no attempts configured");
+  const representative = attempts[decision.representative];
+  const failures = attempts.length - decision.successes;
+  const lastFailure = decision.lastFailure === null ? undefined : attempts[decision.lastFailure];
   return {
-    reachable: successful.length > 0,
-    stability,
+    reachable: decision.successes > 0,
+    stability: decision.stability,
     attempts: attempts.length,
-    successes: successful.length,
+    successes: decision.successes,
     httpCode: representative.httpCode,
     latencyMs: representative.latencyMs,
     remoteIp: representative.remoteIp,
     error: failures === 0 ? null : `${failures}/${attempts.length} attempts failed${lastFailure?.error ? `: ${lastFailure.error}` : ""}`,
     evidence: attempts,
   };
+}
+
+function decideAttempts(batches: ProbeAttemptEvidence[][], planner: string | undefined): AttemptDecision[] {
+  if (!planner) return batches.map(legacyAttemptDecision);
+  const error = "selected Rust restricted attempt planner failed";
+  if (!path.isAbsolute(planner)) throw new Error(`${error}: expected absolute path`);
+  const result = spawnSync(planner, ["restricted-probe-attempts", "--json"], {
+    input: JSON.stringify(batches.map((attempts) => attempts.map(({ reachable, latencyMs }) => ({ reachable, latencyMs })))),
+    encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 5000,
+    env: process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
+  });
+  if (result.error || result.status !== 0) throw new Error(error);
+  const decisions = JSON.parse(result.stdout);
+  if (!Array.isArray(decisions) || decisions.length !== batches.length) throw new Error(error);
+  return decisions.map((decision, index): AttemptDecision => {
+    const attempts = batches[index];
+    const valid = (value: number | null) => value === null ||
+      (Number.isSafeInteger(value) && value >= 0 && value < attempts.length);
+    if (!decision || !Number.isSafeInteger(decision.successes) || decision.successes < 0 ||
+        decision.successes > attempts.length || !valid(decision.representative) || !valid(decision.lastFailure) ||
+        (decision.representative === null) !== (attempts.length === 0) ||
+        (decision.lastFailure === null) !== (decision.successes === attempts.length) ||
+        !["skipped", "stable", "flaky", "down"].includes(decision.stability)) throw new Error(error);
+    return decision;
+  });
 }
 
 export function skippedProbe(error: string): ProbeLaneResult {
@@ -386,7 +423,7 @@ export async function probeConsumerPath(url:string, server:string, attempt:numbe
     dnsServer:server,dnsCode:"NOERROR",dnsAnswers:addresses,dnsDurationMs};
 }
 
-async function probeWithRetries(service: RestrictedServiceDefinition, lane: ProbeLane, attempts: number): Promise<ProbeLaneResult> {
+async function collectWithRetries(service: RestrictedServiceDefinition, lane: ProbeLane, attempts: number): Promise<ProbeAttemptEvidence[]> {
   const evidence: ProbeAttemptEvidence[] = [];
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     evidence.push(lane.kind === "consumer"
@@ -394,7 +431,7 @@ async function probeWithRetries(service: RestrictedServiceDefinition, lane: Prob
       : await runCurl(service.probeUrl, lane, attempt));
     if (attempt < attempts) await delay(RETRY_DELAY_MS);
   }
-  return aggregateProbeAttempts(evidence);
+  return evidence;
 }
 
 async function mapWithConcurrency<T, R>(items: T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
@@ -440,6 +477,28 @@ export function buildLaneSummary(results: ProbeLaneResult[]): ProbeLaneSummary {
   };
 }
 
+const summaryFields = ["reachable", "stable", "flaky", "down", "skipped", "total", "attempts", "successes"] as const;
+
+function summarizeLanes(results: ProbeLaneResult[][], planner: string | undefined): ProbeLaneSummary[] {
+  if (!planner) return results.map(buildLaneSummary);
+  if (!path.isAbsolute(planner)) throw new Error("VPN_PANEL_RESTRICTED_SUMMARY_PLANNER must be an absolute executable path");
+  const input = JSON.stringify(results.map((lane) => lane.map(({ reachable, stability, attempts, successes }) => ({
+    reachable, stability, attempts, successes,
+  }))));
+  const run = spawnSync(planner, ["restricted-summary", "--json"], {
+    input, encoding: "utf8", timeout: 10_000, maxBuffer: 1024 * 1024,
+    env: process.platform === "win32" && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
+  });
+  if (run.error || run.status !== 0) throw new Error("selected Rust restricted summary failed");
+  const summaries: unknown = JSON.parse(run.stdout);
+  if (!Array.isArray(summaries) || summaries.length !== results.length || summaries.some((summary, index) =>
+    !summary || Object.keys(summary).length !== summaryFields.length || summary.total !== results[index].length ||
+    summaryFields.some((field) => !Number.isSafeInteger(summary[field]) || summary[field] < 0))) {
+    throw new Error("selected Rust restricted summary returned invalid output");
+  }
+  return summaries;
+}
+
 export async function writeStatusAtomically(status: ProbeStatusDocument, file: string): Promise<void> {
   const directory = path.dirname(file);
   await mkdir(directory, { recursive: true, mode: 0o750 });
@@ -473,7 +532,7 @@ export async function writeStatusAtomically(status: ProbeStatusDocument, file: s
   }
 }
 
-async function runProbe(options: CliOptions): Promise<ProbeStatusDocument> {
+async function runProbe(options: CliOptions, collect = collectWithRetries): Promise<ProbeStatusDocument> {
   const startedAt = Date.now();
   const catalog = await loadRestrictedServicesCatalog();
   const feeds = catalog.sources.flatMap((source) => source.feeds);
@@ -481,13 +540,16 @@ async function runProbe(options: CliOptions): Promise<ProbeStatusDocument> {
   const lanes = buildProbeLanes(catalog);
 
   // Each lane is strictly sequential; only a small number of independent lanes run together.
-  const laneResults = await mapWithConcurrency(lanes, options.laneConcurrency, async (lane) => {
-    const results: ProbeLaneResult[] = [];
-    for (const service of catalog.services) {
-      results.push(options.probes ? await probeWithRetries(service, lane, options.attempts) : skippedProbe("live probing disabled"));
-    }
-    return results;
-  });
+  const laneResults = options.probes ? await (async () => {
+    const collected = await mapWithConcurrency(lanes, options.laneConcurrency, async (lane) => {
+      const evidence: ProbeAttemptEvidence[][] = [];
+      for (const service of catalog.services) evidence.push(await collect(service, lane, options.attempts));
+      return evidence;
+    });
+    const decisions = decideAttempts(collected.flat(), process.env.VPN_PANEL_RESTRICTED_ATTEMPTS_PLANNER);
+    return collected.map((batches, laneIndex) => batches.map((evidence, serviceIndex) =>
+      aggregateProbeAttempts(evidence, decisions[laneIndex * catalog.services.length + serviceIndex])));
+  })() : lanes.map(() => catalog.services.map(() => skippedProbe("live probing disabled")));
 
   const rows: ProbeStatusRow[] = catalog.services.map((service, serviceIndex) => {
     const externalFeeds = fetchedFeeds
@@ -505,8 +567,9 @@ async function runProbe(options: CliOptions): Promise<ProbeStatusDocument> {
     };
   });
 
+  const summaries = summarizeLanes(laneResults, process.env.VPN_PANEL_RESTRICTED_SUMMARY_PLANNER);
   const summary: Record<string, ProbeLaneSummary> = {};
-  lanes.forEach((lane, laneIndex) => { summary[lane.id] = buildLaneSummary(laneResults[laneIndex]); });
+  lanes.forEach((lane, laneIndex) => { summary[lane.id] = summaries[laneIndex]; });
   return {
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
@@ -533,13 +596,13 @@ async function runProbe(options: CliOptions): Promise<ProbeStatusDocument> {
   };
 }
 
-export async function main(argv = process.argv.slice(2)): Promise<void> {
+export async function main(argv = process.argv.slice(2), collect = collectWithRetries): Promise<void> {
   const options = parseOptions(argv);
   if (options.help) {
     printUsage();
     return;
   }
-  const status = await runProbe(options);
+  const status = await runProbe(options, collect);
   await writeStatusAtomically(status, options.output);
 
   console.log(`Restricted services status: ${status.generatedAt} (${status.durationMs} ms)`);

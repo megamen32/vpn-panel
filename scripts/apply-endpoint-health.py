@@ -216,24 +216,53 @@ def _unmeasured_result(endpoint_id: str, window: Mapping[str, Dict[str, Any]]) -
     }
 
 
-def health_payload(run: Dict[str, Any], window: Mapping[str, Dict[str, Any]] | None = None) -> Dict[str, Any]:
+COVERAGE_REASONS = ("absent-from-probe-subscription", "not-selected-for-this-run")
+
+
+def coverage_reasons(available: List[bool], engine: str | None) -> List[str]:
+    if engine is None:
+        return [COVERAGE_REASONS[value] for value in available]
+    if not os.path.isabs(engine):
+        raise RuntimeError("endpoint coverage engine requires an absolute path")
+    if len(available) > 1024:
+        raise RuntimeError("endpoint coverage engine supports at most 1024 rows")
+    try:
+        completed = subprocess.run(
+            [engine, "endpoint-health-coverage", "--json"],
+            input=json.dumps(available), capture_output=True, text=True, timeout=5, check=True,
+        )
+        if len(completed.stdout) > 36 * 1024:
+            raise ValueError("oversized reply")
+        reasons = json.loads(completed.stdout)
+        if (not isinstance(reasons, list) or len(reasons) != len(available)
+                or any(reason not in COVERAGE_REASONS for reason in reasons)):
+            raise ValueError("unexpected coverage reason reply")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise RuntimeError("endpoint coverage engine failed") from error
+    return reasons
+
+
+def health_payload(
+    run: Dict[str, Any],
+    window: Mapping[str, Dict[str, Any]] | None = None,
+    coverage_engine: str | None = None,
+) -> Dict[str, Any]:
     """Convert the unified result into the existing endpoint-health API shape."""
     window = window or {}
     measured = {str(endpoint["endpoint"]): endpoint for endpoint in run.get("endpoints", [])}
     expected = expected_endpoint_ids(run)
     results: List[Dict[str, Any]] = [_measured_result(endpoint, window) for endpoint in measured.values()]
-    covered = set(measured)
-    unmeasured: List[Dict[str, Any]] = []
-    for endpoint_id in expected:
-        if endpoint_id in covered:
-            continue
-        reason = "not-selected-for-this-run"
-        selection = run.get("endpointSelection") or {}
-        if endpoint_id not in set(selection.get("subscriptionAvailable") or []):
-            reason = "absent-from-probe-subscription"
-        entry = _unmeasured_result(endpoint_id, window)
-        entry["reason"] = reason
-        unmeasured.append(entry)
+    uncovered = [endpoint_id for endpoint_id in expected if endpoint_id not in measured]
+    selection = run.get("endpointSelection") or {}
+    subscribed = set(selection.get("subscriptionAvailable") or []) if uncovered else set()
+    reasons = coverage_reasons(
+        [endpoint_id in subscribed for endpoint_id in uncovered],
+        coverage_engine,
+    )
+    unmeasured = [
+        {**_unmeasured_result(endpoint_id, window), "reason": reason}
+        for endpoint_id, reason in zip(uncovered, reasons, strict=True)
+    ]
     return {"results": results, "unmeasured": unmeasured}
 
 
@@ -306,7 +335,8 @@ def main() -> int:
 
     window = observation_window(os.environ.get("DATABASE_URL", ""), expected_endpoint_ids(run),
                                 health_window_hours(), run.get("target") or {})
-    payload = health_payload(run, window)
+    coverage_engine = os.environ.get("BEZ_ENDPOINT_HEALTH_COVERAGE_ENGINE") if not args.apply_profiles else None
+    payload = health_payload(run, window, coverage_engine)
     if args.health_output:
         args.health_output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     else:

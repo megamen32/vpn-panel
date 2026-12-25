@@ -1,24 +1,11 @@
-import {open,readFile,readdir,mkdir,lstat,writeFile} from "node:fs/promises";
+import {open,readdir,mkdir,lstat,writeFile} from "node:fs/promises";
 import {constants} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
-const computers=["macos-arm64","macos-x64","windows-arm64","windows-x64"];
-const platforms=[...computers,"linux-arm64","linux-x64"];
-const since150=version=>{const [major,minor]=version.split(".").map(Number);return major>1||major===1&&minor>=5;};
-/** Everything a version has to publish. Linux joined in 1.5.0. */
-export const releasePlatforms=version=>since150(version)?platforms:computers;
-/** The file of a version for a system. The program was called Bez before 1.5.0. */
-export const packageName=(version,platform)=>(since150(version)||platform.startsWith("linux")?"BezVPN-":"Bez-")+version+"-"+platform+(platform.startsWith("linux")?".tar.gz":platform.startsWith("macos")?".pkg":".exe");
-/** Since 1.5.0 a client takes only what is signed by a key it knows, so a version
- * without a key would be the last one that people get by themselves. */
-export async function requireUpdateKey(root,version){
- if(!releasePlatforms(version).includes("linux-x64"))return;
- const keys=await readFile(path.join(root,"rust/bez-autoheal/assets/release-keys.txt"),"utf8");
- if(!keys.split("\n").some(line=>/^[0-9a-f]{64}$/.test(line.split("#")[0].trim())))throw Error("No update key in release-keys.txt: the clients of this version could never update");
-}
-/** The platforms named for one release; undefined means all the version has. */
+const platforms=["macos-arm64","macos-x64","windows-arm64","windows-x64"];
+/** The platforms a release publishes: all four unless an explicit, known subset is named. */
 export function installerPlatforms(list){
- if(list===undefined)return undefined;
+ if(list===undefined)return platforms;
  const names=String(list).split(",").map(name=>name.trim()).filter(Boolean);
  if(!names.length||names.some(name=>!platforms.includes(name))||new Set(names).size!==names.length)throw Error("Unknown or repeated desktop installer platform");
  return platforms.filter(name=>names.includes(name));
@@ -51,26 +38,24 @@ async function regular(file,limit){
   throw Error("Installer input exceeds its bound");
  }finally{await handle.close();}
 }
-export async function verifyDesktopInstallers(source,{commit,version,publicSource,platforms:required=releasePlatforms(version)}){
+export async function verifyDesktopInstallers(source,{commit,version,publicSource,platforms:required=platforms}){
  const requested=installerPlatforms(required.join(','));
  const allowed=new Set([commit]);
  if(publicSource!==undefined)allowed.add(validateDesktopSourceProvenance(publicSource,commit));
  const directory=path.join(path.resolve(source),version);
  if(!(await lstat(directory)).isDirectory())throw Error("Installer directory must be ordinary");
- const receipts=(await readdir(directory)).filter(name=>requested.some(platform=>name===packageName(version,platform)+".json"));
+ const receipts=(await readdir(directory)).filter(name=>/^Bez-[0-9.]+-(macos|windows)-(arm64|x64)\.(pkg|exe)\.json$/.test(name)&&requested.some(platform=>name.endsWith("-"+platform+".pkg.json")||name.endsWith("-"+platform+".exe.json")));
  const found=new Set(),verified=[];
  for(const name of receipts){
   const raw=await regular(path.join(directory,name),8192),receipt=JSON.parse(raw.toString("utf8"));
-  if(!platforms.includes(receipt.platform))throw Error("Installer source receipt mismatch");
-  if(receipt.testBuild!==undefined)throw Error("An installer of a test is not for people: "+receipt.platform);
-  const expected=packageName(version,receipt.platform);
-  if(receipt.schema!=="bez.desktop.installer.v1"||!allowed.has(receipt.sourceCommit)||receipt.version!==version||receipt.file!==expected||name!==expected+".json"||found.has(receipt.platform))throw Error("Installer source receipt mismatch");
+  const expected="Bez-"+version+"-"+receipt.platform+(receipt.platform?.startsWith("macos")?".pkg":".exe");
+  if(receipt.schema!=="bez.desktop.installer.v1"||!allowed.has(receipt.sourceCommit)||receipt.version!==version||!platforms.includes(receipt.platform)||receipt.file!==expected||name!==expected+".json"||found.has(receipt.platform))throw Error("Installer source receipt mismatch");
   const bytes=await regular(path.join(directory,expected),256*1024*1024);
   if(bytes.length!==receipt.size||createHash("sha256").update(bytes).digest("hex")!==receipt.sha256)throw Error("Installer artifact hash mismatch");
   found.add(receipt.platform);
   verified.push({name,receipt,raw});
  }
- if(requested.some(platform=>!found.has(platform)))throw Error(required.length===releasePlatforms(version).length?"All desktop installers are required":"Every requested desktop installer is required");
+ if(requested.some(platform=>!found.has(platform)))throw Error(required.length===platforms.length?"All four desktop installers are required":"Every requested desktop installer is required");
  return verified;
 }
 export async function copyDesktopInstallers(source,destination,options){

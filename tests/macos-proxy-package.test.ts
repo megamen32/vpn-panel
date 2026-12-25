@@ -11,8 +11,8 @@ function runProxyHelper(scenario:string,args:string[]=["proxy-off"]){
  const root=mkdtempSync(join(tmpdir(),"bez-proxy-root-"));
  try{
   const library=join(root,"Library"),support=join(library,"Application Support","BezVPN"),record=join(root,"argv"),body=join(root,"body");
-  mkdirSync(join(support,"runtime"),{recursive:true,mode:0o755});
-  const native=join(support,"runtime","bez-native-dns");
+  mkdirSync(support,{recursive:true,mode:0o755});
+  const native=join(support,"bez-network-control");
   const executable="#!/bin/bash\nprintf '%s\\n' \"$@\" > "+quote(record)+"\ncat > "+quote(body)+"\nprintf '%s\\n' '{\"ok\":true}'\n";
   if(scenario==="symlink"){
    const foreign=join(root,"foreign");writeFileSync(foreign,executable,{mode:0o755});symlinkSync(foreign,native);
@@ -21,7 +21,7 @@ function runProxyHelper(scenario:string,args:string[]=["proxy-off"]){
   if(scenario==="writable-parent")chmodSync(support,0o777);
   if(scenario==="symlink-parent"){
    const link=join(library,"Application Support","Elsewhere");
-   mkdirSync(join(link,"runtime"),{recursive:true,mode:0o755});
+   mkdirSync(link,{mode:0o755});
    rmSync(support,{recursive:true});symlinkSync(link,support);writeFileSync(native,executable,{mode:0o755});
   }
   // Proxy recovery has its own fixed binary and must not wait on a Python tree scan.

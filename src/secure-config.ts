@@ -109,6 +109,10 @@ export async function loadSecureConfig(path: string): Promise<SecureConfig> {
     );
   }
   const raw = await readFile(path, "utf8");
+  return parseSecureConfigText(raw);
+}
+
+export function parseSecureConfigText(raw: string): SecureConfig {
   const config = secureConfigSchema.parse(JSON.parse(raw));
   for (const node of config.nodes) {
     if (retiredVusaEndpointIds.has(node.id)) node.enabled = false;

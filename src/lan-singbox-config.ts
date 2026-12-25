@@ -80,9 +80,10 @@ function regionalOutbounds(
   endpoints: Endpoint[],
   secure: SecureConfig,
   uuid: string,
+  selectEndpoints: typeof activeEndpointsForLane,
 ): SingBoxObject[] {
   const lane = requireLane(`${region}-http`);
-  const activeIds = new Set(activeEndpointsForLane(secure, lane).map((endpoint) => endpoint.id));
+  const activeIds = new Set(selectEndpoints(secure, lane).map((endpoint) => endpoint.id));
   const compatible = endpoints
     .filter((endpoint) => endpoint.enabled && activeIds.has(endpoint.id))
     // sing-box 1.13's VLESS converter intentionally accepts only the
@@ -109,10 +110,11 @@ function regionalOutbounds(
 /** Generate the database-backed, regional sing-box LAN configuration for server-44. */
 export function server44SingBoxConfig(
   endpoints: Endpoint[], secure: SecureConfig, clients: readonly Server44ServiceClient[], nowMs: number,
+  selectEndpoints = activeEndpointsForLane,
 ): SingBoxObject {
   const uuid = relayUuid(secure);
   const deOutbounds = [server44FullDeOutbound(endpoints, secure, clients, nowMs)];
-  const usOutbounds = regionalOutbounds("us", endpoints, secure, uuid);
+  const usOutbounds = regionalOutbounds("us", endpoints, secure, uuid, selectEndpoints);
   const deTags = deOutbounds.map((outbound) => String(outbound.tag));
   const usTags = usOutbounds.map((outbound) => String(outbound.tag));
   const usHttp = requireLane("us-http");

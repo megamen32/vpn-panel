@@ -1,6 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
 import type { DbPool } from "./db.js";
+import { nativeScores, type EndpointScoreInput } from "./vpn-endpoint-native-adapter.js";
 import {
   assertVpnTestExecutionLocality,
   assertVpnTestTargetDimensions,
@@ -495,7 +496,9 @@ export async function getVpnTestEndpointDetail(pool: DbPool, endpointId: string,
 }
 
 /** Aggregate endpoint reliability over the rolling telemetry window. */
-export async function getVpnTestEndpointScores(pool: DbPool, windowDays = 3): Promise<VpnTestEndpointScore[]> {
+export async function getVpnTestEndpointScores(
+  pool: DbPool, windowDays = 3, planner = process.env.VPN_PANEL_ENDPOINT_SCORE_PLANNER,
+): Promise<VpnTestEndpointScore[]> {
   const result = await pool.query<VpnTestEndpointScoreRow>(
     `with endpoint_results as (
        select endpoint_id,
@@ -540,20 +543,23 @@ export async function getVpnTestEndpointScores(pool: DbPool, windowDays = 3): Pr
       order by score desc nulls last, endpoint_id`,
     [windowDays],
   );
-  return result.rows.map((row) => {
-    const reliability = row.score == null ? null : Number(row.score);
-    const telegramMedianMs = row.telegram_median_ms == null ? null : Number(row.telegram_median_ms);
-    return {
+  const inputs = result.rows.map((row): EndpointScoreInput => [
+    row.score == null ? null : Number(row.score),
+    row.telegram_median_ms == null ? null : Number(row.telegram_median_ms),
+  ]);
+  const scores = planner
+    ? await nativeScores(planner, inputs)
+    : inputs.map(([reliability, median]) => endpointScore(reliability, median));
+  return result.rows.map((row, index) => ({
     endpointId: row.endpoint_id,
-    score: endpointScore(reliability, telegramMedianMs),
+    score: scores[index],
     passed: Number(row.passed),
     effectiveObservations: Number(row.effective_observations),
     endpointFailures: Number(row.endpoint_failures),
     runnerErrors: Number(row.runner_errors),
-    telegramMedianMs,
+    telegramMedianMs: inputs[index][1],
     telegramP95Ms: row.telegram_p95_ms == null ? null : Number(row.telegram_p95_ms),
-  };
-  });
+  }));
 }
 
 /** Return the local immutable JSON path recorded by the legacy importer. */

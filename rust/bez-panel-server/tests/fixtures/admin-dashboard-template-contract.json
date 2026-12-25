@@ -1,0 +1,159 @@
+{
+  "frame": [
+    "signalTone",
+    "escapeHtml(signalState)",
+    "renderDashboardRouteMap(input.endpoints, input.health)",
+    "signalPercent",
+    "signalPercent",
+    "checkedEndpoints > 0 ? `${healthyEndpoints} healthy of ${totalEndpoints} catalog lanes` : \"Run a check to create the first signal\"",
+    "activeUsers",
+    "totalUsers",
+    "enabledCount",
+    "totalEndpoints",
+    "enabledCount",
+    "totalEndpoints",
+    "healthyEndpoints",
+    "healthyEndpoints",
+    "checkedEndpoints",
+    "totalEndpoints",
+    "showDevicesTile ? `<div class=\"stat-card\">\n        <div class=\"stat-label\">Devices</div>\n        <div class=\"stat-value ${input.totalDevices > 0 ? \"blue\" : \"\"}\">${input.totalDevices}<span style=\"font-size:14px;color:var(--text-muted);font-weight:400\"> / ${happLinkedUsers} linked</span></div>\n        <div class=\"stat-hint\">devices / accounts linked through Happ</div>\n      </div>` : \"\"",
+    "desync ? (desyncRunning ? \"green\" : \"red\") : \"\"",
+    "desync ? (desyncRunning ? \"on\" : \"off\") : \"unknown\"",
+    "escapeHtml(String(desyncDomains))",
+    "desyncChecked ? ` — checked ${escapeHtml(desyncChecked)}` : \"\"",
+    "desyncRunning ? \"disabled\" : \"\"",
+    "desyncRunning ? \"\" : \"disabled\"",
+    "input.health.length > 0 ? formatTimeAgo(input.health[0].checked_at) : \"Never\"",
+    "escapeHtml(geoAuto.freshness)",
+    "geoAutoCards || `<article class=\"stat-card\"><div class=\"stat-value\">Нет данных</div><div class=\"stat-hint\">${escapeHtml(geoAuto.freshness)}</div></article>`",
+    "renderHealthGrid(input.endpoints, input.health)",
+    "totalUsers",
+    "endpointCheckboxes(input.endpoints, input.endpoints.map((e) => e.id))",
+    "usersHtml || '<div style=\"padding:20px;text-align:center;color:var(--text-muted)\">No users yet</div>'",
+    "qrModal()"
+  ],
+  "devices": [
+    "input.totalDevices > 0 ? \"blue\" : \"\"",
+    "input.totalDevices",
+    "happLinkedUsers"
+  ],
+  "desync-checked": [
+    "escapeHtml(desyncChecked)"
+  ],
+  "geo-empty": [
+    "escapeHtml(geoAuto.freshness)"
+  ],
+  "geo-group": [
+    "group.id",
+    "escapeHtml(group.label)",
+    "escapeHtml(group.state)",
+    "escapeHtml(group.selected)",
+    "escapeHtml(group.latency)",
+    "escapeHtml(group.stability)",
+    "escapeHtml(group.candidates)"
+  ],
+  "user-row": [
+    "escapeHtml(initials)",
+    "escapeHtml(user.display_name)",
+    "escapeHtml(user.login)",
+    "statusLine",
+    "happTag",
+    "deviceTag",
+    "endpointTags",
+    "escapeHtml(user.account_id)",
+    "subUrl ? `<button class=\"btn btn-ghost btn-sm\" data-copy=\"${escapeHtml(subUrl)}\" onclick=\"copyText(this.dataset.copy)\">Sub</button><button class=\"btn btn-ghost btn-sm\" data-copy=\"${escapeHtml(v2boxManagedSubscriptionUrl(subUrl))}\" onclick=\"copyText(this.dataset.copy)\">V2Box</button>` : \"\"",
+    "macCommand ? `<button class=\"btn btn-ghost btn-sm\" data-copy=\"${escapeHtml(macCommand)}\" onclick=\"copyText(this.dataset.copy)\">Mac</button>` : \"\"",
+    "bezCommand ? `<button class=\"btn btn-ghost btn-sm\" data-copy=\"${escapeHtml(bezCommand)}\" onclick=\"copyText(this.dataset.copy)\">macOS</button>` : \"\"",
+    "winCommand ? `<button class=\"btn btn-ghost btn-sm\" data-copy=\"${escapeHtml(winCommand)}\" onclick=\"copyText(this.dataset.copy)\">Windows</button>` : \"\"",
+    "user.token ? `<button class=\"btn btn-ghost btn-sm\" data-copy=\"${escapeHtml(user.token)}\" onclick=\"openQr(this.dataset.copy)\">QR</button>` : \"\""
+  ],
+  "dns-tag": [
+    "dnsOn ? \"tag-success\" : \"tag-neutral\"",
+    "dnsOn ? `Smart DNS client ${escapeHtml(user.smart_dns_client_id ?? \"\")}` : \"Smart DNS is not enabled for this account\"",
+    "dnsOn ? \"on\" : \"off\""
+  ],
+  "dns-title": [
+    "escapeHtml(user.smart_dns_client_id ?? \"\")"
+  ],
+  "status-line": [
+    "isActive ? \"tag-success\" : \"tag-warning\"",
+    "isActive ? \"Active\" : \"Paused\"",
+    "dnsStateTag"
+  ],
+  "user-endpoint-tag": [
+    "healthClass",
+    "escapeHtml(healthTitle)",
+    "flag ? `${flag} ` : \"\"",
+    "escapeHtml(profileId)",
+    "healthText"
+  ],
+  "user-device-count": [
+    "user.device_count",
+    "user.device_count !== 1 ? \"s\" : \"\""
+  ],
+  "user-happ": [
+    "user.happ_status === 10 ? \"tag-success\" : \"tag-error\""
+  ],
+  "user-sub": [
+    "escapeHtml(subUrl)",
+    "escapeHtml(v2boxManagedSubscriptionUrl(subUrl))"
+  ],
+  "user-mac": [
+    "escapeHtml(macCommand)"
+  ],
+  "user-xray": [
+    "escapeHtml(bezCommand)"
+  ],
+  "user-win": [
+    "escapeHtml(winCommand)"
+  ],
+  "user-qr": [
+    "escapeHtml(user.token)"
+  ],
+  "route-outer": [
+    "products.map((endpoint) => {\n    const result = healthMap.get(endpoint.id);\n    const total = (result?.pass_count ?? 0) + (result?.fail_count ?? 0);\n    const passed = result?.pass_count ?? 0;\n    const ratio = total > 0 ? Math.round((passed / total) * 100) : 0;\n    const state = result ? endpointHealthStatus(result) : null;\n    const stateClass = state === false ? \"fail\" : state === null ? \"unknown\" : \"\";\n    const stateText = state === false ? \"Needs attention\" : state === null ? \"Not checked\" : \"Ready\";\n    return `<article class=\"route-node ${stateClass}\" data-route-id=\"${escapeHtml(endpoint.id)}\" data-route-state=\"${stateClass || \"ready\"}\">\n      <div class=\"route-node-head\"><span class=\"route-dot\"></span><strong>${flagForEndpoint(endpoint.id)} ${escapeHtml(endpoint.label)}</strong></div>\n      <div class=\"route-kind\">${escapeHtml(endpoint.kind)} · ${escapeHtml(stateText)}</div>\n      <div class=\"route-meter\" role=\"img\" aria-label=\"${escapeHtml(`${passed} of ${total} checks passed`)}\"><span style=\"width:${ratio}%\"></span></div>\n      <div class=\"route-foot\"><span>${total > 0 ? `${passed}/${total} checks` : \"No evidence yet\"}</span><strong>${total > 0 ? `${ratio}%` : \"—\"}</strong></div>\n    </article>`;\n  }).join(\"\")"
+  ],
+  "route-item": [
+    "stateClass",
+    "escapeHtml(endpoint.id)",
+    "stateClass || \"ready\"",
+    "flagForEndpoint(endpoint.id)",
+    "escapeHtml(endpoint.label)",
+    "escapeHtml(endpoint.kind)",
+    "escapeHtml(stateText)",
+    "escapeHtml(`${passed} of ${total} checks passed`)",
+    "ratio",
+    "total > 0 ? `${passed}/${total} checks` : \"No evidence yet\"",
+    "total > 0 ? `${ratio}%` : \"—\""
+  ],
+  "health-grid": [
+    "cards"
+  ],
+  "health-item": [
+    "dotClass",
+    "flag",
+    "escapeHtml(ep.label)",
+    "epStatus",
+    "epStatusText",
+    "metricsHtml",
+    "sitesHtml",
+    "h ? `<div style=\"font-size:10px;color:var(--text-muted);margin-top:2px\">Checked ${formatTimeAgo(h.checked_at)}</div>` : \"\""
+  ],
+  "health-checked": [
+    "formatTimeAgo(h.checked_at)"
+  ],
+  "health-metrics": [
+    "latClass",
+    "formatLatency(h.latency_ms)",
+    "formatSpeed(h.speed_mbps)",
+    "h.pass_count",
+    "h.pass_count + h.fail_count"
+  ],
+  "health-site": [
+    "s.ok ? \"ok\" : \"fail\"",
+    "escapeHtml(s.label)"
+  ],
+  "health-sites": [
+    "siteTags"
+  ]
+}

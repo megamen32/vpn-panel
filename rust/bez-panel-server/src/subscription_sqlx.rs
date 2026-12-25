@@ -1,7 +1,34 @@
 //! Candidate adapter. Do not mount or export until the optional SQLx lock gate passes.
+#[path = "account_bundle_sqlx.rs"]
+pub mod account_bundle_sqlx;
+#[path = "subscription_happ_announce.rs"]
+pub mod happ_announce;
+#[path = "subscription_happ_json_sqlx_producer.rs"]
+pub mod happ_json_producer;
+#[path = "subscription_mobileconfig_sqlx.rs"]
+pub mod mobileconfig_producer;
+#[path = "subscription_plain_sqlx_producer.rs"]
+pub mod plain_sqlx_producer;
+#[path = "subscription_sqlx_production.rs"]
+mod production;
+#[path = "subscription_sing_box_sqlx_producer.rs"]
+pub mod sing_box_producer;
+#[cfg(target_os = "linux")]
+#[path = "subscription_sing_box_startup.rs"]
+pub mod sing_box_startup;
+pub use crate::subscription_sqlx_http::{
+    plain_subscription_router, text_subscription_router, HappTextHttpEffects,
+    PlainSubscriptionHttpEffects, SqlxSubscriptionPorts, SubscriptionDeviceHeaders,
+};
 use crate::{
     subscription_pg_port::{AccountDetails, PgAdmissionRow, SubscriptionPgDriver},
     subscription_token::EndpointScope,
+};
+pub use production::{
+    ApprovedHappMetadata, ApprovedHappRouting, AuthoritativeHappMetadata, ExistingEndpointRanking,
+    ExistingHappMetadataPolicy, ExistingPlainDelivery, HappAnnounceInputs, HappLocalTime,
+    SqlxHappMetadataPolicy, SqlxScopedEndpointProvider, SubscriptionEffectFailure,
+    SubscriptionHttpEffects,
 };
 use sqlx::{PgPool, Row};
 use std::future::Future;

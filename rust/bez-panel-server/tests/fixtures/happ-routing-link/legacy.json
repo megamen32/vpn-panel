@@ -1,0 +1,1635 @@
+{
+  "base": "https://panel.fixture.invalid:9443/my-path///",
+  "nativeInputs": {
+    "default_rules": [
+      {
+        "id": "openai-us:suffix:openai.com",
+        "text": "openai.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:suffix:chatgpt.com",
+        "text": "chatgpt.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:suffix:oaistatic.com",
+        "text": "oaistatic.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:suffix:oaiusercontent.com",
+        "text": "oaiusercontent.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:suffix:oaistatsig.com",
+        "text": "oaistatsig.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:suffix:openaimerge.com",
+        "text": "openaimerge.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:suffix:sora.com",
+        "text": "sora.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:suffix:gemini.google.com",
+        "text": "gemini.google.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:suffix:generativelanguage.googleapis.com",
+        "text": "generativelanguage.googleapis.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:suffix:aistudio.google.com",
+        "text": "aistudio.google.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:exact:cdn.workos.com",
+        "text": "cdn.workos.com",
+        "match": "exact",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:exact:forwarder.workos.com",
+        "text": "forwarder.workos.com",
+        "match": "exact",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:exact:frontend-apps-multi-region.workos.com",
+        "text": "frontend-apps-multi-region.workos.com",
+        "match": "exact",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:exact:images.workoscdn.com",
+        "text": "images.workoscdn.com",
+        "match": "exact",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:exact:setup.workos.com",
+        "text": "setup.workos.com",
+        "match": "exact",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "openai-us:exact:workos.imgix.net",
+        "text": "workos.imgix.net",
+        "match": "exact",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "internalDns"
+        ]
+      },
+      {
+        "id": "protected:ua",
+        "text": "ua",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "protected:hailuo.ai",
+        "text": "hailuo.ai",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-exact-0",
+        "text": "vpn2.example.com",
+        "match": "exact",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-exact-1",
+        "text": "vusa.example.com",
+        "match": "exact",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-exact-2",
+        "text": "server-44",
+        "match": "exact",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-exact-3",
+        "text": "localhost",
+        "match": "exact",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-0",
+        "text": "ru",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-1",
+        "text": "su",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-2",
+        "text": "xn--p1ai",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-3",
+        "text": "vk.com",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-4",
+        "text": "local",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-5",
+        "text": "lan",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-6",
+        "text": "example.com",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-7",
+        "text": "z.ai",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-8",
+        "text": "github.com",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-9",
+        "text": "github.io",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-10",
+        "text": "githubcopilot.com",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-11",
+        "text": "githubassets.com",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:direct-suffix-12",
+        "text": "githubusercontent.com",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn-direct-suffix-0",
+        "text": "cloudflare.com",
+        "match": "suffix",
+        "through": [
+          "direct"
+        ],
+        "conditions": [
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-0",
+        "text": "ua",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-1",
+        "text": "hailuo.ai",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-2",
+        "text": "openai.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-3",
+        "text": "chatgpt.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-4",
+        "text": "oaistatic.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-5",
+        "text": "oaiusercontent.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-6",
+        "text": "oaistatsig.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-7",
+        "text": "openaimerge.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-8",
+        "text": "workos.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-9",
+        "text": "workoscdn.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-10",
+        "text": "openrouter.ai",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-11",
+        "text": "default.exp-tas.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-12",
+        "text": "claude.ai",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-13",
+        "text": "claude.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-14",
+        "text": "claudeusercontent.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-15",
+        "text": "anthropic.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-16",
+        "text": "spotify.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-17",
+        "text": "scdn.co",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-18",
+        "text": "spotifycdn.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-19",
+        "text": "sponsor.ajay.app",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-20",
+        "text": "notion.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-21",
+        "text": "notion.so",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-22",
+        "text": "notion.site",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-23",
+        "text": "notion-static.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-24",
+        "text": "notionusercontent.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-25",
+        "text": "notion-status.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-26",
+        "text": "qoder.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vpn2-suffix-27",
+        "text": "minimax.io",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-exact-0",
+        "text": "i.instagram.com",
+        "match": "exact",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-0",
+        "text": "youtube.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-1",
+        "text": "youtu.be",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-2",
+        "text": "youtube-nocookie.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-3",
+        "text": "youtube.googleapis.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-4",
+        "text": "youtubei.googleapis.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-5",
+        "text": "googlevideo.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-6",
+        "text": "ytimg.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-7",
+        "text": "ggpht.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-8",
+        "text": "gvt1.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-9",
+        "text": "gvt2.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-10",
+        "text": "discord.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-11",
+        "text": "discord.gg",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-12",
+        "text": "discordapp.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-13",
+        "text": "discordapp.net",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-14",
+        "text": "discord.media",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-15",
+        "text": "discordstatus.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-16",
+        "text": "whatsapp.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-17",
+        "text": "whatsapp.net",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-18",
+        "text": "wa.me",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-19",
+        "text": "facebook.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-20",
+        "text": "facebook.net",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-21",
+        "text": "fb.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-22",
+        "text": "fbsbx.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-23",
+        "text": "messenger.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-24",
+        "text": "m.me",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-25",
+        "text": "threads.net",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-26",
+        "text": "threads.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-27",
+        "text": "instagram.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-28",
+        "text": "cdninstagram.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-29",
+        "text": "fbcdn.net",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-30",
+        "text": "ig.me",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-31",
+        "text": "x.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-32",
+        "text": "twitter.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-33",
+        "text": "t.co",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-34",
+        "text": "twimg.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-35",
+        "text": "grok.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-36",
+        "text": "x.ai",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-37",
+        "text": "signal.org",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-38",
+        "text": "signal.art",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-39",
+        "text": "viber.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-40",
+        "text": "viber.me",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-41",
+        "text": "viber.net",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-42",
+        "text": "linkedin.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:internal-vpn2-suffix-43",
+        "text": "licdn.com",
+        "match": "suffix",
+        "through": [
+          "vpn2"
+        ],
+        "conditions": [
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vusa-exact-0",
+        "text": "api.telegram.org",
+        "match": "exact",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vusa-exact-1",
+        "text": "web.telegram.org",
+        "match": "exact",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vusa-suffix-0",
+        "text": "telegram.org",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vusa-suffix-1",
+        "text": "telegram.me",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vusa-suffix-2",
+        "text": "t.me",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vusa-suffix-3",
+        "text": "tdesktop.com",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vusa-suffix-4",
+        "text": "telesco.pe",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      },
+      {
+        "id": "default:vusa-suffix-5",
+        "text": "telegra.ph",
+        "match": "suffix",
+        "through": [
+          "vusa"
+        ],
+        "conditions": [
+          "externalDns",
+          "internalDns",
+          "vpn"
+        ]
+      }
+    ],
+    "protected_proxy_suffixes": [
+      "ua",
+      "hailuo.ai"
+    ],
+    "openai_lan_suffixes": [
+      "openai.com",
+      "chatgpt.com",
+      "oaistatic.com",
+      "oaiusercontent.com",
+      "oaistatsig.com",
+      "openaimerge.com",
+      "sora.com",
+      "gemini.google.com",
+      "generativelanguage.googleapis.com",
+      "aistudio.google.com"
+    ],
+    "openai_lan_domains": [
+      "cdn.workos.com",
+      "forwarder.workos.com",
+      "frontend-apps-multi-region.workos.com",
+      "images.workoscdn.com",
+      "setup.workos.com",
+      "workos.imgix.net"
+    ]
+  },
+  "fixtures": [
+    {
+      "name": "unified",
+      "saved": {
+        "rules": [
+          {
+            "id": "direct-first",
+            "text": "first.fixture.invalid",
+            "match": "exact",
+            "through": [
+              "direct"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "direct-again",
+            "text": "first.fixture.invalid",
+            "match": "exact",
+            "through": [
+              "direct"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "direct-explicit-ru",
+            "text": "geosite:category-ru",
+            "match": "set",
+            "through": [
+              "direct"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "direct-ip",
+            "text": "geoip:private",
+            "match": "set",
+            "through": [
+              "direct"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "direct-ip-again",
+            "text": "geoip:private",
+            "match": "set",
+            "through": [
+              "direct"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "proxy-one",
+            "text": "edge.fixture.invalid",
+            "match": "suffix",
+            "through": [
+              "vusa",
+              "vpn2"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "proxy-two",
+            "text": "edge.fixture.invalid",
+            "match": "suffix",
+            "through": [
+              "vpn2"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "proxy-ip",
+            "text": "geoip:fixture",
+            "match": "set",
+            "through": [
+              "vpn2"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "proxy-ip-repeat",
+            "text": "geoip:fixture",
+            "match": "set",
+            "through": [
+              "vusa"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "internal-only",
+            "text": "excluded.fixture.invalid",
+            "match": "suffix",
+            "through": [
+              "vpn2"
+            ],
+            "conditions": [
+              "internalDns"
+            ]
+          },
+          {
+            "id": "protected-must-not-be-direct",
+            "text": "ua",
+            "match": "suffix",
+            "through": [
+              "direct"
+            ],
+            "conditions": [
+              "vpn"
+            ]
+          },
+          {
+            "id": "openai-vpn",
+            "text": "openai.com",
+            "match": "suffix",
+            "through": [
+              "vpn2"
+            ],
+            "conditions": [
+              "internalDns",
+              "vpn"
+            ]
+          }
+        ],
+        "updatedAt": "2026-04-04T11:30:00Z"
+      },
+      "link": "happ://routing/onadd/eyJOYW1lIjoiUmVsYXktbWFuYWdlZCByb3V0aW5nIiwiR2xvYmFsUHJveHkiOiJ0cnVlIiwiUmVtb3RlRE5TVHlwZSI6IkRvSCIsIlJlbW90ZUROU0RvbWFpbiI6Imh0dHBzOi8vZG5zLmdvb2dsZS9kbnMtcXVlcnkiLCJSZW1vdGVETlNJUCI6IjguOC44LjgiLCJEb21lc3RpY0ROU1R5cGUiOiJEb1UiLCJEb21lc3RpY0ROU0RvbWFpbiI6Ijc3Ljg4LjguOCIsIkRvbWVzdGljRE5TSVAiOiI3Ny44OC44LjgiLCJHZW9pcHVybCI6Imh0dHBzOi8vcGFuZWwuZml4dHVyZS5pbnZhbGlkOjk0NDMvbXktcGF0aC9nZW8vZ2VvaXAuZGF0IiwiR2Vvc2l0ZXVybCI6Imh0dHBzOi8vcGFuZWwuZml4dHVyZS5pbnZhbGlkOjk0NDMvbXktcGF0aC9nZW8vZ2Vvc2l0ZS5kYXQiLCJMYXN0VXBkYXRlZCI6IiIsIkRuc0hvc3RzIjp7ImRucy5nb29nbGUiOiI4LjguOC44IiwiY2xvdWRmbGFyZS1kbnMuY29tIjoiMS4xLjEuMSJ9LCJEaXJlY3RTaXRlcyI6WyJmdWxsOmZpcnN0LmZpeHR1cmUuaW52YWxpZCIsImdlb3NpdGU6Y2F0ZWdvcnktcnUiXSwiRGlyZWN0SXAiOlsiZ2VvaXA6cHJpdmF0ZSIsImdlb2lwOnJ1Il0sIlByb3h5U2l0ZXMiOlsiZG9tYWluOnVhIiwiZG9tYWluOmhhaWx1by5haSIsImRvbWFpbjplZGdlLmZpeHR1cmUuaW52YWxpZCIsImRvbWFpbjplZGdlLmZpeHR1cmUuaW52YWxpZCIsImRvbWFpbjpvcGVuYWkuY29tIl0sIlByb3h5SXAiOlsiZ2VvaXA6Zml4dHVyZSIsImdlb2lwOmZpeHR1cmUiXSwiQmxvY2tTaXRlcyI6W10sIkJsb2NrSXAiOltdLCJEb21haW5TdHJhdGVneSI6IklQSWZOb25NYXRjaCIsIkZha2VETlMiOiJmYWxzZSJ9"
+    },
+    {
+      "name": "old-shape",
+      "saved": {
+        "directDomains": [
+          "first.fixture.invalid"
+        ],
+        "proxySuffixes": [
+          "edge.fixture.invalid"
+        ],
+        "localProxyDomains": [
+          "edge.fixture.invalid"
+        ],
+        "vusaProxyDomains": [
+          "third.fixture.invalid"
+        ]
+      },
+      "link": "happ://routing/onadd/eyJOYW1lIjoiUmVsYXktbWFuYWdlZCByb3V0aW5nIiwiR2xvYmFsUHJveHkiOiJ0cnVlIiwiUmVtb3RlRE5TVHlwZSI6IkRvSCIsIlJlbW90ZUROU0RvbWFpbiI6Imh0dHBzOi8vZG5zLmdvb2dsZS9kbnMtcXVlcnkiLCJSZW1vdGVETlNJUCI6IjguOC44LjgiLCJEb21lc3RpY0ROU1R5cGUiOiJEb1UiLCJEb21lc3RpY0ROU0RvbWFpbiI6Ijc3Ljg4LjguOCIsIkRvbWVzdGljRE5TSVAiOiI3Ny44OC44LjgiLCJHZW9pcHVybCI6Imh0dHBzOi8vcGFuZWwuZml4dHVyZS5pbnZhbGlkOjk0NDMvbXktcGF0aC9nZW8vZ2VvaXAuZGF0IiwiR2Vvc2l0ZXVybCI6Imh0dHBzOi8vcGFuZWwuZml4dHVyZS5pbnZhbGlkOjk0NDMvbXktcGF0aC9nZW8vZ2Vvc2l0ZS5kYXQiLCJMYXN0VXBkYXRlZCI6IiIsIkRuc0hvc3RzIjp7ImRucy5nb29nbGUiOiI4LjguOC44IiwiY2xvdWRmbGFyZS1kbnMuY29tIjoiMS4xLjEuMSJ9LCJEaXJlY3RTaXRlcyI6WyJmdWxsOmZpcnN0LmZpeHR1cmUuaW52YWxpZCIsImdlb3NpdGU6Y2F0ZWdvcnktcnUiXSwiRGlyZWN0SXAiOlsiZ2VvaXA6cnUiXSwiUHJveHlTaXRlcyI6WyJkb21haW46dWEiLCJkb21haW46aGFpbHVvLmFpIiwiZnVsbDp0aGlyZC5maXh0dXJlLmludmFsaWQiLCJkb21haW46ZWRnZS5maXh0dXJlLmludmFsaWQiLCJmdWxsOmVkZ2UuZml4dHVyZS5pbnZhbGlkIl0sIlByb3h5SXAiOltdLCJCbG9ja1NpdGVzIjpbXSwiQmxvY2tJcCI6W10sIkRvbWFpblN0cmF0ZWd5IjoiSVBJZk5vbk1hdGNoIiwiRmFrZUROUyI6ImZhbHNlIn0="
+    },
+    {
+      "name": "authoritative-missing",
+      "saved": null,
+      "link": "happ://routing/onadd/eyJOYW1lIjoiUmVsYXktbWFuYWdlZCByb3V0aW5nIiwiR2xvYmFsUHJveHkiOiJ0cnVlIiwiUmVtb3RlRE5TVHlwZSI6IkRvSCIsIlJlbW90ZUROU0RvbWFpbiI6Imh0dHBzOi8vZG5zLmdvb2dsZS9kbnMtcXVlcnkiLCJSZW1vdGVETlNJUCI6IjguOC44LjgiLCJEb21lc3RpY0ROU1R5cGUiOiJEb1UiLCJEb21lc3RpY0ROU0RvbWFpbiI6Ijc3Ljg4LjguOCIsIkRvbWVzdGljRE5TSVAiOiI3Ny44OC44LjgiLCJHZW9pcHVybCI6Imh0dHBzOi8vcGFuZWwuZml4dHVyZS5pbnZhbGlkOjk0NDMvbXktcGF0aC9nZW8vZ2VvaXAuZGF0IiwiR2Vvc2l0ZXVybCI6Imh0dHBzOi8vcGFuZWwuZml4dHVyZS5pbnZhbGlkOjk0NDMvbXktcGF0aC9nZW8vZ2Vvc2l0ZS5kYXQiLCJMYXN0VXBkYXRlZCI6IiIsIkRuc0hvc3RzIjp7ImRucy5nb29nbGUiOiI4LjguOC44IiwiY2xvdWRmbGFyZS1kbnMuY29tIjoiMS4xLjEuMSJ9LCJEaXJlY3RTaXRlcyI6WyJmdWxsOnZwbjIuYmV6cmFib3RueWkuY29tIiwiZnVsbDp2dXNhLmJlenJhYm90bnlpLmNvbSIsImZ1bGw6c2VydmVyLTQ0IiwiZnVsbDpsb2NhbGhvc3QiLCJkb21haW46cnUiLCJkb21haW46c3UiLCJkb21haW46eG4tLXAxYWkiLCJkb21haW46dmsuY29tIiwiZG9tYWluOmxvY2FsIiwiZG9tYWluOmxhbiIsImRvbWFpbjpiZXpyYWJvdG55aS5jb20iLCJkb21haW46ei5haSIsImRvbWFpbjpnaXRodWIuY29tIiwiZG9tYWluOmdpdGh1Yi5pbyIsImRvbWFpbjpnaXRodWJjb3BpbG90LmNvbSIsImRvbWFpbjpnaXRodWJhc3NldHMuY29tIiwiZG9tYWluOmdpdGh1YnVzZXJjb250ZW50LmNvbSIsImRvbWFpbjpjbG91ZGZsYXJlLmNvbSIsImdlb3NpdGU6Y2F0ZWdvcnktcnUiXSwiRGlyZWN0SXAiOlsiZ2VvaXA6cnUiXSwiUHJveHlTaXRlcyI6WyJkb21haW46dWEiLCJkb21haW46aGFpbHVvLmFpIiwiZG9tYWluOnVhIiwiZG9tYWluOmhhaWx1by5haSIsImRvbWFpbjpvcGVuYWkuY29tIiwiZG9tYWluOmNoYXRncHQuY29tIiwiZG9tYWluOm9haXN0YXRpYy5jb20iLCJkb21haW46b2FpdXNlcmNvbnRlbnQuY29tIiwiZG9tYWluOm9haXN0YXRzaWcuY29tIiwiZG9tYWluOm9wZW5haW1lcmdlLmNvbSIsImRvbWFpbjp3b3Jrb3MuY29tIiwiZG9tYWluOndvcmtvc2Nkbi5jb20iLCJkb21haW46b3BlbnJvdXRlci5haSIsImRvbWFpbjpkZWZhdWx0LmV4cC10YXMuY29tIiwiZG9tYWluOmNsYXVkZS5haSIsImRvbWFpbjpjbGF1ZGUuY29tIiwiZG9tYWluOmNsYXVkZXVzZXJjb250ZW50LmNvbSIsImRvbWFpbjphbnRocm9waWMuY29tIiwiZG9tYWluOnNwb3RpZnkuY29tIiwiZG9tYWluOnNjZG4uY28iLCJkb21haW46c3BvdGlmeWNkbi5jb20iLCJkb21haW46c3BvbnNvci5hamF5LmFwcCIsImRvbWFpbjpub3Rpb24uY29tIiwiZG9tYWluOm5vdGlvbi5zbyIsImRvbWFpbjpub3Rpb24uc2l0ZSIsImRvbWFpbjpub3Rpb24tc3RhdGljLmNvbSIsImRvbWFpbjpub3Rpb251c2VyY29udGVudC5jb20iLCJkb21haW46bm90aW9uLXN0YXR1cy5jb20iLCJkb21haW46cW9kZXIuY29tIiwiZG9tYWluOm1pbmltYXguaW8iLCJmdWxsOmkuaW5zdGFncmFtLmNvbSIsImRvbWFpbjp5b3V0dWJlLmNvbSIsImRvbWFpbjp5b3V0dS5iZSIsImRvbWFpbjp5b3V0dWJlLW5vY29va2llLmNvbSIsImRvbWFpbjp5b3V0dWJlLmdvb2dsZWFwaXMuY29tIiwiZG9tYWluOnlvdXR1YmVpLmdvb2dsZWFwaXMuY29tIiwiZG9tYWluOmdvb2dsZXZpZGVvLmNvbSIsImRvbWFpbjp5dGltZy5jb20iLCJkb21haW46Z2dwaHQuY29tIiwiZG9tYWluOmd2dDEuY29tIiwiZG9tYWluOmd2dDIuY29tIiwiZG9tYWluOmRpc2NvcmQuY29tIiwiZG9tYWluOmRpc2NvcmQuZ2ciLCJkb21haW46ZGlzY29yZGFwcC5jb20iLCJkb21haW46ZGlzY29yZGFwcC5uZXQiLCJkb21haW46ZGlzY29yZC5tZWRpYSIsImRvbWFpbjpkaXNjb3Jkc3RhdHVzLmNvbSIsImRvbWFpbjp3aGF0c2FwcC5jb20iLCJkb21haW46d2hhdHNhcHAubmV0IiwiZG9tYWluOndhLm1lIiwiZG9tYWluOmZhY2Vib29rLmNvbSIsImRvbWFpbjpmYWNlYm9vay5uZXQiLCJkb21haW46ZmIuY29tIiwiZG9tYWluOmZic2J4LmNvbSIsImRvbWFpbjptZXNzZW5nZXIuY29tIiwiZG9tYWluOm0ubWUiLCJkb21haW46dGhyZWFkcy5uZXQiLCJkb21haW46dGhyZWFkcy5jb20iLCJkb21haW46aW5zdGFncmFtLmNvbSIsImRvbWFpbjpjZG5pbnN0YWdyYW0uY29tIiwiZG9tYWluOmZiY2RuLm5ldCIsImRvbWFpbjppZy5tZSIsImRvbWFpbjp4LmNvbSIsImRvbWFpbjp0d2l0dGVyLmNvbSIsImRvbWFpbjp0LmNvIiwiZG9tYWluOnR3aW1nLmNvbSIsImRvbWFpbjpncm9rLmNvbSIsImRvbWFpbjp4LmFpIiwiZG9tYWluOnNpZ25hbC5vcmciLCJkb21haW46c2lnbmFsLmFydCIsImRvbWFpbjp2aWJlci5jb20iLCJkb21haW46dmliZXIubWUiLCJkb21haW46dmliZXIubmV0IiwiZG9tYWluOmxpbmtlZGluLmNvbSIsImRvbWFpbjpsaWNkbi5jb20iLCJmdWxsOmFwaS50ZWxlZ3JhbS5vcmciLCJmdWxsOndlYi50ZWxlZ3JhbS5vcmciLCJkb21haW46dGVsZWdyYW0ub3JnIiwiZG9tYWluOnRlbGVncmFtLm1lIiwiZG9tYWluOnQubWUiLCJkb21haW46dGRlc2t0b3AuY29tIiwiZG9tYWluOnRlbGVzY28ucGUiLCJkb21haW46dGVsZWdyYS5waCJdLCJQcm94eUlwIjpbXSwiQmxvY2tTaXRlcyI6W10sIkJsb2NrSXAiOltdLCJEb21haW5TdHJhdGVneSI6IklQSWZOb25NYXRjaCIsIkZha2VETlMiOiJmYWxzZSJ9"
+    }
+  ]
+}

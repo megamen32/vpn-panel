@@ -3,20 +3,30 @@ import { execFileSync } from "node:child_process";
 import { copyFile, lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stagePanelLinuxValidator } from "./stage-panel-linux-validator.mjs";
 
 export const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export function parseBuildArgs(args) {
+  const usage = "Usage: build.mjs [--outDir directory] [--panel-linux --planner FILE --planner-sha256 HEX --revision SHA]";
+  const names = { "--planner": "planner", "--planner-sha256": "plannerSha256", "--revision": "revision" };
   let outDir = "dist";
+  let linux = false;
+  const panelLinux = {};
   for (let i = 0; i < args.length; i += 1) {
-    if (args[i] !== "--outDir" || !args[i + 1]) throw new Error("Usage: build.mjs [--outDir directory]");
-    outDir = args[++i];
+    const flag = args[i];
+    if (flag === "--panel-linux" && !linux) { linux = true; continue; }
+    if (!args[i + 1] || args[i + 1].startsWith("--")) throw new Error(usage);
+    if (flag === "--outDir") outDir = args[++i];
+    else if (Object.hasOwn(names, flag) && !Object.hasOwn(panelLinux, names[flag])) panelLinux[names[flag]] = args[++i];
+    else throw new Error(usage);
   }
-  return { outDir };
+  if (linux ? Object.keys(panelLinux).length !== 3 : Object.keys(panelLinux).length !== 0) throw new Error(usage);
+  return linux ? { outDir, panelLinux } : { outDir };
 }
 
 /** Compile into a new directory and publish only a complete successful build. */
-export async function buildProject({ root = projectRoot, outDir = "dist" } = {}) {
+export async function buildProject({ root = projectRoot, outDir = "dist", panelLinux } = {}) {
   root = await realpath(root);
   const destination = path.resolve(root, outDir);
   const relative = path.relative(root, destination);
@@ -47,6 +57,7 @@ export async function buildProject({ root = projectRoot, outDir = "dist" } = {})
   const previous = staging + ".previous";
   let movedPrevious = false;
   try {
+    if (panelLinux) await stagePanelLinuxValidator({ root, staging, ...panelLinux });
     try {
       execFileSync(process.execPath, [
         path.join(root, "node_modules/typescript/bin/tsc"),
@@ -56,6 +67,12 @@ export async function buildProject({ root = projectRoot, outDir = "dist" } = {})
       ], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024 });
     } catch (error) {
       throw new Error("TypeScript build failed\n" + String(error.stdout || "") + String(error.stderr || ""), { cause: error });
+    }
+    for (const page of ["landing", "install", "login-body", "page-shell"]) {
+      await copyFile(
+        path.join(root, "rust/bez-panel-server/src/presentation_assets", page + ".html"),
+        path.join(staging, "public-" + page + ".html"),
+      );
     }
     await copyFile(path.join(root, "src/route_health_core.py"), path.join(staging, "route_health_core.py"));
     if (await lstat(path.join(staging, "bez-smart-dns-core.js")).catch(error => { if (error.code !== "ENOENT") throw error; return null; })) {

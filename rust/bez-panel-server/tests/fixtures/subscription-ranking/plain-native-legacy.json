@@ -1,0 +1,11 @@
+{
+  "defaults": {
+    "sni": "default.fixture.invalid",
+    "fingerprint": "chrome",
+    "flow": "legacy-flow",
+    "fragment": "fixture 1-3"
+  },
+  "plain": "hy2://00000000-0000-4000-8000-000000000001@hy.fixture.invalid:443?sni=hy-sni.invalid&insecure=0&obfs=fixture+mask&obfs-password=synthetic+%26+test#%F0%9F%87%AB%F0%9F%87%AE%20Hy%20fixture%20(Hysteria2)\nvless://00000000-0000-4000-8000-000000000001@reality.fixture.invalid:443?2=two&10=ten&z=legacy-z&target=path+%26+value&security=reality&flow=legacy-flow&encryption=none&type=tcp&sni=default.fixture.invalid&sid=abcd&fp=chrome&pbk=fixture-stored-public&headerType=none&fragment=fixture+1-3#%F0%9F%87%A9%F0%9F%87%AA%20Reality%20%D1%91\nvless://00000000-0000-4000-8000-000000000001@ws.fixture.invalid:443?1=one+index&10=ten&a=one&z=last&host=host.fixture.invalid&path=%2Fws%3Fx%3D1+%26+y&type=ws&encryption=none#%F0%9F%87%BA%F0%9F%87%B8%20WS%20%2F%20fixture\n",
+  "v2ray": "aHkyOi8vMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxQGh5LmZpeHR1cmUuaW52YWxpZDo0NDM/c25pPWh5LXNuaS5pbnZhbGlkJmluc2VjdXJlPTAmb2Jmcz1maXh0dXJlK21hc2smb2Jmcy1wYXNzd29yZD1zeW50aGV0aWMrJTI2K3Rlc3QjJUYwJTlGJTg3JUFCJUYwJTlGJTg3JUFFJTIwSHklMjBmaXh0dXJlJTIwKEh5c3RlcmlhMikKdmxlc3M6Ly8wMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDFAcmVhbGl0eS5maXh0dXJlLmludmFsaWQ6NDQzPzI9dHdvJjEwPXRlbiZ6PWxlZ2FjeS16JnRhcmdldD1wYXRoKyUyNit2YWx1ZSZzZWN1cml0eT1yZWFsaXR5JmZsb3c9bGVnYWN5LWZsb3cmZW5jcnlwdGlvbj1ub25lJnR5cGU9dGNwJnNuaT1kZWZhdWx0LmZpeHR1cmUuaW52YWxpZCZzaWQ9YWJjZCZmcD1jaHJvbWUmcGJrPWZpeHR1cmUtc3RvcmVkLXB1YmxpYyZoZWFkZXJUeXBlPW5vbmUmZnJhZ21lbnQ9Zml4dHVyZSsxLTMjJUYwJTlGJTg3JUE5JUYwJTlGJTg3JUFBJTIwUmVhbGl0eSUyMCVEMSU5MQp2bGVzczovLzAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMUB3cy5maXh0dXJlLmludmFsaWQ6NDQzPzE9b25lK2luZGV4JjEwPXRlbiZhPW9uZSZ6PWxhc3QmaG9zdD1ob3N0LmZpeHR1cmUuaW52YWxpZCZwYXRoPSUyRndzJTNGeCUzRDErJTI2K3kmdHlwZT13cyZlbmNyeXB0aW9uPW5vbmUjJUYwJTlGJTg3JUJBJUYwJTlGJTg3JUI4JTIwV1MlMjAlMkYlMjBmaXh0dXJlCg==",
+  "empty": "\n"
+}

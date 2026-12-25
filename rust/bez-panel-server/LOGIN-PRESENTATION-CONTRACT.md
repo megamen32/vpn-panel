@@ -22,12 +22,11 @@ Run cargo +1.82.0 test --locked --offline --test login_boundary for the
 fixture. The renderer's check-login-parity.mjs separate check verifies
 legacy body templates and, with an explicit renderer driver, output bytes.
 
-Before cutover, inject an adapter to the existing trusted session
-resolution boundary and prove middleware, framework error mapping,
-method, redirect, and byte parity. A live handler must not infer the
-resolved role from request input. Do not mount this test resolver in
-the serving process or change either POST login endpoint. Keep Fastify
-available as rollback and switch nothing before the comparison is green.
+The Fastify panel now preloads the same canonical shell and login body as
+Rust for its four fixed presentation states. Route admission, resolver calls,
+headers, redirects, cookies and login POST effects stay with the existing
+handlers. The normal packaged Fastify fixture checks the four frozen legacy
+HTML hashes through isolated versions of those exact handlers.
 
 Rust library callers can use `bez_panel_server::presentation::login_page` and
 `LoginKind` for the two escaped login presentations. The shared shell is
@@ -35,4 +34,4 @@ available as `page_with_static_body`; only static, trusted body templates are
 accepted through that public function. These APIs do not resolve account
 state, admit requests, issue credentials, post forms, or mount routes. The
 test-only HTTP adapter calls the same exported presentation as other library
-callers. Production login and admin remain in the legacy application.
+callers. Production login and admin routes remain in the Fastify application.

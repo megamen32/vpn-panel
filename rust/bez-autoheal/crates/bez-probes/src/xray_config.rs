@@ -54,9 +54,12 @@ pub fn probe_map(config: &Value) -> Result<BTreeMap<CandidateId, SocketAddr>, Pr
             .iter()
             .filter(|outbound| outbound["tag"].as_str() == Some(candidate))
             .collect::<Vec<_>>();
-        let ordinary = matching_outbounds
-            .first()
-            .is_some_and(|outbound| bez_domain::is_server_protocol(outbound["protocol"].as_str()));
+        let ordinary = matching_outbounds.first().is_some_and(|outbound| {
+            matches!(
+                outbound["protocol"].as_str(),
+                Some("vless" | "hysteria" | "hysteria2")
+            )
+        });
         let system=matching_outbounds.first().is_some_and(|outbound|candidate=="bez-system"
             && **outbound==serde_json::json!({"tag":"bez-system","protocol":"freedom","settings":{"domainStrategy":"UseIPv4"}}));
         if matching_outbounds.len() != 1 || !(ordinary || system) {

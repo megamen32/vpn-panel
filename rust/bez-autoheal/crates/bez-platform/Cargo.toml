@@ -6,18 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-libc = "0.2"
-bez-core = { path = "../bez-core" }
 bez-domain = { path = "../bez-domain" }
+libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 
 ring = "=0.17.14"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "=0.10.1"
-system-configuration-sys = "=0.6.0"
-
-[target."cfg(windows)".dependencies]
-socket2 = "0.5"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_Security", "Win32_System_Com", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Rpc", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

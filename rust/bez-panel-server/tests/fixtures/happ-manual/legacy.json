@@ -1,0 +1,976 @@
+{
+  "defaults": {
+    "sni": "default.fixture.invalid",
+    "fingerprint": "chrome",
+    "flow": "legacy-flow"
+  },
+  "catalog": {
+    "userFacing": [
+      "fixture-hysteria-catalog"
+    ],
+    "subscriptions": [
+      "fixture-reality-listed"
+    ]
+  },
+  "uuid": "00000000-0000-4000-8000-000000000001",
+  "endpoints": [
+    {
+      "id": "fixture-hysteria-catalog",
+      "label": "fixture-hysteria-catalog",
+      "kind": "hysteria2",
+      "address": "fixture-hysteria-catalog.invalid",
+      "port": 443,
+      "profile_id": "fixture-hysteria-catalog",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "public_catalog": false,
+        "query": {
+          "sni": "hy-name.invalid"
+        }
+      }
+    },
+    {
+      "id": "fixture-reality-listed",
+      "label": "fixture-reality-listed",
+      "kind": "vless-reality",
+      "address": "fixture-reality-listed.invalid",
+      "port": 443,
+      "profile_id": "fixture-reality-listed",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "flow": "override-flow",
+        "query": {
+          "pbk": "fixture-known-public",
+          "sid": "cd",
+          "sni": "reality-name.invalid"
+        }
+      }
+    },
+    {
+      "id": "fixture-reality-listed",
+      "label": "fixture-reality-listed",
+      "kind": "vless-reality",
+      "address": "fixture-reality-listed.invalid",
+      "port": 443,
+      "profile_id": "fixture-reality-listed",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "public_key": "not-used-duplicate",
+        "short_id": "aa"
+      }
+    },
+    {
+      "id": "fixture-ws",
+      "label": "fixture-ws",
+      "kind": "vless-ws",
+      "address": "fixture-ws.invalid",
+      "port": 443,
+      "profile_id": "fixture-ws",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "public_catalog": true,
+        "query": {
+          "type": "ws",
+          "host": "ws-host.invalid",
+          "path": "/v",
+          "sni": "tls-name.invalid"
+        }
+      }
+    },
+    {
+      "id": "fixture-xhttp",
+      "label": "fixture-xhttp",
+      "kind": "vless-xhttp",
+      "address": "fixture-xhttp.invalid",
+      "port": 443,
+      "profile_id": "fixture-xhttp",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "public_catalog": true,
+        "query": {
+          "type": "xhttp",
+          "path": "/x",
+          "mode": "packet-up",
+          "h2": "1"
+        }
+      }
+    },
+    {
+      "id": "fixture-httpupgrade",
+      "label": "fixture-httpupgrade",
+      "kind": "vless-httpupgrade",
+      "address": "fixture-httpupgrade.invalid",
+      "port": 443,
+      "profile_id": "fixture-httpupgrade",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "public_catalog": true,
+        "query": {
+          "type": "httpupgrade",
+          "security": "none"
+        }
+      }
+    },
+    {
+      "id": "fixture-grpc",
+      "label": "fixture-grpc",
+      "kind": "vless-grpc",
+      "address": "fixture-grpc.invalid",
+      "port": 443,
+      "profile_id": "fixture-grpc",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "public_catalog": true,
+        "query": {
+          "type": "grpc",
+          "serviceName": "service",
+          "alpn": "h2",
+          "fp": "safari"
+        }
+      }
+    },
+    {
+      "id": "fixture-unlisted",
+      "label": "fixture-unlisted",
+      "kind": "vless-ws",
+      "address": "fixture-unlisted.invalid",
+      "port": 443,
+      "profile_id": "fixture-unlisted",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "query": {
+          "type": "ws"
+        }
+      }
+    },
+    {
+      "id": "fixture-relay",
+      "label": "fixture-relay",
+      "kind": "vless-ws",
+      "address": "fixture-relay.invalid",
+      "port": 443,
+      "profile_id": "fixture-relay",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "public_catalog": true,
+        "relay_entry": true,
+        "query": {
+          "type": "ws"
+        }
+      }
+    },
+    {
+      "id": "fixture-disabled",
+      "label": "fixture-disabled",
+      "kind": "vless-ws",
+      "address": "fixture-disabled.invalid",
+      "port": 443,
+      "profile_id": "fixture-disabled",
+      "enabled": false,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "public_catalog": true,
+        "query": {
+          "type": "ws"
+        }
+      }
+    },
+    {
+      "id": "fixture-invalid",
+      "label": "fixture-invalid",
+      "kind": "vless-reality",
+      "address": "fixture-invalid.invalid",
+      "port": 443,
+      "profile_id": "fixture-invalid",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": true,
+        "public_catalog": true,
+        "query": {
+          "pbk": 42,
+          "sid": "aa"
+        }
+      }
+    },
+    {
+      "id": "fixture-unpinned",
+      "label": "fixture-unpinned",
+      "kind": "vless-ws",
+      "address": "fixture-unpinned.invalid",
+      "port": 443,
+      "profile_id": "fixture-unpinned",
+      "enabled": true,
+      "sort_order": 0,
+      "config": {
+        "subscription_pinned": false,
+        "public_catalog": true,
+        "query": {
+          "type": "ws"
+        }
+      }
+    }
+  ],
+  "docs": [
+    {
+      "remarks": "fixture-hysteria-catalog",
+      "meta": {
+        "serverDescription": "Закреплённый профиль для ручного выбора"
+      },
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "socks-in",
+          "port": 10808,
+          "listen": "127.0.0.1",
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          }
+        },
+        {
+          "tag": "http-in",
+          "port": 10809,
+          "listen": "127.0.0.1",
+          "protocol": "http"
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "fixture-hysteria-catalog",
+          "protocol": "hysteria",
+          "settings": {
+            "version": 2,
+            "address": "fixture-hysteria-catalog.invalid",
+            "port": 443
+          },
+          "streamSettings": {
+            "network": "hysteria",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "hy-name.invalid"
+            },
+            "hysteriaSettings": {
+              "version": 2,
+              "auth": "00000000-0000-4000-8000-000000000001"
+            }
+          }
+        },
+        {
+          "tag": "direct",
+          "protocol": "freedom"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "type": "field",
+            "ip": [
+              "0.0.0.0/8",
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.0.2.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "198.51.100.0/24",
+              "203.0.113.0/24",
+              "224.0.0.0/4",
+              "240.0.0.0/4",
+              "::1/128",
+              "fc00::/7",
+              "fe80::/10",
+              "ff00::/8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "domain:google.com",
+              "domain:google.ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "8.8.8.8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "geosite:category-ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "network": "tcp,udp",
+            "outboundTag": "fixture-hysteria-catalog"
+          }
+        ]
+      }
+    },
+    {
+      "remarks": "fixture-reality-listed",
+      "meta": {
+        "serverDescription": "Закреплённый профиль для ручного выбора"
+      },
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "socks-in",
+          "port": 10808,
+          "listen": "127.0.0.1",
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          }
+        },
+        {
+          "tag": "http-in",
+          "port": 10809,
+          "listen": "127.0.0.1",
+          "protocol": "http"
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "fixture-reality-listed",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "fixture-reality-listed.invalid",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "encryption": "none",
+                    "flow": "override-flow"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "reality-name.invalid",
+              "fingerprint": "chrome",
+              "publicKey": "fixture-known-public",
+              "shortId": "cd"
+            }
+          }
+        },
+        {
+          "tag": "direct",
+          "protocol": "freedom"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "type": "field",
+            "ip": [
+              "0.0.0.0/8",
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.0.2.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "198.51.100.0/24",
+              "203.0.113.0/24",
+              "224.0.0.0/4",
+              "240.0.0.0/4",
+              "::1/128",
+              "fc00::/7",
+              "fe80::/10",
+              "ff00::/8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "domain:google.com",
+              "domain:google.ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "8.8.8.8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "geosite:category-ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "network": "tcp,udp",
+            "outboundTag": "fixture-reality-listed"
+          }
+        ]
+      }
+    },
+    {
+      "remarks": "fixture-ws",
+      "meta": {
+        "serverDescription": "Закреплённый профиль для ручного выбора"
+      },
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "socks-in",
+          "port": 10808,
+          "listen": "127.0.0.1",
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          }
+        },
+        {
+          "tag": "http-in",
+          "port": 10809,
+          "listen": "127.0.0.1",
+          "protocol": "http"
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "fixture-ws",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "fixture-ws.invalid",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "tls-name.invalid",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/v",
+              "host": "ws-host.invalid"
+            }
+          }
+        },
+        {
+          "tag": "direct",
+          "protocol": "freedom"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "type": "field",
+            "ip": [
+              "0.0.0.0/8",
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.0.2.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "198.51.100.0/24",
+              "203.0.113.0/24",
+              "224.0.0.0/4",
+              "240.0.0.0/4",
+              "::1/128",
+              "fc00::/7",
+              "fe80::/10",
+              "ff00::/8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "domain:google.com",
+              "domain:google.ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "8.8.8.8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "geosite:category-ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "network": "tcp,udp",
+            "outboundTag": "fixture-ws"
+          }
+        ]
+      }
+    },
+    {
+      "remarks": "fixture-xhttp",
+      "meta": {
+        "serverDescription": "Закреплённый профиль для ручного выбора"
+      },
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "socks-in",
+          "port": 10808,
+          "listen": "127.0.0.1",
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          }
+        },
+        {
+          "tag": "http-in",
+          "port": 10809,
+          "listen": "127.0.0.1",
+          "protocol": "http"
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "fixture-xhttp",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "fixture-xhttp.invalid",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "xhttp",
+            "security": "tls",
+            "tlsSettings": {},
+            "xhttpSettings": {
+              "path": "/x",
+              "mode": "packet-up",
+              "h2": true
+            }
+          }
+        },
+        {
+          "tag": "direct",
+          "protocol": "freedom"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "type": "field",
+            "ip": [
+              "0.0.0.0/8",
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.0.2.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "198.51.100.0/24",
+              "203.0.113.0/24",
+              "224.0.0.0/4",
+              "240.0.0.0/4",
+              "::1/128",
+              "fc00::/7",
+              "fe80::/10",
+              "ff00::/8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "domain:google.com",
+              "domain:google.ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "8.8.8.8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "geosite:category-ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "network": "tcp,udp",
+            "outboundTag": "fixture-xhttp"
+          }
+        ]
+      }
+    },
+    {
+      "remarks": "fixture-httpupgrade",
+      "meta": {
+        "serverDescription": "Закреплённый профиль для ручного выбора"
+      },
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "socks-in",
+          "port": 10808,
+          "listen": "127.0.0.1",
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          }
+        },
+        {
+          "tag": "http-in",
+          "port": 10809,
+          "listen": "127.0.0.1",
+          "protocol": "http"
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "fixture-httpupgrade",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "fixture-httpupgrade.invalid",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "none",
+            "httpupgradeSettings": {
+              "path": "/"
+            }
+          }
+        },
+        {
+          "tag": "direct",
+          "protocol": "freedom"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "type": "field",
+            "ip": [
+              "0.0.0.0/8",
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.0.2.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "198.51.100.0/24",
+              "203.0.113.0/24",
+              "224.0.0.0/4",
+              "240.0.0.0/4",
+              "::1/128",
+              "fc00::/7",
+              "fe80::/10",
+              "ff00::/8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "domain:google.com",
+              "domain:google.ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "8.8.8.8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "geosite:category-ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "network": "tcp,udp",
+            "outboundTag": "fixture-httpupgrade"
+          }
+        ]
+      }
+    },
+    {
+      "remarks": "fixture-grpc",
+      "meta": {
+        "serverDescription": "Закреплённый профиль для ручного выбора"
+      },
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "socks-in",
+          "port": 10808,
+          "listen": "127.0.0.1",
+          "protocol": "socks",
+          "settings": {
+            "auth": "noauth",
+            "udp": true
+          }
+        },
+        {
+          "tag": "http-in",
+          "port": 10809,
+          "listen": "127.0.0.1",
+          "protocol": "http"
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "fixture-grpc",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "fixture-grpc.invalid",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "00000000-0000-4000-8000-000000000001",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "grpc",
+            "security": "tls",
+            "tlsSettings": {
+              "fingerprint": "safari",
+              "alpn": [
+                "h2"
+              ]
+            },
+            "grpcSettings": {
+              "serviceName": "service"
+            }
+          }
+        },
+        {
+          "tag": "direct",
+          "protocol": "freedom"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "IPIfNonMatch",
+        "rules": [
+          {
+            "type": "field",
+            "ip": [
+              "0.0.0.0/8",
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "169.254.0.0/16",
+              "172.16.0.0/12",
+              "192.0.0.0/24",
+              "192.0.2.0/24",
+              "192.168.0.0/16",
+              "198.18.0.0/15",
+              "198.51.100.0/24",
+              "203.0.113.0/24",
+              "224.0.0.0/4",
+              "240.0.0.0/4",
+              "::1/128",
+              "fc00::/7",
+              "fe80::/10",
+              "ff00::/8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "domain:google.com",
+              "domain:google.ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "8.8.8.8"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "domain": [
+              "geosite:category-ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct"
+          },
+          {
+            "type": "field",
+            "network": "tcp,udp",
+            "outboundTag": "fixture-grpc"
+          }
+        ]
+      }
+    }
+  ]
+}

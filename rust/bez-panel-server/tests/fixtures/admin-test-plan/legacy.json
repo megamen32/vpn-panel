@@ -1,0 +1,247 @@
+[
+  {
+    "fixture": {
+      "plan": {
+        "httpChecks": [
+          {
+            "id": "check-a",
+            "label": "Check A",
+            "url": "https://fixture.invalid",
+            "group": "web",
+            "enabled": false,
+            "ignored": "x"
+          }
+        ],
+        "testTargets": [
+          {
+            "id": "local",
+            "label": "Local",
+            "runner": "ssh",
+            "sshHost": "fixture.invalid",
+            "sshPort": 22,
+            "mode": "native",
+            "engine": "xray",
+            "enabled": true,
+            "password": "ignored"
+          },
+          {
+            "id": "disabled",
+            "label": "Disabled",
+            "runner": "android-adb",
+            "sshHost": "ignored.invalid",
+            "sshPort": 1,
+            "mode": "android",
+            "engine": "singbox",
+            "enabled": false
+          }
+        ]
+      },
+      "targets": [
+        "local",
+        "local"
+      ]
+    },
+    "expected": {
+      "httpChecks": [
+        {
+          "id": "check-a",
+          "label": "Check A",
+          "url": "https://fixture.invalid",
+          "group": "web",
+          "enabled": false
+        }
+      ],
+      "testTargets": [
+        {
+          "id": "local",
+          "label": "Local",
+          "runner": "ssh",
+          "sshHost": "fixture.invalid",
+          "sshPort": 22,
+          "mode": "native",
+          "engine": "xray",
+          "enabled": true
+        },
+        {
+          "id": "disabled",
+          "label": "Disabled",
+          "runner": "android-adb",
+          "sshHost": "ignored.invalid",
+          "sshPort": 1,
+          "mode": "android",
+          "engine": "singbox",
+          "enabled": false
+        }
+      ],
+      "error": null
+    }
+  },
+  {
+    "fixture": {
+      "plan": {
+        "httpChecks": [],
+        "testTargets": []
+      },
+      "targets": []
+    },
+    "expected": {
+      "httpChecks": [],
+      "testTargets": [],
+      "error": "select at least one test target"
+    }
+  },
+  {
+    "fixture": {
+      "plan": {
+        "httpChecks": [],
+        "testTargets": []
+      },
+      "targets": [
+        "missing"
+      ]
+    },
+    "expected": {
+      "httpChecks": [],
+      "testTargets": [],
+      "error": "unknown test target: missing"
+    }
+  },
+  {
+    "fixture": {
+      "plan": {
+        "httpChecks": [
+          {
+            "id": "a",
+            "label": "A",
+            "url": "",
+            "group": "",
+            "enabled": 1
+          }
+        ],
+        "testTargets": [
+          {
+            "id": "x",
+            "label": "X",
+            "runner": "ssh",
+            "sshHost": "",
+            "sshPort": 65536,
+            "mode": "docker",
+            "engine": "singbox",
+            "enabled": "false"
+          }
+        ]
+      },
+      "targets": [
+        "x"
+      ]
+    },
+    "expected": {
+      "httpChecks": [
+        {
+          "id": "a",
+          "label": "A",
+          "url": "",
+          "group": ""
+        }
+      ],
+      "testTargets": [
+        {
+          "id": "x",
+          "label": "X",
+          "runner": "ssh",
+          "sshHost": "",
+          "sshPort": 65536,
+          "mode": "docker",
+          "engine": "singbox"
+        }
+      ],
+      "error": null
+    }
+  },
+  {
+    "fixture": {
+      "plan": {
+        "httpChecks": [],
+        "testTargets": []
+      }
+    },
+    "expected": {
+      "httpChecks": [],
+      "testTargets": [],
+      "error": null
+    }
+  },
+  {
+    "fixture": {
+      "plan": {
+        "httpChecks": [],
+        "testTargets": [
+          {
+            "id": "x",
+            "label": "X",
+            "runner": "unknown",
+            "sshHost": "",
+            "sshPort": 22,
+            "mode": "docker",
+            "engine": "singbox"
+          }
+        ]
+      },
+      "targets": [
+        "x"
+      ]
+    },
+    "expected": {
+      "invalid": true
+    }
+  },
+  {
+    "fixture": {
+      "plan": {
+        "httpChecks": [
+          {
+            "id": "x",
+            "label": "X",
+            "group": "web"
+          }
+        ],
+        "testTargets": []
+      }
+    },
+    "expected": {
+      "invalid": true
+    }
+  },
+  {
+    "fixture": {
+      "plan": {
+        "httpChecks": [],
+        "testTargets": [
+          {
+            "id": "x",
+            "label": "X",
+            "runner": "ssh",
+            "sshHost": "",
+            "sshPort": 1.5,
+            "mode": "docker",
+            "engine": "singbox"
+          }
+        ]
+      }
+    },
+    "expected": {
+      "invalid": true
+    }
+  },
+  {
+    "fixture": {
+      "plan": {
+        "httpChecks": null,
+        "testTargets": []
+      }
+    },
+    "expected": {
+      "invalid": true
+    }
+  }
+]

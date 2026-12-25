@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { copyDesktopInstallers, requireUpdateKey } from "../scripts/desktop-installer-artifacts.mjs";
+import { copyDesktopInstallers } from "../scripts/desktop-installer-artifacts.mjs";
 import { collectArtifacts, EXTERNAL_RUNTIME_PATHS, verifyRelease } from "../scripts/bez-release-lib.mjs";
 
 const canonicalCommit = "a".repeat(40), publicCommit = "b".repeat(40), version = "1.4.1";
@@ -55,24 +55,10 @@ test("mixed-source packages need explicit matching provenance and still require 
     publicSource: { ...proof, publicCommit: "3".repeat(40) } }), /source receipt mismatch/);
   const removed = f.receipts[0];
   await rm(path.join(f.source, version, removed.file + ".json"));
-  await assert.rejects(copyDesktopInstallers(f.source, f.destination, { commit: canonicalCommit, version, publicSource: proof }), /All desktop/);
+  await assert.rejects(copyDesktopInstallers(f.source, f.destination, { commit: canonicalCommit, version, publicSource: proof }), /All four/);
   await writeFile(path.join(f.source, version, removed.file + ".json"), JSON.stringify(removed));
   await writeFile(path.join(f.source, version, removed.file), "modified package");
   await assert.rejects(copyDesktopInstallers(f.source, f.destination, { commit: canonicalCommit, version, publicSource: proof }), /hash mismatch/);
-});
-
-// Protects: people never get a client that cannot take the next version.
-test("a build of a test and a version without an update key are refused", async t => {
-  const f = await fixture(t), receipt = f.receipts[0];
-  await writeFile(path.join(f.source, version, receipt.file + ".json"), JSON.stringify({ ...receipt, testBuild: true }));
-  await assert.rejects(copyDesktopInstallers(f.source, f.destination, { commit: canonicalCommit, version, publicSource: proof }), /not for people/);
-  const assets = path.join(f.root, "rust/bez-autoheal/assets"), keys = path.join(assets, "release-keys.txt");
-  await mkdir(assets, { recursive: true });
-  await writeFile(keys, "# no key yet\n");
-  await requireUpdateKey(f.root, "1.4.5");
-  await assert.rejects(requireUpdateKey(f.root, "1.5.0"), /No update key/);
-  await writeFile(keys, "# of 1.5\n" + "0a".repeat(32) + " # main\n");
-  await requireUpdateKey(f.root, "1.5.0");
 });
 
 test("release re-verification binds stored provenance to the exact package receipts", async t => {

@@ -8,6 +8,8 @@ import sys
 import unittest
 from unittest import mock
 
+from telegram_probe_schedule_oracle import probe_schedule
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from telegram_gateway_adapter import TelegramGatewayAdapter
@@ -36,7 +38,11 @@ class EngineFixture:
         assert kwargs["env"]["TOKIO_WORKER_THREADS"] == "2"
         if self.broken:
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
-        if argv[1] == "gateway-probe":
+        if argv[1] == "telegram-probe-schedule":
+            sample, cursor = probe_schedule(request["available"], request["priority"],
+                                            request["observations"], request["cursor"])
+            data = {"schema_version": 1, "sample": sample, "cursor": cursor}
+        elif argv[1] == "gateway-probe":
             ok = int(request["endpoint"].rsplit(":", 1)[1]) not in self.failed_ports
             data = {"schema_version": 1, "kind": "telegram_mtproto", "ok": ok,
                     "latency_ms": 20 if ok else None, "error": None if ok else "protocol"}

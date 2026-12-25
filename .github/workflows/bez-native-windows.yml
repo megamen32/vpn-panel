@@ -9,8 +9,8 @@ on:
       - "scripts/build-native-runtime.mjs"
       - "scripts/build-desktop-installers.mjs"
       - "scripts/test-windows-*.ps1"
-      - "scripts/fixtures/windows-*"
-      - "scripts/fixtures/installer-site.mjs"
+      - "scripts/fixtures/windows-native-*"
+      - "scripts/fixtures/windows-shell-diagnostic.ps1"
       - "tests/fixtures/windows-native-readiness.ps1"
       - "tests/fixtures/windows-native-search-identity.ps1"
       - "tests/windows-native-readiness.test.ts"
@@ -24,6 +24,14 @@ on:
         description: Fail when the Windows session cannot demonstrate native tray registration
         type: boolean
         default: true
+      baseline_commit:
+        description: Exact earlier public source commit for the real native updater transition
+        type: string
+        required: true
+      shortcut_probe_only:
+        description: Diagnose Windows COM shortcut save/load only. Never counts as release acceptance.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,8 +41,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  shortcut-probe:
+    if: github.event.repository.private == false && github.event_name == 'workflow_dispatch' && inputs.shortcut_probe_only
+    name: Shortcut diagnostics only (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Measure native COM save and reload of ASCII and Unicode arguments
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $receipt=& ./tests/fixtures/windows-native-registration.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          $parsed=$receipt|ConvertFrom-Json
+          if(-not $parsed.nativeWindowsApiExecuted -or $parsed.shortcutRoundTrips.Count -ne 2){throw 'Both native diagnostic cases must run'}
+          Write-Host $receipt
+      - name: Run production shortcut bootstrap with Windows PowerShell 5
+        shell: pwsh
+        run: |
+          $ps5=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps5 -NoLogo -NoProfile -File ./tests/fixtures/windows-shortcut-powershell51.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+      - name: Verify native PowerShell module isolation and protected ACL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $receipt=& ./tests/fixtures/windows-powershell51-environment.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          $proof=$receipt|ConvertFrom-Json
+          if(-not $proof.passed -or -not $proof.nativeWindowsPowerShell51AclChecked){throw 'Native PowerShell 5.1 isolation and ACL validation did not execute'}
+          Write-Host $receipt
   native:
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && !inputs.shortcut_probe_only
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -59,6 +102,7 @@ jobs:
       BEZ_RUST_TARGET: ${{ matrix.target }}
       BEZ_PLATFORM: ${{ matrix.platform }}
       RUSTUP_TOOLCHAIN: stable
+      BEZ_BASELINE_COMMIT: ${{ inputs.baseline_commit || github.event.before }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -191,6 +235,14 @@ jobs:
       - name: Prepare real Windows notification area
         run: |
           & ./scripts/fixtures/windows-native-desktop.ps1 -Action Start -Receipt (Join-Path $env:BEZ_CI_OUT 'desktop-fixture.json')
+      - name: Verify genuine baseline disk-handle launch
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference='Stop'
+          $receipt=Join-Path $env:BEZ_CI_OUT 'native-baseline-launch.json'
+          & ./tests/fixtures/windows-native-baseline-launch.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP | Tee-Object -FilePath $receipt
+          $observed=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+          if(-not $observed.passed -or -not $observed.actualWindowsExecution -or $observed.nativeCases -ne 1 -or -not $observed.descendantAliveAfterDirectExit -or -not $observed.descendantDiskHandles -or -not $observed.ownedChildStopped){throw 'Real disk-handle baseline launch regression did not pass'}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -222,17 +274,28 @@ jobs:
           $ErrorActionPreference='Stop'
           foreach($filter in @('runtime_update','policy::egress','policy::site_rules')){
             $log=Join-Path $env:BEZ_CI_OUT ($filter.Replace('::','-')+'.log')
-            cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-core -p bez-platform $filter -- --nocapture 2>&1 | Tee-Object -FilePath $log
+            cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-platform $filter -- --nocapture 2>&1 | Tee-Object -FilePath $log
             if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
             if(-not (Select-String -LiteralPath $log -Pattern 'test result: ok\. [1-9][0-9]* passed' -Quiet)){throw "No Windows tests executed for $filter"}
           }
+      - name: Verify native PowerShell gets its own module paths
+        run: |
+          $receipt=& ./tests/fixtures/windows-powershell51-environment.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          $receipt | Set-Content -LiteralPath (Join-Path $env:BEZ_CI_OUT 'powershell51-environment.json') -Encoding utf8
+          $proof=$receipt|ConvertFrom-Json
+          if(-not $proof.passed -or -not $proof.nativeWindowsPowerShell51AclChecked){throw 'Native PowerShell 5.1 module isolation and ACL roundtrip did not execute'}
+      - name: Verify installer artifact hashing with no PowerShell hash cmdlet
+        run: |
+          $ps5=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps5 -NoLogo -NoProfile -File ./tests/fixtures/windows-installer-artifact-hash.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Verify native subprocess deadlines and tray recovery
         run: |
           $ErrorActionPreference='Stop'
           $registration=& ./tests/fixtures/windows-native-registration.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
           $registration | Set-Content -LiteralPath (Join-Path $env:BEZ_CI_OUT 'native-registration.json') -Encoding utf8
           $registrationProof=$registration | ConvertFrom-Json
-          if(-not $registrationProof.passed -or $registrationProof.decisionCases -ne 12 -or $registrationProof.nativeParserCases -ne 6){throw 'Native Windows launcher registration regressions did not execute'}
+          if(-not $registrationProof.passed -or $registrationProof.decisionCases -ne 16 -or $registrationProof.nativeParserCases -ne 7){throw 'Native Windows launcher registration regressions did not execute'}
           $captureLog=Join-Path $env:BEZ_CI_OUT 'native-capture.log'
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bez native_cli::process_capture::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $captureLog
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
@@ -253,6 +316,26 @@ jobs:
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-platform --lib windows_nrpt_real_apply_readback_and_restore -- --ignored --nocapture 2>&1 | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'nrpt-acceptance.log')
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           if(-not (Select-String -LiteralPath (Join-Path $env:BEZ_CI_OUT 'nrpt-acceptance.log') -Pattern 'test result: ok\. 1 passed' -Quiet)){throw 'Windows NRPT acceptance did not execute'}
+      - name: Build genuine upgrade baseline
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:BEZ_BASELINE_COMMIT -cnotmatch '^[0-9a-f]{40}$' -or $env:BEZ_BASELINE_COMMIT -ceq $env:GITHUB_SHA){throw 'Upgrade baseline must be a different exact source commit'}
+          git merge-base --is-ancestor $env:BEZ_BASELINE_COMMIT $env:GITHUB_SHA
+          if($LASTEXITCODE -ne 0){throw 'Upgrade baseline is not an ancestor of this candidate'}
+          $baselineRoot=Join-Path $env:RUNNER_TEMP 'bez-native-baseline'
+          # Keep the earlier checkout's compiled libraries out of the candidate Cargo directory.
+          $baselineCargo=Join-Path $env:RUNNER_TEMP 'bez-native-baseline-cargo'
+          git worktree add --detach $baselineRoot $env:BEZ_BASELINE_COMMIT
+          if($LASTEXITCODE -ne 0){throw 'Could not check out the genuine upgrade baseline'}
+          try {
+            node scripts/build-native-runtime.mjs --root $baselineRoot --out (Join-Path $env:BEZ_CI_OUT 'baseline-runtime') --commit $env:BEZ_BASELINE_COMMIT --platform $env:BEZ_PLATFORM --cargo-target-dir $baselineCargo | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'baseline-build.json')
+            if($LASTEXITCODE -ne 0){throw 'Native baseline build failed'}
+          } finally {
+            git worktree remove $baselineRoot
+            if($LASTEXITCODE -ne 0){throw 'Could not clean the isolated baseline checkout'}
+          }
+          $baseline=Join-Path $env:BEZ_CI_OUT ("baseline-runtime/"+$env:BEZ_PLATFORM+"/"+$env:BEZ_BASELINE_COMMIT)
+          "BEZ_BASELINE_RUNTIME=$baseline" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Build all four native runtime binaries
         run: |
           $ErrorActionPreference='Stop'
@@ -299,16 +382,14 @@ jobs:
           $manifest=Get-Content -LiteralPath (Join-Path $runtime 'runtime-manifest.json') -Raw | ConvertFrom-Json
           $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
           $report=Join-Path $env:BEZ_CI_OUT 'smoke'
-          $installers=@(Get-ChildItem -LiteralPath (Join-Path $env:BEZ_CI_OUT ('installers/'+$manifest.version)) -Filter '*.exe' -File)
-          if($installers.Count -ne 1){throw "Expected one installer, found $($installers.Count)"}
-          $installer=$installers[0].FullName
+          $installer=Join-Path $env:BEZ_CI_OUT ('installers/'+$manifest.version+'/Bez-'+$manifest.version+'-'+$env:BEZ_PLATFORM+'.exe')
           & ./scripts/test-windows-native.ps1 -PayloadDir $payload -InstallerPath $installer -ExpectedCommit $env:GITHUB_SHA -ExpectedVersion $manifest.version -ExpectedPlatform $env:BEZ_PLATFORM -ReportDir $report -RequireTrayRegistration:($env:REQUIRE_TRAY -eq 'true')
-      - name: Update an installed client to a signed version
-        timeout-minutes: 25
+      - name: Verify automatic upgrade between exact source commits
+        timeout-minutes: 15
         run: |
+          $ErrorActionPreference='Stop'
           $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
-          $version=(Get-Content -LiteralPath (Join-Path $payload 'runtime-manifest.json') -Raw|ConvertFrom-Json).version
-          ./scripts/test-windows-update.ps1 -Engine $payload -Target $env:BEZ_RUST_TARGET -Platform $env:BEZ_PLATFORM -Version $version -Report (Join-Path $env:BEZ_CI_OUT 'update/update-result.json')
+          & ./scripts/test-windows-native-update.ps1 -PayloadDir $payload -BaselineRuntime $env:BEZ_BASELINE_RUNTIME -ExpectedCommit $env:GITHUB_SHA -ReportDir (Join-Path $env:BEZ_CI_OUT 'update')
       - name: Restore owned Windows desktop fixture
         if: always()
         run: |
@@ -335,6 +416,19 @@ jobs:
           } else {
             "### $env:BEZ_PLATFORM did not reach native smoke" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
+          $updateReceipt=Join-Path $env:BEZ_CI_OUT 'update/update-result.json'
+          if(Test-Path -LiteralPath $updateReceipt){
+            $update=Get-Content -LiteralPath $updateReceipt -Raw | ConvertFrom-Json
+            @(
+              "### Actual native updater"
+              "Transition: $($update.baselineSourceCommit) to $($update.sourceCommit)"
+              "Authenticated HTTPS and all four downloads: $($update.httpsAuthenticated)"
+              "Automatic upgrade and consumers: $($update.automaticUpgradePassed) / $($update.currentConsumersVerified)"
+              "Modified payload rejected: $($update.modifiedDownloadRejected)"
+              "Interrupted journal recovery: $($update.interruptedJournalRecoveryPassed)"
+              "Temporary trust removed: $($update.temporaryTrustRemoved)"
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -346,28 +440,14 @@ jobs:
             ${{ runner.temp }}/bez-native-artifacts/*-build.json
             ${{ runner.temp }}/bez-native-artifacts/*.log
             ${{ runner.temp }}/bez-native-artifacts/native-registration.json
+            ${{ runner.temp }}/bez-native-artifacts/powershell51-environment.json
+            ${{ runner.temp }}/bez-native-artifacts/native-baseline-launch.json
             ${{ runner.temp }}/bez-native-artifacts/desktop-fixture.json*
             ${{ runner.temp }}/bez-native-artifacts/smoke/**
             ${{ runner.temp }}/bez-native-artifacts/update/**
           if-no-files-found: warn
           retention-days: 7
           compression-level: 0
-
-      - name: Lay the files out for a release
-        run: |
-          $ErrorActionPreference='Stop'
-          $release=Join-Path $env:RUNNER_TEMP 'release'
-          foreach($folder in 'parts','installer'){[void][IO.Directory]::CreateDirectory((Join-Path $release $folder))}
-          Copy-Item -Path (Join-Path $env:BEZ_CI_OUT ('installers/.build-'+$env:BEZ_PLATFORM+'/native/*')) -Destination (Join-Path $release 'parts')
-          Copy-Item -Path (Join-Path $env:BEZ_CI_OUT 'installers/*/*.exe'),(Join-Path $env:BEZ_CI_OUT 'installers/*/*.exe.json') -Destination (Join-Path $release 'installer')
-      # Taken by `bez-release`: exactly what this check has just installed.
-      - name: Keep the files for a release
-        uses: actions/upload-artifact@v4
-        with:
-          name: bezvpn-release-${{ matrix.platform }}
-          path: ${{ runner.temp }}/release
-          if-no-files-found: error
-          retention-days: 14
 
       - name: Preserve native ARM readiness evidence separately
         if: always() && matrix.platform == 'windows-arm64'

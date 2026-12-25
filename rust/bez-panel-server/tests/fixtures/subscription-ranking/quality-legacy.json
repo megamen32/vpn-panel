@@ -1,0 +1,88 @@
+{
+  "cases": [
+    {
+      "target": null,
+      "rows": [
+        {
+          "endpointId": "quality-fixture",
+          "observations": 4,
+          "reliability": 75,
+          "latencyMs": 46,
+          "mbps": 17.9,
+          "source": "Все сети"
+        },
+        {
+          "endpointId": "quality-missing",
+          "observations": 0,
+          "reliability": null,
+          "latencyMs": null,
+          "mbps": null,
+          "source": "Все сети"
+        }
+      ]
+    },
+    {
+      "target": "external-mac",
+      "rows": [
+        {
+          "endpointId": "quality-fixture",
+          "observations": 1,
+          "reliability": 100,
+          "latencyMs": 17,
+          "mbps": 17.9,
+          "source": "Mac"
+        },
+        {
+          "endpointId": "quality-missing",
+          "observations": 0,
+          "reliability": null,
+          "latencyMs": null,
+          "mbps": null,
+          "source": "Mac"
+        }
+      ]
+    },
+    {
+      "target": "external-wireless-android",
+      "rows": [
+        {
+          "endpointId": "quality-fixture",
+          "observations": 1,
+          "reliability": 0,
+          "latencyMs": 70,
+          "mbps": null,
+          "source": "Android"
+        },
+        {
+          "endpointId": "quality-missing",
+          "observations": 0,
+          "reliability": null,
+          "latencyMs": null,
+          "mbps": null,
+          "source": "Android"
+        }
+      ]
+    },
+    {
+      "target": "lan-server44",
+      "rows": [
+        {
+          "endpointId": "quality-fixture",
+          "observations": 0,
+          "reliability": null,
+          "latencyMs": null,
+          "mbps": null,
+          "source": "LAN"
+        },
+        {
+          "endpointId": "quality-missing",
+          "observations": 0,
+          "reliability": null,
+          "latencyMs": null,
+          "mbps": null,
+          "source": "LAN"
+        }
+      ]
+    }
+  ]
+}

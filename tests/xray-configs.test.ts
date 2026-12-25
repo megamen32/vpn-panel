@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { SecureConfig } from "../src/secure-config.js";
-import { regionalRelayServerConfig, ruCombinedServerConfig, ruServerConfig } from "../src/xray-configs.js";
+import { serverConfig, regionalRelayServerConfig, ruCombinedServerConfig, ruServerConfig } from "../src/xray-configs.js";
 import type { DbPool } from "../src/db.js";
 import { usMultiOutbounds } from "../src/xray-us-outbounds.js";
 
@@ -227,4 +227,31 @@ print("six generated host projections match")
 `, script], { input: JSON.stringify({ baseline, configs }), encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024 });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   assert.match(result.stdout, /six generated host projections match/);
+});
+
+test("regional Xray CLI generator uses the selected native route policy without fallback", async () => {
+  const name = "regional-relays";
+  await assert.rejects(serverConfig(mockPool, secure, name, {
+    plannerBinary: "/__missing_bez_regional_route_fixture__/bez-plan",
+  }), /native Xray regional route planner failed/);
+  const plannerBinary = process.env.BEZ_TEST_PLAN_BIN;
+  if (!plannerBinary) return;
+  for (const socks of [false, true]) {
+    for (const proxy5 of [false, true]) {
+      for (const smart of [false, true]) {
+        if (smart && !socks) continue;
+        for (const udp of [false, true]) {
+          const fixture = smartAivpnFixture({
+            proxy5_us_auto_enabled: proxy5, smart_aivpn_enabled: smart, smart_aivpn_us_udp: udp,
+          });
+          if (!socks) delete fixture.server_configs.ru.us_tcp_socks_address;
+          assert.equal(
+            JSON.stringify(await serverConfig(mockPool, fixture, name, { plannerBinary })),
+            JSON.stringify(await serverConfig(mockPool, fixture, name, {})),
+            JSON.stringify({ socks, proxy5, smart, udp }),
+          );
+        }
+      }
+    }
+  }
 });

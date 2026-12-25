@@ -1,0 +1,178 @@
+{
+  "overrides": {
+    "Override": "Эмма 💡",
+    "empty": "",
+    "pattern": "[$&][$1][$$][$`][$'][{weekday}]"
+  },
+  "cases": [
+    {
+      "login": "Override",
+      "display": "not used",
+      "weekday": 2,
+      "hour": 7,
+      "draws": [
+        0.12,
+        0.99999,
+        0.3
+      ],
+      "header": "base64:0K3QvNC80LAg8J+SoSwg0LTQvtCx0YDQvtC1INGD0YLRgNC+ISDQn9GD0YHRgtGMINGB0LXQs9C+0LTQvdGP0YjQvdC40LUg0LfQsNC00LDRh9C4INGA0LXRiNCw0Y7RgtGB0Y8g0LvQtdCz0YfQtSwg0YfQtdC8INCy0YfQtdGA0LDRiNC90LjQtS4=",
+      "unused": 1
+    },
+    {
+      "login": "override",
+      "display": "Тест по регистру",
+      "weekday": 2,
+      "hour": 6,
+      "draws": [
+        0.12,
+        0,
+        0.3
+      ],
+      "header": "base64:0KLQtdGB0YIg0L/QviDRgNC10LPQuNGB0YLRgNGDLCDQtNC+0LHRgNC+0Lkg0L3QvtGH0LghINCU0LXQvdGMINC30LDQutC+0L3Rh9C40LvRgdGPLCDQuCDRjdGC0L4g0YXQvtGA0L7RiNCw0Y8g0L3QvtCy0L7RgdGC0Ywu",
+      "unused": 1
+    },
+    {
+      "login": "empty",
+      "display": "Имя при пустой настройке",
+      "weekday": 2,
+      "hour": 22,
+      "draws": [
+        0.12,
+        0.9,
+        0.3
+      ],
+      "header": "base64:0JjQvNGPINC/0YDQuCDQv9GD0YHRgtC+0Lkg0L3QsNGB0YLRgNC+0LnQutC1LCDQvdC+0YfRjCEg0JTQtdC90Ywg0LfQsNC60L7QvdGH0LjQu9GB0Y8sINCwINCy0Ysg4oCUINC80L7Qu9C+0LTQtdGGLg==",
+      "unused": 1
+    },
+    {
+      "login": "pattern",
+      "display": "not used",
+      "weekday": 3,
+      "hour": 12,
+      "draws": [
+        0.12,
+        0.99999,
+        0.3
+      ],
+      "header": "base64:W3tuYW1lfV1bJDFdWyRdW11bLCDQtNC+0LHRgNGL0Lkg0LTQtdC90YwhINCl0L7RgNC+0YjQtdCz0L4g0YDQsNCx0L7Rh9C10LPQviDRgNC40YLQvNCwINC4INGC0LXRgNC/0LXQvdC40Y8g0Log0LTQtdC00LvQsNC50L3QsNC8Ll1b0YHRgNC10LTRg10sINC00L7QsdGA0YvQuSDQtNC10L3RjCEg0KXQvtGA0L7RiNC10LPQviDRgNCw0LHQvtGH0LXQs9C+INGA0LjRgtC80LAg0Lgg0YLQtdGA0L/QtdC90LjRjyDQuiDQtNC10LTQu9Cw0LnQvdCw0Lwu",
+      "unused": 1
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 1,
+      "hour": 11,
+      "draws": [
+        0.2,
+        0.399999,
+        0.9
+      ],
+      "header": "base64:0JTQtdC90YwsINCyINC/0L7QvdC10LTQtdC70YzQvdC40Log0LPQu9Cw0LLQvdC+0LUg4oCUINC90LUg0YHQutGD0YfQsNGC0Ywu",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 1,
+      "hour": 11,
+      "draws": [
+        0.2,
+        0.4,
+        0.9
+      ],
+      "header": "base64:0JTQtdC90YwsINC00L7QsdGA0L7QtSDRg9GC0YDQviEg0KXQvtGA0L7RiNC40Lkg0LTQtdC90Ywg0L3QsNGH0LjQvdCw0LXRgtGB0Y8g0YEg0LrQvtGE0LUg0Lgg0YEg0YfQtdGB0YLQvdC+0LPQviDCq9C00L7QsdGA0L7QtSDRg9GC0YDQvsK7Lg==",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 5,
+      "hour": 17,
+      "draws": [
+        0.2,
+        0.399999,
+        0.9
+      ],
+      "header": "base64:0JTQtdC90YwsINCyINC/0Y/RgtC90LjRhtGDIMKr0L/QvtGC0L7QvMK7INC+0LfQvdCw0YfQsNC10YIgwqvQsiDQv9C+0L3QtdC00LXQu9GM0L3QuNC6wrsu",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 5,
+      "hour": 17,
+      "draws": [
+        0.2,
+        0.4,
+        0.9
+      ],
+      "header": "base64:0JLQtdGH0LXRgCwg0JTQtdC90YwhINCf0L7RgNCwINC/0LXRgNC10YHRgtCw0YLRjCDQsdGL0YLRjCDRjdGE0YTQtdC60YLQuNCy0L3Ri9C8INC4INC/0YDQvtGB0YLQviDQv9C+0LHRi9GC0Ywu",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 6,
+      "hour": 5,
+      "draws": [
+        0.2,
+        0.599999,
+        0.9
+      ],
+      "header": "base64:0JTQtdC90YwsINGB0YPQsdCx0L7RgtCwLiDQktGLINC+0LHQtdGJ0LDQu9C4INGB0LXQsdC1INCyINC/0L7QvdC10LTQtdC70YzQvdC40Log0L7RgtC00L7RhdC90YPRgtGMIOKAlCDRgdC70L7QstC+INC00LDQu9C4Lg==",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 0,
+      "hour": 20,
+      "draws": [
+        0.2,
+        0.6,
+        0.9
+      ],
+      "header": "base64:0JTQtdC90YwsINC80LXQu9C+0YfQuCDRgdC+0LfQtNCw0Y7RgiDQvdCw0YHRgtGA0L7QtdC90LjQtTog0YfQsNC5LCDRh9C40YHRgtC+0LUg0L7QutC90L4sINGC0LjRiNC40L3QsC4=",
+      "unused": 0
+    },
+    {
+      "login": "oLeG",
+      "display": "Имя",
+      "weekday": 3,
+      "hour": 21,
+      "draws": [
+        0.699999,
+        0.9,
+        0.4
+      ],
+      "header": "base64:0JjQvNGPLCDQsNGA0LXRgdGCINGB0LDQudGC0LAg0L7QsdC+0YjRkdC7LCBWUE4g0L/RgNC40LrRgNGL0Lsu",
+      "unused": 1
+    },
+    {
+      "login": "oLeG",
+      "display": "Имя",
+      "weekday": 3,
+      "hour": 21,
+      "draws": [
+        0.7,
+        0.119999,
+        0.9
+      ],
+      "header": "base64:0JjQvNGPLCDQsNGA0LXRgdGCINGB0LDQudGC0LAg0L7QsdC+0YjRkdC7LCBWUE4g0L/RgNC40LrRgNGL0Lsu",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "Имя",
+      "weekday": 2,
+      "hour": 7,
+      "draws": [
+        0.119999,
+        0.9,
+        0.4
+      ],
+      "header": "base64:0JjQvNGPLCDQsNGA0LXRgdGCINGB0LDQudGC0LAg0L7QsdC+0YjRkdC7LCBWUE4g0L/RgNC40LrRgNGL0Lsu",
+      "unused": 1
+    }
+  ]
+}

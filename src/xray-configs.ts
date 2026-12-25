@@ -1,6 +1,7 @@
 import type { DbPool } from "./db.js";
 import type { SecureConfig, SecureNode } from "./secure-config.js";
 import { usMultiOutbounds } from "./xray-us-outbounds.js";
+import { legacyRegionalRoutePlan, nativeRegionalRoutePlan } from "./xray-regional-route-native.js";
 
 export type XrayClient = {
   id: string;
@@ -964,8 +965,13 @@ function smartAivpnOutbound(outbound: Record<string, unknown>, tag: string): Rec
   return clone;
 }
 
+type XrayRegionalPlannerOptions = { plannerBinary?: string };
+
 /** Generate the canonical four relay profiles with strict country affinity. */
-export async function regionalRelayServerConfig(pool: DbPool, secure: SecureConfig): Promise<Record<string, unknown>> {
+export async function regionalRelayServerConfig(
+  pool: DbPool, secure: SecureConfig,
+  { plannerBinary }: XrayRegionalPlannerOptions = { plannerBinary: process.env.BEZ_XRAY_REGIONAL_PLAN_BIN },
+): Promise<Record<string, unknown>> {
   // These host-local options must not be inherited from the legacy RU config.
   const regionalConfig = secure.server_configs["regional-relays"] || {};
   for (const key of ["smart_aivpn_enabled", "smart_aivpn_us_udp", "proxy5_us_auto_enabled", "tailscale_autoheal_enabled", "geo_auto_enabled"] as const) {
@@ -1113,6 +1119,12 @@ export async function regionalRelayServerConfig(pool: DbPool, secure: SecureConf
       .map((outbound) => outbound.tag);
     if (new Set(tags).size !== tags.length) throw new Error("Duplicate regional outbound tag");
   }
+  const routeFacts = {
+    usTcpSocks: Boolean(usTcpSocks), proxy5: proxy5UsAutoEnabled,
+    smartAivpn: smartAivpnEnabled, smartUsUdp: smartAivpnUsUdp,
+  };
+  const routePlan = plannerBinary === undefined
+    ? legacyRegionalRoutePlan(routeFacts) : nativeRegionalRoutePlan(plannerBinary, routeFacts);
   const inbounds = await Promise.all(relays.map((relay) => ruRelayInbound(pool, secure, serverConfig, relay)));
   return {
     log: { loglevel: "warning" },
@@ -1131,28 +1143,27 @@ export async function regionalRelayServerConfig(pool: DbPool, secure: SecureConf
       rules: relays.flatMap((relay) => {
         const rules = ruRelayRules(relay);
         // Preserve Smart direct exceptions and the existing US-only UDP hop.
-        const needsTcpSplit = ["full-us-relay", "smart-us-relay"].includes(relay.endpointId)
-          && (Boolean(usTcpSocks) || (proxy5UsAutoEnabled && relay.endpointId === "smart-us-relay"));
+        const needsTcpSplit = relay.endpointId === "full-us-relay" ? routePlan.fullUsSplit
+          : relay.endpointId === "smart-us-relay" && routePlan.smartUsSplit;
         const countryRules = !needsTcpSplit ? rules : rules.flatMap((rule) => rule.network === "tcp,udp" ? [
           { ...rule, network: "tcp", ...(usTcpSocks ? { outboundTag: usTcpSocks.tag } : {}) },
           { ...rule, network: "udp" },
         ] : [rule]);
         const policyRules = countryRules.map((rule) => {
-          if (relay.endpointId === "smart-us-relay" && rule.network === "tcp" && proxy5UsAutoEnabled) {
+          if (relay.endpointId === "smart-us-relay" && rule.network === "tcp" && routePlan.smartUsTcpOverride === "proxy5") {
             const autoRule: Record<string, unknown> = { ...rule, outboundTag: PROXY5_AUTO_US_TAG };
             delete autoRule.balancerTag;
             return autoRule;
           }
-          if (!smartAivpnEnabled) return rule;
-          if (relay.endpointId === "smart-de-relay" && rule.network === "tcp,udp") {
+          if (relay.endpointId === "smart-de-relay" && rule.network === "tcp,udp" && routePlan.smartDeOverride) {
             const smartRule: Record<string, unknown> = { ...rule, outboundTag: "smart-de-httpupgrade-via-aivpn" };
             delete smartRule.balancerTag;
             return smartRule;
           }
-          if (relay.endpointId === "smart-us-relay" && rule.network === "tcp") {
+          if (relay.endpointId === "smart-us-relay" && rule.network === "tcp" && routePlan.smartUsTcpOverride === "smart-aivpn") {
             return { ...rule, outboundTag: "smart-us-socks-via-aivpn" };
           }
-          if (relay.endpointId === "smart-us-relay" && rule.network === "udp" && smartAivpnUsUdp) {
+          if (relay.endpointId === "smart-us-relay" && rule.network === "udp" && routePlan.smartUsUdpOverride) {
             return { ...rule, outboundTag: "smart-us-cdn2-via-aivpn" };
           }
           return rule;
@@ -1273,12 +1284,13 @@ export async function serverConfig(
   pool: DbPool,
   secure: SecureConfig,
   serverId: string,
+  options?: XrayRegionalPlannerOptions,
 ): Promise<Record<string, unknown>> {
   if (serverId === "de") return deServerConfig(pool, secure);
   if (serverId === "ru" || serverId === "ru-smart") return ruServerConfig(pool, secure);
   if (serverId === "ru-combined") return ruCombinedServerConfig(pool, secure);
   if (serverId === "ru-full") return ruFullServerConfig(pool, secure);
-  if (serverId === "regional-relays") return regionalRelayServerConfig(pool, secure);
+  if (serverId === "regional-relays") return regionalRelayServerConfig(pool, secure, options);
   if (serverId === "us") return usServerConfig(pool, secure);
   throw new Error(`unknown server config: ${serverId}`);
 }

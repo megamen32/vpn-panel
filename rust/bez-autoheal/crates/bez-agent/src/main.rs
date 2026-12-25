@@ -1,9 +1,10 @@
-mod browser_recovery;
-mod commands;
-mod gateway_cli;
-mod native_cli;
-mod runtime_cli;
-mod web;
+pub mod browser_recovery;
+pub mod commands;
+pub mod gateway_cli;
+pub mod legacy;
+pub mod native_cli;
+pub mod runtime_cli;
+pub mod web;
 
 use bez_domain::{
     ActiveLease, CandidateState, NetworkContext, NetworkKind, SelectorCapability, SelectorState,
@@ -75,15 +76,7 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(windows)]
-    if let Some(code) = bez_platform::adapters::windows_launcher::dispatch() {
-        std::process::exit(code);
-    }
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    #[cfg(target_os = "macos")]
-    if let Some(code) = native_cli::change_network(&arguments) {
-        std::process::exit(code);
-    }
     if let Some(result) = browser_recovery::dispatch(&arguments) {
         return result.map_err(|error| -> Box<dyn std::error::Error> { error });
     }
@@ -101,11 +94,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         print!("{output}");
         return Ok(());
     }
-    if native_cli::available() && std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_none() {
-        // The administrator's part asks a new version who it is without any home.
-        if let Ok(path) = native_cli::state_dir() {
-            std::env::set_var("BEZ_DESKTOP_STATE_DIR", &path);
-        }
+    if cfg!(any(target_os = "macos", windows))
+        && std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_none()
+    {
+        let path = native_cli::state_dir().map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        std::env::set_var("BEZ_DESKTOP_STATE_DIR", &path);
     }
     if runtime_cli::supports(&arguments) {
         let output =
@@ -118,7 +111,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         return Ok(());
     }
-    if native_cli::knows(&arguments) {
+    if native_cli::supports(&arguments) {
         let output =
             native_cli::execute(&arguments).map_err(|e| -> Box<dyn std::error::Error> { e })?;
         print!("{output}");
@@ -186,9 +179,6 @@ fn print_smart_dns_config(arguments: &[String]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-const NOT_SET_UP: &str =
-    "BezVPN на этом компьютере ещё не настроен. Откройте программу BezVPN или выполните: bezvpn setup";
-
 fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
     if arguments.is_empty() {
         return Ok(false);
@@ -197,6 +187,19 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
         arguments.first().map(String::as_str),
         Some("help" | "--help" | "-h")
     ) {
+        if std::env::var_os("BEZ_NATIVE_CLI").is_some() {
+            let legacy_args = vec!["help".to_owned()];
+            if let Some(output) = legacy::execute(
+                commands::Command::Unknown {
+                    name: "help".into(),
+                    arguments: vec![],
+                },
+                &legacy_args,
+            )? {
+                print!("{output}");
+            }
+            return Ok(true);
+        }
         if arguments[0] == "help" {
             use clap::CommandFactory;
             Cli::command().print_help()?;
@@ -205,6 +208,8 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
         }
         return Ok(false);
     }
+    // Preserve the installed Bash CLI's human-readable default contract.
+    // New typed native JSON is opt-in and does not invoke the platform bridge.
     let json_args = arguments.iter().map(String::as_str).collect::<Vec<_>>();
     let force_json = matches!(
         json_args.as_slice(),
@@ -215,7 +220,8 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
     } else {
         arguments
     };
-    // The program's own tools, read by `Cli`.
+    // Native lifecycle and read-only tools must not be swallowed by the
+    // compatibility parser's Unknown variant, even without a platform adapter.
     if matches!(
         arguments.first().map(String::as_str),
         Some(
@@ -233,9 +239,8 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
         return Ok(false);
     }
     let command = match commands::parse_command(parsed) {
-        Ok(Some(command)) => command,
-        Ok(None) if native_cli::is_command(arguments) => return Err(NOT_SET_UP.into()),
-        Ok(None) | Err(_) => return Ok(false),
+        Ok(command) => command,
+        Err(_) => return Ok(false),
     };
     match command {
         commands::Command::Version => {
@@ -245,11 +250,28 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
             Ok(true)
         }
         commands::Command::Status => {
-            print_status()?;
+            if !force_json && std::env::var_os("BEZ_NATIVE_CLI").is_some() {
+                if let Some(output) = legacy::execute(commands::Command::Status, arguments)? {
+                    print!("{output}");
+                }
+            } else {
+                print_status()?;
+            }
             Ok(true)
         }
-        commands::Command::Endpoint(action) => {
-            let wants_list = action == commands::EndpointCommand::List;
+        commands::Command::Endpoint(
+            commands::EndpointCommand::Status | commands::EndpointCommand::List,
+        ) => {
+            if !force_json && std::env::var_os("BEZ_NATIVE_CLI").is_some() {
+                if let Some(output) = legacy::execute(command, arguments)? {
+                    print!("{output}");
+                }
+                return Ok(true);
+            }
+            let wants_list = matches!(
+                command,
+                commands::Command::Endpoint(commands::EndpointCommand::List)
+            );
             if let Some(desktop) = native_desktop_snapshot()? {
                 let mut value = serde_json::json!({
                     "schema": "bez.native.endpoint.v1",
@@ -279,8 +301,8 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
                     value["candidates"] = serde_json::json!(candidates);
                 }
                 println!("{}", serde_json::to_string_pretty(&value)?);
-            } else {
-                return Err(NOT_SET_UP.into());
+            } else if let Some(output) = legacy::execute(command, arguments)? {
+                println!("{output}");
             }
             Ok(true)
         }
@@ -292,16 +314,18 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
                     commands::TelemetryCommand::Status => TelemetryAction::Status,
                 };
                 println!("{}", macos_user_cli::telemetry(&dir, action)?);
-            } else {
-                return Err(NOT_SET_UP.into());
+            } else if let Some(output) =
+                legacy::execute(commands::Command::Telemetry(action), arguments)?
+            {
+                print!("{output}");
             }
             Ok(true)
         }
         commands::Command::Proxy => {
             if let Some(desktop) = native_desktop_snapshot()? {
                 println!("{}", macos_user_cli::proxy_exports(&desktop));
-            } else {
-                return Err(NOT_SET_UP.into());
+            } else if let Some(output) = legacy::execute(commands::Command::Proxy, arguments)? {
+                print!("{output}");
             }
             Ok(true)
         }
@@ -310,7 +334,11 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
             Ok(true)
         }
         commands::Command::Web => {
-            print_web_preview()?;
+            if let Some(output) = legacy::execute(commands::Command::Web, arguments)? {
+                print!("{output}");
+            } else {
+                print_web_preview()?;
+            }
             Ok(true)
         }
         commands::Command::DiagnosticsMeasurements(input) => {
@@ -323,6 +351,12 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
         }
         commands::Command::Line(line_command) => {
             print_line_command(line_command)?;
+            Ok(true)
+        }
+        command => {
+            if let Some(output) = legacy::execute(command, arguments)? {
+                println!("{output}");
+            }
             Ok(true)
         }
     }
@@ -635,49 +669,9 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    let logs = (port == web::DEFAULT_WEB_PORT).then(|| {
-        tokio::spawn(async {
-            let mut interval = tokio::time::interval(Duration::from_secs(600));
-            loop {
-                interval.tick().await;
-                let _ = tokio::task::spawn_blocking(native_cli::shorten_logs).await;
-            }
-        })
-    });
-    // Only the installed client watches; an alternate port is a canary.
-    let watch = (port == web::DEFAULT_WEB_PORT).then(|| {
-        tokio::spawn(async {
-            let _ = tokio::task::spawn_blocking(native_cli::begin_connection_watch).await;
-            #[cfg(target_os = "macos")]
-            if let Ok(Err(error)) = tokio::task::spawn_blocking(runtime_cli::keep_command).await {
-                eprintln!("the command `bezvpn` is not there: {error}");
-            }
-            if let Ok(Err(error)) =
-                tokio::task::spawn_blocking(native_cli::refresh_browser_extension).await
-            {
-                eprintln!("the Chrome extension was not renewed: {error}");
-            }
-            let mut interval = tokio::time::interval(Duration::from_secs(10));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut watcher = native_cli::ConnectionWatcher::default();
-            loop {
-                interval.tick().await;
-                let tick = tokio::task::spawn_blocking(move || {
-                    if let Err(error) = native_cli::watch_connection(&mut watcher) {
-                        eprintln!("connection check failed: {error}");
-                    }
-                    watcher
-                });
-                watcher = tick.await.unwrap_or_default();
-            }
-        })
-    });
     tokio::select! {
         result = server.run(receiver) => result?,
         result = tokio::signal::ctrl_c() => result?,
-    }
-    for task in [watch, logs].into_iter().flatten() {
-        task.abort();
     }
     #[cfg(any(target_os = "macos", windows))]
     maintenance.abort();
@@ -840,9 +834,13 @@ fn native_desktop_state_dir() -> Option<PathBuf> {
     std::env::var_os("BEZ_DESKTOP_STATE_DIR")
         .map(PathBuf::from)
         .or_else(|| {
-            native_cli::state_dir()
-                .ok()
-                .filter(|dir| dir.join("state").is_file())
+            if cfg!(target_os = "macos") {
+                std::env::var_os("HOME")
+                    .map(|home| PathBuf::from(home).join("Library/Application Support/BezVPN"))
+                    .filter(|dir| dir.join("state").is_file())
+            } else {
+                None
+            }
         })
 }
 

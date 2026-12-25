@@ -214,8 +214,8 @@ export function routingRulesEditor(policy: { rules?: RoutingRule[]; revision?: s
         </div>
         ${BEZ_CONTROL_DIRECT_CIDRS.map((cidr) => `<div class="rule is-locked" data-system-route data-domain="${escapeHtml(cidr)}" data-route="direct" data-conditions="vpn" data-locked="1">
           <span class="rule-num">${ICON_LOCK}</span><code>${escapeHtml(cidr)}</code><span>IP / CIDR</span>
-          <strong>Прямой</strong><span>Все режимы BezVPN на Mac</span><span></span>
-          <p class="rule-summary">Системное правило. BezVPN подключается к этому адресу напрямую.</p>
+          <strong>Прямой</strong><span>Все режимы Bez на Mac</span><span></span>
+          <p class="rule-summary">Системное правило. Bez подключается к этому адресу напрямую.</p>
         </div>`).join("")}
         ${rows}
         <p class="rules-more" data-role="more" hidden></p>
@@ -583,7 +583,7 @@ export function routingRulesEditor(policy: { rules?: RoutingRule[]; revision?: s
         var controlCidr = controlCidrs.find(function (cidr) { return host === cidr || host === cidr.split('/')[0]; });
         if (controlCidr) {
           if (verdictTimer) clearTimeout(verdictTimer);
-          verdictEl.textContent = controlCidr + ' · Прямой маршрут во всех режимах BezVPN на Mac';
+          verdictEl.textContent = controlCidr + ' · Прямой маршрут во всех режимах Bez на Mac';
           verdictEl.hidden = false;
           return;
         }

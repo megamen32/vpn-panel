@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>DNSSettings</key>
+      <dict>
+        <key>DNSProtocol</key>
+        <string>HTTPS</string>
+        <key>ServerURL</key>
+        <string>https://dns.example.com/dns-query/smart-%EF%BB%BFFi%2FA%26B%F0%9F%A7%AA</string>
+        <key>ServerAddresses</key>
+        <array>
+          <string>192.0.2.17</string>
+        </array>
+      </dict>
+      <key>PayloadDescription</key>
+      <string>Use BezVPN Smart DNS over HTTPS.</string>
+      <key>PayloadDisplayName</key>
+      <string>BezVPN Smart DNS Smart - Оператор &amp; &quot;A&quot;</string>
+      <key>PayloadIdentifier</key>
+      <string>com.bezrabotnyi.vpn.smartdns.smart--fi-a-b--.dns</string>
+      <key>PayloadScope</key>
+      <string>System</string>
+      <key>PayloadType</key>
+      <string>com.apple.dnsSettings.managed</string>
+      <key>PayloadUUID</key>
+      <string>471DDC16-F3D4-ABD8-46C1-E39842D721A1</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>BezVPN Smart DNS profile for iOS, iPadOS and macOS.</string>
+  <key>PayloadDisplayName</key>
+  <string>BezVPN Smart DNS Smart - Оператор &amp; &quot;A&quot;</string>
+  <key>PayloadIdentifier</key>
+  <string>com.bezrabotnyi.vpn.smartdns.smart--fi-a-b--</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>B357768C-73A0-9ECF-80AF-BE64919F11FD</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>

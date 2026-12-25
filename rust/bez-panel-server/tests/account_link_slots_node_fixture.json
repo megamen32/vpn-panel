@@ -1,0 +1,302 @@
+{
+  "uuid": "00000000-0000-4000-8000-000000000011",
+  "defaults": {
+    "sni": "default.example.test",
+    "fingerprint": "firefox",
+    "flow": "flow-example"
+  },
+  "endpointOrder": [
+    "missing",
+    "old",
+    "unset",
+    "de-static",
+    "hy-static"
+  ],
+  "source": [
+    {
+      "id": "old",
+      "label": "old",
+      "enabled": false,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 15,
+      "kind": "vless-ws",
+      "config": {},
+      "query": []
+    },
+    {
+      "id": "unset",
+      "label": "unset",
+      "enabled": true,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 15,
+      "kind": "vless-reality",
+      "config": {},
+      "query": []
+    },
+    {
+      "id": "de-static",
+      "label": "München & Nord",
+      "enabled": true,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 15,
+      "kind": "",
+      "config": {
+        "query": {
+          "2": "numeric",
+          "z": "z",
+          "b": "b",
+          "a": "ü +",
+          "noises": "legacy",
+          "ignored": false
+        },
+        "public_key": "synthetic-public",
+        "short_id": "synthetic-short"
+      },
+      "query": [
+        [
+          "2",
+          "numeric"
+        ],
+        [
+          "z",
+          "z"
+        ],
+        [
+          "b",
+          "b"
+        ],
+        [
+          "a",
+          "ü +"
+        ],
+        [
+          "noises",
+          "legacy"
+        ]
+      ]
+    },
+    {
+      "id": "hy-static",
+      "label": "",
+      "enabled": true,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 15,
+      "kind": "hysteria2",
+      "config": {
+        "query": {
+          "sni": "query.example.test"
+        },
+        "sni": "override.example.test",
+        "obfs": "never-in-account"
+      },
+      "query": [
+        [
+          "sni",
+          "query.example.test"
+        ]
+      ]
+    },
+    {
+      "id": "external-z",
+      "label": "external-z",
+      "enabled": true,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 15,
+      "kind": "vless-ws",
+      "config": {
+        "public_catalog": true,
+        "query": {
+          "z": "z",
+          "type": "ws",
+          "a": "a"
+        }
+      },
+      "query": [
+        [
+          "z",
+          "z"
+        ],
+        [
+          "type",
+          "ws"
+        ],
+        [
+          "a",
+          "a"
+        ]
+      ]
+    },
+    {
+      "id": "external-a",
+      "label": "external-a",
+      "enabled": true,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 15,
+      "kind": "vless-ws",
+      "config": {
+        "public_catalog": true,
+        "query": {
+          "type": "grpc",
+          "serviceName": "s/a"
+        }
+      },
+      "query": [
+        [
+          "type",
+          "grpc"
+        ],
+        [
+          "serviceName",
+          "s/a"
+        ]
+      ]
+    },
+    {
+      "id": "external-low",
+      "label": "external-low",
+      "enabled": true,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 1,
+      "kind": "hysteria2",
+      "config": {
+        "public_catalog": true
+      },
+      "query": []
+    },
+    {
+      "id": "not-public",
+      "label": "not-public",
+      "enabled": true,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 15,
+      "kind": "vless-ws",
+      "config": {
+        "public_catalog": "true",
+        "query": {
+          "type": "ws"
+        }
+      },
+      "query": [
+        [
+          "type",
+          "ws"
+        ]
+      ]
+    },
+    {
+      "id": "external-duplicate",
+      "label": "Earlier",
+      "enabled": true,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 30,
+      "kind": "vless-ws",
+      "config": {
+        "public_catalog": true,
+        "query": {
+          "type": "ws"
+        }
+      },
+      "query": [
+        [
+          "type",
+          "ws"
+        ]
+      ]
+    },
+    {
+      "id": "external-duplicate",
+      "label": "Last lookup",
+      "enabled": true,
+      "address": "exit.example.test",
+      "port": 443,
+      "sort_order": 4,
+      "kind": "vless-ws",
+      "config": {
+        "public_catalog": false,
+        "query": {
+          "type": "xhttp"
+        }
+      },
+      "query": [
+        [
+          "type",
+          "xhttp"
+        ]
+      ]
+    }
+  ],
+  "expected": [
+    {
+      "id": "missing",
+      "label": "missing",
+      "available": false,
+      "url": null,
+      "reason": "not assigned"
+    },
+    {
+      "id": "old",
+      "label": "old",
+      "available": false,
+      "url": null,
+      "reason": "disabled"
+    },
+    {
+      "id": "unset",
+      "label": "unset",
+      "available": false,
+      "url": null,
+      "reason": "not configured"
+    },
+    {
+      "id": "de-static",
+      "label": "München & Nord",
+      "available": true,
+      "url": "vless://00000000-0000-4000-8000-000000000011@exit.example.test:443?2=numeric&z=z&b=b&a=%C3%BC+%2B&flow=flow-example&security=reality&encryption=none&type=tcp&sni=default.example.test&sid=synthetic-short&fp=firefox&pbk=synthetic-public&headerType=none&fragment=1-10%2C5-20%2Ctlshello#%F0%9F%87%A9%F0%9F%87%AA%20M%C3%BCnchen%20%26%20Nord",
+      "reason": null
+    },
+    {
+      "id": "hy-static",
+      "label": "",
+      "available": true,
+      "url": "hysteria2://00000000-0000-4000-8000-000000000011@exit.example.test:443/?sni=override.example.test#hy-static",
+      "reason": null
+    },
+    {
+      "id": "external-low",
+      "label": "external-low",
+      "available": true,
+      "url": "hysteria2://00000000-0000-4000-8000-000000000011@exit.example.test:443/?sni=exit.example.test#external-low",
+      "reason": null
+    },
+    {
+      "id": "external-a",
+      "label": "external-a",
+      "available": true,
+      "url": "vless://00000000-0000-4000-8000-000000000011@exit.example.test:443?type=grpc&serviceName=s%2Fa&encryption=none#external-a",
+      "reason": null
+    },
+    {
+      "id": "external-z",
+      "label": "external-z",
+      "available": true,
+      "url": "vless://00000000-0000-4000-8000-000000000011@exit.example.test:443?z=z&type=ws&a=a&encryption=none#external-z",
+      "reason": null
+    },
+    {
+      "id": "external-duplicate",
+      "label": "Last lookup",
+      "available": true,
+      "url": "vless://00000000-0000-4000-8000-000000000011@exit.example.test:443?type=xhttp&encryption=none#Last%20lookup",
+      "reason": null
+    }
+  ]
+}

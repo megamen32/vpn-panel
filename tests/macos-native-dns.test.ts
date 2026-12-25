@@ -15,8 +15,7 @@ test("Smart DNS helper dispatch stays native, fixed and bound to the installing 
   assert.match(script, /-L "\$path"/);
   assert.match(script, /dns-service-on\|dns-service-off\|dns-sync-hosts\|dns-health-config/);
   assert.doesNotMatch(script, /smart-dns\.py/);
-  assert.match(script, /rm -f "\$support\/smart-dns-preferences" "\$support\/bez-network-control"/);
-  assert.doesNotMatch(script, /swiftc|BEZ_[A-Z_]*SWIFT/);
+  assert.match(script, /install_root 0755 "\$stage\/smart-dns-preferences"/);
   assert.match(script, /sing-box version/);
   assert.match(script, /exec "\$support\/runtime\/bez-native-dns" "\$1" --owner-uid __BEZ_PROXY_UID__/);
   assert.match(script, /"schema":"bez\.native-hosts-policy\.v1"/);

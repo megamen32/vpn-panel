@@ -1,10 +1,6 @@
 //! Rebind only an already-running, owned native core. Settings and network
 //! selectors are outside this transaction; an inactive connection stays off.
-use super::macos::{
-    native_interface_with_timeout, stop_daemon, wait_native_interface, wait_ports, LABEL,
-};
 use super::*;
-use bez_platform::adapters::macos_xray::NATIVE_XRAY_READY_TIMEOUT;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Process {
@@ -308,26 +304,29 @@ fn service_present(output: &ProcessResult) -> Result<bool> {
     .into())
 }
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
 struct NativeControl {
     root: PathBuf,
     store: PathBuf,
     path: PathBuf,
 }
+#[cfg(any(target_os = "macos", all(test, unix)))]
 impl NativeControl {
     fn new() -> Result<Self> {
         Ok(Self {
             root: state_dir()?,
             store: crate::runtime_cli::runtime_root()?,
-            path: macos::xray_job()?,
+            path: xray_job()?,
         })
     }
     fn launch(&self, args: &[&str]) -> Result<String> {
         checked(Path::new("/bin/launchctl"), args, None, 8)
     }
     fn target(&self) -> String {
-        macos::launch_target()
+        format!("gui/{}/{LABEL}", uid())
     }
 }
+#[cfg(any(target_os = "macos", all(test, unix)))]
 impl Control for NativeControl {
     fn observe(&mut self) -> Result<Option<Job>> {
         let output = run(
@@ -416,7 +415,7 @@ impl Control for NativeControl {
         atomic_write(&self.path, bytes)
     }
     fn stop(&mut self) -> Result<()> {
-        stop_daemon(&self.root)
+        stop_daemon()
     }
     fn start(&mut self, disabled: bool) -> Result<()> {
         check_stop()?;
@@ -457,18 +456,8 @@ impl Control for NativeControl {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Snapshot {
-    pub(super) fn capture(_root: &Path) -> Result<Self> {
-        let before = NativeControl::new()?.observe()?;
-        if let Some(job) = &before {
-            require_process(job, &arguments(&job.document)?)?;
-        }
-        Ok(Self {
-            before,
-            written: None,
-            next_arguments: None,
-        })
-    }
     /// The executable the native job ran from when it was captured.
     pub(super) fn program(&self) -> Option<PathBuf> {
         self.before
@@ -476,23 +465,39 @@ impl Snapshot {
             .and_then(|job| arguments(&job.document).ok())
             .and_then(|args| args.first().map(PathBuf::from))
     }
-    pub(super) fn reload(&mut self, _root: &Path) -> Result<()> {
-        let mut control = NativeControl::new()?;
-        let runner = native_runner()?;
-        let root = control.root.clone();
-        let store = control.store.clone();
-        apply(&mut control, self, &runner, &root, &store)?;
-        Ok(())
+}
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) fn capture() -> Result<Snapshot> {
+    let before = NativeControl::new()?.observe()?;
+    if let Some(job) = &before {
+        require_process(job, &arguments(&job.document)?)?;
     }
-    pub(super) fn restore(&mut self, _root: &Path) -> Result<()> {
-        rollback(&mut NativeControl::new()?, self)
-    }
+    Ok(Snapshot {
+        before,
+        written: None,
+        next_arguments: None,
+    })
+}
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) fn reload(snapshot: &mut Snapshot) -> Result<()> {
+    let mut control = NativeControl::new()?;
+    let runner = native_runner()?;
+    let root = control.root.clone();
+    let store = control.store.clone();
+    apply(&mut control, snapshot, &runner, &root, &store)?;
+    Ok(())
+}
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) fn restore(snapshot: &mut Snapshot) -> Result<()> {
+    rollback(&mut NativeControl::new()?, snapshot)
 }
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
 struct Worker {
     pid: u32,
     identity: String,
 }
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn process_identity(pid: u32) -> Result<Option<String>> {
     let output = run(
         Path::new("/bin/ps"),
@@ -548,14 +553,11 @@ fn process_executable(pid: u32) -> Result<PathBuf> {
 fn process_executable(pid: u32) -> Result<PathBuf> {
     Ok(fs::read_link(format!("/proc/{pid}/exe"))?)
 }
-/// `commands` holds the command under its name and under the one of 1.4.
-fn updater_command(command: &str, executable: &Path, store: &Path, commands: &Path) -> bool {
+fn updater_command(command: &str, executable: &Path, store: &Path, launcher: &Path) -> bool {
     [
         executable.to_string_lossy(),
         store.join("current/bez").to_string_lossy(),
-        commands.join("bezvpn").to_string_lossy(),
-        commands.join("bez").to_string_lossy(),
-        "bezvpn".into(),
+        launcher.to_string_lossy(),
         "bez".into(),
     ]
     .into_iter()
@@ -577,6 +579,7 @@ fn stale_pid_receipt(
     })
 }
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn observe_worker(pid: u32, store: &Path, journal: &Value) -> Result<Option<Worker>> {
     if pid == 0 || pid == std::process::id() {
         return Err("invalid legacy updater PID".into());
@@ -589,7 +592,7 @@ fn observe_worker(pid: u32, store: &Path, journal: &Value) -> Result<Option<Work
             3,
         )?;
         let executable = process_executable(pid)?;
-        let commands = home()?.join(".local/bin");
+        let launcher = home()?.join(".local/bin/bez");
         let release = executable
             .parent()
             .ok_or("legacy updater release is missing")?;
@@ -598,7 +601,7 @@ fn observe_worker(pid: u32, store: &Path, journal: &Value) -> Result<Option<Work
         let owned = executable.file_name().and_then(|v| v.to_str()) == Some("bez")
             && release.parent() == Some(store.join("releases").as_path())
             && (previous.as_deref() == Some(release) || current.as_deref() == Some(release));
-        if !owned || !updater_command(&command, &executable, store, &commands) {
+        if !owned || !updater_command(&command, &executable, store, &launcher) {
             return Err("legacy updater process is not an owned update worker".into());
         }
         bez_platform::runtime_update::verify_bundle(release)?;
@@ -612,6 +615,7 @@ fn observe_worker(pid: u32, store: &Path, journal: &Value) -> Result<Option<Work
 
 /// Captured before Web binds, while an older updater is still waiting for this
 /// API. No core mutation is allowed until that actual worker has exited.
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub struct Reconciler {
     worker: Option<Worker>,
     observed: Option<Job>,
@@ -620,6 +624,7 @@ pub struct Reconciler {
     done: bool,
     started: Instant,
 }
+#[cfg(any(target_os = "macos", all(test, unix)))]
 impl Reconciler {
     pub fn observe() -> Self {
         let mut value = Self {
@@ -653,7 +658,7 @@ impl Reconciler {
         if let Some(pid) = status["workerPid"].as_u64() {
             self.worker = observe_worker(u32::try_from(pid)?, &store, &journal)?;
         }
-        let snapshot = Snapshot::capture(&state_dir()?)?;
+        let snapshot = capture()?;
         let runner = native_runner()?;
         let pending = if let Some(job) = &snapshot.before {
             owned_arguments(&arguments(&job.document)?, &root, &store)?
@@ -750,7 +755,7 @@ impl Reconciler {
         let Some(_native_lock) = RuntimeLock::try_acquire(&state_dir()?)? else {
             return Ok(false);
         };
-        let mut snapshot = Snapshot::capture(&state_dir()?)?;
+        let mut snapshot = capture()?;
         if snapshot
             .before
             .as_ref()
@@ -789,8 +794,8 @@ impl Reconciler {
                 }
                 let manifest = bez_platform::runtime_update::verify_bundle(directory)?;
                 crate::runtime_cli::verify_privileged_runtime(&manifest, directory)?;
-                if let Err(error) = snapshot.reload(&state_dir()?) {
-                    let restored = snapshot.restore(&state_dir()?);
+                if let Err(error) = reload(&mut snapshot) {
+                    let restored = restore(&mut snapshot);
                     return Err(match restored {
                         Ok(()) => format!("native consumer adoption failed; previous owned consumer restored: {error}"),
                         Err(restore) => format!("native consumer adoption failed: {error}; rollback failed: {restore}"),
@@ -815,4 +820,429 @@ impl Reconciler {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    #[test]
+    fn desktop_gui_process_observation_binds_actual_identity_and_executable() {
+        let pid = std::process::id();
+        let executable = process_executable(pid).unwrap();
+        let text = format!(
+            "gui/501/fixture = {{\n state = running\n program = {}\n arguments = {{\n {}\n }}\n pid = {pid}\n}}\n",
+            executable.display(), executable.display()
+        );
+        let observed = desktop_service_process(&text).unwrap().unwrap();
+        assert_eq!(observed["pid"], pid);
+        assert_eq!(
+            observed["identity"],
+            process_identity(pid).unwrap().unwrap()
+        );
+        assert_eq!(observed["executable"], json!(executable));
+        assert_eq!(observed["arguments"], json!([executable]));
+        assert!(desktop_service_process("state = running\npid = 0\n").is_err());
+    }
+    use super::*;
+    fn paths() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let root = PathBuf::from("/Users/test/Library/Application Support/BezVPN");
+        let store = PathBuf::from("/Users/test/.local/lib/bez-rust");
+        let old = store.join(format!(
+            "releases/{}-macos-arm64/bez-native-xray",
+            "a".repeat(40)
+        ));
+        let new = store.join(format!(
+            "releases/{}-macos-arm64/bez-native-xray",
+            "b".repeat(40)
+        ));
+        (root, store, old, new)
+    }
+    fn job(mode: &str) -> Job {
+        let (root, _, old, _) = paths();
+        let args = vec![
+            old.to_str().unwrap().to_owned(),
+            mode.into(),
+            root.join("bin/xray").to_str().unwrap().into(),
+            root.join("config.json").to_str().unwrap().into(),
+        ];
+        let document = json!({"Label":LABEL,"ProgramArguments":args,"KeepAlive":true,"RunAtLoad":true,"AbandonProcessGroup":false,"OtherSetting":"preserved"});
+        Job {
+            bytes: serde_json::to_vec(&document).unwrap(),
+            document,
+            process: Some(Process {
+                program: args[0].clone(),
+                arguments: args,
+                pid: 42,
+            }),
+            loaded: true,
+            disabled: false,
+        }
+    }
+    struct Fake {
+        job: Option<Job>,
+        events: Vec<&'static str>,
+        stopped: bool,
+        fail_start: bool,
+        stop_after_stop: bool,
+        next_pid: u32,
+    }
+    impl Fake {
+        fn new(job: Job) -> Self {
+            Self {
+                job: Some(job),
+                events: vec![],
+                stopped: false,
+                fail_start: false,
+                stop_after_stop: false,
+                next_pid: 43,
+            }
+        }
+    }
+    impl Control for Fake {
+        fn observe(&mut self) -> Result<Option<Job>> {
+            Ok(self.job.clone())
+        }
+        fn check_stop(&mut self) -> Result<()> {
+            if self.stopped {
+                Err("STOP".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn encode(&mut self, value: &Value) -> Result<Vec<u8>> {
+            Ok(serde_json::to_vec(value)?)
+        }
+        fn write(&mut self, bytes: &[u8]) -> Result<()> {
+            self.events.push("write");
+            let job = self.job.as_mut().unwrap();
+            job.bytes = bytes.into();
+            job.document = serde_json::from_slice(bytes)?;
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<()> {
+            self.events.push("stop");
+            let job = self.job.as_mut().unwrap();
+            job.process = None;
+            job.loaded = false;
+            if self.stop_after_stop {
+                self.stopped = true;
+            }
+            Ok(())
+        }
+        fn start(&mut self, disabled: bool) -> Result<()> {
+            self.events.push("start");
+            if std::mem::take(&mut self.fail_start) {
+                return Err("start failed".into());
+            }
+            let job = self.job.as_mut().unwrap();
+            let args = arguments(&job.document)?;
+            job.process = Some(Process {
+                program: args[0].clone(),
+                arguments: args,
+                pid: self.next_pid,
+            });
+            self.next_pid += 1;
+            job.disabled = disabled;
+            job.loaded = true;
+            Ok(())
+        }
+        fn verify(&mut self, args: &[String], previous_pid: Option<u32>) -> Result<()> {
+            self.events.push("verify");
+            let job = self.job.as_ref().unwrap();
+            require_process(job, args)?;
+            assert_ne!(job.process.as_ref().map(|p| p.pid), previous_pid);
+            Ok(())
+        }
+    }
+    fn snapshot(job: &Job) -> Snapshot {
+        Snapshot {
+            before: Some(job.clone()),
+            written: None,
+            next_arguments: None,
+        }
+    }
+    #[test]
+    fn mac_runtime_adopts_owned_proxy_and_tun_without_changing_settings() {
+        let (root, store, _, new) = paths();
+        for mode in ["proxy", "run"] {
+            let before = job(mode);
+            let mut saved = snapshot(&before);
+            let mut control = Fake::new(before.clone());
+            assert!(apply(&mut control, &mut saved, &new, &root, &store).unwrap());
+            let after = control.job.as_ref().unwrap();
+            assert_eq!(after.document["ProgramArguments"][1], mode);
+            assert_eq!(after.document["OtherSetting"], "preserved");
+            assert_eq!(
+                after.process.as_ref().unwrap().program,
+                new.to_str().unwrap()
+            );
+            assert_eq!(control.events, ["write", "stop", "start", "verify"]);
+            rollback(&mut control, &mut saved).unwrap();
+            assert_eq!(control.job.as_ref().unwrap().bytes, before.bytes);
+            assert_eq!(control.job.as_ref().unwrap().document, before.document);
+            assert_eq!(
+                control
+                    .job
+                    .as_ref()
+                    .unwrap()
+                    .process
+                    .as_ref()
+                    .unwrap()
+                    .arguments,
+                before.process.unwrap().arguments
+            );
+        }
+    }
+    #[test]
+    fn mac_runtime_does_not_start_off_or_disabled_jobs() {
+        let (root, store, _, new) = paths();
+        for disabled in [false, true] {
+            let mut before = job("proxy");
+            before.process = None;
+            before.loaded = false;
+            before.disabled = disabled;
+            let mut saved = snapshot(&before);
+            let mut control = Fake::new(before.clone());
+            assert!(!apply(&mut control, &mut saved, &new, &root, &store).unwrap());
+            assert_eq!(control.job, Some(before));
+            assert!(control.events.is_empty());
+        }
+    }
+    #[test]
+    fn mac_runtime_loaded_transition_is_not_reported_as_off_or_adopted() {
+        let (root, store, _, new) = paths();
+        let mut before = job("proxy");
+        before.process = None;
+        let mut saved = snapshot(&before);
+        let mut control = Fake::new(before.clone());
+        assert!(apply(&mut control, &mut saved, &new, &root, &store).is_err());
+        assert_eq!(control.job, Some(before));
+        assert!(control.events.is_empty());
+    }
+    #[test]
+    fn mac_runtime_bridge_waits_for_the_actual_legacy_worker_to_exit() {
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let identity = process_identity(pid).unwrap().unwrap();
+        let reconciler = Reconciler {
+            worker: Some(Worker { pid, identity }),
+            observed: None,
+            observed_status: Value::Null,
+            blocked: None,
+            done: false,
+            started: Instant::now(),
+        };
+        assert!(
+            !reconciler.worker_finished().unwrap(),
+            "null status alone must not imply worker exit"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(reconciler.worker_finished().unwrap());
+    }
+    #[test]
+    fn mac_runtime_worker_accepts_public_path_argv_only_with_an_authenticated_executable() {
+        let (_, store, old, _) = paths();
+        let executable = old.with_file_name("bez");
+        let launcher = PathBuf::from("/Users/test/.local/bin/bez");
+        for argv0 in [
+            "bez".to_owned(),
+            launcher.to_str().unwrap().to_owned(),
+            store.join("current/bez").to_str().unwrap().to_owned(),
+            executable.to_str().unwrap().to_owned(),
+        ] {
+            assert!(updater_command(
+                &format!("{argv0} upgrade"),
+                &executable,
+                &store,
+                &launcher
+            ));
+            assert!(updater_command(
+                &format!("{argv0} auto-update run"),
+                &executable,
+                &store,
+                &launcher
+            ));
+        }
+        for command in [
+            "bez serve",
+            "bez --foreign upgrade",
+            "/tmp/bez upgrade",
+            "bez upgrade extra",
+        ] {
+            assert!(!updater_command(command, &executable, &store, &launcher));
+        }
+        assert!(process_executable(std::process::id())
+            .unwrap()
+            .is_absolute());
+    }
+    #[test]
+    fn mac_runtime_stale_pid_reuse_does_not_wait_for_an_unrelated_generation() {
+        let worker = Worker {
+            pid: 42,
+            identity: "old generation".into(),
+        };
+        let observed = json!({"workerPid":42,"state":"updating","checkedAt":"old"});
+        assert!(stale_pid_receipt(
+            Some(&worker),
+            &observed,
+            &observed,
+            42,
+            "new generation"
+        ));
+        assert!(!stale_pid_receipt(
+            Some(&worker),
+            &observed,
+            &observed,
+            42,
+            "old generation"
+        ));
+        let newer = json!({"workerPid":42,"state":"checking","checkedAt":"new"});
+        assert!(!stale_pid_receipt(
+            Some(&worker),
+            &observed,
+            &newer,
+            42,
+            "new generation"
+        ));
+        assert!(!stale_pid_receipt(
+            Some(&worker),
+            &observed,
+            &observed,
+            43,
+            "new generation"
+        ));
+    }
+    #[test]
+    fn mac_runtime_native_lock_contention_is_a_nonblocking_deferral() {
+        let root = std::env::temp_dir().join(format!(
+            "bez-mac-lock-{}-{}",
+            std::process::id(),
+            secure_token().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        let first = RuntimeLock::acquire(&root).unwrap();
+        let start = Instant::now();
+        assert!(RuntimeLock::try_acquire(&root).unwrap().is_none());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        drop(first);
+        drop(RuntimeLock::try_acquire(&root).unwrap().unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn mac_runtime_failed_start_restores_the_exact_previous_owned_job() {
+        let (root, store, _, new) = paths();
+        let mut before = job("run");
+        before.disabled = true;
+        let mut saved = snapshot(&before);
+        let mut control = Fake::new(before.clone());
+        control.fail_start = true;
+        assert!(apply(&mut control, &mut saved, &new, &root, &store).is_err());
+        rollback(&mut control, &mut saved).unwrap();
+        assert_eq!(control.job.as_ref().unwrap().bytes, before.bytes);
+        assert!(control.job.as_ref().unwrap().disabled);
+        assert_eq!(
+            control
+                .job
+                .as_ref()
+                .unwrap()
+                .process
+                .as_ref()
+                .unwrap()
+                .arguments,
+            before.process.unwrap().arguments
+        );
+    }
+    #[test]
+    fn mac_runtime_stop_during_handoff_restores_bytes_without_resuming_the_connection() {
+        let (root, store, _, new) = paths();
+        let before = job("run");
+        let mut saved = snapshot(&before);
+        let mut control = Fake::new(before.clone());
+        control.stop_after_stop = true;
+        assert!(apply(&mut control, &mut saved, &new, &root, &store).is_err());
+        assert!(rollback(&mut control, &mut saved).is_err());
+        assert_eq!(control.job.as_ref().unwrap().bytes, before.bytes);
+        assert!(control.job.as_ref().unwrap().process.is_none());
+        assert!(!control.events.contains(&"start"));
+    }
+    #[test]
+    fn mac_runtime_preserves_foreign_job_changes_and_stop() {
+        let (root, store, _, new) = paths();
+        let before = job("proxy");
+        for kind in ["stop", "arguments", "pid", "foreign"] {
+            let mut saved = snapshot(&before);
+            let mut control = Fake::new(before.clone());
+            match kind {
+                "stop" => control.stopped = true,
+                "arguments" => {
+                    control.job.as_mut().unwrap().document["ProgramArguments"][2] =
+                        json!("/foreign/xray")
+                }
+                "pid" => control.job.as_mut().unwrap().process.as_mut().unwrap().pid = 99,
+                _ => control.job.as_mut().unwrap().bytes = b"foreign plist".into(),
+            }
+            assert!(apply(&mut control, &mut saved, &new, &root, &store).is_err());
+            assert!(control.events.is_empty());
+        }
+        let mut saved = snapshot(&before);
+        let mut control = Fake::new(before);
+        apply(&mut control, &mut saved, &new, &root, &store).unwrap();
+        control.job.as_mut().unwrap().bytes = b"third party".into();
+        let count = control.events.len();
+        assert!(rollback(&mut control, &mut saved).is_err());
+        assert_eq!(control.events.len(), count);
+    }
+    #[test]
+    fn mac_runtime_rejects_foreign_loaded_executable_and_namespace() {
+        let (root, store, _, _) = paths();
+        let mut owned = job("proxy");
+        let args = arguments(&owned.document).unwrap();
+        assert!(owned_arguments(&args, &root, &store).unwrap());
+        owned.process.as_mut().unwrap().program = "/tmp/bez-native-xray".into();
+        assert!(require_process(&owned, &args).is_err());
+        for index in [0, 1, 2, 3] {
+            let mut forged = args.clone();
+            forged[index] = "foreign".into();
+            assert!(owned_arguments(&forged, &root, &store).is_err());
+        }
+    }
+    #[test]
+    fn mac_runtime_launchctl_readback_requires_actual_owned_process_arguments() {
+        let (_, _, old, _) = paths();
+        let value=format!("state = running\nprogram = {}\narguments = {{\n{}\nproxy\nengine\nconfig\n}}\npid = 42\n",old.display(),old.display());
+        let parsed = parse_process(&value).unwrap().unwrap();
+        assert_eq!(parsed.pid, 42);
+        assert_eq!(parsed.arguments.len(), 4);
+        assert!(parse_process(&value.replace("pid = 42", "pid = 0")).is_err());
+        assert!(parse_process(&format!("{value}program = foreign\n")).is_err());
+        assert_eq!(parse_process("state = not running\n").unwrap(), None);
+        let nested =
+            format!("service = {{\n{value}resource coalition = {{\nstate = active\n}}\n}}\n");
+        assert_eq!(parse_process(&nested).unwrap().unwrap().pid, 42);
+    }
+    #[test]
+    fn mac_runtime_readback_errors_are_not_worker_exit_or_off() {
+        let output = |status, stdout: &str, stderr: &str| ProcessResult {
+            status,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        assert_eq!(parse_process_identity(&output(1, "", "")).unwrap(), None);
+        for result in [
+            output(1, "", "permission denied"),
+            output(127, "", "ps missing"),
+            output(0, "", ""),
+        ] {
+            assert!(parse_process_identity(&result).is_err());
+        }
+        let missing = format!(
+            "Bad request.\nCould not find service \"{LABEL}\" in domain for user gui: {}\n",
+            uid()
+        );
+        assert!(!service_present(&output(113, "", &missing)).unwrap());
+        for result in [
+            output(1, "", "not authorized"),
+            output(113, "", "wrong service"),
+            output(127, "", "launchctl missing"),
+        ] {
+            assert!(service_present(&result).is_err());
+        }
+    }
+}

@@ -1,14 +1,11 @@
 //! Read-only route identity from the Windows IP Helper API. Any observed route
 //! table change invalidates old egress evidence; no route is created here.
 use crate::runtime_update::hash_bytes;
-use bez_core::policy::full_tunnel::CARD;
 use serde_json::{json, Value};
-use socket2::{Domain, Socket, Type};
 use std::{
     ffi::c_void,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     ptr,
-    time::Duration,
 };
 
 // Layouts follow netioapi.h / ws2ipdef.h (SOCKADDR_INET and MIB_IPFORWARD_ROW2).
@@ -47,18 +44,6 @@ struct Table {
     count: u32,
     rows: [Route; 1],
 }
-/// MIB_IPINTERFACE_ROW. Only the metric is read from it.
-#[repr(C)]
-struct Interface {
-    family: u16,
-    luid: u64,
-    index: u32,
-    between: [u32; 32],
-    metric: u32,
-    rest: [u32; 4],
-}
-const _: [(); 148] = [(); std::mem::offset_of!(Interface, metric)];
-const _: [(); 168] = [(); std::mem::size_of::<Interface>()];
 const _: [(); 28] = [(); std::mem::size_of::<Address>()];
 const _: [(); 32] = [(); std::mem::size_of::<Prefix>()];
 const _: [(); 104] = [(); std::mem::size_of::<Route>()];
@@ -75,8 +60,6 @@ unsafe extern "system" {
         route: *mut Route,
         source_address: *mut Address,
     ) -> u32;
-    fn ConvertInterfaceAliasToLuid(alias: *const u16, luid: *mut u64) -> u32;
-    fn GetIpInterfaceEntry(row: *mut Interface) -> u32;
     fn ConvertInterfaceLuidToAlias(luid: *const u64, alias: *mut u16, length: usize) -> u32;
 }
 fn address(value: &Address) -> Result<IpAddr, String> {
@@ -101,68 +84,42 @@ fn route_value(route: &Route) -> Result<Value, String> {
         "nextHop":address(&route.next_hop)?.to_string(),"metric":route.metric,"protocol":route.protocol}),
     )
 }
-fn alias(luid: u64) -> Option<String> {
-    let mut text = [0u16; 257];
-    let code = unsafe { ConvertInterfaceLuidToAlias(&luid, text.as_mut_ptr(), text.len()) };
-    let end = text.iter().position(|letter| *letter == 0)?;
-    (code == 0 && end > 0).then(|| String::from_utf16_lossy(&text[..end]))
-}
-/// The number Windows gave to the network card, `None` while there is none.
-pub fn card_number(name: &str) -> Option<u64> {
-    let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
-    let mut luid = 0;
-    (unsafe { ConvertInterfaceAliasToLuid(name.as_ptr(), &mut luid) } == 0).then_some(luid)
-}
-pub fn card_exists(name: &str) -> bool {
-    card_number(name).is_some()
-}
-fn metric(luid: u64) -> Option<u32> {
-    let mut row = Interface {
-        family: 2,
-        luid,
-        index: 0,
-        between: [0; 32],
-        metric: 0,
-        rest: [0; 4],
+pub fn observe() -> Result<Value, String> {
+    let mut table = ptr::null_mut();
+    let code = unsafe { GetIpForwardTable2(0, &mut table) };
+    if code != 0 || table.is_null() {
+        return Err(format!("Windows route observation failed: {code}"));
+    }
+    struct Owned(*mut Table);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            unsafe {
+                FreeMibTable(self.0.cast());
+            }
+        }
+    }
+    let table = Owned(table);
+    let count = unsafe { (*table.0).count as usize };
+    if count > 32768 {
+        return Err("Windows route table exceeds observation limit".into());
+    }
+    let rows = unsafe {
+        std::slice::from_raw_parts(ptr::addr_of!((*table.0).rows).cast::<Route>(), count)
     };
-    (unsafe { GetIpInterfaceEntry(&mut row) } == 0).then_some(row.metric)
-}
-/// The network card that carries the internet when our own tunnel is left out.
-fn outer_card() -> Option<(u64, String)> {
-    let table = routes(2).ok()?;
-    rows(&table)
-        .ok()?
+    let mut routes = rows
         .iter()
-        .filter(|route| route.loopback == 0 && route.destination.length == 0)
-        .filter_map(|route| {
-            let name = alias(route.luid).filter(|name| name != CARD)?;
-            let cost = route.metric.saturating_add(metric(route.luid)?);
-            Some((cost, route.luid, name))
-        })
-        .min()
-        .map(|(_, luid, name)| (luid, name))
-}
-pub fn card() -> Option<String> {
-    outer_card().map(|(_, name)| name)
-}
-/// The path to the internet and our own address on it, past our own tunnel.
-fn best_route() -> Result<(Route, IpAddr), String> {
+        .filter(|row| row.loopback == 0)
+        .map(route_value)
+        .collect::<Result<Vec<_>, _>>()?;
+    routes.sort_by_cached_key(Value::to_string);
     let mut destination = Address { bytes: [0; 28] };
     destination.bytes[..2].copy_from_slice(&2u16.to_ne_bytes());
     destination.bytes[4..8].copy_from_slice(&[1, 1, 1, 1]);
     let mut selected: Route = unsafe { std::mem::zeroed() };
     let mut source = Address { bytes: [0; 28] };
-    let card = if card_exists(CARD) {
-        outer_card()
-    } else {
-        None
-    };
-    let card = card
-        .as_ref()
-        .map_or(ptr::null(), |(luid, _)| ptr::from_ref(luid));
     let code = unsafe {
         GetBestRoute2(
-            card,
+            ptr::null(),
             0,
             ptr::null(),
             &destination,
@@ -174,57 +131,18 @@ fn best_route() -> Result<(Route, IpAddr), String> {
     if code != 0 || selected.loopback != 0 {
         return Err(format!("Windows default path is unavailable: {code}"));
     }
-    Ok((selected, address(&source)?))
-}
-/// Opens a connection past our own tunnel: Windows keeps a connection on the
-/// card whose address it starts from.
-pub fn connects_directly(target: SocketAddr, timeout: Duration) -> bool {
-    let connected = || {
-        let (_, source) = best_route().ok()?;
-        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).ok()?;
-        socket.bind(&SocketAddr::new(source, 0).into()).ok()?;
-        socket.connect_timeout(&target.into(), timeout).ok()
-    };
-    connected().is_some()
-}
-struct Owned(*mut Table);
-impl Drop for Owned {
-    fn drop(&mut self) {
-        unsafe {
-            FreeMibTable(self.0.cast());
-        }
-    }
-}
-fn routes(family: u16) -> Result<Owned, String> {
-    let mut table = ptr::null_mut();
-    let code = unsafe { GetIpForwardTable2(family, &mut table) };
-    if code != 0 || table.is_null() {
-        return Err(format!("Windows route observation failed: {code}"));
-    }
-    Ok(Owned(table))
-}
-fn rows(table: &Owned) -> Result<&[Route], String> {
-    let count = unsafe { (*table.0).count as usize };
-    if count > 32768 {
-        return Err("Windows route table exceeds observation limit".into());
-    }
-    Ok(
-        unsafe {
-            std::slice::from_raw_parts(ptr::addr_of!((*table.0).rows).cast::<Route>(), count)
-        },
-    )
-}
-pub fn observe() -> Result<Value, String> {
-    let table = routes(0)?;
-    let mut routes = rows(&table)?
-        .iter()
-        .filter(|row| row.loopback == 0)
-        .map(route_value)
-        .collect::<Result<Vec<_>, _>>()?;
-    routes.sort_by_cached_key(Value::to_string);
-    let (selected, source) = best_route()?;
-    let name = alias(selected.luid).unwrap_or_else(|| format!("Interface {}", selected.index));
-    let ip = source.to_string();
+    let mut alias = [0u16; 257];
+    let name =
+        if unsafe { ConvertInterfaceLuidToAlias(&selected.luid, alias.as_mut_ptr(), alias.len()) }
+            == 0
+        {
+            String::from_utf16_lossy(
+                &alias[..alias.iter().position(|v| *v == 0).unwrap_or(alias.len())],
+            )
+        } else {
+            format!("Interface {}", selected.index)
+        };
+    let ip = address(&source)?.to_string();
     let identity = json!({"luid":selected.luid,"source":ip,"nextHop":address(&selected.next_hop)?.to_string()});
     let key = format!(
         "windows:{}",

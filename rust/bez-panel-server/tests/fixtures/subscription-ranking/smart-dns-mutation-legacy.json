@@ -1,0 +1,16 @@
+{
+  "disabledUserStillEligible": true,
+  "adminDenied": true,
+  "missingVpnClientDenied": true,
+  "togglePreservesId": true,
+  "toggleDisables": true,
+  "missingDnsClient": true,
+  "rotateChangesId": true,
+  "rotatePreservesCreatedAt": true,
+  "rotateEnables": true,
+  "rotate48LowerHex": true,
+  "createEnables": true,
+  "create48LowerHex": true,
+  "secondTogglePreservesId": true,
+  "secondToggleDisables": true
+}

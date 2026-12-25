@@ -1,5 +1,10 @@
 """Bounded I/O adapter for the existing Rust autoheal engine.
 
+The required, installed autoheal engine owns the pure attempt schedule.
+An existing explicit absolute scheduler override is still honored; failure
+never falls back to Python. The gateway still owns I/O. Ship and roll back
+this adapter and the verified autoheal executable as one release revision.
+
 The gateway keeps its existing refresh cadence and live TCP streams. Rust owns
 MTProto validation and the pure route decision. Connection handlers only read
 the last plan and reject evidence which has expired or changed identity.
@@ -79,33 +84,12 @@ def fresh(value, now, max_age):
     return millis(value) is not None and 0 <= now - value <= max_age
 
 
-def probe_schedule(available, priority, observations, cursor):
-    """Budget retry, confirmation and discovery without choosing a route."""
-    available_set = set(available)
-    priority = [ident for ident in dict.fromkeys(priority) if ident in available_set][:MAX_RECENT_ACTIVE]
-    confirming = sorted(
-        (ident for ident in available if ident not in priority
-         and observations.get(ident, {}).get("ok") is True
-         and observations[ident].get("streak", 0) < 2),
-        key=lambda ident: observations[ident]["at"],
-    )
-    # Even during a prolonged outage or confirmation backlog, keep discovery
-    # moving. Previously working routes consume at most three of eight slots.
-    maintenance_budget = MAX_PROBES_PER_ROUND - int(len(available) > len(priority))
-    maintained = (priority + confirming)[:maintenance_budget]
-    discovery = [ident for ident in available if ident not in maintained]
-    if discovery:
-        offset = cursor % len(discovery)
-        discovery = discovery[offset:] + discovery[:offset]
-    discovered = discovery[:MAX_PROBES_PER_ROUND - len(maintained)]
-    return maintained + discovered, cursor + len(discovered)
-
-
 class TelegramGatewayAdapter:
     def __init__(self, engine, catalog, *, runner=subprocess.run, clock=time.time, sleeper=time.sleep):
         if not isinstance(engine, str) or not os.path.isabs(engine):
             raise ValueError("autoheal engine must use an absolute path")
         self.engine = engine
+        self.schedule_override = os.environ.get("BEZ_TELEGRAM_PROBE_SCHEDULER")
         self.networks = load_telegram_networks(catalog)
         self.runner, self.clock, self.sleeper = runner, clock, sleeper
         self.lock = threading.RLock()
@@ -126,11 +110,11 @@ class TelegramGatewayAdapter:
             return False
         return any(address in net for net in self.networks)
 
-    def _invoke(self, operation, payload, timeout):
+    def _invoke(self, operation, payload, timeout, *, engine=None):
         encoded = json.dumps(payload, allow_nan=False, separators=(",", ":"))
         if len(encoded.encode()) > MAX_JSON_BYTES:
             raise ValueError("autoheal request exceeds limit")
-        result = self.runner([self.engine, operation, "--json"], input=encoded,
+        result = self.runner([self.engine if engine is None else engine, operation, "--json"], input=encoded,
                              text=True, capture_output=True, timeout=timeout,
                              env={**os.environ, "TOKIO_WORKER_THREADS": "2"})
         if result.returncode or len(result.stdout.encode()) > MAX_JSON_BYTES:
@@ -177,6 +161,34 @@ class TelegramGatewayAdapter:
         self.observations[ident] = {"ok": result["ok"], "at": at,
                                     "streak": min(streak, 255), "latency_ms": result.get("latency_ms")}
 
+    def _schedule(self, available, priority, observations, cursor):
+        engine = self.engine if self.schedule_override is None else self.schedule_override
+        if not os.path.isabs(engine):
+            raise ValueError("Telegram scheduler engine requires an absolute path")
+        # A normal geo plan admits up to 1024 unique, ordered IDs. Round-local
+        # ordinals preserve their equality and order without repeating long IDs
+        # in the wire payload. The older explicit override keeps its raw wire.
+        if self.schedule_override is None:
+            to_wire = {ident: str(index) for index, ident in enumerate(available)}
+            wire_priority = [to_wire[ident] for ident in priority if ident in to_wire]
+        else:
+            to_wire = {ident: ident for ident in available}
+            wire_priority = priority
+        from_wire = {wire: ident for ident, wire in to_wire.items()}
+        facts = {to_wire[ident]: {"ok": item["ok"], "at": item["at"], "streak": item.get("streak", 0)}
+                 for ident, item in observations.items() if ident in to_wire}
+        value = self._invoke("telegram-probe-schedule", {
+            "schema_version": 1, "available": [to_wire[ident] for ident in available],
+            "priority": wire_priority, "observations": facts, "cursor": cursor,
+        }, 3, engine=engine)
+        sample, next_cursor = value.get("sample"), value.get("cursor")
+        if (not isinstance(sample, list) or len(sample) != min(len(available), MAX_PROBES_PER_ROUND)
+                or not all(isinstance(ident, str) and ident in from_wire for ident in sample)
+                or len(set(sample)) != len(sample) or type(next_cursor) is not int
+                or not cursor <= next_cursor <= cursor + len(sample)):
+            raise ValueError("invalid Telegram probe schedule")
+        return [from_wire[ident] for ident in sample], next_cursor
+
     def refresh(self, candidates, scores, ranked_ids, *, context=None, tiers=None):
         """Called by the existing geo updater only; never from a client thread."""
         snapshot = {ident: dict(candidate) for ident, candidate in candidates.items()}
@@ -197,10 +209,23 @@ class TelegramGatewayAdapter:
             available = [ident for ident in ranked_ids if ident in snapshot
                          and self._geo_ready(scores.get(ident, {}), now)]
             available = list(dict.fromkeys(available))
-            sample, self.cursor = probe_schedule(
-                available, self.plan["eligible"][:MAX_RECENT_ACTIVE] + self.recent_active,
-                self.observations, self.cursor)
+            priority = self.plan["eligible"][:MAX_RECENT_ACTIVE] + self.recent_active
+            observations, old_cursor = self.observations.copy(), self.cursor
             bootstrap = not self.initialized
+        # The scheduler must not block live readers of the previous plan.
+        try:
+            sample, cursor = self._schedule(available, priority, observations, old_cursor)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            with self.lock:
+                if self.identities is snapshot:
+                    if self.error != "scheduler_unavailable":
+                        logging.error("Telegram Rust probe scheduler unavailable; skipping probe round")
+                    self.error = "scheduler_unavailable"
+            return
+        with self.lock:
+            if self.identities is not snapshot or self.cursor != old_cursor:
+                return
+            self.cursor = cursor
         errors = []
 
         def measure(ids):

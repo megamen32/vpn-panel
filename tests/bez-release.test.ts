@@ -25,12 +25,19 @@ test("build forwards outDir to TypeScript and Python assets and preserves the la
   }));
   await writeFile(path.join(fixture, "src/value.ts"), 'export const value: string = "current";\n');
   await writeFile(path.join(fixture, "src/route_health_core.py"), 'VALUE = "shared-core"\n');
+  // The build ships the panel's public pages next to the compiled server.
+  const pages = path.join(fixture, "rust/bez-panel-server/src/presentation_assets");
+  await mkdir(pages, { recursive: true });
+  for (const page of ["landing", "install", "login-body", "page-shell"]) {
+    await writeFile(path.join(pages, page + ".html"), "<p>" + page + "</p>\n");
+  }
   const output = path.join(fixture, ".tmp/build output");
   const options = parseBuildArgs(["--outDir", output]);
   await buildProject({ root: fixture, ...options });
   const compiled = await readFile(path.join(output, "value.js"), "utf8");
   assert.match(compiled, /current/);
   assert.equal(await readFile(path.join(output, "route_health_core.py"), "utf8"), 'VALUE = "shared-core"\n');
+  assert.equal(await readFile(path.join(output, "public-landing.html"), "utf8"), "<p>landing</p>\n");
   await assert.rejects(readFile(path.join(fixture, "dist/value.js")), { code: "ENOENT" });
   await writeFile(path.join(fixture, "src/value.ts"), "export const value: string = 123;\n");
   await assert.rejects(buildProject({ root: fixture, ...options }), /TypeScript build failed/);

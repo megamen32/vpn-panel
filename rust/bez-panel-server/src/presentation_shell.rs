@@ -13,7 +13,7 @@ pub(super) fn page(title: &str, trusted_body: &str) -> String {
     [before_title, &title, between, trusted_body, after_body].concat()
 }
 
-pub fn html_text(value: &str) -> String {
+pub(super) fn html_text(value: &str) -> String {
     value
         .chars()
         .fold(String::with_capacity(value.len()), |mut html, ch| {

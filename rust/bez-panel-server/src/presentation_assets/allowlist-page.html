@@ -1,0 +1,37 @@
+<section class="hero">
+       <div><a href="/admin/smart-dns">← SmartDNS</a><h1>DNS-over-UDP allow-list</h1>
+       <p class="muted">Plain DNS (UDP/5353) clients authenticate by source IP. Add the public IP of the
+       router (or any DoT/DoH-less device) here so DPI trusts its tagged SNI traffic.
+       <br>Auto-seeded entries (smart-edge auto-insert) live for the gateway TTL: @@0@@h, and the timer restarts on every successful DNS query.
+       <br>Manual entries are <b>temporary</b>: they are @@1@@.
+       The absolute removal date of every record is in the table below.</p></div>
+     </section>
+     <section class="grid">
+       <article class="card">
+         <h2>Quick add</h2>
+         @@2@@
+         @@3@@
+         @@4@@
+         <h3 style="margin-top:18px">Add any IP manually</h3>
+         <form method="post" action="/api/admin/smart-dns/allowlist/add" class="grid">
+           <label class="third">IP address<input class="input" name="ip" placeholder="203.0.113.42" required pattern="^[0-9.]+$"></label>
+           <label class="third">TTL (hours)<input class="input" name="ttlHours" value="24" pattern="^[0-9]+$"></label>
+           <label class="third">Source<select class="input" name="source">
+             @@5@@
+           </select></label>
+           <div class="wide"><button class="btn" type="submit">Add entry</button>
+             <span class="muted">The TTL applies to auto-seeded entries; manual entries are @@6@@.</span>
+           </div>
+         </form>
+       </article>
+       <article class="card">
+         <h2>Live entries <span class="tag">@@7@@</span></h2>
+         <table style="width:100%; border-collapse:collapse">
+           <thead>
+             <tr><th align="left">IP</th><th align="left">type</th><th align="left">expiry</th><th align="left">last seen</th><th align="left">source</th><th></th></tr>
+           </thead>
+           <tbody>@@8@@</tbody>
+         </table>
+         <p class="muted" style="margin-top:10px">Panel API base: <code>@@9@@</code></p>
+       </article>
+     </section>

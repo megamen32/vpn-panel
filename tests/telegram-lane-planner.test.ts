@@ -49,11 +49,6 @@ if command=='ip':
 sys.exit(2)
 `;
 
-// One repair starts about a hundred short mock processes, which took a loaded
-// CI runner more than seven seconds. The limit only has to stay below the
-// thirty seconds that a hung probe would sleep if nothing stopped it.
-const ROUND_LIMIT_MS = 25_000;
-
 async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   const root = await mkdtemp(path.join(os.tmpdir(), "telegram-lane-planner-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -66,7 +61,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   const cidrs = source.match(/^ipv4="([^"]+)"/m)![1];
   await writeFile(path.join(root, "health"), JSON.stringify({ edge: true, policy: false }));
   let planner = plannerBinary();
-  const run = () => spawnSync("sh", [script, "--watchdog-once"], { encoding: "utf8", timeout: ROUND_LIMIT_MS, env: {
+  const run = () => spawnSync("sh", [script, "--watchdog-once"], { encoding: "utf8", timeout: 7_000, env: {
     ...process.env, PATH: `${root}/bin:${process.env.PATH}`, TELEGRAM_PLANNER_TEST_ROOT: root,
     TELEGRAM_PLANNER_TEST_CIDRS: cidrs, TELEGRAM_TPROXY_STATE_DIR: `${root}/state`,
     BEZ_PLAN_BIN: planner, BEZ_PLAN_ADAPTER: path.join(process.cwd(), "deploy/shared/bez-plan-adapter.sh"),
@@ -119,7 +114,7 @@ test("Telegram failed reservation prevents policy mutations", async t => {
 test("Telegram local listener timeout is bounded and preserves steering", async t => {
   const f = await fixture(t);
   await f.health({ edge: false, policy: false, hang: true });
-  // The round limit bounds the whole fixture. The real
+  // The seven-second process watchdog bounds the whole fixture. The real
   // probe must terminate its own thirty-second child, without timing the
   // unrelated Rust and Python startup work performed by the rest of the round.
   const result = f.run();

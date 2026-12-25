@@ -1,0 +1,533 @@
+{
+  "cases": [
+    {
+      "id": "empty",
+      "input": " HTTPS://Example.TEST.:443/path?q=1 ",
+      "rules": [],
+      "result": {
+        "input": " HTTPS://Example.TEST.:443/path?q=1 ",
+        "host": "example.test",
+        "route": "proxy",
+        "localRoute": "direct",
+        "publicRoute": "proxy",
+        "publicEdgeProfile": "public",
+        "reason": "runtime profile default",
+        "matched": null,
+        "vpnRoute": "unknown",
+        "vpnMatched": null,
+        "dimensions": {
+          "internalDns": "direct",
+          "externalDns": "proxy",
+          "lan": "direct",
+          "vpn": "unknown"
+        }
+      }
+    },
+    {
+      "id": "exact-over-suffix",
+      "input": "https://api.example.test/x",
+      "rules": [
+        {
+          "id": "suffix",
+          "text": "example.test",
+          "match": "suffix",
+          "through": [
+            "vpn2"
+          ],
+          "conditions": [
+            "externalDns",
+            "internalDns",
+            "vpn"
+          ]
+        },
+        {
+          "id": "exact",
+          "text": "api.example.test",
+          "match": "exact",
+          "through": [
+            "direct"
+          ],
+          "conditions": [
+            "externalDns",
+            "internalDns",
+            "vpn"
+          ]
+        }
+      ],
+      "result": {
+        "input": "https://api.example.test/x",
+        "host": "api.example.test",
+        "route": "direct",
+        "localRoute": "direct",
+        "publicRoute": "direct",
+        "publicEdgeProfile": null,
+        "reason": "routing rule exact",
+        "matched": "api.example.test",
+        "vpnRoute": "direct",
+        "vpnMatched": "api.example.test",
+        "dimensions": {
+          "internalDns": "direct",
+          "externalDns": "direct",
+          "lan": "direct",
+          "vpn": "direct"
+        }
+      }
+    },
+    {
+      "id": "tie-first",
+      "input": "api.example.test",
+      "rules": [
+        {
+          "id": "first",
+          "text": "api.example.test",
+          "match": "exact",
+          "through": [
+            "vusa"
+          ],
+          "conditions": [
+            "externalDns",
+            "internalDns",
+            "vpn"
+          ]
+        },
+        {
+          "id": "second",
+          "text": "api.example.test",
+          "match": "exact",
+          "through": [
+            "direct"
+          ],
+          "conditions": [
+            "externalDns",
+            "internalDns",
+            "vpn"
+          ]
+        }
+      ],
+      "result": {
+        "input": "api.example.test",
+        "host": "api.example.test",
+        "route": "vusa-proxy",
+        "localRoute": "proxy",
+        "publicRoute": "proxy",
+        "publicEdgeProfile": "vusa",
+        "reason": "routing rule exact",
+        "matched": "api.example.test",
+        "vpnRoute": "vusa",
+        "vpnMatched": "api.example.test",
+        "dimensions": {
+          "internalDns": "proxy",
+          "externalDns": "proxy",
+          "lan": "proxy",
+          "vpn": "vusa"
+        }
+      }
+    },
+    {
+      "id": "internal-only",
+      "input": "a.example.test",
+      "rules": [
+        {
+          "id": "ordinary",
+          "text": "example.test",
+          "match": "suffix",
+          "through": [
+            "vpn2"
+          ],
+          "conditions": [
+            "internalDns"
+          ]
+        }
+      ],
+      "result": {
+        "input": "a.example.test",
+        "host": "a.example.test",
+        "route": "local-proxy",
+        "localRoute": "proxy",
+        "publicRoute": "direct",
+        "publicEdgeProfile": null,
+        "reason": "routing rule suffix",
+        "matched": "example.test",
+        "vpnRoute": "unknown",
+        "vpnMatched": null,
+        "dimensions": {
+          "internalDns": "proxy",
+          "externalDns": "direct",
+          "lan": "proxy",
+          "vpn": "unknown"
+        }
+      }
+    },
+    {
+      "id": "openai-internal",
+      "input": "a.example.test",
+      "rules": [
+        {
+          "id": "openai-us:fixture",
+          "text": "example.test",
+          "match": "suffix",
+          "through": [
+            "vpn2"
+          ],
+          "conditions": [
+            "internalDns"
+          ]
+        }
+      ],
+      "result": {
+        "input": "a.example.test",
+        "host": "a.example.test",
+        "route": "proxy",
+        "localRoute": "proxy",
+        "publicRoute": "proxy",
+        "publicEdgeProfile": "public",
+        "reason": "routing rule suffix",
+        "matched": "example.test",
+        "vpnRoute": "unknown",
+        "vpnMatched": null,
+        "dimensions": {
+          "internalDns": "proxy",
+          "externalDns": "proxy",
+          "lan": "proxy",
+          "vpn": "unknown"
+        }
+      }
+    },
+    {
+      "id": "external-vusa",
+      "input": "a.example.test",
+      "rules": [
+        {
+          "id": "vpn",
+          "text": "example.test",
+          "match": "suffix",
+          "through": [
+            "direct"
+          ],
+          "conditions": [
+            "vpn"
+          ]
+        },
+        {
+          "id": "local",
+          "text": "example.test",
+          "match": "suffix",
+          "through": [
+            "vpn2"
+          ],
+          "conditions": [
+            "internalDns"
+          ]
+        },
+        {
+          "id": "external",
+          "text": "example.test",
+          "match": "suffix",
+          "through": [
+            "vusa",
+            "vpn2"
+          ],
+          "conditions": [
+            "externalDns"
+          ]
+        }
+      ],
+      "result": {
+        "input": "a.example.test",
+        "host": "a.example.test",
+        "route": "vusa-proxy",
+        "localRoute": "proxy",
+        "publicRoute": "proxy",
+        "publicEdgeProfile": "vusa",
+        "reason": "routing rule suffix",
+        "matched": "example.test",
+        "vpnRoute": "direct",
+        "vpnMatched": "example.test",
+        "dimensions": {
+          "internalDns": "proxy",
+          "externalDns": "proxy",
+          "lan": "proxy",
+          "vpn": "direct"
+        }
+      }
+    },
+    {
+      "id": "geo-ordered",
+      "input": "other.test",
+      "rules": [
+        {
+          "id": "geo1",
+          "text": "geoip:ru",
+          "match": "set",
+          "through": [
+            "direct"
+          ],
+          "conditions": [
+            "vpn"
+          ]
+        },
+        {
+          "id": "geo2",
+          "text": "geosite:cn",
+          "match": "set",
+          "through": [
+            "vpn2"
+          ],
+          "conditions": [
+            "vpn"
+          ]
+        }
+      ],
+      "result": {
+        "input": "other.test",
+        "host": "other.test",
+        "route": "proxy",
+        "localRoute": "direct",
+        "publicRoute": "proxy",
+        "publicEdgeProfile": "public",
+        "reason": "runtime profile default",
+        "matched": null,
+        "vpnRoute": "unknown",
+        "vpnMatched": "geoip:ru, geosite:cn",
+        "dimensions": {
+          "internalDns": "direct",
+          "externalDns": "proxy",
+          "lan": "direct",
+          "vpn": "unknown"
+        }
+      }
+    },
+    {
+      "id": "ipv6",
+      "input": "https://[::1]:444/path",
+      "rules": [],
+      "result": {
+        "input": "https://[::1]:444/path",
+        "host": "[::1]",
+        "route": "proxy",
+        "localRoute": "direct",
+        "publicRoute": "proxy",
+        "publicEdgeProfile": "public",
+        "reason": "runtime profile default",
+        "matched": null,
+        "vpnRoute": "unknown",
+        "vpnMatched": null,
+        "dimensions": {
+          "internalDns": "direct",
+          "externalDns": "proxy",
+          "lan": "direct",
+          "vpn": "unknown"
+        }
+      }
+    },
+    {
+      "id": "unicode",
+      "input": "https://bücher.example/a",
+      "rules": [],
+      "result": {
+        "input": "https://bücher.example/a",
+        "host": "xn--bcher-kva.example",
+        "route": "proxy",
+        "localRoute": "direct",
+        "publicRoute": "proxy",
+        "publicEdgeProfile": "public",
+        "reason": "runtime profile default",
+        "matched": null,
+        "vpnRoute": "unknown",
+        "vpnMatched": null,
+        "dimensions": {
+          "internalDns": "direct",
+          "externalDns": "proxy",
+          "lan": "direct",
+          "vpn": "unknown"
+        }
+      }
+    },
+    {
+      "id": "invalid-fallback",
+      "input": "bad host/path",
+      "rules": [],
+      "result": {
+        "input": "bad host/path",
+        "host": "bad host",
+        "route": "proxy",
+        "localRoute": "direct",
+        "publicRoute": "proxy",
+        "publicEdgeProfile": "public",
+        "reason": "runtime profile default",
+        "matched": null,
+        "vpnRoute": "unknown",
+        "vpnMatched": null,
+        "dimensions": {
+          "internalDns": "direct",
+          "externalDns": "proxy",
+          "lan": "direct",
+          "vpn": "unknown"
+        }
+      }
+    },
+    {
+      "id": "no-dns",
+      "input": "ftp://host.test:21/file",
+      "rules": [],
+      "result": {
+        "input": "ftp://host.test:21/file",
+        "host": "host.test",
+        "route": "proxy",
+        "localRoute": "direct",
+        "publicRoute": "proxy",
+        "publicEdgeProfile": "public",
+        "reason": "runtime profile default",
+        "matched": null,
+        "vpnRoute": "unknown",
+        "vpnMatched": null,
+        "dimensions": {
+          "internalDns": "direct",
+          "externalDns": "proxy",
+          "lan": "direct",
+          "vpn": "unknown"
+        }
+      }
+    },
+    {
+      "id": "empty-input",
+      "input": "  ",
+      "rules": [],
+      "error": "empty input"
+    },
+    {
+      "id": "dots",
+      "input": ".",
+      "rules": [],
+      "error": "cannot parse host"
+    },
+    {
+      "id": "opaque-url",
+      "input": "mailto://",
+      "rules": [],
+      "error": "cannot parse host"
+    },
+    {
+      "id": "nested-suffix",
+      "input": "a.b.example.test",
+      "rules": [
+        {
+          "id": "wide",
+          "text": "example.test",
+          "match": "suffix",
+          "through": [
+            "vpn2"
+          ],
+          "conditions": [
+            "externalDns"
+          ]
+        },
+        {
+          "id": "near",
+          "text": "b.example.test",
+          "match": "suffix",
+          "through": [
+            "direct"
+          ],
+          "conditions": [
+            "externalDns"
+          ]
+        }
+      ],
+      "result": {
+        "input": "a.b.example.test",
+        "host": "a.b.example.test",
+        "route": "direct",
+        "localRoute": "direct",
+        "publicRoute": "direct",
+        "publicEdgeProfile": null,
+        "reason": "routing rule suffix",
+        "matched": "b.example.test",
+        "vpnRoute": "unknown",
+        "vpnMatched": null,
+        "dimensions": {
+          "internalDns": "direct",
+          "externalDns": "direct",
+          "lan": "direct",
+          "vpn": "unknown"
+        }
+      }
+    },
+    {
+      "id": "scope-order",
+      "input": "a.example.test",
+      "rules": [
+        {
+          "id": "vpn",
+          "text": "a.example.test",
+          "match": "exact",
+          "through": [
+            "vusa"
+          ],
+          "conditions": [
+            "vpn"
+          ]
+        },
+        {
+          "id": "local",
+          "text": "example.test",
+          "match": "suffix",
+          "through": [
+            "direct"
+          ],
+          "conditions": [
+            "internalDns"
+          ]
+        }
+      ],
+      "result": {
+        "input": "a.example.test",
+        "host": "a.example.test",
+        "route": "direct",
+        "localRoute": "direct",
+        "publicRoute": "direct",
+        "publicEdgeProfile": null,
+        "reason": "routing rule suffix",
+        "matched": "example.test",
+        "vpnRoute": "vusa",
+        "vpnMatched": "a.example.test",
+        "dimensions": {
+          "internalDns": "direct",
+          "externalDns": "direct",
+          "lan": "direct",
+          "vpn": "vusa"
+        }
+      }
+    }
+  ],
+  "validation": [
+    {
+      "value": {},
+      "error": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"url\"\n    ],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  }\n]"
+    },
+    {
+      "value": {
+        "url": ""
+      },
+      "error": "[\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [\n      \"url\"\n    ],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  }\n]"
+    },
+    {
+      "value": {
+        "url": [
+          "a",
+          "b"
+        ]
+      },
+      "error": "[\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"url\"\n    ],\n    \"message\": \"Invalid input: expected string, received array\"\n  }\n]"
+    },
+    {
+      "value": {
+        "url": "abc",
+        "ignored": "x"
+      },
+      "result": {
+        "url": "abc"
+      }
+    }
+  ]
+}

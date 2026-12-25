@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:panel-linux": "node scripts/build.mjs --panel-linux",
     "dev": "tsx src/server.ts",
     "start": "node dist/server.js",
     "migrate": "tsx src/cli/migrate.ts",

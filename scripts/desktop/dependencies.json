@@ -2,6 +2,10 @@
   "schema": "bez.desktop.dependencies.v1",
   "macos": {
     "arm64": {
+      "python": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.13.18%2B20261124-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967"
+      },
       "xray": {
         "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-macos-arm64-v8a.zip",
         "sha256": "b0c13d8215eea03929c773056dce21e903fe6e7543348f46bb42184190fb5e50"
@@ -12,6 +16,10 @@
       }
     },
     "x64": {
+      "python": {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.13.18%2B20261124-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "bb16e167ec9e38368118ce3e43ba2c7852fea2cdba16e1852555a8997747f78a"
+      },
       "xray": {
         "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-macos-64.zip",
         "sha256": "2636b49efed01ed4fae07d3988241819d89d880c46a353f6526a2e5195c14d06"
@@ -27,42 +35,12 @@
       "xray": {
         "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-windows-64.zip",
         "sha256": "0a1ee8c8a45e11e865c725db195429c79b52ee960407065089c5be586f343248"
-      },
-      "singbox": {
-        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-windows-amd64.zip",
-        "sha256": "f580782c6dd10f7691c66cea1d7c421813c5fbf7e305d1ee7ce0c3a40d196341"
       }
     },
     "arm64": {
       "xray": {
         "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-windows-arm64-v8a.zip",
         "sha256": "b990d739e635c0c3f6fe0ac6d33ebae16d27576816c0bd469706af4f0f5a58b2"
-      },
-      "singbox": {
-        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-windows-arm64.zip",
-        "sha256": "b22b597063ccb0e2e4fff53f677fe896e882ec5560d74d8db4fca5a0fed0a7b6"
-      }
-    }
-  },
-  "linux": {
-    "x64": {
-      "xray": {
-        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-linux-64.zip",
-        "sha256": "136e822e99e616692550723e8b607cd8858c62a390aea5704938bc27930904ba"
-      },
-      "singbox": {
-        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-linux-amd64.tar.gz",
-        "sha256": "f48703461a15476951ac4967cdad339d986f4b8096b4eb3ff0829a500502d697"
-      }
-    },
-    "arm64": {
-      "xray": {
-        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-linux-arm64-v8a.zip",
-        "sha256": "5c0f397b2605a853e5b308ae6485ad2ec395ca11ed7ae0fd023c480c7fdb279d"
-      },
-      "singbox": {
-        "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-linux-arm64.tar.gz",
-        "sha256": "4742df6a4314e8ecc41736849fca6d73b8f9e91b6e8b06ee794ff17ba180579e"
       }
     }
   }

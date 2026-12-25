@@ -1,0 +1,43 @@
+
+      <div style="margin-bottom:16px">
+        <label style="display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-bottom:8px">Install code</label>
+        <div class="sub-box">
+          <div class="sub-url" style="font-size:14px;text-align:center;letter-spacing:.1em">@@0@@</div>
+          <div class="sub-actions" style="margin-top:8px">
+            <button class="btn btn-secondary btn-sm" onclick="copyText('@@1@@')">Copy code</button>
+            <button class="btn btn-secondary btn-sm" onclick="copyText('@@2@@')">Copy install deeplink</button>
+            <button class="btn btn-ghost btn-sm" onclick="copyText('@@3@@')">Copy sub deeplink</button>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;gap:12px;margin-bottom:16px;font-size:12px;color:var(--text-secondary)">
+        <span>Limit: <strong style="color:var(--text)">@@4@@</strong> devices</span>
+        <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" onclick="const n=prompt('New device limit:',@@5@@);if(n&&+n>0)postJson('/api/admin/users/@@6@@/happ/update-limit',{installLimit:+n}).then(()=>location.reload())">Change</button>
+        <span>Registered: <strong style="color:@@7@@">@@8@@</strong>/@@9@@</span>
+        <span>Status: <span class="tag @@10@@" style="font-size:10px">@@11@@</span></span>
+        @@12@@
+      </div>
+      <div style="margin-bottom:16px">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+          <label style="font-size:12px;font-weight:500;color:var(--text-secondary)">Devices (HWID)</label>
+          <button class="btn btn-ghost btn-sm" onclick="postJson('/api/admin/users/@@13@@/happ/sync-hwids',{}).then(()=>location.reload())">Sync from Happ</button>
+        </div>
+        <div class="link-list">@@14@@</div>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:16px">
+        <form method="post" action="/api/admin/users/@@15@@/happ/settings">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+            <label style="font-size:12px;font-weight:500;color:var(--text-secondary)">App settings</label>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-primary btn-sm" type="submit">Save settings</button>
+              <button class="btn btn-secondary btn-sm" type="button" onclick="postJson('/api/admin/users/@@16@@/happ/push-settings',{}).then(r=>alert(r.ok?'Settings pushed!':'Error: '+JSON.stringify(r)))">Push to devices</button>
+            </div>
+          </div>
+          @@17@@
+        </form>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:16px;margin-top:16px;display:flex;gap:8px">
+        <button class="btn btn-secondary btn-sm" onclick="postJson('/api/admin/users/@@18@@/happ/push-subscription',{}).then(r=>alert(r.ok?'Subscription update sent!':'Error: '+JSON.stringify(r)))">Force subscription update</button>
+        <button class="btn btn-ghost btn-sm" onclick="if(confirm('Disable Happ install?')) postJson('/api/admin/users/@@19@@/happ/toggle-status',{}).then(()=>location.reload())">@@20@@</button>
+      </div>
+    @@END@@

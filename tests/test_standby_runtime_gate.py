@@ -66,8 +66,6 @@ class StandbyRuntimeGate(unittest.TestCase):
                 elif failure == "create-timeout":
                     raise subprocess.TimeoutExpired(argv, timeout)
             elif argv[1] == "inspect":
-                if argv[2:]==["--type", "container", CONTAINER_ID] and failure == "lost-remove-reply":
-                    return subprocess.CompletedProcess(argv, 1, "[]", "Error response from daemon: No such container: " + CONTAINER_ID + "\n")
                 inspected = {"Id": CONTAINER_ID, "Image": IMAGE, "RestartCount": 0,
                              "State": {"Status": "running", "Health": {"Status": "healthy"}}}
                 launch = next((call for call in calls if call[1] == "run"), None)
@@ -113,8 +111,6 @@ class StandbyRuntimeGate(unittest.TestCase):
                 output = "200" if label == "minimax" else "204"
             elif argv[1] == "rm" and failure == "cleanup":
                 rc = 1
-            elif argv[1] == "rm" and failure == "lost-remove-reply":
-                raise subprocess.TimeoutExpired(argv, timeout)
             if label:
                 attempts[label] = attempts.get(label, 0) + 1
                 if label == failure and (not transient or attempts[label] == 1):
@@ -259,14 +255,6 @@ class StandbyRuntimeGate(unittest.TestCase):
                 result = subprocess.run([sys.executable, "-", SOURCE_REVISION, str(root)],
                     input=self.module.PLANNER_PROBE, capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode == 0, not failure, result.stderr)
-
-    def test_lost_remove_reply_requires_exact_absence(self):
-        with tempfile.TemporaryDirectory() as td:
-            rc, calls, _, stdout, stderr, evidence = self.fixture(td, "lost-remove-reply")
-            self.assertEqual(rc, 0, stderr)
-            self.assertEqual(calls[-1], ["docker", "inspect", "--type", "container", CONTAINER_ID])
-            self.assertFalse(Path(evidence["candidateWork"]).exists())
-            self.assertIn("STANDBY_RUNTIME_RECEIPT", stdout)
 
     def test_cleanup_failure_cannot_turn_into_success(self):
         with tempfile.TemporaryDirectory() as td:

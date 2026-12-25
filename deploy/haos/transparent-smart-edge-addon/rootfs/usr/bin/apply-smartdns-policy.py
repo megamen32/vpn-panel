@@ -21,11 +21,36 @@ POLICY_KEYS = ("rules", "policyRevision", "defaultRoute", "localDefaultRoute", "
 LAN_DNS_PEERS = {"10.77.0.10", "10.77.0.12", "10.77.0.40", "10.77.0.11", "127.0.0.1", "::1", "0.0.0.0"}
 
 
+def policy_fields(source, engine):
+    if engine is None:
+        return POLICY_KEYS
+    if not os.path.isabs(engine):
+        raise RuntimeError("policy projection engine requires an absolute path")
+    presence = {key: key in source for key in POLICY_KEYS[2:]}
+    try:
+        completed = subprocess.run(
+            [engine, "smartdns-policy-projection", "--json"],
+            input=json.dumps(presence), capture_output=True, check=True, text=True, timeout=5,
+        )
+        if len(completed.stdout) > 256:
+            raise ValueError("oversized reply")
+        selected = json.loads(completed.stdout)
+        if not isinstance(selected, list) or selected[:2] != list(POLICY_KEYS[:2]):
+            raise ValueError("missing mandatory fields")
+        if any(not isinstance(key, str) or not presence.get(key, False) for key in selected[2:]):
+            raise ValueError("unexpected policy field")
+        if selected != [key for key in POLICY_KEYS if key in selected]:
+            raise ValueError("unstable policy field order")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise RuntimeError("policy projection engine failed") from error
+    return selected
+
+
 def project_policy(target, source):
     if not isinstance(source.get("rules"), list) or not REVISION.fullmatch(str(source.get("policyRevision", ""))):
         raise ValueError("policy requires an array of rules and a canonical revision")
     result = copy.deepcopy(target)
-    for key in POLICY_KEYS:
+    for key in policy_fields(source, os.environ.get("BEZ_SMARTDNS_POLICY_PROJECTION_ENGINE")):
         if key in source:
             result[key] = copy.deepcopy(source[key])
     for key in ("directDns", "fallbackDns"):

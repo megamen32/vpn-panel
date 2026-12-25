@@ -1,0 +1,13 @@
+<p>Detected public IP: <code>@@0@@</code></p>
+         <form method="post" action="/api/admin/smart-dns/allowlist/add" class="row">
+           <input type="hidden" name="ip" value="@@1@@">
+           <input type="hidden" name="ttlMs" value="86400000">
+           <input type="hidden" name="source" value="@@2@@">
+           <button class="btn" type="submit">Add my current IP (auto-seeded, 24h TTL)</button>
+         </form>
+         <form method="post" action="/api/admin/smart-dns/allowlist/add" class="row" style="margin-top:6px">
+           <input type="hidden" name="ip" value="@@3@@">
+           <input type="hidden" name="source" value="@@4@@">
+           <button class="btn" type="submit">Add my current IP as a temporary manual entry</button>
+           <span class="muted">@@5@@</span>
+         </form>

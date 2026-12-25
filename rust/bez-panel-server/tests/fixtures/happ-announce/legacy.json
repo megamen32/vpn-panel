@@ -1,0 +1,221 @@
+{
+  "overrides": {
+    "Override": "Эмма 💡",
+    "empty": "",
+    "pattern": "[$&][$1][$$][$`][$'][{weekday}]"
+  },
+  "pools": {
+    "monday": [
+      "С {weekday}, {name}! Поехали!",
+      "no-name monday",
+      "до {name} середина {name} / {weekday} monday"
+    ],
+    "friday": [
+      "{weekday}, {name}. Держитесь, выходные уже близко.",
+      "no-name friday",
+      "до {name} середина {name} / {weekday} friday"
+    ],
+    "weekend": [
+      "Выходные начались, {name}! Отдыхайте.",
+      "no-name weekend",
+      "до {name} середина {name} / {weekday} weekend"
+    ],
+    "morning": [
+      "{name}, доброе утро! Кофе уже скучает без вас.",
+      "no-name morning",
+      "до {name} середина {name} / {weekday} morning"
+    ],
+    "day": [
+      "{name}, день в разгаре! Успевайте всё, что наметили.",
+      "no-name day",
+      "до {name} середина {name} / {weekday} day"
+    ],
+    "evening": [],
+    "night": [
+      "{name}, доброй ночи! День закончился, и это хорошая новость.",
+      "no-name night",
+      "до {name} середина {name} / {weekday} night"
+    ],
+    "general": [
+      "{name}, подключение стабильное. Настроение — в ваших руках.",
+      "no-name general",
+      "до {name} середина {name} / {weekday} general"
+    ],
+    "oleg": [
+      "Олег, привет из места ограничения свободы! VPN работает.",
+      "no-name oleg",
+      "до {name} середина {name} / {weekday} oleg"
+    ]
+  },
+  "cases": [
+    {
+      "login": "Override",
+      "display": "not used",
+      "weekday": 2,
+      "hour": 7,
+      "draws": [
+        0.12,
+        0.99999,
+        0.3
+      ],
+      "header": "base64:0LTQviDQrdC80LzQsCDwn5KhINGB0LXRgNC10LTQuNC90LAg0K3QvNC80LAg8J+SoSAvINCy0YLQvtGA0L3QuNC6IG1vcm5pbmc=",
+      "unused": 1
+    },
+    {
+      "login": "override",
+      "display": "Тест по регистру",
+      "weekday": 2,
+      "hour": 6,
+      "draws": [
+        0.12,
+        0,
+        0.3
+      ],
+      "header": "base64:0KLQtdGB0YIg0L/QviDRgNC10LPQuNGB0YLRgNGDLCDQtNC+0LHRgNC+0Lkg0L3QvtGH0LghINCU0LXQvdGMINC30LDQutC+0L3Rh9C40LvRgdGPLCDQuCDRjdGC0L4g0YXQvtGA0L7RiNCw0Y8g0L3QvtCy0L7RgdGC0Ywu",
+      "unused": 1
+    },
+    {
+      "login": "empty",
+      "display": "Имя при пустой настройке",
+      "weekday": 2,
+      "hour": 22,
+      "draws": [
+        0.12,
+        0.9,
+        0.3
+      ],
+      "header": "base64:0LTQviDQmNC80Y8g0L/RgNC4INC/0YPRgdGC0L7QuSDQvdCw0YHRgtGA0L7QudC60LUg0YHQtdGA0LXQtNC40L3QsCDQmNC80Y8g0L/RgNC4INC/0YPRgdGC0L7QuSDQvdCw0YHRgtGA0L7QudC60LUgLyDQstGC0L7RgNC90LjQuiBuaWdodA==",
+      "unused": 1
+    },
+    {
+      "login": "pattern",
+      "display": "not used",
+      "weekday": 3,
+      "hour": 12,
+      "draws": [
+        0.12,
+        0.99999,
+        0.3
+      ],
+      "header": "base64:0LTQviBbe25hbWV9XVskMV1bJF1b0LTQviBdWyDRgdC10YDQtdC00LjQvdCwIHtuYW1lfSAvINGB0YDQtdC00YMgZGF5XVvRgdGA0LXQtNGDXSDRgdC10YDQtdC00LjQvdCwIFt7bmFtZX1dWyQxXVskXVvQtNC+IHtuYW1lfSDRgdC10YDQtdC00LjQvdCwIF1bIC8g0YHRgNC10LTRgyBkYXldW9GB0YDQtdC00YNdIC8g0YHRgNC10LTRgyBkYXk=",
+      "unused": 1
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 1,
+      "hour": 11,
+      "draws": [
+        0.2,
+        0.399999,
+        0.9
+      ],
+      "header": "base64:0LTQviDQlNC10L3RjCDRgdC10YDQtdC00LjQvdCwINCU0LXQvdGMIC8g0L/QvtC90LXQtNC10LvRjNC90LjQuiBtb25kYXk=",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 1,
+      "hour": 11,
+      "draws": [
+        0.2,
+        0.4,
+        0.9
+      ],
+      "header": "base64:0LTQviDQlNC10L3RjCDRgdC10YDQtdC00LjQvdCwINCU0LXQvdGMIC8g0L/QvtC90LXQtNC10LvRjNC90LjQuiBtb3JuaW5n",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 5,
+      "hour": 17,
+      "draws": [
+        0.2,
+        0.399999,
+        0.9
+      ],
+      "header": "base64:0LTQviDQlNC10L3RjCDRgdC10YDQtdC00LjQvdCwINCU0LXQvdGMIC8g0L/Rj9GC0L3QuNGG0YMgZnJpZGF5",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 5,
+      "hour": 17,
+      "draws": [
+        0.2,
+        0.4,
+        0.9
+      ],
+      "header": "base64:0LTQviDQlNC10L3RjCDRgdC10YDQtdC00LjQvdCwINCU0LXQvdGMIC8g0L/Rj9GC0L3QuNGG0YMgZ2VuZXJhbA==",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 6,
+      "hour": 5,
+      "draws": [
+        0.2,
+        0.599999,
+        0.9
+      ],
+      "header": "base64:0LTQviDQlNC10L3RjCDRgdC10YDQtdC00LjQvdCwINCU0LXQvdGMIC8g0YHRg9Cx0LHQvtGC0YMgd2Vla2VuZA==",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "День",
+      "weekday": 0,
+      "hour": 20,
+      "draws": [
+        0.2,
+        0.6,
+        0.9
+      ],
+      "header": "base64:0LTQviDQlNC10L3RjCDRgdC10YDQtdC00LjQvdCwINCU0LXQvdGMIC8g0LLQvtGB0LrRgNC10YHQtdC90YzQtSBnZW5lcmFs",
+      "unused": 0
+    },
+    {
+      "login": "oLeG",
+      "display": "Имя",
+      "weekday": 3,
+      "hour": 21,
+      "draws": [
+        0.699999,
+        0.9,
+        0.4
+      ],
+      "header": "base64:0LTQviDQmNC80Y8g0YHQtdGA0LXQtNC40L3QsCDQmNC80Y8gLyDRgdGA0LXQtNGDIG9sZWc=",
+      "unused": 1
+    },
+    {
+      "login": "oLeG",
+      "display": "Имя",
+      "weekday": 3,
+      "hour": 21,
+      "draws": [
+        0.7,
+        0.119999,
+        0.9
+      ],
+      "header": "base64:0LTQviDQmNC80Y8g0YHQtdGA0LXQtNC40L3QsCDQmNC80Y8gLyDRgdGA0LXQtNGDIG9sZWc=",
+      "unused": 0
+    },
+    {
+      "login": "ordinary",
+      "display": "Имя",
+      "weekday": 2,
+      "hour": 7,
+      "draws": [
+        0.119999,
+        0.9,
+        0.4
+      ],
+      "header": "base64:0LTQviDQmNC80Y8g0YHQtdGA0LXQtNC40L3QsCDQmNC80Y8gLyDQstGC0L7RgNC90LjQuiBvbGVn",
+      "unused": 1
+    }
+  ]
+}

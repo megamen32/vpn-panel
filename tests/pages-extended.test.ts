@@ -110,10 +110,21 @@ const basePolicy: SmartDnsPolicy = {
 };
 
 test("public install page documents Windows and macOS install and update commands", async () => {
-  const { installPage } = await import("../src/pages.js");
-  const html = installPage("https://vpn.example.com/");
+  const [{ default: fastify }, { registerPublicInstallRoute }] = await Promise.all([
+    import("fastify"), import("../src/server.js"),
+  ]);
+  const app = fastify();
+  let html: string;
+  try {
+    await registerPublicInstallRoute(app, "https://vpn.example.com/");
+    const response = await app.inject({ method: "GET", url: "/install" });
+    assert.equal(response.statusCode, 200);
+    html = response.body;
+  } finally {
+    await app.close();
+  }
 
-  assert.match(html, /BezVPN: установка и обновление/);
+  assert.match(html, /Bez VPN: установка и обновление/);
   assert.match(html, /\/install\/bez-windows/);
   assert.match(html, /\/install\/bez/);
   // The installer needs a personal token, and a credential must not travel in a URL.
@@ -127,8 +138,7 @@ test("public install page documents Windows and macOS install and update command
 });
 
 test("public landing page leads a user to installation without exposing admin", async () => {
-  const { landingPage } = await import("../src/pages.js");
-  const html = landingPage("https://vpn.example.com/");
+  const html = await readFile(new URL("../rust/bez-panel-server/src/presentation_assets/landing.html", import.meta.url), "utf8");
   assert.match(html, /Интернет работает как обычно/);
   assert.match(html, /href="\/install"/);
   assert.match(html, /block → direct → proxy/);
@@ -254,16 +264,55 @@ test("sidebar keeps endpoint navigation inside the unified test center", async (
   assert.ok(html.includes('href="/admin/tests#current-endpoints"'));
   assert.ok(html.includes('href="/install"'));
   assert.ok(!html.includes('href="/admin/xray-policy"'));
-  assert.ok(html.includes("Download BezVPN"));
+  assert.ok(html.includes("Download Bez"));
 });
 
-test("Xray policy page points clients to the unified rules editor", async () => {
-  const { xrayPolicyPage } = await import("../src/pages.js");
-  const html = xrayPolicyPage({ policy: basePolicy });
+test("old Xray policy URL retains the protected Fastify redirect", async () => {
+  // Built at run time: the public export rewrites literal cookie headers.
+  const session = (id: string) => ["vpn_panel_sid", id].join("=");
+  const [{ default: fastify }, { default: cookie }, { requireRole }] = await Promise.all([
+    import("fastify"), import("@fastify/cookie"), import("../src/auth.js"),
+  ]);
+  const source = await readFile(new URL("../src/server.ts", import.meta.url), "utf8");
+  const opener = '  app.get("/admin/xray-policy",';
+  const start = source.indexOf(opener);
+  const close = source.indexOf("\n  });", start);
+  assert.ok(start >= 0 && close > start);
+  let queries = 0;
+  const pool = {
+    async query(_sql: string, [id]: string[]) {
+      queries++;
+      assert.ok(id === "fixture-admin" || id === "fixture-user");
+      return { rows: [{ role: id === "fixture-admin" ? "admin" : "user" }] };
+    },
+  };
+  const app = fastify();
+  await app.register(cookie);
+  new Function("app", "pool", "requireRole", source.slice(start, close + "\n  });".length))(app, pool, requireRole);
+  try {
+    const url = "/admin/xray-policy";
+    const anonymous = await app.inject({ url, headers: { accept: "text/html" } });
+    assert.equal(anonymous.statusCode, 302);
+    assert.equal(anonymous.headers.location, "/admin");
+    assert.equal(queries, 0);
+    const wrongRole = await app.inject({
+      url,
+      headers: { accept: "application/json", cookie: session("fixture-user") },
+    });
+    assert.equal(wrongRole.statusCode, 401);
+    assert.deepEqual(wrongRole.json(), { error: "unauthorized" });
+    assert.equal(wrongRole.headers.location, undefined);
+    const admin = await app.inject({ url, headers: { cookie: session("fixture-admin") } });
+    assert.equal(admin.statusCode, 302);
+    assert.equal(admin.headers.location, "/admin/smart-dns#smart-dns-check");
+    assert.equal(admin.body, "");
+    assert.equal(queries, 2);
+    assert.equal((await app.inject({ method: "POST", url })).statusCode, 404);
+    assert.equal(queries, 2);
+  } finally { await app.close(); }
 
-  assert.ok(html.includes("Client Xray policy"));
-  assert.ok(html.includes('/admin/smart-dns'));
-  assert.ok(html.includes("rules"));
+  const pages = await import("../src/pages.js");
+  assert.ok(!("xrayPolicyPage" in pages), "unreachable renderer must not remain exported");
 });
 
 test("admin pages share the persistent sidebar shell", async () => {

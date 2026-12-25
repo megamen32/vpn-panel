@@ -46,14 +46,9 @@ pub(super) fn view(telemetry: bool) -> Value {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let session = support.session.as_ref().filter(|session| active(session));
-    json!({"telemetryEnabled":telemetry,"telemetryAsked":telemetry_asked(),"supportAvailable":support.worker,
+    json!({"telemetryEnabled":telemetry,"supportAvailable":support.worker,
         "supportEnabled":session.is_some(),"consentUntil":session.map(|session|session.until.as_str()),
         "lastAction":support.last_action,"lastReport":support.last_report})
-}
-/// The choice is written down as soon as the person makes it, either way. An
-/// unreadable folder counts as asked, so nobody sees the question every time.
-fn telemetry_asked() -> bool {
-    crate::native_cli::state_dir().map_or(true, |root| root.join("telemetry").exists())
 }
 fn valid_uuid(value: &str) -> bool {
     value.len() == 36
@@ -290,78 +285,18 @@ pub(super) fn report_measurements(receipt: &Value) {
     });
 }
 
-/// Names the panel accepts, see `deviceStateSchema` in `src/bez-support.ts`.
-const PLATFORM: &str = if cfg!(target_os = "macos") {
-    "macos"
-} else if cfg!(windows) {
-    "windows"
-} else {
-    "linux"
-};
-const ARCH: &str = if cfg!(target_arch = "aarch64") {
-    "arm64"
-} else {
-    "x64"
-};
-/// The latest failure as a fixed code, never with a site or an address.
-fn last_error(snapshot: &Value) -> Option<Value> {
-    let incident = &snapshot["connectionCheck"]["lastIncident"];
-    let code = incident["code"].as_str().filter(|value| {
-        [
-            "no-internet",
-            "no-exit",
-            "chosen-exit",
-            "path",
-            "engine",
-            "mode-failed",
-        ]
-        .contains(value)
-    })?;
-    let at = incident["atUnixMs"].as_u64()? / 1000;
-    Some(
-        json!({"code":code,"mode":known_connection(incident["mode"].as_str()),
-        "at":operations::format_utc(at)}),
-    )
-}
-fn known_connection(value: Option<&str>) -> &str {
-    value
-        .filter(|value| {
-            [
-                "off",
-                "local",
-                "global",
-                "vpn",
-                "smart-dns",
-                "http",
-                "socks",
-            ]
-            .contains(value)
-        })
-        .unwrap_or("unknown")
-}
-pub(super) fn device_state(snapshot: &Value) -> Value {
-    let state = reported_state(snapshot);
-    match last_error(snapshot) {
-        Some(error) => {
-            let mut state = state;
-            state["lastError"] = error;
-            state
-        }
-        None => state,
-    }
-}
-fn reported_state(snapshot: &Value) -> Value {
+fn device_state(snapshot: &Value) -> Value {
     let profile = snapshot["routing"]["mode"].as_str().unwrap_or("unknown");
-    let connection = known_connection(snapshot["connection"].as_str());
+    let connection = snapshot["connection"].as_str().unwrap_or("unknown");
     let strategy = snapshot["endpoint"]["strategy"]
         .as_str()
         .unwrap_or("manual");
     let active = snapshot["endpoint"]["active"]
         .as_str()
         .filter(|value| valid_tag(value));
-    json!({"platform":PLATFORM,"arch":ARCH,"version":super::runtime_release_version(),"running":snapshot["running"]==true,
+    json!({"platform":"macos","version":super::runtime_release_version(),"running":snapshot["running"]==true,
         "profile":if ["smart","full","except-ru","custom","all","ru"].contains(&profile){profile}else{"unknown"},
-        "connection":connection,
+        "connection":if ["off","local","global","vpn","smart-dns","http","socks"].contains(&connection){connection}else{"unknown"},
         "strategy":if ["leastping","maxspeed","balanced","manual"].contains(&strategy){strategy}else{"unknown"},
         "activeRoutes":active.map(|endpoint|vec![json!({"group":"main","endpoint":endpoint})]).unwrap_or_default(),
         "diagnostics":{"status":snapshot["autoHeal"]["state"]["status"].as_str().filter(|value|
@@ -444,12 +379,7 @@ fn expires_at(value: &str) -> Option<u64> {
     let days = era * 146097 + doe - 719468;
     u64::try_from(days * 86400 + hour * 3600 + minute * 60 + second).ok()
 }
-fn claim(
-    session: &mut Session,
-    key: &str,
-    offer: &Value,
-    platform: &str,
-) -> Option<(String, String, Value)> {
+fn claim(session: &mut Session, key: &str, offer: &Value) -> Option<(String, String, Value)> {
     if session.key != key || !active(session) {
         return None;
     }
@@ -463,7 +393,7 @@ fn claim(
         .to_ascii_lowercase();
     let action = offer["action"].as_str()?;
     let actions: Value = serde_json::from_str(include_str!("assets/support.json")).ok()?;
-    let payload = actions[action][platform].as_object()?.clone();
+    let payload = actions[action]["macos"].as_object()?.clone();
     let expiry = expires_at(offer["expiresAt"].as_str()?)?;
     let current = now();
     if expiry <= current
@@ -479,7 +409,7 @@ fn claim(
 fn admit(key: &str, offer: &Value) -> Option<(String, String, Value)> {
     let mut support = state().lock().ok()?;
     let session = support.session.as_mut()?;
-    let result = claim(session, key, offer, PLATFORM)?;
+    let result = claim(session, key, offer)?;
     support.last_action =
         Some(json!({"action":result.1,"status":"running","at":operations::utc_stamp()}));
     Some(result)
@@ -659,38 +589,32 @@ mod tests {
             "expiresAt":operations::format_utc(now()+30)});
         let mut unknown = offer.clone();
         unknown["action"] = json!("arbitrary-command");
-        assert!(claim(&mut session, &key, &unknown, "macos").is_none());
+        assert!(claim(&mut session, &key, &unknown).is_none());
         let mut injected = offer.clone();
         injected["command"] = json!("id");
-        assert!(claim(&mut session, &key, &injected, "macos").is_none());
-        assert!(claim(&mut session, &"b".repeat(64), &offer, "macos").is_none());
+        assert!(claim(&mut session, &key, &injected).is_none());
+        assert!(claim(&mut session, &"b".repeat(64), &offer).is_none());
         let mut expired = offer.clone();
         expired["expiresAt"] = json!(operations::format_utc(now() - 1));
-        assert!(claim(&mut session, &key, &expired, "macos").is_none());
-        let (_, action, payload) =
-            claim(&mut session, &key, &offer, "macos").expect("valid typed offer");
+        assert!(claim(&mut session, &key, &expired).is_none());
+        let (_, action, payload) = claim(&mut session, &key, &offer).expect("valid typed offer");
         assert_eq!(action, "profile-smart");
         assert_eq!(payload, json!({"action":"profile","value":"smart"}));
         assert!(
-            claim(&mut session, &key, &offer, "macos").is_none(),
+            claim(&mut session, &key, &offer).is_none(),
             "replay rejected"
         );
-        let mut proxy = offer.clone();
-        proxy["id"] = json!("21234567-89ab-cdef-0123-456789abcdef");
-        proxy["action"] = json!("connection-http");
-        let (_, _, payload) = claim(&mut session, &key, &proxy, "windows").expect("windows offer");
-        assert_eq!(payload, json!({"action":"connection","value":"global"}));
         let mut next = offer.clone();
         next["id"] = json!("11234567-89ab-cdef-0123-456789abcdef");
         session.expires = now() - 1;
         assert!(
-            claim(&mut session, &key, &next, "macos").is_none(),
+            claim(&mut session, &key, &next).is_none(),
             "wall-clock expiry rejected"
         );
         session.expires = now() + 60;
         session.deadline = Instant::now() - Duration::from_secs(1);
         assert!(
-            claim(&mut session, &key, &next, "macos").is_none(),
+            claim(&mut session, &key, &next).is_none(),
             "monotonic expiry rejected"
         );
     }
@@ -710,27 +634,6 @@ mod tests {
         let wire = serde_json::to_string(&batches).unwrap();
         assert!(!wire.contains("must-not-leak"));
         assert!(!wire.contains("private.example"));
-    }
-
-    // Protects: the panel sees the real system and the latest failure, and
-    // nothing else from the failure record can leave the computer.
-    #[test]
-    fn device_reports_name_the_real_system_and_the_latest_failure() {
-        let snapshot = json!({"connection":"global","running":true,"connectionCheck":{
-            "message":"example.com не открывается",
-            "lastIncident":{"code":"no-exit","mode":"vpn","atUnixMs":1_000_u64,"site":"example.com"}}});
-        let state = device_state(&snapshot);
-        assert_eq!(state["platform"], std::env::consts::OS);
-        assert!(["arm64", "x64"].contains(&state["arch"].as_str().unwrap()));
-        assert_eq!(
-            state["lastError"],
-            json!({"code":"no-exit","mode":"vpn","at":"1970-01-01T00:00:01Z"})
-        );
-        assert!(!state.to_string().contains("example.com"));
-        for incident in [json!(null), json!({"code":"example.com","atUnixMs":1})] {
-            let state = device_state(&json!({"connectionCheck":{"lastIncident":incident}}));
-            assert!(state.get("lastError").is_none());
-        }
     }
 
     #[tokio::test]

@@ -1,0 +1,40 @@
+
+    <div class="page-header">
+      <h2>Smart DNS routing</h2>
+      <p>The global DNS policy for every client: direct / Smart Edge selection. This is not a full VPN tunnel.</p>
+    </div>
+
+    <div class="card" style="border-color:var(--warning)">
+      <div class="card-header"><h3>Applicability boundary</h3><span class="tag tag-warning">DNS ≠ app E2E</span></div>
+      <p style="font-size:13px;color:var(--text-secondary)">SmartDNS works well against DNS/IP restrictions as long as the protocol itself is not blocked by DPI. A successful DNS answer or a <code>proxy</code> route confirms the DNS/control plane only. Services with the <code>local-proxy</code> policy are unsupported under active SNI/DPI through the public Smart Edge and are routed to the LAN Xray only.</p>
+    </div>
+
+    @@RESTRICTED@@
+
+    @@DRAFT@@
+    @@GEO@@
+
+    @@ROUTE_ERROR@@
+    @@EDGE_MESSAGE@@
+    @@EDGE_ERROR@@
+
+    @@EDGE@@
+
+    @@ROUTE_CHECK@@
+
+    @@DELIVERY@@
+    @@RULES@@
+  @@QUICK@@
+
+    <div class="card">
+      <div class="card-header"><h3>Expected DNS routes</h3></div>
+      <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">The result below shows the decision of the policy engine, not the availability of the site or the app.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:13px">
+        <div><code>telegram.org</code> → <span class="tag tag-info">proxy</span></div>
+        <div><code>chatgpt.com</code> → <span class="tag tag-info">proxy</span></div>
+        <div><code>instagram.com</code> → <span class="tag tag-warning">local-proxy</span></div>
+        <div><code>youtube.com</code> → <span class="tag tag-warning">local-proxy</span></div>
+        <div><code>ya.ru</code> → <span class="tag tag-success">direct</span></div>
+        <div><code>yandex.ru</code> → <span class="tag tag-success">direct</span></div>
+      </div>
+    </div>

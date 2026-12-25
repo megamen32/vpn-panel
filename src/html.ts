@@ -28,11 +28,8 @@ export function sidebarHtml(currentPath: string): string {
         <a href="/admin/vps" class="sidebar-link ${isActive('/admin/vps')}">
           <span>Servers</span>
         </a>
-        <a href="/admin/devices" class="sidebar-link ${isActive('/admin/devices')}">
-          <span>BezVPN versions</span>
-        </a>
         <a href="/install" class="sidebar-link">
-          <span>Download BezVPN</span>
+          <span>Download Bez</span>
         </a>
       </div>
       <div class="sidebar-section">

@@ -18,6 +18,7 @@ const SCHEMA_VERSION: u16 = 1;
 enum GatewayCommand {
     Probe,
     Plan,
+    Schedule,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -62,9 +63,13 @@ fn command(arguments: &[String]) -> Result<Option<GatewayCommand>, Box<dyn Error
     let selected = match arguments.first().map(String::as_str) {
         Some("gateway-probe") => GatewayCommand::Probe,
         Some("gateway-plan") => GatewayCommand::Plan,
+        Some("telegram-probe-schedule") => GatewayCommand::Schedule,
         _ => return Ok(None),
     };
     if arguments.len() != 2 || arguments[1] != "--json" {
+        if selected == GatewayCommand::Schedule {
+            return Err(invalid("expected telegram-probe-schedule --json"));
+        }
         return Err(invalid(
             "expected gateway-probe --json or gateway-plan --json",
         ));
@@ -102,6 +107,9 @@ async fn execute_input(selected: GatewayCommand, input: &[u8]) -> Result<String,
         return Err(invalid("gateway JSON input exceeds 256 KiB"));
     }
     let output = match selected {
+        GatewayCommand::Schedule => {
+            return bez_plan::telegram_probe_schedule::execute(&["--json".to_owned()], input);
+        }
         GatewayCommand::Plan => {
             let request: TelegramPlanRequest = serde_json::from_slice(input)?;
             serde_json::to_string(&plan(&request)?)?
@@ -137,11 +145,18 @@ async fn execute_input(selected: GatewayCommand, input: &[u8]) -> Result<String,
     Ok(format!("{output}\n"))
 }
 
-/// Handle only the two exact JSON gateway commands.
+/// Handle only the exact JSON gateway commands.
 ///
 /// Unrelated commands return None without reading stdin. Invalid input is a
 /// command error; a completed negative probe is valid JSON and a normal exit.
 pub async fn execute(arguments: &[String]) -> Result<Option<String>, Box<dyn Error>> {
+    if arguments
+        .first()
+        .is_some_and(|command| command == "proxy5-cache-health")
+    {
+        return bez_plan::proxy5_cache_health::execute(&arguments[1..], std::io::stdin().lock())
+            .map(Some);
+    }
     let Some(selected) = command(arguments)? else {
         return Ok(None);
     };

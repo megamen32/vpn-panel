@@ -2,6 +2,52 @@
 """Register the managed three-server fleet without printing transport credentials."""
 import json, os, pathlib, sys, datetime
 
+def fixture_operator():
+    # Branch before any registry, real secure, or historical SSH-key read.
+    import subprocess
+    path = pathlib.Path(os.environ.get("VPN_PANEL_SECURE_CONFIG", ""))
+    operator = pathlib.Path(os.environ.get("VPN_PANEL_SECURE_FIXTURE_OPERATOR", ""))
+    if (path.name != "secure.json" or path.parent.parent != pathlib.Path("/tmp")
+            or not path.parent.name.startswith("bezvpn-legacy-fence-")
+            or not operator.is_absolute() or operator.name != "secure_fleet_operator_fixture"
+            or not operator.is_file()):
+        raise SystemExit("secure fleet fixture operator denied")
+    args = sys.argv[1:]
+    def invoke(mode, revisions, selected):
+        try:
+            r = subprocess.run([str(operator), mode, str(path.parent), *revisions, *selected],
+                capture_output=True, timeout=10, env={"PATH":"/usr/bin:/bin", "HOME":str(path.parent)})
+            if r.returncode != 0:
+                raise ValueError()
+            value = json.loads(r.stdout)
+            if value.get("fixtureOnly") is not True:
+                raise ValueError()
+            for field in ("revision", "candidateRevision"):
+                if field in value and (len(value[field]) != 64 or any(c not in "0123456789abcdef" for c in value[field])):
+                    raise ValueError()
+            return value
+        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+            raise SystemExit("secure fleet fixture operator denied")
+    if args and args[0] == "--rollback-fixture":
+        if len(args) < 3 or invoke("rollback", args[1:3], args[3:]).get("status") != "rolled-back":
+            raise SystemExit("secure fleet fixture operator denied")
+        print("fixture rollback confirmed")
+        return
+    observed = invoke("inspect", [], args)
+    if observed["status"] == "unchanged":
+        print("fleet registration unchanged")
+        return
+    if observed["status"] != "reviewed":
+        raise SystemExit("secure fleet fixture operator denied")
+    applied = invoke("apply", [observed["revision"], observed["candidateRevision"]], args)
+    if applied["status"] != "applied":
+        raise SystemExit("secure fleet fixture operator denied")
+    print("fixture fleet applied; protected digest backup committed")
+
+if os.environ.get("VPN_PANEL_LEGACY_SECURE_FIXTURE") == "1":
+    fixture_operator()
+    raise SystemExit(0)
+
 root = pathlib.Path(__file__).resolve().parent.parent
 fleet = json.loads((root / 'deploy/vpn-fleet.json').read_text())
 path = pathlib.Path(os.environ.get('VPN_PANEL_SECURE_CONFIG', '/etc/vpn-panel/secure.json'))

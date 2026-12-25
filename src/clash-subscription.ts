@@ -448,6 +448,7 @@ export function clashSubscription(
 
   const header = [
     `${PRODUCT_NAME} · подписка Clash.Meta (mihomo)`,
+    `Продукт: ${PRODUCT_NAME} — российские адреса напрямую, весь остальной трафик через VPN.`,
     `Режим: ${mode} (${mode === "ru" ? "российские адреса напрямую, остальное через VPN" : "весь трафик через VPN"})`,
     ...(mode === "ru" ? ["Geo-базы обновляются с панели: GEOIP,RU и GEOSITE,category-ru работают на любом клиенте."] : []),
     ...skipped.map((item) => `Пропущено: ${item.endpointId} — ${item.reason}`),

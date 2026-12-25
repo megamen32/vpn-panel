@@ -42,7 +42,7 @@ panel_env_path="${VPN_PANEL_ENV_PATH:-/home/vpnuser/apps/vpn-panel/.env}"
 smart_dns_sync_url="${HAOS_SMART_EDGE_SYNC_URL:-http://10.77.0.11:30130/api/internal/smart-dns/clients}"
 transport_renderer="${HAOS_SMART_EDGE_TRANSPORT_RENDERER:-$panel_dir/node_modules/.bin/tsx}"
 transport_renderer_source="$panel_dir/src/cli/render-haos-finland-transport.ts"
-policy_exporter=/usr/local/lib/vpn-panel/bez-panel-server
+policy_exporter_source="$panel_dir/src/cli/export-smart-dns-policy.ts"
 standby_container=vpn-smart-edge-standby
 policy_helper=/usr/bin/apply-smartdns-policy.py
 
@@ -110,10 +110,8 @@ validate_inputs() {
     valid_ipv4 "$smart_dns_public_edge_ip" || die "invalid public SmartDNS edge IPv4 address"
     [[ "$smart_dns_sync_url" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || die "invalid SmartDNS sync URL"
     non_local_ipv4 "$smart_dns_public_edge_ip" || die "public SmartDNS edge IPv4 address must not be local"
-    if [[ ${1:-} != policy ]]; then
-        [[ -x "$transport_renderer" ]] || die "HAOS transport renderer is not executable"
-        [[ -s "$transport_renderer_source" ]] || die "HAOS Finland transport renderer is missing"
-    fi
+    [[ -x "$transport_renderer" ]] || die "HAOS transport renderer is not executable"
+    [[ -s "$transport_renderer_source" ]] || die "HAOS Finland transport renderer is missing"
 }
 
 haos_ssh() {
@@ -293,7 +291,7 @@ panel_edge_auth_token() {
 }
 
 canonical_policy_revision() {
-    policy_ssh "'$policy_exporter' export-smart-dns-policy --file '$panel_policy_path' --revision"
+    policy_ssh "'$transport_renderer' '$policy_exporter_source' --file '$panel_policy_path' --revision"
 }
 
 assert_policy_revision() {
@@ -310,7 +308,7 @@ policy_payload() {
     token="$(panel_edge_auth_token)" || return 1
     # Only the target helper's explicit policy whitelist may be projected.
     # Source listeners/upstreams/proxies never replace the target topology.
-    policy_ssh "'$policy_exporter' export-smart-dns-policy --file '$panel_policy_path' | jq -ec --slurpfile base '$policy_path' --arg sync_url '$smart_dns_sync_url' '. as \$policy | \$base[0] | .rules = \$policy.rules | .policyRevision = \$policy.revision | (if .sync then .sync.url = \$sync_url else . end)'" |
+    policy_ssh "'$transport_renderer' '$policy_exporter_source' --file '$panel_policy_path' | jq -ec --slurpfile base '$policy_path' --arg sync_url '$smart_dns_sync_url' '. as \$policy | \$base[0] | .rules = \$policy.rules | .policyRevision = \$policy.revision | (if .sync then .sync.url = \$sync_url else . end)'" |
         jq -ec --rawfile edge_token <(printf '%s' "$token") '.edgeAuth.token = $edge_token'
 }
 
@@ -327,7 +325,7 @@ reload_runtime_policy() {
 }
 
 run_policy_apply() {
-    validate_inputs policy
+    validate_inputs
     local container revision previous_haos previous_standby haos_status standby_status
     container="$(remote_container)"
     [[ -n "$container" ]] || die "Smart Edge container is absent"

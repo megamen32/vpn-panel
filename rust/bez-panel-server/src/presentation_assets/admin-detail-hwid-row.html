@@ -1,0 +1,13 @@
+<div class="link-item">
+        <div class="link-item-header">
+          <div>
+            <span class="link-item-label" style="font-family:monospace;font-size:12px">@@0@@</span>
+            @@1@@
+            @@2@@
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0">
+            <span class="tag @@3@@">@@4@@</span>
+            <button class="btn btn-ghost btn-sm" onclick="if(confirm('Delete this HWID?')) postJson('/api/admin/users/@@5@@/happ/hwid/@@6@@/delete',{}).then(()=>location.reload())">Delete</button>
+          </div>
+        </div>
+      </div>

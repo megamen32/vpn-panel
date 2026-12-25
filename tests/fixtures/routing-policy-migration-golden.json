@@ -1,0 +1,110 @@
+{
+  "summary": {
+    "migrated": true,
+    "rules": 7,
+    "domainExact": 5,
+    "domainSuffix": 2,
+    "geo": 0,
+    "written": false
+  },
+  "writtenSummary": {
+    "migrated": true,
+    "rules": 7,
+    "domainExact": 5,
+    "domainSuffix": 2,
+    "geo": 0,
+    "written": true
+  },
+  "rules": [
+    {
+      "id": "domain-exact-Direct-Example-Test-direct",
+      "text": "direct.example.test",
+      "match": "exact",
+      "through": [
+        "direct"
+      ],
+      "conditions": [
+        "externalDns",
+        "internalDns",
+        "vpn"
+      ]
+    },
+    {
+      "id": "domain-exact-Direct-Example-Test-direct-1",
+      "text": "direct.example.test",
+      "match": "exact",
+      "through": [
+        "direct"
+      ],
+      "conditions": [
+        "externalDns",
+        "internalDns",
+        "vpn"
+      ]
+    },
+    {
+      "id": "geo.example.tes-exact-geo-example-test-direct",
+      "text": "geo.example.test",
+      "match": "exact",
+      "through": [
+        "direct"
+      ],
+      "conditions": [
+        "externalDns",
+        "internalDns",
+        "vpn"
+      ]
+    },
+    {
+      "id": "domain-exact-example-test-direct",
+      "text": "ä.example.test",
+      "match": "exact",
+      "through": [
+        "direct"
+      ],
+      "conditions": [
+        "externalDns",
+        "internalDns",
+        "vpn"
+      ]
+    },
+    {
+      "id": "domain-suffix-remote-example-test-vusa",
+      "text": "remote.example.test",
+      "match": "suffix",
+      "through": [
+        "vusa"
+      ],
+      "conditions": [
+        "externalDns",
+        "internalDns",
+        "vpn"
+      ]
+    },
+    {
+      "id": "domain-exact-vpn-example-test-vpn2",
+      "text": "vpn.example.test",
+      "match": "exact",
+      "through": [
+        "vpn2"
+      ],
+      "conditions": [
+        "externalDns",
+        "internalDns",
+        "vpn"
+      ]
+    },
+    {
+      "id": "domain-suffix-local-example-test-vpn2",
+      "text": "local.example.test",
+      "match": "suffix",
+      "through": [
+        "vpn2"
+      ],
+      "conditions": [
+        "internalDns",
+        "vpn"
+      ]
+    }
+  ]
+}

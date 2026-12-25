@@ -12,6 +12,20 @@ router_dns_script="$panel_dir/deploy/router/dhcp/configure-smart-dns.sh"
 router_dns_pool_script="$panel_dir/deploy/router/dhcp/smart-dns-pool.sh"
 action="${1:---apply}"
 
+render_packaged_router_dns() {
+  node "$panel_dir/scripts/render-openwrt-native-package.mjs" "$panel_dir"     "${BEZ_PANEL_NATIVE_OPENWRT_PACKAGE:-}" "${VPN_PANEL_SMART_DNS_POLICY:-}" "$1"
+}
+
+if [[ "$action" == --openwrt-render-preflight ]]; then
+  [[ $# -eq 2 && -n "$2" ]] || { echo "Use --openwrt-render-preflight with one output path" >&2; exit 2; }
+  [[ -n "${BEZ_PANEL_NATIVE_OPENWRT_PACKAGE:-}" ]] || {
+    echo "--openwrt-render-preflight requires BEZ_PANEL_NATIVE_OPENWRT_PACKAGE" >&2
+    exit 2
+  }
+  render_packaged_router_dns "$2"
+  exit
+fi
+
 mkdir -p "$panel_dir/.tmp"
 router_dns_rules="$(mktemp "$panel_dir/.tmp/openwrt-smart-dns.XXXXXX")"
 trap 'rm -f "$router_dns_rules"' EXIT
@@ -25,7 +39,9 @@ remote_run() {
 
 configure_router_dns() {
   local stage="/root/vpn-panel-smartdns-stage.$$.$RANDOM"
-  sudo -n "$panel_dir/node_modules/.bin/tsx" "$panel_dir/src/cli/render-openwrt-smart-dns.ts" --output "$router_dns_rules" || return 1
+  if [[ -z "${BEZ_PANEL_NATIVE_OPENWRT_PACKAGE:-}" ]]; then
+    sudo -n "$panel_dir/node_modules/.bin/tsx" "$panel_dir/src/cli/render-openwrt-smart-dns.ts" --output "$router_dns_rules" || return 1
+  fi
   ssh -o BatchMode=yes "$router" "umask 077; mkdir '$stage'" || return 1
   scp -q "$router_dns_script" "$router_dns_pool_script" "$router_dns_rules" "$router:$stage/" || return 1
   # The EXIT trap preserves the installer status; cleanup must never turn a
@@ -67,6 +83,9 @@ case "$action" in
     remote_run "--public-alias-${action#--}"
     ;;
   --apply)
+    if [[ -n "${BEZ_PANEL_NATIVE_OPENWRT_PACKAGE:-}" ]]; then
+      render_packaged_router_dns "$router_dns_rules"
+    fi
     remote_run --public-alias-check
     output="$(remote_run --public-alias-apply)"
     printf '%s\n' "$output"
@@ -91,7 +110,7 @@ case "$action" in
     remote_run --rollback "$backup"
     ;;
   *)
-    echo "Usage: $0 [--check|--validate|--apply|--rollback BACKUP_DIR]" >&2
+    echo "Usage: $0 [--check|--validate|--apply|--rollback BACKUP_DIR|--openwrt-render-preflight OUTPUT]" >&2
     exit 2
     ;;
 esac

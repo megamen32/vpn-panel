@@ -150,11 +150,11 @@
     {
       "id": "lan-server44",
       "planTarget": "lan-server44",
-      "label": "server-44 · native Xray",
+      "label": "server-44 · Xray Docker",
       "runner": "ssh",
       "sshHost": "vpnuser@10.77.0.40",
       "sshPort": 22,
-      "mode": "native",
+      "mode": "docker",
       "engine": "xray",
       "enabled": true,
       "probeSchedule": {

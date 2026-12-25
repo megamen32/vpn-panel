@@ -130,12 +130,6 @@ test("support HTTP lifecycle uses isolated PostgreSQL: consent, authorization, o
     const status=await app.inject({method:"POST",url:"/api/user/bez-device-status",headers:{authorization:"Bearer fixture-client-token"},payload:{installation,state}});
     assert.equal(status.statusCode,202);
     assert.equal((await getBezDeviceReports(pool,"102")).devices.length,1);
-    // A panel installed before the Auto mode accepts its action after an upgrade.
-    await pool.query("alter table bez_support_requests drop constraint bez_support_requests_action_check, add constraint bez_support_requests_action_check check (action in ('check','repair','update','connection-http','connection-socks','connection-smart-dns','connection-vpn','profile-smart','profile-full','auto-speed','auto-ping'))");
-    await runMigrations(pool);
-    const macKey="d".repeat(64),mac=supportDeviceId(macKey);
-    await poll({...body,deviceKey:macKey,state:{...state,platform:"macos"}});
-    assert.equal((await admin("auto-balanced","fixture-admin-session",mac)).statusCode,302);
     await pool.query("update accounts set enabled=false where id=102");
     assert.equal((await poll(freshBody)).statusCode,401);
     assert.equal((await admin("check","fixture-admin-session",fresh)).statusCode,409);

@@ -49,9 +49,9 @@ test("installer cards keep admin English and account Russian before and after pu
    }
    const admin=desktopInstallSection({...input,admin:true}),account=desktopInstallSection(input);
    assert.doesNotMatch(admin,/[а-яА-ЯёЁ]/);
-   assert.match(admin,/<h3>Install BezVPN<\/h3>/);
+   assert.match(admin,/<h3>Install Bez<\/h3>/);
    assert.match(admin,/<summary>Installation command<\/summary>/);
-   assert.match(account,/<h3>Установка BezVPN<\/h3>/);
+   assert.match(account,/<h3>Установка Bez<\/h3>/);
    assert.match(account,/<summary>Команда установки<\/summary>/);
    if(published){
     assert.match(admin,/>Download x64<\/a>/);

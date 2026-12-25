@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { planNativeActiveLanRules, validateNativeActiveProjection, type ServiceCatalogLanRule } from "./service-catalog-projection-native-adapter.js";
 
 import type {
   ProjectedScopeRoute,
@@ -17,14 +18,36 @@ export function activeServiceCatalogProjectionPath(): string {
     || path.join(process.cwd(), "data", "service-catalog-active-projection.json");
 }
 
-/** Load and strictly validate the active projection, treating only ENOENT as absent. */
-export async function loadActiveServiceCatalogProjection(filePath = activeServiceCatalogProjectionPath()): Promise<ServiceRoutingProjection | null> {
-  try {
-    return validateActiveServiceCatalogProjection(JSON.parse(await readFile(filePath, "utf8")) as unknown);
-  } catch (error: unknown) {
+async function readActiveProjection(filePath: string): Promise<string | null> {
+  try { return await readFile(filePath, "utf8"); }
+  catch (error: unknown) {
     if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
     throw error;
   }
+}
+
+/** Load and strictly validate the active projection, treating only file ENOENT as absent. */
+export async function loadActiveServiceCatalogProjection(
+  filePath = activeServiceCatalogProjectionPath(),
+  options: { readonly plannerBinary?: string } = { plannerBinary: process.env.BEZ_SERVICE_CATALOG_PROJECTION_BIN },
+): Promise<ServiceRoutingProjection | null> {
+  const raw = await readActiveProjection(filePath);
+  if (raw === null) return null;
+  return options.plannerBinary === undefined
+    ? validateActiveServiceCatalogProjection(JSON.parse(raw) as unknown)
+    : validateNativeActiveProjection(raw, options.plannerBinary);
+}
+
+/** Return native prepared LAN rules when explicitly selected; preserve the legacy renderer otherwise. */
+export async function loadActiveServiceCatalogForLan(
+  filePath = activeServiceCatalogProjectionPath(),
+  options: { readonly plannerBinary?: string } = { plannerBinary: process.env.BEZ_SERVICE_CATALOG_PROJECTION_BIN },
+): Promise<{ projection: ServiceRoutingProjection | null; lanRules?: readonly ServiceCatalogLanRule[] }> {
+  if (options.plannerBinary === undefined) {
+    return { projection: await loadActiveServiceCatalogProjection(filePath, {}) };
+  }
+  const raw = await readActiveProjection(filePath);
+  return raw === null ? { projection: null } : planNativeActiveLanRules(raw, options.plannerBinary);
 }
 
 /** Validate and atomically persist a canonical projection without mutating its input. */

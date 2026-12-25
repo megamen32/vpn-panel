@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { projectRoot } from "./build.mjs";
-import { copyDesktopInstallers, installerPlatforms, requireUpdateKey } from "./desktop-installer-artifacts.mjs";
+import { copyDesktopInstallers, installerPlatforms } from "./desktop-installer-artifacts.mjs";
 import {
   collectArtifacts, compiledVersion, EXTERNAL_RUNTIME_PATHS, MANIFEST_NAME,
   preflightModules, RELEASE_SCHEMA, SOURCE_REPOSITORY, verifyRelease,
@@ -56,7 +56,6 @@ export async function stageRelease({ commit, out, root = projectRoot, envFile, i
     });
     const version = await compiledVersion(stage);
     preflightModules(stage, { envFile });
-    if (installers) await requireUpdateKey(stage,version);
     if (installers) await copyDesktopInstallers(installers,stage,{commit,version,publicSource,platforms:selectedPlatforms});
     const manifest = {
       schema: RELEASE_SCHEMA,
@@ -79,17 +78,41 @@ export async function stageRelease({ commit, out, root = projectRoot, envFile, i
   }
 }
 
+function stageNativePanelCli(args) {
+  const values = new Map();
+  const names = new Set(["--commit", "--out", "--cargo-target", "--profile"]);
+  for (let i = 0; i < args.length; i += 2) {
+    const key = args[i], value = args[i + 1];
+    if (!names.has(key) || !value || value.startsWith("--") || values.has(key)) {
+      throw new Error("Unknown, duplicate or incomplete native panel option");
+    }
+    values.set(key, value);
+  }
+  const commit = values.get("--commit"), out = values.get("--out"), target = values.get("--cargo-target");
+  if (!commit || !out || !target) {
+    throw new Error("--native-panel requires --commit, --out and --cargo-target");
+  }
+  const directory = execFileSync(path.join(projectRoot, "scripts/stage-native-panel.sh"),
+    [commit, out, target, values.get("--profile") ?? "release"],
+    { cwd: projectRoot, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+  return { kind: "native-panel-stage", commit, path: directory };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const options = {};
     const names = { "--commit": "commit", "--out": "out", "--env-file": "envFile", "--installers": "installers", "--public-export": "publicExport", "--installer-platforms": "installerPlatforms" };
     const args = process.argv.slice(2);
-    for (let i = 0; i < args.length; i += 1) {
-      const name = names[args[i]];
-      if (!name || !args[i + 1]) throw new Error("Unknown or incomplete release option");
-      options[name] = args[++i];
+    if (args[0] === "--native-panel") {
+      console.log(JSON.stringify(stageNativePanelCli(args.slice(1))));
+    } else {
+      for (let i = 0; i < args.length; i += 1) {
+        const name = names[args[i]];
+        if (!name || !args[i + 1]) throw new Error("Unknown or incomplete release option");
+        options[name] = args[++i];
+      }
+      console.log(JSON.stringify(await stageRelease(options)));
     }
-    console.log(JSON.stringify(await stageRelease(options)));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

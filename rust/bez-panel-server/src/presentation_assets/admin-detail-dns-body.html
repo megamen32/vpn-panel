@@ -1,0 +1,39 @@
+
+      <div style="display:grid;gap:12px">
+        <div>
+          <label style="display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-bottom:6px">client_id</label>
+          <div class="sub-box">
+            <div class="sub-url" style="font-family:monospace;font-size:13px;word-break:break-all">@@0@@</div>
+            <div class="sub-actions" style="margin-top:8px">
+              <button class="btn btn-secondary btn-sm" onclick="copyText('@@1@@')">Copy client_id</button>
+            </div>
+          </div>
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-bottom:6px">DoH</label>
+          <div class="link-item-url">@@2@@</div>
+          <div class="link-item-actions"><button class="btn btn-secondary btn-sm" onclick="copyText('@@3@@')">Copy DoH URL</button></div>
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-bottom:6px">DoT / Android Private DNS</label>
+          <div class="link-item-url">@@4@@</div>
+          <div class="link-item-actions"><button class="btn btn-secondary btn-sm" onclick="copyText('@@5@@')">Copy DoT host</button></div>
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-bottom:6px">Выборочный DNS / Android Private DNS</label>
+          <div class="link-item-url">smart-@@6@@</div>
+          <div class="link-item-url">https://dns.example.com/dns-query/smart-@@7@@</div>
+        </div>
+        @@8@@
+        <div style="display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:12px">
+          <form method="post" action="/api/admin/users/@@9@@/smart-dns/generate" onsubmit="return confirm('Rotate Smart DNS client_id for this user? Old DNS settings will stop working.')">
+            <button class="btn btn-warning btn-sm" type="submit">Rotate client_id</button>
+          </form>
+          <form method="post" action="/api/admin/users/@@10@@/smart-dns/toggle">
+            <input type="hidden" name="enabled" value="@@11@@">
+            <button class="btn @@12@@ btn-sm" type="submit">@@13@@</button>
+          </form>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted)">Public endpoints: DoH over 443 and DoT over 853. Runtime sync to server-44 must include this client_id in /opt/smart-dns/config.json.</div>
+      </div>
+    @@END@@

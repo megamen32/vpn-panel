@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { stripTypeScriptTypes } from "node:module";
 
 const require = process.env.VPN_PANEL_TEST_PACKAGE
   ? createRequire(process.env.VPN_PANEL_TEST_PACKAGE)
@@ -11,7 +10,7 @@ const require = process.env.VPN_PANEL_TEST_PACKAGE
 const fastify = require("fastify");
 
 const read = (path) => readFile(new URL("../../../src/" + path, import.meta.url), "utf8");
-const [server, html, pages] = await Promise.all([read("server.ts"), read("html.ts"), read("pages.ts")]);
+const server = await read("server.ts");
 function exactFunction(source, start, end) {
   const beginning = source.indexOf(start);
   assert.notEqual(beginning, -1, start);
@@ -19,12 +18,9 @@ function exactFunction(source, start, end) {
   assert.notEqual(boundary, -1, end);
   return source.slice(beginning, boundary).trim();
 }
-const legacy = stripTypeScriptTypes([
-  exactFunction(html, "export function escapeHtml(", "export function sidebarHtml("),
-  exactFunction(html, "export function page(", null),
-  exactFunction(pages, "export function loginPage(", "/** Public product entry point;"),
-].join("\n"));
-const { loginPage } = await import("data:text/javascript;base64," + Buffer.from(legacy).toString("base64"));
+// The packaged HTTP test checks real login HTML bytes separately. This fixture
+// isolates the unchanged trusted resolver/redirect and framework semantics.
+const loginPage = kind => "<p>resolved presentation: " + kind + "</p>";
 const route = exactFunction(server, '  app.get("/login",', '  app.get("/account",');
 const register = new Function("app", "pool", "accountFromRequest", "loginPage", route);
 for (const [label, role, expected] of [

@@ -5,7 +5,10 @@ import {
   withStableDeLane,
   withVusaSmartEdgeLanes,
   type XrayConfigWithRouting,
+  type UsLaneSelector,
+  type VusaEdgePlanner,
 } from "./lan-us-config.js";
+import type { ServiceCatalogLanRule } from "./service-catalog-projection-native-adapter.js";
 import type { ServiceRoutingProjection } from "./service-catalog-activation.js";
 import {
   renderTelegramTransparentLaneCandidate,
@@ -18,7 +21,10 @@ export function renderServer88Config(
   regional: XrayConfigWithRouting,
   options: {
     enabledEndpointIds?: ReadonlySet<string>;
+    selectUsLane?: UsLaneSelector;
+    planVusaEdge?: VusaEdgePlanner;
     serviceCatalog?: ServiceRoutingProjection | null;
+    serviceCatalogLanRules?: readonly ServiceCatalogLanRule[];
     telegramLane?: TelegramTransparentLaneConfig;
   } = {},
 ): XrayConfigWithRouting {
@@ -26,9 +32,10 @@ export function renderServer88Config(
     withStableDeLane(base, options.enabledEndpointIds),
     regional,
     options.enabledEndpointIds,
-  ));
+    options.selectUsLane,
+  ), options.planVusaEdge);
   let generated = options.serviceCatalog
-    ? withServiceCatalogLanRules(withLanes, options.serviceCatalog)
+    ? withServiceCatalogLanRules(withLanes, options.serviceCatalog, options.serviceCatalogLanRules)
     : withLanes;
   if (options.telegramLane) {
     generated = renderTelegramTransparentLaneCandidate(generated, options.telegramLane) as unknown as XrayConfigWithRouting;

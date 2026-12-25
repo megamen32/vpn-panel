@@ -105,26 +105,19 @@ test("formatTimeAgo handles various time differences", () => {
   assert.equal(formatTimeAgo(threeDaysAgo), "3d ago");
 });
 
-test("loginPage renders admin and user variants", async () => {
-  const { loginPage } = await import("../src/pages.js");
-
-  const adminHtml = loginPage("admin");
-  assert.ok(adminHtml.includes("BezVPN Admin"));
-  assert.ok(adminHtml.includes("/api/admin/login"));
-
-  const userHtml = loginPage("user");
-  assert.ok(userHtml.includes("BezVPN"));
-  assert.ok(userHtml.includes("/api/user/login"));
-
-  const errorHtml = loginPage("admin", "bad credentials");
-  assert.ok(errorHtml.includes("bad credentials"));
-});
-
-test("loginPage with error message includes error tag", async () => {
-  const { loginPage } = await import("../src/pages.js");
-  const html = loginPage("admin", "Invalid password");
-  assert.ok(html.includes("tag-error"));
-  assert.ok(html.includes("Invalid password"));
+test("login presentation renders the four established public states", async () => {
+  const { loadLoginPresentation } = await import("../src/server.js");
+  const loginPage = await loadLoginPresentation();
+  const admin = loginPage("admin");
+  assert.match(admin, /<title>BezVPN Admin<\/title>/);
+  assert.match(admin, /action="\/api\/admin\/login"/);
+  const user = loginPage("user");
+  assert.match(user, /<title>BezVPN<\/title>/);
+  assert.match(user, /action="\/api\/user\/login"/);
+  for (const kind of ["admin", "user"] as const) {
+    assert.doesNotMatch(loginPage(kind), /<div class="tag tag-error"/);
+    assert.match(loginPage(kind, "bad credentials"), /<div class="tag tag-error"[^>]+>bad credentials<\/div>/);
+  }
 });
 
 test("vpsPage renders disconnected state with VPS list", async () => {

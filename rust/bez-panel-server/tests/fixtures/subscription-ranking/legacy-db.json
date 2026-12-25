@@ -1,0 +1,49 @@
+{
+  "locale": "en-US",
+  "frozenNow": 1775304000001,
+  "raw_boundary_ms": 1775299500789,
+  "parsed_boundary_ms": 1775299500000,
+  "weights": {
+    "ä": 0,
+    "boundary": 1,
+    "foreign": 2,
+    "unknown": 3,
+    "working": 4,
+    "z": 5
+  },
+  "cases": [
+    {
+      "id": "9007199254740993",
+      "all": [
+        "working",
+        "boundary",
+        "unknown"
+      ],
+      "working": [
+        "working"
+      ]
+    },
+    {
+      "id": "9007199254740992",
+      "all": [
+        "foreign"
+      ],
+      "working": [
+        "foreign"
+      ]
+    },
+    {
+      "id": "9007199254740991",
+      "all": [
+        "ä",
+        "z"
+      ],
+      "working": []
+    },
+    {
+      "id": "9007199254740990",
+      "all": [],
+      "working": []
+    }
+  ]
+}

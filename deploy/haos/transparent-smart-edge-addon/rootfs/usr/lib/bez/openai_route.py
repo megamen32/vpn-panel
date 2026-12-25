@@ -1,4 +1,8 @@
-"""Observe OpenAI routes and apply bounded intents from the shared Rust engine."""
+"""Observe OpenAI routes and apply bounded intents from the shared Rust engine.
+
+BEZ_OPENAI_OBSERVATION_ENGINE can select a reviewed bez-plan absolute path
+for decoding observations; an unavailable selected engine means unknown.
+"""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -25,11 +29,35 @@ def curl(*args):
                           timeout=9, text=True, check=False)
 
 
+def native_observation(engine, payload):
+    if not os.path.isabs(engine):
+        return None
+    try:
+        completed = subprocess.run(
+            [engine, "openai-probe-observation", "--json"], input=json.dumps(payload),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, text=True, check=True,
+        )
+        return json.loads(completed.stdout)
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        return None
+
+
 def check(port):
     try:
         result = curl("--noproxy", "", "-x", f"http://127.0.0.1:{port}", "-m", "6",
                       "-o", "/dev/null", "-w", "%{http_code} %{time_total}", SERVICE)
     except (OSError, subprocess.SubprocessError):
+        return {"ok": None, "latency_ms": None}
+    engine = os.environ.get("BEZ_OPENAI_OBSERVATION_ENGINE")
+    if engine is not None:
+        # curl -w emits only status and elapsed time, not the response body.
+        parts = [part if len(part) <= 128 else "?" for part in result.stdout.split(None, 2)]
+        observed = native_observation(engine, {"kind": "http", "returncode": result.returncode, "parts": parts})
+        if isinstance(observed, dict) and set(observed) == {"ok", "latency_ms"}:
+            ok, latency = observed["ok"], observed["latency_ms"]
+            if ((ok is True and type(latency) is int and latency > 0)
+                    or ((ok is None or ok is False) and latency is None)):
+                return observed
         return {"ok": None, "latency_ms": None}
     parts = result.stdout.split()
     if result.returncode or len(parts) != 2:
@@ -50,6 +78,14 @@ def country(port):
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     codes = [line[4:] for line in result.stdout.splitlines() if line.startswith("loc=")]
+    engine = os.environ.get("BEZ_OPENAI_OBSERVATION_ENGINE")
+    if engine is not None:
+        # Preserve multiplicity without giving Rust the rest of the trace (IP, UA, etc.).
+        locations = [code if re.fullmatch("[A-Z]{2}", code) else None for code in codes[:2]]
+        observed = native_observation(engine, {
+            "kind": "country", "returncode": result.returncode, "locations": locations,
+        })
+        return observed if isinstance(observed, str) and re.fullmatch("[A-Z]{2}", observed) and observed not in {"XX", "ZZ"} else "unknown"
     if (result.returncode == 0 and len(codes) == 1 and re.fullmatch("[A-Z]{2}", codes[0])
             and codes[0] not in {"XX", "ZZ"}):
         return codes[0]

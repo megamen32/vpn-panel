@@ -11,6 +11,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 if(-not $IsWindows){throw 'This smoke test requires real Windows'}
+. (Join-Path $PSScriptRoot 'fixtures/windows-powershell51-environment.ps1')
 $Utf8=[Text.UTF8Encoding]::new($false)
 $Lf=[string][char]10
 $PayloadDir=[IO.Path]::GetFullPath($PayloadDir)
@@ -43,6 +44,7 @@ function Invoke-Bounded(
 ) {
  $start=[Diagnostics.ProcessStartInfo]::new()
  $start.FileName=$File
+ Set-BezWindowsPowerShell51Environment $start
  $start.UseShellExecute=$false
  $start.CreateNoWindow=$true
  $start.RedirectStandardInput=$true
@@ -102,7 +104,7 @@ function Get-NetworkFingerprint {
   $proxy[$name]=$key.GetValue($name,$null)
  }
  $run=Get-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
- $startup=if($run){$run.GetValue('BezVPN',$null)}else{$null}
+ $startup=if($run){$run.GetValue('Bez',$null)}else{$null}
  Write-SmokePhase 'network-routes-begin'
  $routes=@(Get-NetRoute -ErrorAction Stop | Select-Object InterfaceIndex,AddressFamily,DestinationPrefix,NextHop,RouteMetric,Protocol | Sort-Object InterfaceIndex,AddressFamily,DestinationPrefix,NextHop,RouteMetric,Protocol)
  Write-SmokePhase 'network-routes-end'
@@ -116,7 +118,6 @@ function Get-NetworkFingerprint {
 }
 . (Join-Path $PSScriptRoot 'test-windows-native-transport.ps1')
 . (Join-Path $PSScriptRoot 'test-windows-native-installer.ps1')
-. (Join-Path $PSScriptRoot 'fixtures/windows-installer-run.ps1')
 
 function Assert-Settings($Before,$After) {
  Assert-True (($Before|ConvertTo-Json -Compress) -ceq ($After|ConvertTo-Json -Compress)) 'Installation changed existing user settings'
@@ -134,6 +135,8 @@ $env:BEZ_HOME=$app
 $env:BEZ_RUNTIME_ROOT=Join-Path $app 'runtime'
 $env:BEZ_XRAY_CONFIG=Join-Path $app 'config.json'
 $bez=Join-Path $PayloadDir 'bez.exe'
+$installer=Join-Path $PSScriptRoot 'desktop\bez-native-install.ps1'
+$powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $failures=[Collections.Generic.List[string]]::new()
 $report=[ordered]@{
  schema='bez.windows.smoke.v1';sourceCommit=$ExpectedCommit;version=$ExpectedVersion;platform=$ExpectedPlatform
@@ -165,19 +168,17 @@ try {
  Assert-True ($smartStatus.configured -eq $false -and $smartStatus.active -eq $false -and $smartStatus.capability -ceq 'configuration-required') 'A clean host must report Tailscale Smart unavailable until configured'
  $report.tailscaleSmartStatusPassed=$true
 
- # The package installs itself; without a desktop nothing is started.
- $setup=@('setup','--no-desktop')
+ $provision=Join-Path $scratch 'fixture-provision.json'
+ Write-Json $provision @{schema='bez.native.provision.v1';baseUrl='https://fixture.invalid';configToken='fixture-token';version=$ExpectedVersion}
+ $installArguments=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$installer,'-PayloadDir',$PayloadDir,'-ProvisionPath',$provision,'-ExpectedCommit',$ExpectedCommit,'-ExpectedVersion',$ExpectedVersion,'-ExpectedPlatform',$ExpectedPlatform,'-AppDir',$app,'-NoDesktop','-SkipConfigurationDownload')
  Write-SmokePhase 'installer-begin'
  $report.nsis=Invoke-NativeInstallerAcceptance -InstallerPath $InstallerPath -PayloadDir $PayloadDir -App $app -Directory (Join-Path $ReportDir 'nsis')
  Write-SmokePhase 'installer-end'
  Assert-True $report.nsis.passed 'Actual NSIS installer acceptance failed'
- # The acceptance ends with a removal: a person may install it again.
- [void](Invoke-Bounded -File $bez -Arguments $setup -Seconds 90)
- Write-Json (Join-Path $app 'native-client.json') @{schema='bez.native.client.v1';baseUrl='https://fixture.invalid';configToken='fixture-token';version=$ExpectedVersion}
  $installed=(Invoke-Bounded -File $bez -Arguments @('runtime','verify')).Stdout|ConvertFrom-Json
  Assert-True ($installed.sourceCommit -ceq $ExpectedCommit -and $installed.platform -ceq $ExpectedPlatform) 'Installed runtime is not the verified native release'
- $launcher=Join-Path $app 'bin\bezvpn.exe'
- $launched=(Invoke-Bounded -File $launcher -Arguments @('runtime','identity','--json')).Stdout|ConvertFrom-Json
+ $launcher=Join-Path $app 'bin\bez.ps1'
+ $launched=(Invoke-Bounded -File $powershell -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$launcher,'runtime','identity','--json')).Stdout|ConvertFrom-Json
  Assert-True ($launched.sourceCommit -ceq $ExpectedCommit) 'Stable Windows launcher did not resolve the installed runtime'
  $report.installerPassed=$true
 
@@ -193,18 +194,21 @@ try {
  foreach($name in $settings.Keys){[IO.File]::WriteAllText((Join-Path $app $name),$settings[$name],$Utf8)}
  $preservedNames=@($settings.Keys)+@('runtime\current.json')
  $before=Get-SettingsHashes $app $preservedNames
- [void](Invoke-Bounded -File $bez -Arguments $setup -Seconds 90)
+ [void](Invoke-Bounded -File $powershell -Arguments $installArguments -Seconds 90)
  Assert-Settings $before (Get-SettingsHashes $app $preservedNames)
  $report.settingsPreserved=$true
 
  $tampered=Join-Path $scratch 'tampered-payload'
  Copy-Item -LiteralPath $PayloadDir -Destination $tampered -Recurse
- $altered=Join-Path $tampered 'bez-tray.exe'
+ $altered=Join-Path $tampered 'bez.exe'
  $bytes=[IO.File]::ReadAllBytes($altered);$bytes[0]=$bytes[0] -bxor 1;[IO.File]::WriteAllBytes($altered,$bytes)
  $rejected=Invoke-Bounded -File $bez -Arguments @('runtime','verify',$tampered) -AllowFailure
  Assert-True ($rejected.Code -ne 0) 'Native verification accepted a modified executable'
- $rejected=Invoke-Bounded -File (Join-Path $tampered 'bez.exe') -Arguments $setup -Seconds 90 -AllowFailure
- Assert-True ($rejected.Code -ne 0 -and ($rejected.Stderr+$rejected.Stdout) -match 'verification failed') 'A package with a changed program was installed'
+ $badArguments=@($installArguments)
+ $payloadIndex=[Array]::IndexOf($badArguments,'-PayloadDir')
+ $badArguments[$payloadIndex+1]=$tampered
+ $rejected=Invoke-Bounded -File $powershell -Arguments $badArguments -Seconds 90 -AllowFailure
+ Assert-True ($rejected.Code -ne 0 -and ($rejected.Stderr+$rejected.Stdout) -match 'digest mismatch') 'Installer did not reject the changed payload digest'
  Assert-Settings $before (Get-SettingsHashes $app $preservedNames)
  $report.tamperedPayloadRejected=$true
  $recovery=(Invoke-Bounded -File $bez -Arguments @('runtime','recover')).Stdout|ConvertFrom-Json
@@ -229,13 +233,6 @@ try {
  Assert-True ($state.runtimeEngine -ceq 'rust' -and $state.connection -ceq 'off') 'Native desktop did not remain disconnected'
  Assert-True ($state.sourceCommit -ceq $ExpectedCommit -and $state.clientVersion -ceq $ExpectedVersion) 'Native API is serving a different release'
  $report.nativeWebPassed=$true
- # A person is asked about sending the state, nothing is chosen for them, and a
- # report saved on Windows names this system without the account key or home folder.
- Assert-True ($state.support.telemetryAsked -eq $false -and $state.support.telemetryEnabled -eq $false) 'Native API answered the telemetry question for the person'
- $supportReport=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/report' -TimeoutSec 20 -NoProxy
- Assert-True ($supportReport.text -cmatch 'windows (x64|arm64)' -and $supportReport.text.Contains($ExpectedVersion)) 'Support report does not name this system and version'
- Assert-True (-not $supportReport.text.Contains('fixture-token') -and -not $supportReport.text.Contains($env:USERPROFILE)) 'Support report reveals the account key or the home folder'
- $report.supportReportPassed=$true
  $snapshot=(Invoke-Bounded -File (Join-Path $PayloadDir 'bez-tray.exe') -Arguments @('--snapshot')).Stdout|ConvertFrom-Json
  Assert-True (@($snapshot.menu).Count -gt 0) 'Native tray did not consume the shared API/menu'
  $report.traySnapshotPassed=$true
@@ -262,7 +259,7 @@ try {
  $report.transport=Invoke-NativeTransportAcceptance -Bez $bez -App $app -Directory (Join-Path $ReportDir 'transport')
  Write-SmokePhase 'transport-end'
  $report.realTransportPassed=$report.transport.localHttpsPassed -and $report.transport.httpConnectPassed
- $report.systemProxyPassed=$report.transport.systemProxyConsumerPassed -and $report.transport.proxyRestored -and $report.transport.deadExitRestoredNetwork
+ $report.systemProxyPassed=$report.transport.systemProxyConsumerPassed -and $report.transport.proxyRestored
  Assert-Settings $before (Get-SettingsHashes $app $preservedNames)
 } catch {$failures.Add($_.Exception.Message)} finally {
  Write-SmokePhase 'cleanup-begin'

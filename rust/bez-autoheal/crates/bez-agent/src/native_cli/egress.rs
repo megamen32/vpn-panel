@@ -435,15 +435,6 @@ pub(super) fn status(root: &Path) -> Result<Value> {
         &root.join("egress-guard-state.json"),
         json!({"enabled":enabled(&config),"groups":[]}),
     )?;
-    if let Some(groups) = result["guard"]["groups"].as_array_mut() {
-        for group in groups {
-            if let (Some(route), true) = (group["route"].as_str(), group["observation"].is_object())
-            {
-                group["observation"] =
-                    annotate(route, &group["observation"], "exit that opened this group");
-            }
-        }
-    }
     Ok(result)
 }
 pub(super) fn enabled(config: &Value) -> bool {
@@ -532,7 +523,7 @@ pub(super) fn system_route_allowed(root: &Path) -> bool {
             matches!(root.join(name).symlink_metadata(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         })
-        && !system::legacy_vpn_state_present()
+        && !legacy_vpn_state_present()
         && super::tailscale::system_dns_clear(root)
 }
 #[cfg(any(not(windows), test))]
@@ -567,16 +558,7 @@ fn owned_process_pair(supervisor: &str, child: &str, parent: u32, pid: u32, owne
         && child.2 == owner
         && child.3 == "xray"
 }
-#[cfg(target_os = "linux")]
-fn process_status(pid: u32) -> Result<String> {
-    let found = bez_platform::adapters::linux_process::process(pid)
-        .ok_or("the engine process is not observed")?;
-    Ok(format!(
-        "{} {} {} {}",
-        found.pid, found.parent, found.owner, found.name
-    ))
-}
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 fn process_status(pid: u32) -> Result<String> {
     checked(
         Path::new("/bin/ps"),
@@ -657,22 +639,37 @@ fn current_engine_pid(root: &Path, revision: &str) -> Result<u32> {
     if let Ok(pid) = owned_child_pid(root, revision) {
         return Ok(pid);
     }
-    let config: Value =
-        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
-    if enabled(&config) {
-        return Err("guarded Xray requires its owned supervisor".into());
+    #[cfg(windows)]
+    return Err("Xray requires its owned Windows supervisor and child".into());
+    #[cfg(not(windows))]
+    {
+        let config: Value =
+            serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
+        if enabled(&config) {
+            return Err("guarded Xray requires its owned supervisor".into());
+        }
+        let job = checked(
+            Path::new("/bin/launchctl"),
+            &["print", &format!("gui/{}/{LABEL}", uid())],
+            None,
+            3,
+        )?;
+        let pid = job
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("pid = ")
+                    .and_then(|v| v.parse::<u32>().ok())
+            })
+            .filter(|v| *v > 1)
+            .ok_or("Xray launchd process is not observed")?;
+        let process = process_status(pid)?;
+        let record = process_record(&process).ok_or("Xray process identity is not observed")?;
+        if record.0 != pid || record.2 != uid() || record.3 != "xray" {
+            return Err("launchd process is not the owned Xray engine".into());
+        }
+        Ok(pid)
     }
-    system::unsupervised_engine_pid()
-}
-/// Refuses a process that is not this user's engine.
-#[cfg(any(target_os = "macos", all(test, unix)))]
-pub(super) fn owned_engine_process(pid: u32) -> Result<()> {
-    let process = process_status(pid)?;
-    let record = process_record(&process).ok_or("Xray process identity is not observed")?;
-    if record.0 != pid || record.2 != uid() || record.3 != "xray" {
-        return Err("launchd process is not the owned Xray engine".into());
-    }
-    Ok(())
 }
 fn finish_reconcile(root: &Path, result: Result<Value>) -> Result<Value> {
     match result {
@@ -696,7 +693,668 @@ fn finish_reconcile(root: &Path, result: Result<Value>) -> Result<Value> {
         }
     }
 }
-mod groups;
-pub(crate) use groups::*;
+/// At most this many new trace probes per guarded group and reconcile tick.
+const PROBES_PER_GROUP: usize = 3;
+fn needs_refresh(checked_at: u64, now: u64) -> bool {
+    checked_at > now || now.saturating_sub(checked_at) > 60_000
+}
+/// Routes worth checking for a guarded group, best first.
+///
+/// A manual choice is the only candidate. In automatic mode the group's own
+/// selection comes first, then the route granted last time (so the site keeps
+/// its exit IP), then the group's balancer order. This removes the deadlock in
+/// which the guard waited for a selection that auto-heal never confirmed.
+fn guard_candidates(
+    selected: Option<&str>,
+    manual: bool,
+    previous: Option<&str>,
+    balancer: &[String],
+    usable: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let rest: Vec<&str> = if manual {
+        Vec::new()
+    } else {
+        previous
+            .into_iter()
+            .chain(balancer.iter().map(String::as_str))
+            .collect()
+    };
+    selected
+        .into_iter()
+        .chain(rest)
+        .filter(|tag| usable(tag))
+        .fold(Vec::<String>::new(), |acc, tag| {
+            if acc.iter().any(|seen| seen == tag) {
+                acc
+            } else {
+                acc.into_iter()
+                    .chain(std::iter::once(tag.to_owned()))
+                    .collect()
+            }
+        })
+}
+/// Fallback first, then the selector order of the group's balancer.
+fn balancer_routes(config: &Value, tag: &str) -> Vec<String> {
+    config["routing"]["balancers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["tag"] == tag)
+        .flat_map(|row| {
+            row["fallbackTag"]
+                .as_str()
+                .into_iter()
+                .chain(
+                    row["selector"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str),
+                )
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+fn previous_grant(lease: &Value, guard_tag: &str) -> Option<String> {
+    lease["grants"][guard_tag]["outboundTag"]
+        .as_str()
+        .map(str::to_owned)
+}
+/// The host whose own edge reports the exit for this group.
+fn guard_site(group: &bez_platform::policy::site_rules::SiteGroup) -> Option<String> {
+    let preferred = match group.check.as_deref() {
+        Some("chatgpt") => Some("chatgpt.com"),
+        Some("claude") => Some("claude.ai"),
+        _ => None,
+    };
+    let domains = group
+        .domains
+        .iter()
+        .map(|domain| domain.as_str().trim_start_matches("*.").to_owned())
+        .filter(|host| site_trace_host(host))
+        .collect::<Vec<_>>();
+    preferred
+        .filter(|host| domains.iter().any(|d| d == host))
+        .map(str::to_owned)
+        .or_else(|| domains.into_iter().next())
+}
+#[derive(Debug, PartialEq)]
+struct GuardOutcome {
+    state: &'static str,
+    reason: &'static str,
+    route: Option<String>,
+}
+/// Turns the checked candidates into the group's verdict.
+fn guard_outcome(verdicts: &[(String, egress::Admission)], selected: Option<&str>) -> GuardOutcome {
+    let allowed = verdicts
+        .iter()
+        .find(|(_, admission)| *admission == egress::Admission::Allowed)
+        .map(|(tag, _)| tag.clone());
+    match allowed {
+        Some(route)
+            if Some(route.as_str()) == selected || selected.is_none() && verdicts.len() == 1 =>
+        {
+            GuardOutcome {
+                state: "allowed",
+                reason: "observed-egress-allowed",
+                route: Some(route),
+            }
+        }
+        Some(route) => GuardOutcome {
+            state: "allowed",
+            reason: "alternative-route-allowed",
+            route: Some(route),
+        },
+        None => GuardOutcome {
+            state: "blocked",
+            reason: if verdicts
+                .iter()
+                .any(|(_, admission)| *admission == egress::Admission::Denied)
+            {
+                "observed-egress-denied"
+            } else {
+                "egress-unknown-or-stale"
+            },
+            route: selected.map(str::to_owned),
+        },
+    }
+}
+/// A commit that could not take the runtime lock. The tick is skipped and the
+/// previous lease stays: that is what the tick did before its probes ran
+/// outside the lock, when it waited for the lock before probing.
+const COMMIT_DEFERRED: &str = "egress commit deferred: another Bez operation owns the runtime lock";
+
+/// The CLI check: probes and commit run without the runtime lock, as before.
+pub(super) fn reconcile(root: &Path) -> Result<Value> {
+    reconcile_with(root, || reconcile_inner(root, &|| Ok(None)))
+}
+
+/// The scheduler's tick and auto-heal. Trace probes take up to 6 s each and
+/// run without the runtime lock: probe() rechecks the config, engine and
+/// network under its own store lock. Only the lease commit takes the runtime
+/// lock, after the same recheck. Holding it for the probes kept stop, start,
+/// web and runtime updates locked out for as long as routes kept failing.
+pub(super) fn reconcile_committing_under_runtime_lock(root: &Path) -> Result<Value> {
+    reconcile_with(root, || {
+        reconcile_inner(root, &|| match RuntimeLock::acquire(root) {
+            Ok(lock) => Ok(Some(lock)),
+            Err(error) if error.to_string() == "another Bez operation owns the runtime lock" => {
+                Err(COMMIT_DEFERRED.into())
+            }
+            Err(error) => Err(error),
+        })
+    })
+}
+
+fn reconcile_with(root: &Path, inner: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    match inner() {
+        Err(error) if error.to_string() == COMMIT_DEFERRED => Err(error),
+        result => finish_reconcile(root, result),
+    }
+}
+
+fn reconcile_inner(
+    root: &Path,
+    commit_lock: &dyn Fn() -> Result<Option<RuntimeLock>>,
+) -> Result<Value> {
+    use bez_platform::adapters::egress_guard;
+    let bytes = read_file(&root.join("config.json"), MAX_FILE, false)?;
+    let config: Value = serde_json::from_slice(&bytes)?;
+    if !enabled(&config) {
+        return Ok(json!({"enabled":false,"groups":[]}));
+    }
+    let revision = hash_bytes(&bytes);
+    let pid = owned_child_pid(root, &revision)?;
+    let policy = configuration::merged_site_policy(root)?;
+    let network = crate::web::current_network_context();
+    let network_key = network["key"].as_str().unwrap_or("unknown");
+    let nodes = bez_probes::xray_config::probe_map(&config)?;
+    let desktop = DesktopSnapshot::read(root)?;
+    let previous_lease = optional_json(
+        &root.join(egress_guard::LEASE_FILE),
+        json!({"schema":1,"grants":{}}),
+    )
+    .unwrap_or_else(|_| json!({"grants":{}}));
+    let mut grants = serde_json::Map::new();
+    let mut rows = Vec::new();
+    let mut refreshed = std::collections::BTreeSet::<(String, Option<String>)>::new();
+    for group in policy
+        .groups
+        .iter()
+        .filter(|g| g.enabled && g.egress_guard.is_some())
+    {
+        let guard = group.egress_guard.as_ref().ok_or("guard disappeared")?;
+        let group_tag = bez_platform::policy::site_rules::site_group_tag(group);
+        let guard_tag = format!("{GUARD_PREFIX}{}", group.id);
+        let manual = !matches!(
+            desktop.selected_endpoint.as_str(),
+            "auto" | "auto-maxspeed" | "auto-balanced"
+        );
+        let selected = if manual {
+            Some(desktop.selected_endpoint.clone())
+        } else {
+            autoheal::selected_route(root, &group_tag).ok().flatten()
+        };
+        let system_ok = group
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.allow_system)
+            && system_route_allowed(root);
+        let candidates = guard_candidates(
+            selected.as_deref(),
+            manual,
+            previous_grant(&previous_lease, &guard_tag).as_deref(),
+            &balancer_routes(&config, &group_tag),
+            |tag| {
+                nodes.contains_key(tag)
+                    && (tag != bez_platform::policy::system_route::TAG || system_ok)
+            },
+        );
+        let site = guard_site(group);
+        let path = network["path"].as_str().unwrap_or("");
+        let mut probes_left = PROBES_PER_GROUP;
+        let mut verdicts = Vec::new();
+        if network_key != "unknown" {
+            for endpoint in &candidates {
+                let cached = observation_at(
+                    root,
+                    endpoint,
+                    &config,
+                    &revision,
+                    network_key,
+                    path,
+                    site.as_deref(),
+                )?;
+                let stale = endpoint == bez_platform::policy::system_route::TAG
+                    || cached
+                        .as_ref()
+                        .is_none_or(|v| needs_refresh(v.checked_at_unix_ms, now_ms()));
+                let observed = if stale
+                    && probes_left > 0
+                    && refreshed.len() < 8
+                    && refreshed.insert((endpoint.clone(), site.clone()))
+                {
+                    probes_left -= 1;
+                    match site.as_deref() {
+                        Some(host) => probe_site(
+                            root,
+                            &revision,
+                            network_key,
+                            path,
+                            endpoint,
+                            nodes[endpoint],
+                            host,
+                        )?,
+                        None => probe_route(
+                            root,
+                            &revision,
+                            network_key,
+                            path,
+                            endpoint,
+                            nodes[endpoint],
+                        )?,
+                    }
+                } else {
+                    cached
+                };
+                let admission = guard_admission(observed.as_ref(), guard, now_ms());
+                let allowed = admission == egress::Admission::Allowed;
+                verdicts.push((endpoint.clone(), admission, observed));
+                if allowed {
+                    break;
+                }
+            }
+        }
+        let summary = verdicts
+            .iter()
+            .map(|(tag, admission, _)| (tag.clone(), *admission))
+            .collect::<Vec<_>>();
+        let outcome = guard_outcome(&summary, selected.as_deref());
+        let observed = outcome
+            .route
+            .as_ref()
+            .and_then(|route| verdicts.iter().find(|(tag, _, _)| tag == route))
+            .and_then(|(_, _, observed)| observed.clone());
+        if outcome.state == "allowed" {
+            if let (Some(endpoint), Some(observed)) = (outcome.route.as_ref(), observed.as_ref()) {
+                grants.insert(guard_tag.clone(), json!({"outboundTag":endpoint,
+     "checkedAtUnixMs":observed.checked_at_unix_ms,"expiresAtUnixMs":observed.checked_at_unix_ms.saturating_add(MAX_AGE_MS)}));
+            }
+        }
+        rows.push(json!({"id":group.id,"state":outcome.state,"reason":outcome.reason,"route":outcome.route,
+   "selected":selected,"site":site,"observation":observed,"checked":summary.iter().map(|(tag, admission)| json!({"route":tag,"admission":format!("{admission:?}").to_ascii_lowercase()})).collect::<Vec<_>>(),
+   "scope":"TCP exit seen by the site; UDP blocked","denyCountries":guard.deny_countries,"denyIps":guard.deny_ips}));
+    }
+    let _commit = commit_lock()?;
+    let current = read_file(&root.join("config.json"), MAX_FILE, false)?;
+    let network_now = crate::web::current_network_context();
+    if hash_bytes(&current) != revision
+        || network_now["key"] != network["key"]
+        || network_now["path"] != network["path"]
+        || owned_child_pid(root, &revision).ok() != Some(pid)
+    {
+        grants.clear();
+        for row in &mut rows {
+            row["state"] = json!("blocked");
+            row["reason"] = json!("context-changed");
+        }
+    }
+    atomic_write(
+        &root.join(egress_guard::LEASE_FILE),
+        &serde_json::to_vec(
+            &json!({"schema":1,"configRevision":revision,"enginePid":pid,"networkKey":network["key"],"networkPath":network["path"],"grants":grants}),
+        )?,
+    )?;
+    let applied = egress_guard::sync(&engine_binary(root), &root.join("config.json"), None, pid)?;
+    let result = json!({"enabled":true,"groups":rows,"applied":applied,"checkedAtUnixMs":now_ms()});
+    atomic_write(
+        &root.join("egress-guard-state.json"),
+        &serde_json::to_vec(&result)?,
+    )?;
+    Ok(result)
+}
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    fn policy() -> bez_platform::policy::site_rules::SitePolicy {
+        serde_json::from_value(json!({"sites":{},"groups":[{"id":"claude","enabled":true,"name":"Claude","domains":["claude.ai"],"country":"any","strategy":"leastping","egressGuard":{"denyCountries":["RU"],"unknown":"block"}}]})).unwrap()
+    }
+    #[test]
+    fn guards_precede_direct_but_allow_private_canary_and_start_blocked() {
+        let mut config = json!({"outbounds":[{"tag":"foreign","protocol":"vless"},{"tag":"direct","protocol":"freedom"}],
+   "routing":{"balancers":[],"rules":[{"ruleTag":"bez-api","outboundTag":"api"},
+   {"ruleTag":"bez-canary-node-foreign","inboundTag":["probe"],"outboundTag":"foreign"},
+   {"ruleTag":"direct-sites","domain":["domain:claude.ai"],"outboundTag":"direct"}]}});
+        materialize_guards(&mut config, &policy()).unwrap();
+        let rules = config["routing"]["rules"].as_array().unwrap();
+        assert_eq!(rules[1]["ruleTag"], "bez-canary-node-foreign");
+        assert_eq!(rules[2]["network"], "udp");
+        assert_eq!(rules[2]["outboundTag"], "bez-egress-block");
+        assert_eq!(rules[3]["balancerTag"], "bez-egress-guard-claude");
+        assert_eq!(
+            config["routing"]["balancers"][0]["fallbackTag"],
+            "bez-egress-block"
+        );
+        assert_eq!(rules[4]["ruleTag"], "direct-sites");
+        materialize_guards(
+            &mut config,
+            &bez_platform::policy::site_rules::SitePolicy::default(),
+        )
+        .unwrap();
+        assert!(!enabled(&config));
+    }
+    #[test]
+    fn materializer_rejects_reserved_blocker_collision_and_duplicate() {
+        for blockers in [
+            vec![json!({"tag":"bez-egress-block","protocol":"freedom"})],
+            vec![
+                json!({"tag":"bez-egress-block","protocol":"blackhole"}),
+                json!({"tag":"bez-egress-block","protocol":"blackhole"}),
+            ],
+        ] {
+            let mut config = json!({"outbounds":blockers,"routing":{"balancers":[],"rules":[]}});
+            assert!(materialize_guards(&mut config, &policy()).is_err());
+        }
+    }
+
+    #[test]
+    fn process_binding_requires_owned_supervisor_and_its_actual_xray_child() {
+        let supervisor =
+            " 40 1 501 /Users/example/Library/Application Support/BezVPN/bez-native-xray";
+        let child = " 41 40 501 /Users/example/Library/Application Support/BezVPN/bin/xray";
+        assert!(owned_process_pair(supervisor, child, 40, 41, 501));
+        assert!(!owned_process_pair(supervisor, child, 40, 41, 502));
+        assert!(!owned_process_pair(
+            supervisor,
+            "41 99 501 /usr/local/bin/xray",
+            40,
+            41,
+            501
+        ));
+        assert!(!owned_process_pair(
+            "40 1 501 /bin/sleep",
+            child,
+            40,
+            41,
+            501
+        ));
+        assert!(!owned_process_pair(
+            supervisor,
+            "41 40 501 /bin/sleep",
+            40,
+            41,
+            501
+        ));
+    }
+    #[test]
+    fn observation_scope_rejects_restarted_engine_or_changed_overlay() {
+        let value = EgressObservation {
+            ip: "1.2.3.4".parse().unwrap(),
+            country: "US".into(),
+            checked_at_unix_ms: 1000,
+            config_revision: "config".into(),
+            network_key: "wifi".into(),
+            network_path: "wifi+vpn-a".into(),
+            route_revision: "route".into(),
+            engine_pid: 41,
+            source: "test".into(),
+        };
+        assert!(observation_scope_matches(
+            &value,
+            "config",
+            "wifi",
+            "wifi+vpn-a",
+            "route",
+            41
+        ));
+        assert!(!observation_scope_matches(
+            &value,
+            "config",
+            "wifi",
+            "wifi+vpn-b",
+            "route",
+            41
+        ));
+        assert!(!observation_scope_matches(
+            &value,
+            "config",
+            "wifi",
+            "wifi+vpn-a",
+            "route",
+            42
+        ));
+        assert!(!observation_scope_matches(
+            &value,
+            "config",
+            "wifi",
+            "wifi+vpn-a",
+            "route",
+            0
+        ));
+    }
+
+    #[test]
+    fn busy_runtime_lock_defers_the_commit_and_keeps_the_previous_grant() {
+        let root = std::env::temp_dir().join(format!("bez-egress-deferred-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let lease = root.join(bez_platform::adapters::egress_guard::LEASE_FILE);
+        let granted = br#"{"schema":1,"grants":{"bez-egress-guard-claude":{"outboundTag":"de"}}}"#;
+        fs::write(&lease, granted).unwrap();
+        let deferred = reconcile_with(&root, || Err(COMMIT_DEFERRED.into()));
+        assert_eq!(deferred.unwrap_err().to_string(), COMMIT_DEFERRED);
+        assert_eq!(
+            fs::read(&lease).unwrap(),
+            granted,
+            "a deferred tick must not revoke"
+        );
+        let failed = reconcile_with(&root, || Err("egress context changed during probe".into()));
+        assert!(failed.is_err(), "other failures still fail the tick");
+        let revoked: Value = serde_json::from_slice(&fs::read(&lease).unwrap()).unwrap();
+        assert_eq!(revoked["grants"], json!({}));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn probes_run_before_the_commit_takes_the_runtime_lock() {
+        // The only runtime lock in the reconcile is the commit's, and it is
+        // taken after the probe loop; the tick itself takes none.
+        let source = include_str!("egress.rs");
+        let inner = &source
+            [source.find("fn reconcile_inner(").unwrap()..source.find("#[cfg(test)]").unwrap()];
+        let commit = inner.find("let _commit = commit_lock()?;").unwrap();
+        assert!(inner.rfind("probe_route(").unwrap() < commit);
+        assert!(inner.rfind("probe_site(").unwrap() < commit);
+        assert!(!inner.contains("RuntimeLock::acquire"));
+        let cli = include_str!("../native_cli.rs");
+        let tick = &cli[cli.find("pub(crate) fn egress_guard_tick").unwrap()..];
+        let tick = &tick[..tick
+            .find(
+                "
+}
+",
+            )
+            .unwrap()];
+        assert!(tick.contains("reconcile_committing_under_runtime_lock"));
+        assert!(!tick.contains("RuntimeLock::acquire"));
+    }
+    #[test]
+    fn failed_reconcile_invalidates_previous_grant_for_watchdog() {
+        let root = std::env::temp_dir().join(format!(
+            "bez-egress-revoke-{}-{}",
+            std::process::id(),
+            secure_token().unwrap()
+        ));
+        fs::create_dir(&root).unwrap();
+        let lease = root.join(bez_platform::adapters::egress_guard::LEASE_FILE);
+        atomic_write(&lease, br#"{"schema":1,"configRevision":"old","enginePid":41,"grants":{"bez-egress-guard-claude":{"outboundTag":"foreign"}}}"#).unwrap();
+        let result = finish_reconcile(&root, Err("egress context changed during probe".into()));
+        assert!(result.is_err());
+        let value: Value = serde_json::from_slice(&fs::read(&lease).unwrap()).unwrap();
+        assert_eq!(value["grants"], json!({}));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn guard_recheck_revokes_denied_exit_ips_even_in_an_allowed_country() {
+        let mut observation = EgressObservation {
+            ip: "8.8.8.8".parse().unwrap(),
+            country: "FI".into(),
+            checked_at_unix_ms: 1000,
+            config_revision: "config".into(),
+            network_key: "wifi".into(),
+            network_path: "wifi+vpn".into(),
+            engine_pid: 41,
+            route_revision: "route".into(),
+            source: "test".into(),
+        };
+        let open_guard =
+            serde_json::from_value(json!({"denyCountries":[], "unknown":"block"})).unwrap();
+        assert_eq!(
+            guard_admission(Some(&observation), &open_guard, 2000),
+            egress::Admission::Allowed
+        );
+        let restricted = serde_json::from_value(json!({
+            "denyCountries":[], "denyIps":["8.8.8.0/24"], "unknown":"block"
+        }))
+        .unwrap();
+        assert_eq!(
+            guard_admission(Some(&observation), &restricted, 2000),
+            egress::Admission::Denied
+        );
+        observation.ip = "1.1.1.1".parse().unwrap();
+        assert_eq!(
+            guard_admission(Some(&observation), &restricted, 2000),
+            egress::Admission::Allowed
+        );
+        assert_eq!(
+            guard_admission(Some(&observation), &restricted, 1000 + MAX_AGE_MS),
+            egress::Admission::Unknown
+        );
+        assert_eq!(
+            guard_admission(None, &restricted, 2000),
+            egress::Admission::Unknown
+        );
+    }
+
+    fn tags(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| (*v).to_owned()).collect()
+    }
+    #[test]
+    fn unconfirmed_auto_selection_still_offers_balancer_routes() {
+        let balancer = tags(&["de-hysteria2", "de-hysteria2", "us-cdn", "bez-system"]);
+        let usable = |tag: &str| tag != "bez-system";
+        assert_eq!(
+            guard_candidates(None, false, None, &balancer, usable),
+            tags(&["de-hysteria2", "us-cdn"])
+        );
+        assert_eq!(
+            guard_candidates(Some("us-cdn"), false, Some("fi"), &balancer, |_| true),
+            tags(&["us-cdn", "fi", "de-hysteria2", "bez-system"])
+        );
+    }
+    #[test]
+    fn manual_choice_is_the_only_guard_candidate() {
+        let balancer = tags(&["de-hysteria2", "us-cdn"]);
+        assert_eq!(
+            guard_candidates(Some("bez-system"), true, Some("us-cdn"), &balancer, |_| {
+                true
+            }),
+            tags(&["bez-system"])
+        );
+        assert!(guard_candidates(Some("gone"), true, None, &balancer, |t| t != "gone").is_empty());
+    }
+    #[test]
+    fn balancer_routes_put_fallback_first() {
+        let config = json!({"routing":{"balancers":[
+            {"tag":"other","selector":["x"]},
+            {"tag":"bez-user-claude","fallbackTag":"de","selector":["us","de"]}]}});
+        assert_eq!(
+            balancer_routes(&config, "bez-user-claude"),
+            tags(&["de", "us", "de"])
+        );
+        assert!(balancer_routes(&config, "missing").is_empty());
+    }
+    #[test]
+    fn previous_grant_reads_the_lease() {
+        let lease = json!({"grants":{"bez-egress-guard-claude":{"outboundTag":"us-cdn"}}});
+        assert_eq!(
+            previous_grant(&lease, "bez-egress-guard-claude").as_deref(),
+            Some("us-cdn")
+        );
+        assert_eq!(previous_grant(&json!({}), "bez-egress-guard-claude"), None);
+    }
+    #[test]
+    fn guard_outcome_names_alternatives_and_denials() {
+        use egress::Admission::*;
+        let allowed_alt =
+            guard_outcome(&[("ru".into(), Denied), ("de".into(), Allowed)], Some("ru"));
+        assert_eq!(allowed_alt.state, "allowed");
+        assert_eq!(allowed_alt.reason, "alternative-route-allowed");
+        assert_eq!(allowed_alt.route.as_deref(), Some("de"));
+        let selected = guard_outcome(&[("de".into(), Allowed)], Some("de"));
+        assert_eq!(selected.reason, "observed-egress-allowed");
+        let first = guard_outcome(&[("de".into(), Allowed)], None);
+        assert_eq!(first.reason, "observed-egress-allowed");
+        let denied = guard_outcome(&[("ru".into(), Denied), ("x".into(), Unknown)], Some("ru"));
+        assert_eq!(
+            (denied.state, denied.reason),
+            ("blocked", "observed-egress-denied")
+        );
+        let unknown = guard_outcome(&[], None);
+        assert_eq!(
+            (unknown.state, unknown.reason, unknown.route),
+            ("blocked", "egress-unknown-or-stale", None)
+        );
+    }
+    #[test]
+    fn site_trace_targets_ask_the_site_first_then_the_route_default() {
+        let targets = trace_targets(Some("claude.ai"));
+        assert_eq!(targets[0].0, "https://claude.ai/cdn-cgi/trace");
+        assert_eq!(targets[0].1, "cloudflare-trace-site:claude.ai");
+        assert_eq!(targets[1].0, "https://1.1.1.1/cdn-cgi/trace");
+        assert_eq!(trace_targets(None).len(), 1);
+        for bad in [
+            "evil.com/x?",
+            "a b.com",
+            "localhost",
+            "-x.com",
+            "x..com",
+            "EVIL.com",
+        ] {
+            assert_eq!(trace_targets(Some(bad)).len(), 1, "{bad}");
+        }
+    }
+    #[test]
+    fn guard_site_prefers_the_service_host() {
+        let group: bez_platform::policy::site_rules::SiteGroup = serde_json::from_value(json!({
+            "id":"claude","name":"Claude","domains":["anthropic.com","claude.ai"],
+            "country":"any","strategy":"leastping","check":"claude"}))
+        .unwrap();
+        assert_eq!(guard_site(&group).as_deref(), Some("claude.ai"));
+        let plain: bez_platform::policy::site_rules::SiteGroup = serde_json::from_value(json!({
+            "id":"x","name":"X","domains":["example.org","example.net"],
+            "country":"any","strategy":"leastping"}))
+        .unwrap();
+        assert_eq!(guard_site(&plain).as_deref(), Some("example.org"));
+    }
+    #[test]
+    fn site_observations_are_kept_apart_and_pruned_with_their_routes() {
+        let mut state = json!({"schema":1,"routes":{"de":{"ip":"1"}}});
+        let current = std::mem::take(slot(&mut state, Some("claude.ai")).unwrap());
+        *slot(&mut state, Some("claude.ai")).unwrap() =
+            with_route(current, "de", Some(json!({"ip":"2"})));
+        assert_eq!(state["routes"]["de"]["ip"], "1");
+        assert_eq!(state["sites"]["claude.ai"]["de"]["ip"], "2");
+        let pruned = retain_bound(state.clone(), |tag| tag != "de");
+        assert_eq!(pruned["routes"], json!({}));
+        assert!(pruned.get("sites").is_none());
+        let kept = retain_bound(state, |_| true);
+        assert_eq!(kept["sites"]["claude.ai"]["de"]["ip"], "2");
+    }
+    #[test]
+    fn refresh_window_rejects_future_and_old_samples() {
+        assert!(!needs_refresh(1_000, 30_000));
+        assert!(needs_refresh(1_000, 62_000));
+        assert!(needs_refresh(5_000, 1_000));
+    }
+}

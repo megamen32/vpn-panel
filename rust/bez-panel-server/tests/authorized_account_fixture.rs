@@ -213,20 +213,23 @@ fn prepared_desktop(value: &Value) -> Result<Option<PreparedAccountInstall<'_>>,
                 windows_arm64: at(3)?,
                 macos_command: desktop.get("mac").and_then(Value::as_str).ok_or(())?,
                 windows_command: desktop.get("win").and_then(Value::as_str).ok_or(())?,
-                invites: false,
             }))
         }
     }
 }
 
-type Prepared<'a> = (
-    &'a str,
-    Vec<AccountSlotView<'a>>,
-    AccountDnsView<'a>,
-    AccountSubscription<'a>,
-    Option<PreparedAccountInstall<'a>>,
-);
-fn prepare(case: &Value) -> Result<Prepared<'_>, ()> {
+fn prepare<'a>(
+    case: &'a Value,
+) -> Result<
+    (
+        &'a str,
+        Vec<AccountSlotView<'a>>,
+        AccountDnsView<'a>,
+        AccountSubscription<'a>,
+        Option<PreparedAccountInstall<'a>>,
+    ),
+    (),
+> {
     let name = case["name"].as_str().ok_or(())?;
     let slots = case["slots"]
         .as_array()

@@ -365,7 +365,7 @@ impl LineStore {
     }
 }
 
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

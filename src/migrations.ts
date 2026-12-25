@@ -1,6 +1,4 @@
 import type { DbPool } from "./db.js";
-import { BEZ_INVITES_SQL } from "./bez-invites.js";
-import { ENDPOINT_SCOPE_AUDIT_SQL } from "./endpoint-scope-audit.js";
 import { hashPassword } from "./passwords.js";
 import type { AppConfig } from "./config.js";
 import type { SecureConfig } from "./secure-config.js";
@@ -122,7 +120,7 @@ export async function runMigrations(pool: DbPool): Promise<void> {
       account_id bigint not null,
       device_id text not null,
       admin_id bigint references accounts(id) on delete set null,
-      action text not null check (action in ('check','repair','update','connection-http','connection-socks','connection-smart-dns','connection-vpn','profile-smart','profile-full','auto-speed','auto-ping','auto-balanced')),
+      action text not null check (action in ('check','repair','update','connection-http','connection-socks','connection-smart-dns','connection-vpn','profile-smart','profile-full','auto-speed','auto-ping')),
       created_at timestamptz not null default now(),
       expires_at timestamptz not null,
       claimed_at timestamptz,
@@ -227,12 +225,6 @@ export async function runMigrations(pool: DbPool): Promise<void> {
     create index if not exists vpn_test_runs_started_idx on vpn_test_runs(started_at desc);
     create index if not exists vpn_test_runs_filter_idx on vpn_test_runs(network_class, target_id, profile, status, started_at desc);
   `);
-  // An installation created before the Auto mode rejects its remote action.
-  await pool.query(`
-    alter table bez_support_requests
-      drop constraint if exists bez_support_requests_action_check,
-      add constraint bez_support_requests_action_check check (action in ('check','repair','update','connection-http','connection-socks','connection-smart-dns','connection-vpn','profile-smart','profile-full','auto-speed','auto-ping','auto-balanced'));
-  `);
 
   // Migrations for existing databases — add tables/columns if missing
   await pool.query(`
@@ -261,8 +253,6 @@ export async function runMigrations(pool: DbPool): Promise<void> {
   await pool.query(`alter table happ_hwids add column if not exists app_version text`);
   await pool.query(`alter table accounts add column if not exists routing_enabled boolean not null default false`);
   await pool.query(`alter table accounts add column if not exists endpoint_scope text not null default 'all' check (endpoint_scope in ('all', 'working'))`);
-  await pool.query(ENDPOINT_SCOPE_AUDIT_SQL);
-  await pool.query(BEZ_INVITES_SQL);
   await pool.query(`create index if not exists happ_hwids_account_idx on happ_hwids(account_id)`);
 }
 

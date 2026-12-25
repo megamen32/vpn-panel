@@ -1,6 +1,5 @@
 //! Pure projection for the public server's endpoint quality report.
-const FAST_MS: f64 = 250.0;
-const UNUSABLE_MS: f64 = 2_000.0;
+pub use bez_domain::endpoint_score::endpoint_score;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EndpointScoreRow<'a> {
@@ -24,34 +23,6 @@ pub struct EndpointScore<'a> {
     pub runner_errors: i32,
     pub telegram_median_ms: Option<f64>,
     pub telegram_p95_ms: Option<f64>,
-}
-
-/// Compatibility with the server projection's Math.round, including negative
-/// ties. The HTTP adapter owns conversion from PostgreSQL numeric columns.
-fn round_js(value: f64) -> f64 {
-    let lower = value.floor();
-    let rounded = if value - lower < 0.5 {
-        lower
-    } else {
-        lower + 1.0
-    };
-    if rounded == 0.0 && value.is_sign_negative() {
-        -0.0
-    } else {
-        rounded
-    }
-}
-
-/// Keep missing reliability distinct from a measured zero. Missing latency
-/// leaves the original SQL reliability value untouched.
-pub fn endpoint_score(reliability: Option<f64>, median_ms: Option<f64>) -> Option<f64> {
-    let reliability = reliability?;
-    if let Some(median_ms) = median_ms {
-        let normalized = ((UNUSABLE_MS - median_ms) / (UNUSABLE_MS - FAST_MS)).clamp(0.0, 1.0);
-        Some(round_js(reliability * (0.35 + 0.65 * normalized.sqrt()) * 10.0) / 10.0)
-    } else {
-        Some(reliability)
-    }
 }
 
 /// Preserve database ordering; the row-level projected score is not a new
@@ -131,12 +102,5 @@ mod tests {
             endpoint_score(Some(90.0), Some(f64::NEG_INFINITY)),
             Some(90.0)
         );
-    }
-
-    #[test]
-    fn math_round_is_not_rust_round_for_negative_ties() {
-        assert_eq!(round_js(-1.5), -1.0);
-        assert_eq!(round_js(1.5), 2.0);
-        assert!(round_js(-0.5).is_sign_negative());
     }
 }

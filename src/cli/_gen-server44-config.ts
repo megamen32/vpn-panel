@@ -4,11 +4,16 @@ import { loadAppConfig } from "../config.js";
 import { createPool, type DbPool } from "../db.js";
 import { HAOS_AUTO_CLIENT_LOGIN } from "../haos-regional-autoheal.js";
 import { server44SingBoxConfig, type Server44ServiceClient } from "../lan-singbox-config.js";
+import { nativeLanLaneSelector } from "../lan-proxy-native-adapter.js";
 import { loadSecureConfig, type SecureConfig } from "../secure-config.js";
 import type { Endpoint } from "../types.js";
 
 /** One pinned connection observes endpoints and the existing service assignment atomically. */
-export async function loadServer44Config(client: Pick<DbPool, "query">, secure: SecureConfig, nowMs: number) {
+export async function loadServer44Config(
+  client: Pick<DbPool, "query">, secure: SecureConfig, nowMs: number,
+  { plannerBinary }: { plannerBinary?: string } = { plannerBinary: process.env.BEZ_LAN_LANE_PLAN_BIN },
+) {
+  const selector = plannerBinary === undefined ? undefined : nativeLanLaneSelector(plannerBinary);
   await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
     const endpoints = await client.query<Endpoint>(
@@ -25,7 +30,7 @@ export async function loadServer44Config(client: Pick<DbPool, "query">, secure: 
     );
     return server44SingBoxConfig(endpoints.rows, secure, service.rows.map(({ expires_at, ...row }) => ({
       ...row, expires_at_ms: expires_at === null ? null : new Date(expires_at).getTime(),
-    })), nowMs);
+    })), nowMs, selector);
   } finally {
     await client.query("ROLLBACK");
   }

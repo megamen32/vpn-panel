@@ -1,0 +1,17 @@
+[
+  {
+    "syntheticPassword": "ASCII normal fixture 2026!",
+    "otherSyntheticPassword": "ASCII different fixture 2026!",
+    "nodeEnvelope": "scrypt$9bca79720ccb96660bc10fd4340ac3ec$f3945484dd8d071776b717bae4f6a4199a99dfd8a4ad76bacede46622f428afdd1c2e303b51dee6ac7cd572bbf1bcc3fc1733cff3d5853163d791a9cc2f022b7"
+  },
+  {
+    "syntheticPassword": "Ключ теста 🎈 комната 42",
+    "otherSyntheticPassword": "Ключ теста 🎈 комната 43",
+    "nodeEnvelope": "scrypt$784f70ba25b8215679f1d74f751c252d$7e6466a958a5237cc789fdd2cd6f801bad6071807163984004d5c9e46fdd824c1fd39f31981a16730ac729de14f28ec2b5558cebc8988a468c74dd65c7922873"
+  },
+  {
+    "syntheticPassword": "fixture with spaces + & punctuation",
+    "otherSyntheticPassword": "fixture with spaces + & punctuation!",
+    "nodeEnvelope": "scrypt$308fe8da8cee848ae169b2e02674504f$a884498e0f03aeb30f2ed4b5c28bc7f1ebfb2cafb08d75992616e0725da7f559055f3fa535b666730f884b1fe460cd94c02d678239dbc158e44fa49de01dcdaa"
+  }
+]

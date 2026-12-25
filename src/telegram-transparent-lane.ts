@@ -132,6 +132,26 @@ export function renderTelegramTransparentLaneValidation(config: TelegramTranspar
   };
 }
 
+type TelegramCandidateInput = {
+  inboundTag: string; outboundTag: string; hasOutbounds: boolean; listenAddress: string; listenPort: number;
+  mode: string; inboundTags: unknown[]; outboundTags: unknown[]; routeComments: unknown[];
+};
+
+type TelegramCandidateOverlay = {
+  retainedInbounds: number[]; retainedRules: number[]; inbound: Record<string, unknown>; rule: Record<string, unknown>;
+  metadata: TelegramTransparentLaneCandidate["metadata"];
+};
+
+export type TelegramCandidatePlanner = (input: TelegramCandidateInput) => TelegramCandidateOverlay;
+
+function selectCandidateObjects<T>(source: T[], indices: number[]): T[] {
+  if (!Array.isArray(indices) || indices.some((index, position) => !Number.isSafeInteger(index) ||
+    index < 0 || index >= source.length || (position > 0 && index <= indices[position - 1]))) {
+    throw new Error("selected Rust Telegram candidate planner returned invalid indices");
+  }
+  return indices.map((index) => source[index]);
+}
+
 /**
  * Add the candidate transparent inbound to an existing server-88 Xray config.
  * This function only renders a detached candidate; it never writes a config or
@@ -140,6 +160,7 @@ export function renderTelegramTransparentLaneValidation(config: TelegramTranspar
 export function renderTelegramTransparentLaneCandidate(
   baseConfig: Record<string, any>,
   config: TelegramTransparentLaneConfig,
+  planner?: TelegramCandidatePlanner,
 ): TelegramTransparentLaneCandidate {
   validateTelegramTransparentLane(config);
   if (!Array.isArray(baseConfig.inbounds)) throw new Error("server-88 Xray config is missing inbounds");
@@ -152,6 +173,28 @@ export function renderTelegramTransparentLaneCandidate(
     ...(Array.isArray(baseConfig.outbounds) ? baseConfig.outbounds.map((item: Record<string, any>) => item.tag) : []),
     ...(Array.isArray(baseConfig.routing.balancers) ? baseConfig.routing.balancers.map((item: Record<string, any>) => item.tag) : []),
   ]);
+  if (planner) {
+    const plan = planner({
+      inboundTag, outboundTag, hasOutbounds: Array.isArray(baseConfig.outbounds),
+      inboundTags: baseConfig.inbounds.map((item: Record<string, any>) => typeof item.tag === "string" ? item.tag : null),
+      outboundTags: [...outboundTags].filter((tag) => typeof tag === "string"),
+      routeComments: baseConfig.routing.rules.map((rule: Record<string, any>) => typeof rule.comment === "string" ? rule.comment : null),
+      listenAddress: config.tproxy.listenAddress, listenPort: config.tproxy.listenPort, mode: config.tproxy.mode,
+    });
+    if (plan?.metadata?.liveApply !== false || plan.metadata.lane !== "telegram-transparent" ||
+        plan.metadata.routerMode !== "ipset+policy-routing" || plan.metadata.rollbackRequired !== true ||
+        plan.inbound?.tag !== inboundTag || plan.inbound.listen !== config.tproxy.listenAddress ||
+        plan.inbound.port !== config.tproxy.listenPort || plan.inbound.protocol !== "dokodemo-door" ||
+        plan.rule?.balancerTag !== outboundTag || plan.rule.comment !== "vpn-panel:telegram-transparent-lane" ||
+        plan.rule.network !== "tcp,udp" || JSON.stringify(plan.rule.inboundTag) !== JSON.stringify([inboundTag])) {
+      throw new Error("selected Rust Telegram candidate planner returned an invalid overlay");
+    }
+    const candidate = structuredClone(baseConfig) as TelegramTransparentLaneCandidate;
+    candidate.inbounds = [...selectCandidateObjects(candidate.inbounds, plan.retainedInbounds), plan.inbound];
+    candidate.routing.rules = [plan.rule, ...selectCandidateObjects(candidate.routing.rules, plan.retainedRules)];
+    candidate.metadata = plan.metadata;
+    return candidate;
+  }
   if (Array.isArray(baseConfig.outbounds) && !outboundTags.has(outboundTag)) {
     throw new Error(`Telegram transparent lane requires outbound or balancer ${outboundTag}`);
   }

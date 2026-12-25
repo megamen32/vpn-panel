@@ -7,7 +7,11 @@ repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 fixtures="$repo/rust/bez-panel-server/tests/disposable_pg"
 root=/mnt/seagate-exos-6tb/gptadmin-mcp-qa-20261209/.tmp
 case "$lab" in "$root"/*) ;; *) echo "Use a private project HDD .tmp"; exit 2;; esac
-case "$binary" in "$root"/*/target/debug/deps/subscription_sqlx_pg-*) ;; *) echo "Use the isolated SQLx integration executable"; exit 2;; esac
+case "$binary" in
+  "$root"/*/target/debug/deps/subscription_sqlx_pg-*|"$root"/*/target/debug/deps/session_sqlx_pg-*|"$root"/*/target/debug/deps/account_sqlx_pg-*) http_fixture=0;;
+  "$root"/*/target/debug/deps/subscription_sqlx_http_pg-*) http_fixture=1;;
+  *) echo "Use the isolated SQLx integration executable"; exit 2;;
+esac
 expected=${VPN_PANEL_TEST_EXPECTED_SHA:?pass the exact full QA SHA}
 [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
 test "$(git -C "$repo" rev-parse HEAD)" = "$expected"
@@ -45,6 +49,12 @@ test -S "$socket/.s.PGSQL.$port"
 touch "$socket/.vpn-panel-disposable-fixture"
 pg() { env -i HOME="$p/home" LANG=C PATH=/usr/bin:/bin "$PGB/psql" -X -w -q -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -U fixture_owner -d postgres "$@"; }
 test "$(pg -Atc 'show listen_addresses')" = ""
+if test "$http_fixture" -eq 1; then
+  pkg=$(realpath "${VPN_PANEL_TEST_PACKAGE:?pass package.json of existing Node dependencies}")
+  pg -f "$fixtures/seed.sql" > "$lab/sqlx-pg-fastify-seed.log" 2>&1
+  env -i HOME="$p/home" LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin timeout -k 1s 14s node "$fixtures/plain_http_fastify.mjs" "$lab" "$socket" "$port" "$repo" "$pkg" > "$lab/sqlx-pg-fastify-test.log" 2>&1 || { cat "$lab/sqlx-pg-fastify-test.log"; exit 1; }
+  cat "$lab/sqlx-pg-fastify-test.log"
+fi
 pg -f "$fixtures/seed.sql" > "$lab/sqlx-pg-seed.log" 2>&1
 env -i HOME="$p/home" LANG=C.UTF-8 PATH=/usr/bin:/bin VPN_PANEL_SQLX_TEST_LAB="$lab" VPN_PANEL_SQLX_TEST_SOCKET="$socket" VPN_PANEL_SQLX_TEST_PORT="$port" timeout -k 1s 14s "$binary" --ignored --nocapture > "$lab/sqlx-pg-test.log" 2>&1 || { cat "$lab/sqlx-pg-test.log"; exit 1; }
 cat "$lab/sqlx-pg-test.log"

@@ -8,14 +8,14 @@ export const nativeRuntimeArtifacts = ["bez", "bez-tray", "bez-native-xray", "be
 export function nativeRuntimeArtifactFilename(platform: string, name: typeof nativeRuntimeArtifacts[number]): string {
   return platform.startsWith("windows-") ? name + ".exe" : name;
 }
-export const nativeRuntimePlatforms = ["macos-arm64", "macos-x64", "windows-arm64", "windows-x64", "linux-arm64", "linux-x64"] as const;
+const platforms = ["macos-arm64", "macos-x64", "windows-arm64", "windows-x64", "linux-arm64", "linux-x64"] as const;
 const maxBinary = 128 * 1024 * 1024;
 const artifact = z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), bytes: z.number().int().positive().max(maxBinary) }).strict();
 export const nativeRuntimeManifest = z.object({
   schema: z.literal("bez.runtime.v1"),
   sourceCommit: z.string().regex(/^[0-9a-f]{40}$/),
   version: z.string().regex(/^\d{1,10}\.\d{1,10}\.\d{1,10}$/),
-  platform: z.enum(nativeRuntimePlatforms),
+  platform: z.enum(platforms),
   artifacts: z.object({ bez: artifact, "bez-tray": artifact, "bez-native-xray": artifact, "bez-native-dns": artifact }).strict(),
 }).strict();
 export type NativeRuntimeManifest = z.infer<typeof nativeRuntimeManifest>;
@@ -76,7 +76,7 @@ export function registerNativeRuntimeRoutes(app: FastifyInstance, deps: {
   app.get("/install/bez/runtime/:platform/manifest.json", async (request, reply) => {
     reply.header("cache-control", "private, no-store").header("x-content-type-options", "nosniff");
     if (!await deps.authorize(request)) return reply.code(401).send({error: "unauthorized"});
-    const input = z.object({platform: z.enum(nativeRuntimePlatforms)}).safeParse(request.params);
+    const input = z.object({platform: z.enum(platforms)}).safeParse(request.params);
     if (!input.success) return reply.code(404).send({error: "unknown runtime platform"});
     try {
       const {manifest} = await load(input.data.platform);
@@ -86,7 +86,7 @@ export function registerNativeRuntimeRoutes(app: FastifyInstance, deps: {
   app.get("/install/bez/runtime/:platform/:commit/:artifact", async (request, reply) => {
     reply.header("cache-control", "private, no-store").header("x-content-type-options", "nosniff");
     if (!await deps.authorize(request)) return reply.code(401).send({error: "unauthorized"});
-    const input = z.object({platform: z.enum(nativeRuntimePlatforms), commit: z.string().regex(/^[0-9a-f]{40}$/), artifact: z.enum(nativeRuntimeArtifacts)}).safeParse(request.params);
+    const input = z.object({platform: z.enum(platforms), commit: z.string().regex(/^[0-9a-f]{40}$/), artifact: z.enum(nativeRuntimeArtifacts)}).safeParse(request.params);
     if (!input.success) return reply.code(404).send({error: "unknown runtime artifact"});
     try {
       const {manifest, release} = await load(input.data.platform, input.data.commit);

@@ -1,25 +1,27 @@
-import { readFileSync } from "node:fs";
+import catalog from "./greetings/catalog.json" with { type: "json" };
+import type { Greeting, GreetingKind } from "./greetings/types.js";
 
-/**
- * A greeting is one line of Russian text with the name of the account owner
- * inlined by the selector. The kind decides which pool the line belongs to.
- */
-export type GreetingKind =
-  | "monday" | "friday" | "weekend" | "morning" | "day" | "evening" | "night" | "general" | "oleg";
+export type { Greeting, GreetingKind } from "./greetings/types.js";
 
-export type Greeting = {
-  /** Russian greeting text. May contain {name} and {weekday}. */
-  text: string;
-  kind: GreetingKind;
+/** Canonical greeting corpus in legacy order; shared by Node and the Rust panel. */
+export const ALL_GREETINGS = catalog as Greeting[];
+
+function poolOf(kind: GreetingKind): string[] {
+  return ALL_GREETINGS.filter((greeting) => greeting.kind === kind).map((greeting) => greeting.text);
+}
+
+/** The greeting pools, one list per kind. */
+export const GREETING_POOLS: Record<GreetingKind, string[]> = {
+  monday: poolOf("monday"),
+  friday: poolOf("friday"),
+  weekend: poolOf("weekend"),
+  morning: poolOf("morning"),
+  day: poolOf("day"),
+  evening: poolOf("evening"),
+  night: poolOf("night"),
+  general: poolOf("general"),
+  oleg: poolOf("oleg"),
 };
-
-/** The greeting pools, one list per kind. The Rust server reads the same file. */
-export const GREETING_POOLS: Record<GreetingKind, string[]> =
-  JSON.parse(readFileSync(new URL("../config/greetings.json", import.meta.url), "utf8"));
-
-/** Every greeting line the panel knows about, in one list. */
-export const ALL_GREETINGS: Greeting[] = (Object.entries(GREETING_POOLS) as [GreetingKind, string[]][])
-  .flatMap(([kind, lines]) => lines.map(text => ({ kind, text })));
 
 export type TimeOfDay = "night" | "morning" | "day" | "evening";
 

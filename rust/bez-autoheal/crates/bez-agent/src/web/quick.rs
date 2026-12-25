@@ -383,14 +383,15 @@ pub(super) async fn run(
     csrf_token: &str,
     consent: Option<String>,
 ) -> WebResponse {
-    let _guard = match super::NATIVE_ACTION_LOCK.try_lock() {
-        Ok(value) => value,
-        Err(_) => return WebResponse::new(
-            StatusCode::Conflict,
-            ContentType::Json,
-            "{\"code\":\"operation_busy\",\"error\":\"Другая операция BezVPN ещё выполняется\"}",
-        ),
-    };
+    let _guard =
+        match super::NATIVE_ACTION_LOCK.try_lock() {
+            Ok(value) => value,
+            Err(_) => return WebResponse::new(
+                StatusCode::Conflict,
+                ContentType::Json,
+                "{\"code\":\"operation_busy\",\"error\":\"Другая операция Bez ещё выполняется\"}",
+            ),
+        };
     let before = match live().await {
         Ok(value) => value,
         Err(response) => return response,
@@ -406,7 +407,7 @@ pub(super) async fn run(
             );
         }
         if let Err(response) = command(
-            vec!["connection".into(), "global".into(), "--unverified".into()],
+            vec!["connection".into(), "global".into()],
             context(&before),
             consent.clone(),
         )
@@ -453,7 +454,7 @@ pub(super) async fn run(
     {
         let old = current.clone();
         match command(
-            vec!["connection".into(), "socks".into(), "--unverified".into()],
+            vec!["connection".into(), "socks".into()],
             context(&old),
             consent.clone(),
         )
@@ -480,17 +481,9 @@ pub(super) async fn run(
                         json!({"contextChanged":true,"groups":[],"path":{"state":"skipped"}}),
                     );
                 } else if !transport_changed {
-                    restored = command(
-                        vec![
-                            "connection".into(),
-                            "smart-dns".into(),
-                            "--unverified".into(),
-                        ],
-                        own,
-                        None,
-                    )
-                    .await
-                    .is_ok();
+                    restored = command(vec!["connection".into(), "smart-dns".into()], own, None)
+                        .await
+                        .is_ok();
                     current = match live().await {
                         Ok(value) => value,
                         Err(response) => return response,
@@ -593,21 +586,19 @@ pub(super) async fn run(
         "limited"
     };
     let detail = if changed {
-        "Во время проверки изменились сеть или настройки. Проверьте ещё раз."
+        "Во время проверки изменились сеть, профиль или действующий маршрут"
     } else if verified && transport_changed {
-        "Связь восстановлена: Smart DNS не отвечал, поэтому включён системный прокси."
+        "Связь восстановлена: после двух подтверждённых сбоев Smart DNS включён системный SOCKS"
     } else if verified && started {
-        "BezVPN включён и проверен."
-    } else if verified && current["connection"] == "local" {
-        "Прокси для программ работает, но браузер идёт мимо BezVPN."
+        "Bez включён, текущий путь и группы маршрутов проверены"
     } else if verified {
-        "Проверено: сайты через VPN открываются."
+        "Текущий путь и группы маршрутов отвечают"
     } else if restored {
-        "Не получилось, вернули всё как было."
+        "Связь не подтверждена; исходное подключение восстановлено"
     } else if connected {
-        "Сайты открываются, но медленно."
+        "Проверочные адреса доступны, но скорость или качество не подтверждены"
     } else {
-        "Часть проверок не прошла. Подробности в расширенных настройках."
+        "Не все проверки пройдены; откройте сведения о маршрутах"
     };
     let error_detail = error
         .as_ref()

@@ -67,20 +67,11 @@ if [[ -n "$old_image" ]]; then
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n docker exec '$old_id' cat '/data/$file'" > "$work/data/$file"
   done
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n docker exec '$old_id' cat /usr/bin/sing-box" > "$work/bin/sing-box"
-elif [[ -n "${SMART_EDGE_STANDBY_RECOVER_RELEASE:-}" ]]; then
-  release="$SMART_EDGE_STANDBY_RECOVER_RELEASE"
-  [[ "$release" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9]+$ ]] || exit 2
-  for file in config.json singbox.json proxy-users.json options.json; do
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n cat '/etc/vpn-panel/smart-edge-standby/incoming-$release/$file'" > "$work/data/$file"
-  done
 else
   for file in config.json singbox.json proxy-users.json options.json; do
     ssh -o BatchMode=yes -o ConnectTimeout=10 -p 2228 "$haos" "docker exec '$haos_container' cat '/data/$file'" > "$work/data/$file"
   done
-fi
-if [[ -z "$old_image" ]]; then
-  curl -fsSL --max-time 90 https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-linux-amd64.tar.gz |
-    tar -xzO sing-box-1.13.14-linux-amd64/sing-box > "$work/bin/sing-box"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -p 2228 "$haos" "docker exec '$haos_container' cat /usr/bin/sing-box" > "$work/bin/sing-box"
 fi
 chmod 600 "$work/data/"*.json
 for file in "$work/data/"*.json; do jq -e 'type == "object"' "$file" >/dev/null; done
@@ -91,7 +82,7 @@ singbox_sha256=68aeab83cc4ab2659a5b92232261a20746ccdafc3b3d1e19b2d63247eec3bbf7
 chmod 755 "$work/bin/sing-box"
 "$work/bin/sing-box" version | head -1 | grep -Fx 'sing-box version 1.13.14'
 
-python3 - "$work/data" "$standby/options.json" "${old_image:-${SMART_EDGE_STANDBY_RECOVER_RELEASE:-}}" "$upstream_profile" <<'PY'
+python3 - "$work/data" "$standby/options.json" "${old_image:+existing}" "$upstream_profile" <<'PY'
 import ipaddress, json, pathlib, sys
 data=pathlib.Path(sys.argv[1]); defaults=json.loads(pathlib.Path(sys.argv[2]).read_text())
 existing=json.loads((data/'options.json').read_text()); base=json.loads((data/'config.json').read_text())
@@ -117,8 +108,8 @@ python3 "$addon/rootfs/usr/bin/project-smartdns-config.py" "$work/data/config.js
 # A running legacy resolver may have newer rules in RAM than in config.json.
 # Prepare the canonical policy offline, so its replacement never serves the
 # stale disk snapshot while waiting for the first successful control-plane pull.
-policy_exporter=(/usr/local/lib/vpn-panel/bez-panel-server export-smart-dns-policy --file "${VPN_PANEL_SMART_DNS_POLICY:-/etc/vpn-panel/smart-dns-policy.json}")
-"${policy_exporter[@]}" > "$work/canonical-policy.json"
+policy_exporter="$root/src/cli/export-smart-dns-policy.ts"
+"$root/node_modules/.bin/tsx" "$policy_exporter" > "$work/canonical-policy.json"
 policy_revision="$(jq -er '.revision' "$work/canonical-policy.json")"
 [[ "$policy_revision" =~ ^[0-9a-f]{64}$ ]] || { echo 'canonical policy revision is invalid' >&2; exit 1; }
 [[ -z "${VPN_PANEL_EXPECTED_POLICY_REVISION:-}" || "$policy_revision" = "$VPN_PANEL_EXPECTED_POLICY_REVISION" ]] || { echo 'requested standby policy revision is stale' >&2; exit 1; }
@@ -128,7 +119,7 @@ for file in config.json runtime-config.json; do
   jq -e --arg revision "$policy_revision" '.policyRevision == $revision' "$work/data/$file" >/dev/null
 done
 assert_current_policy_revision() {
-  [[ "$("${policy_exporter[@]}" --revision)" = "$policy_revision" ]] || {
+  [[ "$("$root/node_modules/.bin/tsx" "$policy_exporter" --revision)" = "$policy_revision" ]] || {
     echo 'canonical policy changed during candidate preparation; refusing stale replacement' >&2
     return 1
   }
@@ -154,15 +145,6 @@ assert_current_policy_revision
 if [[ "$mode" == --check ]]; then printf 'validated revision=%s tree=%s version=%s image=%s policy_revision=%s upstream_profile=%s\n' "$source_commit" "$source_tree" "$source_version" "$image_id" "$policy_revision" "$upstream_profile"; exit 0; fi
 phase transfer-candidate
 docker save "$image" | ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" 'sudo -n docker load >/dev/null'
-# Docker's classic store identifies the config; containerd identifies the manifest.
-target_image="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n docker image inspect '$image' --format '{{.Id}}'")"
-[[ "$target_image" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
-if [[ "$target_image" != "$image_id" ]]; then
-  source_config="$(docker save "$image_id" | tar -xO manifest.json | jq -er 'select(length==1) | .[0].Config')"
-  target_config="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "sudo -n docker save '$target_image'" | tar -xO manifest.json | jq -er 'select(length==1) | .[0].Config')"
-  [[ "$target_config" == "$source_config" && "$source_config" =~ ^blobs/sha256/[0-9a-f]{64}$ ]] || { echo 'transferred image config mismatch' >&2; exit 1; }
-  image_id="$target_image"
-fi
 tar -C "$work/data" -cf - . | ssh -o BatchMode=yes -o ConnectTimeout=10 "$target" "set -eu; sudo -n install -d -m 0700 /etc/vpn-panel/smart-edge-standby/incoming-$stamp; sudo -n tar -C /etc/vpn-panel/smart-edge-standby/incoming-$stamp -xf -"
 assert_current_policy_revision
 phase target-transaction

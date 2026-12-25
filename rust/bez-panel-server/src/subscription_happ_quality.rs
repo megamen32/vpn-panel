@@ -1,4 +1,8 @@
 //! Pure Happ JSON quality overlay. No endpoint selection or routing policy.
+#[cfg(feature = "subscription-pg-sqlx")]
+#[path = "subscription_happ_quality_sqlx.rs"]
+pub mod sqlx;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Mac,

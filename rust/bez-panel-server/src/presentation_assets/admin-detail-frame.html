@@ -1,0 +1,190 @@
+
+    <div class="page-header" style="display:flex;align-items:center;gap:16px">
+      <div class="user-avatar" style="width:52px;height:52px;font-size:20px">@@0@@</div>
+      <div>
+        <h2>@@1@@</h2>
+        <p>@@@2@@</p>
+      </div>
+      <span class="tag @@3@@" style="margin-left:auto">@@4@@</span>
+    </div>
+
+    <div class="two-col">
+      <div>
+        <div class="card">
+          <div class="card-header"><h3>User Settings</h3></div>
+          <div id="endpoint-scope-block" style="margin-bottom:16px;padding:12px 14px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated)">
+            <label style="display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:6px">Endpoint scope: @@5@@</label>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">All endpoints is the default, with healthy routes sorted first. Working only shows tested healthy routes. The buttons below apply on their own and reload the page — they are not part of Save changes.</div>
+            <div style="display:flex;gap:8px">
+              <button class="btn @@6@@ btn-sm" aria-pressed="@@7@@" type="button" onclick="postJson('/api/admin/users/@@8@@/endpoint-scope', {scope:'all'}).then(() => location.reload())">All endpoints</button>
+              <button class="btn @@9@@ btn-sm" aria-pressed="@@10@@" type="button" onclick="postJson('/api/admin/users/@@11@@/endpoint-scope', {scope:'working'}).then(() => location.reload())">Working only</button>
+            </div>
+          </div>
+          <form method="post" action="/api/admin/users/@@12@@/update" id="user-settings-form" onsubmit="return confirmUserSettingsSave(event)">
+            <div class="form-group">
+              <label>Display name</label>
+              <input class="input" name="displayName" value="@@13@@" required>
+            </div>
+            <div class="form-group">
+              <label>Login</label>
+              <input class="input" name="login" value="@@14@@" required>
+            </div>
+            <div class="form-group">
+              <label>New password</label>
+              <input class="input" name="password" placeholder="Leave empty to keep current" autocomplete="new-password">
+            </div>
+            <div class="form-group" style="display:flex;align-items:center;gap:10px">
+              <input type="hidden" name="enabled" id="enabled-input" value="@@15@@">
+              <input type="checkbox" value="true" @@16@@ id="enabled-check" style="width:18px;height:18px;accent-color:var(--primary)" onchange="document.getElementById('enabled-input').value=this.checked?'true':'false'">
+              <label for="enabled-check" style="margin:0;font-size:14px;color:var(--text)">Enabled</label>
+            </div>
+            <div class="form-group">
+              <label>Assigned endpoints</label>
+              @@17@@
+            </div>
+            <div class="unsaved-hint" id="unsaved-hint" hidden>
+              <span><strong>Unsaved changes.</strong> Enabled, the assigned endpoints or the password are not applied yet — an unchecked endpoint cuts the client off right after you save.</span>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:16px">
+              <button class="btn btn-primary" type="submit">Save changes</button>
+            </div>
+          </form>
+          <script>
+            (function () {
+              var form = document.getElementById('user-settings-form');
+              var hint = document.getElementById('unsaved-hint');
+              if (!form || !hint) return;
+              var baseline = null;
+
+              function snapshot() {
+                var parts = [];
+                var fields = form.querySelectorAll('input[name], select[name], textarea[name]');
+                for (var i = 0; i < fields.length; i++) {
+                  var el = fields[i];
+                  if (el.type === 'checkbox') {
+                    parts.push('c:' + el.name + ':' + el.value + '=' + (el.checked ? '1' : '0'));
+                  } else {
+                    parts.push('v:' + el.name + '=' + el.value);
+                  }
+                }
+                return parts.join('|');
+              }
+
+              function refresh() {
+                hint.hidden = snapshot() === baseline;
+              }
+
+              baseline = snapshot();
+              form.addEventListener('input', refresh);
+              form.addEventListener('change', refresh);
+              form.addEventListener('submit', function (event) {
+                // A cancelled confirmation must keep the hint visible.
+                if (event.defaultPrevented) return;
+                baseline = snapshot();
+              });
+            })();
+
+            // A new password invalidates the old one on every device at once,
+            // so it is confirmed before it is sent.
+            function confirmUserSettingsSave(event) {
+              var form = event.currentTarget || document.getElementById('user-settings-form');
+              var password = form ? form.querySelector('input[name="password"]') : null;
+              if (password && password.value !== '') {
+                var message = 'Save a new password for ' + @@18@@ + '? '
+                  + 'The current password stops working immediately on every device — '
+                  + 'the client has to log in again with the new one.';
+                if (!window.confirm(message)) {
+                  event.preventDefault();
+                  return false;
+                }
+              }
+              return true;
+            }
+          </script>
+          <div class="card danger-zone" style="margin-top:16px">
+            <div class="card-header"><h3>Danger zone</h3></div>
+            <p class="danger-note">
+              Both actions below take effect for the client right away. Nothing here can be undone.
+            </p>
+            <div class="danger-actions">
+              <div class="danger-action">
+                <button class="btn btn-secondary btn-sm" data-user="@@19@@" data-account="@@20@@" onclick="askDanger('rotate', dangerText('rotate', this.dataset.user), this.dataset.account)">Rotate token</button>
+                <span class="danger-action-note">Invalidates every link, config and installer issued so far — the client has to set up access again.</span>
+              </div>
+              <div class="danger-action">
+                <button class="btn btn-danger btn-sm" data-user="@@21@@" data-account="@@22@@" onclick="askDanger('delete', dangerText('delete', this.dataset.user), this.dataset.account)">Delete user</button>
+                <span class="danger-action-note">Deletes the account with its subscription, the devices and the issued tokens. It cannot be restored.</span>
+              </div>
+            </div>
+            <div id="danger-confirm" hidden style="margin-top:12px;padding:12px;border:1px solid var(--error);border-radius:8px;background:var(--error-bg,rgba(220,38,38,.1))">
+              <div id="danger-text" style="font-size:13px;margin-bottom:10px"></div>
+              <div style="display:flex;gap:8px">
+                <button class="btn btn-danger btn-sm" id="danger-yes">Yes, do it</button>
+                <button class="btn btn-ghost btn-sm" onclick="cancelDanger()">Cancel</button>
+              </div>
+            </div>
+            <script>
+              // The account name comes from a data attribute and is escaped
+              // before it reaches the confirmation text.
+              function dangerText(action, user) {
+                var name = escapeDangerText(user);
+                if (action === 'rotate') {
+                  return 'Rotating the token invalidates every link, config and installer already issued to <b>' + name + '</b>. The client has to set up access again. Continue?';
+                }
+                return 'Delete the account <b>' + name + '</b> together with its subscription, devices and tokens? This is irreversible.';
+              }
+              function escapeDangerText(value) {
+                var holder = document.createElement('div');
+                holder.textContent = value == null ? '' : String(value);
+                return holder.innerHTML;
+              }
+              function askDanger(action, text, accountId) {
+                var box = document.getElementById('danger-confirm');
+                var label = document.getElementById('danger-text');
+                var yes = document.getElementById('danger-yes');
+                if (!box || !label || !yes) return;
+                label.innerHTML = text;
+                yes.textContent = action === 'delete' ? 'Yes, delete the account' : 'Yes, rotate the token';
+                yes.onclick = function () {
+                  if (action === 'delete') {
+                    deleteJson('/api/admin/users/' + accountId).then(function () { location.href = '/admin'; });
+                  } else {
+                    postJson('/api/admin/users/' + accountId + '/rotate-token', {}).then(function () { location.reload(); });
+                  }
+                };
+                box.hidden = false;
+              }
+              function cancelDanger() {
+                var box = document.getElementById('danger-confirm');
+                if (box) box.hidden = true;
+              }
+            </script>
+          </div>
+        </div>
+
+      @@23@@
+      @@24@@
+        @@25@@
+      </div>
+
+      <div>
+        <div class="card">
+          <div class="card-header"><h3>Subscription</h3></div>
+          @@26@@
+          <div style="margin-top:12px;font-size:12px;color:var(--text-muted)">UUID: <code style="color:var(--text-secondary)">@@27@@</code></div>
+          @@28@@
+          @@29@@
+          @@30@@
+        </div>
+
+        @@31@@
+
+        @@32@@
+        <div class="card">
+          <div class="card-header"><h3>Individual links</h3></div>
+          <div class="link-list">@@33@@</div>
+        </div>
+      </div>
+    </div>
+
+    @@34@@

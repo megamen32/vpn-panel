@@ -103,6 +103,31 @@ def table_fingerprint(table):
 def same_routes(a, b):
     return sorted(a or []) == sorted(b or [])
 
+def recovery_routes_match(observed, permitted):
+    """Only the boot and restore pre-effect guard can select this worker."""
+    engine = os.environ.get("BEZ_TAILSCALE_RECOVERY_ENGINE")
+    if engine is None:
+        return any(same_routes(observed, routes) for routes in permitted)
+    if not os.path.isabs(engine):
+        raise RuntimeError("Tailscale Rust recovery engine requires an absolute path")
+    try:
+        # Send only advertisements, never Tailscale status/identity or the nft table.
+        payload = json.dumps({"observed": observed or [], "permitted": [item or [] for item in permitted]},
+                             separators=(",", ":"), allow_nan=False).encode()
+        if len(payload) > 65536:
+            raise ValueError("route snapshot exceeds bound")
+        result = subprocess.run([engine, "tailscale-recovery-routes", "--json"], input=payload,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True)
+        if len(result.stdout) > 128:
+            raise ValueError("invalid native response size")
+        match = json.loads(result.stdout)
+        if type(match) is not bool:
+            raise ValueError("invalid native response")
+        return match
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        raise RuntimeError("Tailscale Rust recovery engine unavailable") from None
+
+
 def atomic_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.is_symlink():
@@ -245,9 +270,11 @@ class Gateway:
         self_id = (status.get("Self") or {}).get("ID")
         if self_id != state["selfId"] or self.system.hostname() != state["config"]["expectedHostname"]:
             raise RuntimeError("gateway device identity changed")
-    def _assert_current(self, state, table):
+    def _assert_current(self, state, table, *, recovery=False):
         routes = self.system.prefs().get("AdvertiseRoutes") or []
-        if not same_routes(routes, state["appliedRoutes"]):
+        matches = (recovery_routes_match(routes, [state["appliedRoutes"]]) if recovery
+                   else same_routes(routes, state["appliedRoutes"]))
+        if not matches:
             raise RuntimeError("Tailscale advertisements changed after Smart activation")
         if table is None or table_fingerprint(table) != state.get("tableFingerprint"):
             raise RuntimeError("owned nft table is absent or changed")
@@ -260,13 +287,13 @@ class Gateway:
         allowed_routes = [state["appliedRoutes"]]
         if state["phase"] != "active":
             allowed_routes.append(state["previousRoutes"])
-        if not any(same_routes(current_routes, r) for r in allowed_routes):
+        if not recovery_routes_match(current_routes, allowed_routes):
             raise RuntimeError("Tailscale advertisements changed; refusing stale restore")
         table = self.system.table_json()
         if table is not None and table_fingerprint(table) != state.get("tableFingerprint"):
             raise RuntimeError("owned nft table changed; refusing stale restore")
         # Withdraw only our advertisements before removing the gateway data path.
-        if not same_routes(current_routes, state["previousRoutes"]):
+        if not recovery_routes_match(current_routes, [state["previousRoutes"]]):
             self.system.advertise(state["previousRoutes"])
         if table is not None:
             self.system.remove_rules()
@@ -277,11 +304,11 @@ class Gateway:
         if not state or state["phase"] != "active":
             raise RuntimeError("no completed Smart gateway configuration to restore at boot")
         self._assert_identity(state)
-        if not same_routes(self.system.prefs().get("AdvertiseRoutes"), state["appliedRoutes"]):
+        if not recovery_routes_match(self.system.prefs().get("AdvertiseRoutes"), [state["appliedRoutes"]]):
             raise RuntimeError("Tailscale advertisements changed; refusing boot reconciliation")
         table = self.system.table_json()
         if table is not None:
-            self._assert_current(state, table)
+            self._assert_current(state, table, recovery=True)
             return {"restoredRuntime": False}
         rules = render_rules(state["config"])
         self.system.preflight(state["config"])

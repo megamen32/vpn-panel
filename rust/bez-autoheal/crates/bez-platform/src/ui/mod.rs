@@ -7,5 +7,7 @@ pub mod transition;
 pub mod tray;
 
 pub use dashboard::{
-    endpoint_measurements, DiagnosticsMeasurementView, DiagnosticsMeasurementsRequest,
+    dashboard_view, endpoint_measurements, DashboardInput, DashboardView,
+    DiagnosticsMeasurementView, DiagnosticsMeasurementsRequest,
 };
+pub use tray::{build_tray_view, TrayInput, TrayView};

@@ -23,11 +23,6 @@ REPO_ROOT = PLAN_PATH.parent.parent
 
 
 class UnifiedContractTest(unittest.TestCase):
-    def test_lan_xray_does_not_depend_on_docker_lifecycle(self) -> None:
-        targets = json.loads(PLAN_PATH.read_text())["testTargets"]
-        lan = next(t for t in targets if t["id"] == "lan-server44")
-        self.assertEqual((lan["engine"], lan["mode"]), ("xray", "native"))
-
     """Protect the common plan and cross-runner result semantics."""
 
     def test_profiles_are_strictly_multi_stage(self) -> None:

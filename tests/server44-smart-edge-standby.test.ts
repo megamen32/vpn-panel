@@ -29,11 +29,6 @@ test('standby release uses archived source, immutable image ID and target-owned 
   assert.match(script, /source_repo="\$\{SMART_EDGE_STANDBY_SOURCE_REPOSITORY:-\$root\}"/);
   assert.match(script, /git -C "\$source_repo" archive "\$source_commit"/);
   assert.match(script, /standby_container=vpn-smart-edge-standby/);
-  assert.match(script, /sing-box-1\.13\.14-linux-amd64\.tar\.gz/);
-  assert.match(script, /export-smart-dns-policy --file/);
-  assert.doesNotMatch(script, /node_modules|\.bin\/tsx/);
-  assert.match(script, /target_config.*source_config/);
-  assert.match(script, /image_id="\$target_image"/);
   assert.match(script, /existing.*direct_dns_host|direct_dns_host.*existing/);
   assert.match(script, /project-smartdns-config\.py/);
   assert.match(script, /actual_old.*expected_old/);

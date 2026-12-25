@@ -360,7 +360,7 @@ class TelegramGatewayIntegration(unittest.TestCase):
             executable = str(argv[0])
             self.assertIn(executable, (self.engine, "curl"))
             if executable == self.engine:
-                self.assertIn(argv[1], ("gateway-probe", "gateway-plan"))
+                self.assertIn(argv[1], ("gateway-probe", "gateway-plan", "telegram-probe-schedule"))
                 self.assertEqual(argv[2:], ["--json"])
             with calls_lock:
                 calls.append(tuple(argv))

@@ -86,7 +86,7 @@ pub(super) fn execute(context: &Context, action: &str) -> Result<i32> {
         if exists(&support("smart-dns-network.plist")) || exists(&support("smart-dns-pending.json"))
         {
             return Err(
-                "именами сайтов сейчас управляет Smart DNS. Выберите другой способ подключения, и режим Tailscale включится".into(),
+                "Local Smart DNS still owns the resolver; disable it before Tailscale Smart".into(),
             );
         }
     }

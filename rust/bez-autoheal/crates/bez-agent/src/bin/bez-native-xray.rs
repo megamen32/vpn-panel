@@ -4,31 +4,17 @@ mod guard;
 #[cfg(target_os = "macos")]
 #[path = "native_xray/macos.rs"]
 mod macos;
-#[cfg(any(target_os = "macos", all(test, unix)))]
-#[path = "native_xray/package_renewal.rs"]
-mod package_renewal;
 #[path = "native_xray/policy.rs"]
 mod policy;
 #[path = "native_xray/proxy.rs"]
 mod proxy;
-#[path = "native_xray/second.rs"]
-mod second;
-#[cfg(any(target_os = "linux", windows))]
-#[path = "native_xray/tunnel.rs"]
-mod tunnel;
-#[cfg(windows)]
-#[path = "native_xray/windows_job.rs"]
-mod windows_job;
-
-#[cfg(any(target_os = "macos", all(test, unix)))]
-type Result<T> = std::result::Result<T, String>;
 
 fn main() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments == ["plan-routes"] {
         use std::io::Read;
         let mut bytes = Vec::new();
-        let result = (|| -> std::result::Result<(), String> {
+        let result = (|| -> Result<(), String> {
             std::io::stdin()
                 .take(65537)
                 .read_to_end(&mut bytes)
@@ -52,20 +38,9 @@ fn main() {
         }
         return;
     }
-    let words = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    #[cfg(any(target_os = "linux", windows))]
-    if let ["tunnel", rest @ ..] = words.as_slice() {
-        if let Err(error) = tunnel::execute(rest) {
-            eprintln!("BezVPN: {error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    let past_tunnels = words.get(3) == Some(&"past-tunnels");
-    if let [mode, binary, config] = &words[..words.len() - usize::from(past_tunnels)] {
-        if *mode == "proxy" {
-            let binary = std::path::Path::new(binary);
-            match proxy::run(binary, std::path::Path::new(config), past_tunnels) {
+    if let [mode, binary, config] = arguments.as_slice() {
+        if mode == "proxy" {
+            match proxy::run(std::path::Path::new(binary), std::path::Path::new(config)) {
                 Ok(code) => std::process::exit(code),
                 Err(error) => {
                     eprintln!("bez-native-xray: {error}");

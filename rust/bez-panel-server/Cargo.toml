@@ -6,36 +6,48 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.82"
 
 [features]
-subscription-pg-sqlx = ["dep:sqlx", "dep:home", "dep:bez-platform"]
+# Explicit cross-runtime acceptance; Rust-only unit tests do not require Node.
+legacy-node-fixture-tests = []
+native-install-grants = ["dep:base64", "dep:hex", "dep:hmac", "dep:url", "dep:futures-util"]
+native-login-runtime = ["subscription-pg-sqlx", "legacy-node-scrypt", "dep:base64", "dep:getrandom", "tokio/sync"]
+legacy-node-scrypt = ["dep:scrypt", "dep:hex", "dep:subtle"]
+subscription-pg-sqlx = ["dep:sqlx", "dep:home", "dep:bez-domain", "dep:url", "dep:libc", "dep:hex"]
 
 [dependencies]
-bez-platform = { path = "../bez-autoheal/crates/bez-platform", optional = true }
-bez-domain = { path = "../bez-autoheal/crates/bez-domain" }
-bez-telemetry = { path = "../bez-autoheal/crates/bez-telemetry" }
-axum = { version = "=0.7.9", default-features = false, features = ["http1", "tokio", "form", "json", "query"] }
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-hmac = "0.12"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-percent-encoding = "2"
-zip = { version = "0.6.6", default-features = false }
-serde = { version = "1", features = ["derive"] }
-scrypt = { version = "0.11", default-features = false }
-rand = "0.8"
-url = "=2.4.1"
-base64 = "0.22"
-hex = "0.4"
-subtle = "2"
-tokio = { version = "=1.42.0", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+futures-util = { version = "=0.3.34", default-features = false, optional = true }
+hmac = { version = "=0.12.1", optional = true }
+base64 = { version = "=0.22.1", optional = true }
+getrandom = { version = "=0.2.17", optional = true }
+scrypt = { version = "=0.11.0", optional = true, default-features = false }
+hex = { version = "=0.4.3", optional = true }
+subtle = { version = "=2.6.1", optional = true }
+bez-domain = { path = "../bez-autoheal/crates/bez-domain", optional = true }
+axum = { version = "=0.7.9", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "=1.42.0", features = ["fs", "io-util", "macros", "net", "rt", "time"] }
 
 sqlx = { version = "=0.8.6", optional = true, default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
 # SQLx's transitive home range also permits new releases above the current MSRV.
 home = { version = "=0.5.11", optional = true }
 
-serde_json = {version="=1.0.154", features=["preserve_order"]}
+url = { version = "=2.4.1", optional = true }
+serde_json = "=1.0.154"
 sha2 = "=0.10.9"
-futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+yaml_serde = "=0.10.7"
 
 [dev-dependencies]
 tower = { version = "=0.5.3", features = ["util"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "=0.2.192", optional = true }
+
+[[example]]
+name = "vps_registry_plan_fixture"
+required-features = ["subscription-pg-sqlx", "legacy-node-fixture-tests"]
+
+[[example]]
+name = "secure_fingerprint_operator_fixture"
+required-features = ["subscription-pg-sqlx", "legacy-node-fixture-tests"]
+
+[[example]]
+name = "secure_fleet_operator_fixture"
+required-features = ["subscription-pg-sqlx", "legacy-node-fixture-tests"]

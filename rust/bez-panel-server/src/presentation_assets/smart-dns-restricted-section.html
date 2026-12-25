@@ -1,0 +1,7 @@
+<details class="card" id="restricted-services">
+    <summary class="card-header"><h3>Active restricted services list</h3><span class="tag tag-info">probe every hour</span></summary>
+    <p style="font-size:13px;color:var(--text-secondary)">The catalog defines the reviewed route policy. External feeds are reference signals only, and the HTTPS probe is evidence about the health of one lane. A policy match does not prove that the app is reachable.</p>
+    <p style="font-size:12px;color:var(--text-muted);margin-top:8px">Transport lanes accept HTTP 2xx–4xx, including 403; HTTP 5xx is a failure. The LAN consumer lane additionally checks router DNS and requires HTTP 2xx–3xx. This does not test calls, MTProto, media CDNs, QUIC, push or the full app flow.</p>
+    <div style="display:grid;grid-template-columns:minmax(280px,1fr) minmax(280px,1fr);gap:16px;font-size:12px;color:var(--text-muted);margin:12px 0"><div>@@SOURCES@@</div><div>@@META@@<br>@@LANE_SUMMARY@@</div></div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Service</th><th>Route</th>@@HEADINGS@@<th>External feeds</th></tr></thead><tbody>@@LOCAL@@@@OTHER@@</tbody></table></div>
+  </details>

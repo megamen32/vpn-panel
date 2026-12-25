@@ -1,0 +1,92 @@
+[
+  {
+    "method": "GET",
+    "path": "/install/bez-package/macos-x64",
+    "status": 200,
+    "headers": {
+      "content-type": "application/octet-stream",
+      "content-length": null,
+      "content-disposition": "attachment; filename=\"Bez-1.4.4-macos-x64.pkg\"",
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "transfer-encoding": "chunked"
+    },
+    "body": "synthetic-composed-installer"
+  },
+  {
+    "method": "HEAD",
+    "path": "/install/bez-package/macos-x64",
+    "status": 200,
+    "headers": {
+      "content-type": "application/octet-stream",
+      "content-length": null,
+      "content-disposition": "attachment; filename=\"Bez-1.4.4-macos-x64.pkg\"",
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "transfer-encoding": null
+    },
+    "body": ""
+  },
+  {
+    "method": "GET",
+    "path": "/install/bez-package/macos-arm64",
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "40",
+      "content-disposition": null,
+      "cache-control": null,
+      "x-content-type-options": null,
+      "referrer-policy": null,
+      "transfer-encoding": null
+    },
+    "body": "Installer not published for this version"
+  },
+  {
+    "method": "HEAD",
+    "path": "/install/bez-package/macos-arm64",
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "40",
+      "content-disposition": null,
+      "cache-control": null,
+      "x-content-type-options": null,
+      "referrer-policy": null,
+      "transfer-encoding": null
+    },
+    "body": ""
+  },
+  {
+    "method": "GET",
+    "path": "/install/bez-package/unrecognized",
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "16",
+      "content-disposition": null,
+      "cache-control": null,
+      "x-content-type-options": null,
+      "referrer-policy": null,
+      "transfer-encoding": null
+    },
+    "body": "Unknown platform"
+  },
+  {
+    "method": "HEAD",
+    "path": "/install/bez-package/unrecognized",
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "16",
+      "content-disposition": null,
+      "cache-control": null,
+      "x-content-type-options": null,
+      "referrer-policy": null,
+      "transfer-encoding": null
+    },
+    "body": ""
+  }
+]

@@ -62,8 +62,10 @@ pub fn routing(
             .flatten()
             .any(|out| {
                 out["tag"] == target
-                    && (bez_domain::is_server_protocol(out["protocol"].as_str())
-                        || matches!(out["protocol"].as_str(), Some("socks" | "http" | "freedom")))
+                    && matches!(
+                        out["protocol"].as_str(),
+                        Some("vless" | "hysteria" | "hysteria2" | "socks" | "http" | "freedom")
+                    )
             });
         if bound
             && checked <= now

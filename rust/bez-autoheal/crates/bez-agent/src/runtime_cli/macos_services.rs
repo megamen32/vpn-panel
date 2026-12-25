@@ -1,6 +1,5 @@
 //! Checked GUI adoption/rollback. launchd has no atomic generation CAS: direct
 //! native writers share RuntimeLock, and every effect also rechecks its owner.
-use super::macos::{plist, run_launch, service_plist};
 use super::*;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 

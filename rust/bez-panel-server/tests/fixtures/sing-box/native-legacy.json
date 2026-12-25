@@ -1,0 +1,388 @@
+{
+  "defaults": {
+    "sni": "default.fixture.invalid",
+    "fingerprint": "chrome",
+    "flow": "legacy-flow"
+  },
+  "publicBaseUrl": "https://panel.fixture.invalid/",
+  "ru": {
+    "log": {
+      "level": "info"
+    },
+    "dns": {
+      "servers": [
+        {
+          "type": "local",
+          "tag": "local"
+        },
+        {
+          "type": "https",
+          "tag": "remote",
+          "server": "1.1.1.1",
+          "detour": "proxy"
+        },
+        {
+          "type": "https",
+          "tag": "bootstrap",
+          "server": "1.1.1.1",
+          "path": "/dns-query"
+        }
+      ],
+      "rules": [
+        {
+          "ip_is_private": true,
+          "server": "local"
+        },
+        {
+          "server": "remote",
+          "strategy": "ipv4_only"
+        }
+      ],
+      "final": "remote"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "selector",
+        "tag": "proxy",
+        "outbounds": [
+          "auto",
+          "fixture-hy",
+          "fixture-reality",
+          "fixture-ws",
+          "fixture-upgrade",
+          "fixture-hy-pinned"
+        ],
+        "default": "auto"
+      },
+      {
+        "type": "urltest",
+        "tag": "auto",
+        "outbounds": [
+          "fixture-hy",
+          "fixture-reality"
+        ],
+        "url": "https://www.gstatic.com/generate_204",
+        "interval": "30s",
+        "tolerance": 50
+      },
+      {
+        "type": "hysteria2",
+        "tag": "fixture-hy",
+        "server": "hy.fixture.invalid",
+        "server_port": 443,
+        "password": "00000000-0000-4000-8000-000000000001",
+        "tls": {
+          "enabled": true,
+          "server_name": "hy-sni.invalid"
+        }
+      },
+      {
+        "type": "vless",
+        "tag": "fixture-reality",
+        "server": "reality.fixture.invalid",
+        "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "flow": "legacy-flow",
+        "tls": {
+          "enabled": true,
+          "server_name": "default.fixture.invalid",
+          "reality": {
+            "enabled": true,
+            "public_key": "fixture-stored-public",
+            "short_id": "abcd"
+          },
+          "utls": {
+            "enabled": true,
+            "fingerprint": "chrome"
+          }
+        }
+      },
+      {
+        "type": "vless",
+        "tag": "fixture-ws",
+        "server": "ws.fixture.invalid",
+        "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "tls": {
+          "enabled": true,
+          "server_name": "default.fixture.invalid",
+          "utls": {
+            "enabled": true,
+            "fingerprint": "chrome"
+          }
+        },
+        "transport": {
+          "type": "ws",
+          "path": "/ws",
+          "headers": {
+            "Host": "host.fixture.invalid"
+          }
+        }
+      },
+      {
+        "type": "vless",
+        "tag": "fixture-upgrade",
+        "server": "upgrade.fixture.invalid",
+        "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "tls": {
+          "enabled": true,
+          "server_name": "override.fixture.invalid",
+          "utls": {
+            "enabled": true,
+            "fingerprint": "chrome"
+          }
+        },
+        "transport": {
+          "type": "httpupgrade",
+          "host": "upgrade.fixture.invalid",
+          "path": "/"
+        }
+      },
+      {
+        "type": "hysteria2",
+        "tag": "fixture-hy-pinned",
+        "server": "pinned.fixture.invalid",
+        "server_port": 443,
+        "password": "00000000-0000-4000-8000-000000000001",
+        "tls": {
+          "enabled": true,
+          "server_name": "pinned-sni.invalid"
+        }
+      },
+      {
+        "type": "direct",
+        "tag": "direct"
+      },
+      {
+        "type": "block",
+        "tag": "block"
+      }
+    ],
+    "route": {
+      "default_domain_resolver": {
+        "server": "bootstrap",
+        "strategy": "ipv4_only"
+      },
+      "rule_set": [
+        {
+          "type": "remote",
+          "tag": "geosite-ru",
+          "format": "source",
+          "url": "https://panel.fixture.invalid/geo/singbox-ru-domains.json",
+          "download_detour": "direct",
+          "update_interval": "24h"
+        },
+        {
+          "type": "remote",
+          "tag": "geoip-ru",
+          "format": "source",
+          "url": "https://panel.fixture.invalid/geo/singbox-ru-ips.json",
+          "download_detour": "direct",
+          "update_interval": "24h"
+        }
+      ],
+      "rules": [
+        {
+          "ip_is_private": true,
+          "outbound": "direct"
+        },
+        {
+          "rule_set": "geosite-ru",
+          "outbound": "direct"
+        },
+        {
+          "rule_set": "geoip-ru",
+          "outbound": "direct"
+        }
+      ],
+      "final": "proxy",
+      "auto_detect_interface": true
+    }
+  },
+  "all": {
+    "log": {
+      "level": "info"
+    },
+    "dns": {
+      "servers": [
+        {
+          "type": "local",
+          "tag": "local"
+        },
+        {
+          "type": "https",
+          "tag": "remote",
+          "server": "1.1.1.1",
+          "detour": "proxy"
+        },
+        {
+          "type": "https",
+          "tag": "bootstrap",
+          "server": "1.1.1.1",
+          "path": "/dns-query"
+        }
+      ],
+      "rules": [
+        {
+          "ip_is_private": true,
+          "server": "local"
+        },
+        {
+          "server": "remote",
+          "strategy": "ipv4_only"
+        }
+      ],
+      "final": "remote"
+    },
+    "inbounds": [
+      {
+        "type": "mixed",
+        "tag": "mixed-in",
+        "listen": "127.0.0.1",
+        "listen_port": 2080
+      }
+    ],
+    "outbounds": [
+      {
+        "type": "selector",
+        "tag": "proxy",
+        "outbounds": [
+          "auto",
+          "fixture-hy",
+          "fixture-reality",
+          "fixture-ws",
+          "fixture-upgrade",
+          "fixture-hy-pinned"
+        ],
+        "default": "auto"
+      },
+      {
+        "type": "urltest",
+        "tag": "auto",
+        "outbounds": [
+          "fixture-hy",
+          "fixture-reality"
+        ],
+        "url": "https://www.gstatic.com/generate_204",
+        "interval": "30s",
+        "tolerance": 50
+      },
+      {
+        "type": "hysteria2",
+        "tag": "fixture-hy",
+        "server": "hy.fixture.invalid",
+        "server_port": 443,
+        "password": "00000000-0000-4000-8000-000000000001",
+        "tls": {
+          "enabled": true,
+          "server_name": "hy-sni.invalid"
+        }
+      },
+      {
+        "type": "vless",
+        "tag": "fixture-reality",
+        "server": "reality.fixture.invalid",
+        "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "flow": "legacy-flow",
+        "tls": {
+          "enabled": true,
+          "server_name": "default.fixture.invalid",
+          "reality": {
+            "enabled": true,
+            "public_key": "fixture-stored-public",
+            "short_id": "abcd"
+          },
+          "utls": {
+            "enabled": true,
+            "fingerprint": "chrome"
+          }
+        }
+      },
+      {
+        "type": "vless",
+        "tag": "fixture-ws",
+        "server": "ws.fixture.invalid",
+        "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "tls": {
+          "enabled": true,
+          "server_name": "default.fixture.invalid",
+          "utls": {
+            "enabled": true,
+            "fingerprint": "chrome"
+          }
+        },
+        "transport": {
+          "type": "ws",
+          "path": "/ws",
+          "headers": {
+            "Host": "host.fixture.invalid"
+          }
+        }
+      },
+      {
+        "type": "vless",
+        "tag": "fixture-upgrade",
+        "server": "upgrade.fixture.invalid",
+        "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000001",
+        "tls": {
+          "enabled": true,
+          "server_name": "override.fixture.invalid",
+          "utls": {
+            "enabled": true,
+            "fingerprint": "chrome"
+          }
+        },
+        "transport": {
+          "type": "httpupgrade",
+          "host": "upgrade.fixture.invalid",
+          "path": "/"
+        }
+      },
+      {
+        "type": "hysteria2",
+        "tag": "fixture-hy-pinned",
+        "server": "pinned.fixture.invalid",
+        "server_port": 443,
+        "password": "00000000-0000-4000-8000-000000000001",
+        "tls": {
+          "enabled": true,
+          "server_name": "pinned-sni.invalid"
+        }
+      },
+      {
+        "type": "direct",
+        "tag": "direct"
+      },
+      {
+        "type": "block",
+        "tag": "block"
+      }
+    ],
+    "route": {
+      "default_domain_resolver": {
+        "server": "bootstrap",
+        "strategy": "ipv4_only"
+      },
+      "rules": [
+        {
+          "ip_is_private": true,
+          "outbound": "direct"
+        }
+      ],
+      "final": "proxy",
+      "auto_detect_interface": true
+    }
+  }
+}

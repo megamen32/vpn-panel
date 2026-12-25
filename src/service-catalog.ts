@@ -1,3 +1,4 @@
+import {withLegacyCatalogOwnerLock} from "./service-catalog-owner-fence.js";
 import type { RestrictedServiceDefinition, RestrictedServicesCatalog } from "./restricted-services.js";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -118,7 +119,7 @@ export async function saveServiceCatalog(catalog: ServiceCatalog, filePath = ser
   const validated = validateServiceCatalog(catalog);
 
   const canonicalPath = path.resolve(filePath);
-  return withSaveLock(canonicalPath, async () => {
+  return withSaveLock(canonicalPath, () => withLegacyCatalogOwnerLock(canonicalPath, async (canonicalPath) => {
     let current: ServiceCatalog | undefined;
     if (options.expectedRevision !== undefined) {
       try {
@@ -155,7 +156,7 @@ export async function saveServiceCatalog(catalog: ServiceCatalog, filePath = ser
       throw error;
     }
     return saved;
-  });
+  }));
 }
 
 const SERVICE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;

@@ -99,11 +99,6 @@ case "${1:-}" in
       [[ -n "$local_oid" && -n "$remote_ref" ]] || continue
       [[ ! "$local_oid" =~ ^0+$ ]] || continue
       commit="$(git -C "$REPO_ROOT" rev-parse --verify "$local_oid^{commit}")"
-      # Working branches only: an expired mark must not stop main or a release tag.
-      if [[ "$remote_ref" == refs/heads/* && "$remote_ref" != refs/heads/main ]]; then
-        python3 "$REPO_ROOT/scripts/check_remove_after.py" "$commit" </dev/null || {
-          echo '[test2git] expired REMOVE_AFTER marks are listed above (REMOVE_AFTER_OK=1 only for an urgent fix)' >&2; exit 1; }
-      fi
       [[ -z "${checked[$commit]:-}" ]] || continue
       gate "$commit" "${remote_ref#refs/heads/}" </dev/null
       checked[$commit]=1

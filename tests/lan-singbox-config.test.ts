@@ -159,3 +159,25 @@ test("server44 loader uses one read-only snapshot and never creates or re-enable
     assert.equal(statements.some(({ sql }) => /\b(insert|update|delete|commit)\b/i.test(sql)), false);
   }
 });
+
+test("server44 fixture selects the Rust lane planner without silently falling back", async () => {
+  const snapshot = () => ({
+    query: async (sql: string) => ({
+      rows: sql.includes("from endpoints order") ? endpoints
+        : sql.includes("from accounts a") ? [{ ...service, expires_at: null }] : [],
+    }),
+  }) as unknown as Pick<DbPool, "query">;
+  await assert.rejects(loadServer44Config(snapshot(), secure, now, {
+    plannerBinary: "/__missing_bez_lan_fixture__/bez-plan",
+  }), /server-44 native LAN endpoint planner failed/);
+  const plannerBinary = process.env.BEZ_TEST_PLAN_BIN;
+  if (plannerBinary) {
+    assert.equal(
+      JSON.stringify(await loadServer44Config(snapshot(), secure, now, { plannerBinary })),
+      JSON.stringify(await loadServer44Config(snapshot(), secure, now, {})),
+    );
+    const withoutUs = { ...secure, nodes: secure.nodes.filter(({ id }) => !id.startsWith("us-")) };
+    await assert.rejects(loadServer44Config(snapshot(), withoutUs, now, { plannerBinary }),
+      /LAN us-http lane has no enabled compatible endpoints/);
+  }
+});

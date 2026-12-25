@@ -71,88 +71,6 @@ function formatTimeAgo(dateStr: string): string {
   }
 }
 
-export function loginPage(kind: "admin" | "user", error = ""): string {
-  const title = kind === "admin" ? "BezVPN Admin" : "BezVPN";
-  const subtitle = kind === "admin" ? "Administrative access" : "VPN access";
-  const action = kind === "admin" ? "/api/admin/login" : "/api/user/login";
-  return page(
-    title,
-    `<div class="login-wrapper">
-      <div class="login-card">
-        <h1>${escapeHtml(title)}</h1>
-        <p class="login-sub">${escapeHtml(subtitle)}</p>
-        ${error ? `<div class="tag tag-error" style="margin-bottom:16px;justify-content:center">${escapeHtml(error)}</div>` : ""}
-        <form method="post" action="${action}">
-          <div class="form-group">
-            <label>Login</label>
-            <input class="input" name="login" autocomplete="username" required placeholder="Enter login">
-          </div>
-          <div class="form-group">
-            <label>Password</label>
-            <input class="input" name="password" type="password" autocomplete="current-password" required placeholder="Enter password">
-          </div>
-          <button class="btn btn-primary" type="submit" style="width:100%;justify-content:center;margin-top:4px">Sign in</button>
-        </form>
-      </div>
-    </div>`,
-  );
-}
-
-/** Public product entry point; administration stays under /admin. */
-export function landingPage(baseUrl: string): string {
-  const safeBaseUrl = escapeHtml(baseUrl.replace(/\/+$/, ""));
-  return page("BezVPN — простой VPN без лишнего", `<style>
-    .bez-landing{max-width:1160px;margin:0 auto;padding:22px 24px 72px}.bez-landing a{text-decoration:none}
-    .bez-top{display:flex;align-items:center;justify-content:space-between;gap:16px}.bez-logo{font-size:21px;font-weight:800;letter-spacing:-.06em;color:var(--text)}.bez-logo i{font-style:normal;color:#8b9cff}.bez-topnav{display:flex;align-items:center;gap:18px;font-size:14px;color:var(--text-secondary)}
-    .bez-hero{padding:90px 0 60px;display:grid;grid-template-columns:1.1fr .9fr;gap:48px;align-items:center}.bez-kicker{color:#9ba8ff;text-transform:uppercase;letter-spacing:.13em;font-size:11px;font-weight:700}.bez-hero h1{font-size:clamp(42px,6vw,72px);line-height:.98;letter-spacing:-.065em;margin:16px 0 20px;max-width:650px}.bez-hero p{font-size:18px;color:var(--text-secondary);max-width:570px}.bez-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:30px}.bez-action{padding:12px 17px;border-radius:11px;font-weight:650;font-size:14px}.bez-primary{background:#7c86ff;color:#080a12}.bez-secondary{border:1px solid var(--border);color:var(--text);background:var(--bg-surface)}
-    .bez-routing{border:1px solid var(--border);border-radius:22px;padding:20px;background:linear-gradient(145deg,#1b2033,#10131d);box-shadow:var(--shadow)}.bez-routing h2{font-size:15px;color:var(--text-secondary);font-weight:600;margin-bottom:16px}.bez-route{padding:14px;border-radius:13px;background:rgba(255,255,255,.035);margin-top:8px;display:flex;justify-content:space-between;gap:12px;font-size:14px}.bez-route span{color:var(--text-muted)}.bez-route b{font-weight:650}.bez-direct b{color:#6ee7a0}.bez-proxy b{color:#a5b4fc}.bez-block b{color:#fda4af}
-    .bez-section{padding:46px 0;border-top:1px solid var(--border)}.bez-section h2{font-size:30px;letter-spacing:-.04em;margin-bottom:9px}.bez-section>p{color:var(--text-secondary);max-width:650px}.bez-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:24px}.bez-step{padding:20px;border:1px solid var(--border);border-radius:16px;background:var(--bg-surface)}.bez-step small{color:#9ba8ff;font-weight:700;letter-spacing:.09em}.bez-step h3{margin:12px 0 7px;font-size:17px}.bez-step p{color:var(--text-secondary);font-size:14px}.bez-command{margin-top:24px;padding:18px 20px;border:1px solid var(--border);border-radius:14px;background:#0a0d14;overflow:auto}.bez-command code{color:#d7dcff;font-size:14px}
-    @media(max-width:760px){.bez-landing{padding:18px 18px 48px}.bez-hero{grid-template-columns:1fr;padding:62px 0 40px;gap:28px}.bez-hero h1{font-size:46px}.bez-steps{grid-template-columns:1fr}.bez-topnav a:first-child{display:none}}
-  </style><main class="bez-landing">
-    <header class="bez-top"><a class="bez-logo" href="/">be<i>z</i></a><nav class="bez-topnav"><a href="/install">Установка</a><a class="bez-action bez-secondary" href="/admin">Управление</a></nav></header>
-    <section class="bez-hero"><div><div class="bez-kicker">VPN без лишнего</div><h1>Интернет работает как обычно. VPN — только там, где нужен.</h1><p>Один клиент для Windows и macOS. В Smart-режиме всё идёт напрямую, а выбранные сервисы — через надёжный маршрут.</p><div class="bez-actions"><a class="bez-action bez-primary" href="/install">Установить BezVPN</a><a class="bez-action bez-secondary" href="#how">Как это работает</a></div></div>
-      <aside class="bez-routing" aria-label="Smart-маршрутизация"><h2>Smart-маршрутизация</h2><div class="bez-route bez-block"><span>Нежелательные сайты</span><b>Block</b></div><div class="bez-route bez-direct"><span>Обычный интернет</span><b>Direct</b></div><div class="bez-route bez-proxy"><span>Telegram · WhatsApp · OpenAI</span><b>Proxy</b></div></aside>
-    </section>
-    <section id="how" class="bez-section"><h2>Три шага, без ручной возни</h2><p>Клиент управляет локальным Xray, сохраняет ваш режим и показывает состояние соединения.</p><div class="bez-steps"><article class="bez-step"><small>01</small><h3>Установить</h3><p>Выберите Windows или macOS и скопируйте одну команду.</p></article><article class="bez-step"><small>02</small><h3>Включить Smart</h3><p>Обычные сайты останутся прямыми; нужные правила получат VPN.</p></article><article class="bez-step"><small>03</small><h3>Проверить</h3><p>Откройте локальную панель или выполните проверку в терминале.</p></article></div><div class="bez-command"><code>bez update &nbsp;&nbsp;# обновить конфигурацию<br>bez check &nbsp;&nbsp;&nbsp;# проверить маршрут</code></div></section>
-    <section class="bez-section"><h2>Маршруты под контролем</h2><p>Правила читаются слева направо: <strong>block → direct → proxy</strong>. Администратор может менять политику централизованно, а клиент получает ту же конфигурацию на Windows и macOS.</p><p style="margin-top:16px"><a class="bez-action bez-secondary" href="/install">Команды установки и обновления</a></p></section>
-  </main>`);
-}
-
-/** Public, token-safe desktop client installation and recovery guide. */
-export function installPage(baseUrl: string): string {
-  const safeBaseUrl = escapeHtml(baseUrl.replace(/\/+$/, ""));
-  const commands: Array<[string, string, string, string]> = [
-    ["Установить", "Windows", "iwr -useb -Headers @{Authorization='Bearer &lt;ваш_личный_токен&gt;'} '" + safeBaseUrl + "/install/bez-windows' | iex\nbez install", "Личную команду с токеном берите в кабинете; не пересылайте её."],
-    ["Установить", "macOS", "(set -o pipefail &amp;&amp; curl -q -fsSL --proto '=https' -H 'Authorization: Bearer &lt;код_установки&gt;' '" + safeBaseUrl + "/install/bez' | /bin/bash -s -- bootstrap-install)", "Скопируйте персональную команду macOS из карточки пользователя и запустите её в Терминале без sudo."],
-    ["Обновить", "Windows и macOS", "bez update", "Сохраняет текущий профиль и локальные правила."],
-    ["Включить Smart", "Windows и macOS", "bez smart", "По умолчанию direct; через VPN идут правила выбранной политики."],
-    ["Проверить", "Windows и macOS", "bez status\nbez check", "Показывает состояние и проверяет Telegram через текущий маршрут."],
-    ["Открыть локальную панель", "Windows и macOS", "bez web", "Открывает локальный dashboard на 127.0.0.1:28110."],
-  ];
-  const cards = commands.map(([title, platform, command, hint], index) => `<article style="border:1px solid var(--border);border-radius:10px;padding:18px;background:var(--surface);display:grid;gap:10px">
-    <div><strong>${escapeHtml(title)}</strong><span style="margin-left:8px;color:var(--text-muted);font-size:13px">${escapeHtml(platform)}</span></div>
-    <pre style="margin:0;overflow:auto;padding:12px;border-radius:7px;background:var(--bg-secondary);font-size:13px"><code id="bez-install-command-${index}">${command}</code></pre>
-    <div><button class="btn btn-secondary btn-sm" type="button" onclick="copyInstallCommand('bez-install-command-${index}')">Скопировать команду</button></div>
-    <p style="margin:0;color:var(--text-muted);font-size:13px">${escapeHtml(hint)}</p>
-  </article>`).join("");
-  return page("BezVPN — установка", `<main style="max-width:900px;margin:48px auto;padding:0 20px">
-    <h1>BezVPN: установка и обновление</h1>
-    <p style="max-width:720px;color:var(--text-muted)">Один клиент для Windows и macOS: локальный Xray, Smart/Full и проверка соединения. Никаких прав администратора для установки клиента не требуется.</p>
-    <div style="display:grid;gap:14px;margin-top:26px">${cards}</div>
-    <section style="margin-top:30px;padding:18px;border-left:3px solid var(--primary);background:var(--bg-secondary)">
-      <strong>Маршрутизация</strong>
-      <p style="margin:8px 0 0;color:var(--text-muted)">Smart-политика задаётся централизованно: block → direct → proxy. Список сайтов и правила доступны администратору в панели; пользовательские команды не содержат пароль.</p>
-    </section>
-    <script>
-      async function copyInstallCommand(id) {
-        const value = document.getElementById(id)?.textContent || "";
-        if (!value) return;
-        await navigator.clipboard.writeText(value);
-      }
-    </script>
-  </main>`);
-}
-
 function endpointCheckboxes(endpoints: Endpoint[], selected: string[] = [], health: EndpointHealth[] = []): string {
   const healthMap = new Map(health.map((h) => [h.endpoint_id, h]));
   const renderEndpoints = (items: Endpoint[]): string => items
@@ -2711,24 +2629,6 @@ export function smartDnsPage(input: {
         <div><code>yandex.ru</code> → <span class="tag tag-success">direct</span></div>
       </div>
     </div>`)
-  );
-}
-
-/** Desktop/Xray view of the shared routing policy. It edits only fields which
- * are actually projected into BezVPN and the generated macOS Xray profile. */
-export function xrayPolicyPage(input: { policy: SmartDnsPolicy }): string {
-  const policy = input.policy;
-  return page(
-    "Xray policy",
-    adminLayout('/admin/xray-policy', `
-    <div class="page-header">
-      <h2>Client Xray policy</h2>
-      <p>Xray, sing-box and Happ take their rules from the unified routing table.</p>
-    </div>
-    <div class="card">
-      <div class="card-header"><h3>Unified rules table</h3><span class="tag tag-info">${policy.rules?.length ?? 0} rows</span></div>
-      <p>Editing moved to <a href="/admin/smart-dns">routing settings</a>. Rows <code>geoip:…</code> and <code>geosite:…</code> are compiled into Xray, sing-box and Happ only under the VPN condition.</p>
-    </div>`),
   );
 }
 

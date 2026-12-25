@@ -45,12 +45,12 @@ function render(source: string, vpn: Record<string, unknown>) {
     },
     current: null, activePage: "advanced", quickBusy: false, changingConnection: false,
     updateView: false, profileNames: { smart: "Smart" },
-    renderMainStatus: noOp, plainProfiles: { smart: "Нужные сайты" },
-    renderSupport: noOp, renderConnectionProblem: noOp, renderExitCountry: noOp, renderRouteHistory: noOp,
+    renderSupport: noOp, renderExitCountry: noOp, renderRouteHistory: noOp,
     renderDashboardQuality: noOp, sectionNotice: noOp, refreshXrayPolicy: noOp,
     updateLatestEndpointChecks: noOp, renderEndpoints: noOp,
     renderModeGuidance: noOp, renderCustomStatus: noOp, applyDesktopCapabilities: noOp,
     renderPacFacts: noOp, renderWsl: noOp, renderBrowserRecovery: noOp, renderTransition: () => false, watchTransition: noOp, bezDesktopState: null,
+    headerStatus: (state: {running: boolean}) => ({text: state.running ? "Bez запущен" : "Bez выключен", ok: state.running}),
   });
   return element;
 }

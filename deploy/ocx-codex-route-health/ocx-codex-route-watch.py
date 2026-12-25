@@ -3,6 +3,7 @@
 
 import concurrent.futures
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -75,6 +76,71 @@ def native_event(row):
     return None
 
 
+MAX_CLASSIFIER_BATCH = 128
+CLASSIFIER_ENUMS = {
+    "responses", "openai", "openai-responses", "upstream_server_error", "response.completed",
+}
+STAGE_FIELDS = (
+    "sent", "closeCode", "terminalErrorStatus", "upstreamFrames", "relayedEvents",
+    "pongs", "pings", "firstFrameMs", "terminalEvent", "reused",
+)
+
+
+def _classifier_scalar(value):
+    # Only event fields, not content, account IDs, routes or complete attempts,
+    # enter the child process. An unknown non-null value remains non-null.
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return max(-(2**53), min(2**53, value))
+    if isinstance(value, float) and math.isfinite(value):
+        return value
+    if isinstance(value, str) and value in CLASSIFIER_ENUMS:
+        return value
+    return "_"
+
+
+def event_facts(row):
+    def mapping(value):
+        return value if isinstance(value, dict) else {}
+
+    row = mapping(row)
+    selected = mapping(mapping(row.get("routeDecision")).get("selected"))
+    attempts = row.get("attempts")
+    attempt = mapping(attempts[-1]) if isinstance(attempts, list) and attempts else {}
+    stage = mapping(attempt.get("codexWsStage"))
+    return {key: _classifier_scalar(value) for key, value in {
+        "protocol": row.get("inboundProtocol"), "provider": selected.get("provider"),
+        "status": row.get("status"), "attemptStatus": attempt.get("status"),
+        "adapter": attempt.get("adapter"), "errorCode": attempt.get("errorCode"),
+        **{key: stage.get(key) for key in STAGE_FIELDS},
+    }.items()}
+
+
+def classify_events(rows, classifier):
+    if classifier is None:
+        return [native_event(row) for row in rows]
+    if not os.path.isabs(classifier):
+        raise RuntimeError("OCX Rust event classifier requires an absolute path")
+    events = []
+    for offset in range(0, len(rows), MAX_CLASSIFIER_BATCH):
+        facts = [event_facts(row) for row in rows[offset:offset+MAX_CLASSIFIER_BATCH]]
+        try:
+            result = subprocess.run(
+                [classifier, "ocx-event-classify", "--json"], input=json.dumps(facts).encode(),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True,
+            )
+            batch = json.loads(result.stdout)
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+            raise RuntimeError("OCX Rust event classifier unavailable") from None
+        if not isinstance(batch, list) or len(batch) != len(facts) or any(
+            event not in (None, "stall", "success") for event in batch
+        ):
+            raise RuntimeError("OCX Rust event classifier returned malformed results")
+        events.extend(batch)
+    return events
+
+
 class Lines:
     """Parse complete bounded records, discarding a whole oversized record."""
     def __init__(self):
@@ -138,6 +204,7 @@ class Route:
 
 def monitor(tail, executor):
     parser = Lines()
+    classifier = os.environ.get("BEZ_OCX_EVENT_CLASSIFIER")
     started = time.time()
     route = Route()
     latest_success = 0
@@ -166,8 +233,8 @@ def monitor(tail, executor):
             chunk = os.read(tail.stdout.fileno(), 65536)
             if not chunk:
                 raise RuntimeError("OCX usage log follower exited")
-            for row in parser.feed(chunk):
-                event = native_event(row)
+            rows = list(parser.feed(chunk))
+            for row, event in zip(rows, classify_events(rows, classifier), strict=True):
                 if event is None:
                     continue
                 ts, duration = row.get("timestamp"), row.get("durationMs")

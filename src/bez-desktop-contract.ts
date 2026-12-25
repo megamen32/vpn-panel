@@ -25,7 +25,7 @@ export const BEZ_DESKTOP_CONTRACT = {
     { id: "proton", label: "Proton" }, { id: "claude", label: "Claude" },
   ],
   hostActions: { off: "Выключить hosts", sync: "Синхронизировать hosts" },
-  statusLabels: { ready: "BezVPN: подключено", off: "BezVPN: выключено", degraded: "BezVPN: проверьте соединение", unknown: "BezVPN: состояние неизвестно" },
+  statusLabels: { ready: "Bez: подключено", off: "Bez: выключено", degraded: "Bez: проверьте соединение", unknown: "Bez: состояние неизвестно" },
   confirmationUi: { title: "Предупреждение", cancel: "Отмена", proceed: "Продолжить всё равно" },
   confirmations: {
     "profile-cache": { action: "profile", values: null, message: "VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля." },
@@ -42,7 +42,6 @@ export const BEZ_DESKTOP_CONTRACT = {
     upgrade: { value: "none" },
     "auto-update": { value: "boolean" },
     "browser-integration": { value: "boolean" },
-    "browser-extension-folder": { value: "none" },
     heal: { value: "boolean" },
     check: { value: "none", requiresRunning: true },
     "route-check": { value: "hostname" },
@@ -55,11 +54,11 @@ export const BEZ_DESKTOP_CONTRACT = {
   },
   menu: [
     { id: "status", kind: "status", labelPath: "statusLabel" },
-    { id: "release", kind: "status", labelPath: "clientVersion", labelPrefix: "BezVPN " },
+    { id: "release", kind: "status", labelPath: "clientVersion", labelPrefix: "Bez " },
     { id: "update-state", kind: "status", labelPath: "update.label", omitEmpty: true },
     { id: "network", kind: "status", labelPath: "network.label", labelPrefix: "Сеть: ", omitEmpty: true },
     { id: "connection-state", kind: "status", labelPath: "connectionStatus" },
-    { id: "open", kind: "action", label: "Открыть BezVPN", local: "open" },
+    { id: "open", kind: "action", label: "Открыть Bez", local: "open" },
     { id: "routing", kind: "submenu", label: "Маршрутизация", children: [
       { id: "profile", kind: "repeat", registry: "profiles", capability: "profiles", action: "profile", selectedPath: "routing.mode" },
     ] },
@@ -80,10 +79,10 @@ export const BEZ_DESKTOP_CONTRACT = {
     ] },
     { id: "active-tunnels", kind: "submenu", label: "Активные туннели", children: [
       { id: "active-tunnel", kind: "repeat", sourcePath: "activeTunnels", action: "stop-active-tunnel" },
-      { id: "stop-all-bez-tunnels", kind: "action", label: "Остановить все туннели BezVPN", action: "stop-all-bez-tunnels" },
+      { id: "stop-all-bez-tunnels", kind: "action", label: "Остановить все туннели Bez", action: "stop-all-bez-tunnels" },
     ] },
     { id: "update", kind: "action", label: "Обновить конфигурацию", action: "update" },
-    { id: "upgrade", kind: "action", label: "Обновить BezVPN", action: "upgrade" },
+    { id: "upgrade", kind: "action", label: "Обновить Bez", action: "upgrade" },
     { id: "auto-update", kind: "action", label: "Автообновление", action: "auto-update", togglePath: "update.automatic" },
     { id: "off", kind: "action", label: "Выключить", action: "off" },
     { id: "separator", kind: "separator", label: "" },

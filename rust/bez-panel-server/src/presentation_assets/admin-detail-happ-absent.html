@@ -1,0 +1,6 @@
+
+      <div style="text-align:center;padding:20px">
+        <p style="color:var(--text-secondary);font-size:13px;margin-bottom:12px">No Happ install linked. Create one to enable HWID tracking and remote management.</p>
+        <button class="btn btn-primary btn-sm" onclick="postJson('/api/admin/users/@@0@@/happ/create-install',{}).then(()=>location.reload())">Create Happ install</button>
+      </div>
+    @@END@@

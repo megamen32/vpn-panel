@@ -440,21 +440,107 @@ export interface RouterState {
 export async function inspectRouterLan(): Promise<RouterState> {
   const domains = await policyDomains();
   const dump = await routerRead(READ_SECTIONS);
-  return inspectRouterLanDump(domains, dump);
+  return inspectRouterLanSnapshot(domains, dump);
+}
+
+function firewallFacts(dump: string) {
+  const failoverManaged = section(dump, "FAILOVER") === "enabled=1";
+  const required = requiredRedirects().map(({ section, fields }) => ({
+    section,
+    fields: Object.fromEntries(Object.entries(fields).filter(([field]) =>
+      !failoverManaged || (field !== "dest_ip" && field !== "dest_port"))),
+  }));
+  return { failoverManaged, required, dump: section(dump, "FIREWALL") };
+}
+
+type NativeRouterDiff = Pick<RouterState, "settingsChanged" | "policyChanged"> & RouterState["firewallDiff"];
+
+function nativeFirewallDiff(
+  planner: string, facts: ReturnType<typeof firewallFacts>, dns: ReturnType<typeof dnsFacts>,
+  policy: ReturnType<typeof policyFacts>,
+): Promise<NativeRouterDiff> {
+  const request = JSON.stringify({
+    dump: facts.dump,
+    dns,
+    policy,
+    required: facts.required.map(({ section, fields }) => ({ section, fields: Object.entries(fields) })),
+  });
+  return new Promise((resolve, reject) => {
+    try {
+      const child = execFile(planner, ["router-firewall-diff", "--json"], {
+        encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, env: {},
+      }, (error, output) => {
+        if (error) {
+          reject(new Error("router firewall planner failed", { cause: error }));
+          return;
+        }
+        try {
+          const diff = JSON.parse(output) as NativeRouterDiff;
+          if (typeof diff.policyChanged !== "boolean") {
+            throw new Error("invalid policy diff");
+          }
+          const dnsFields = ["noresolv", "server", "confdir", "dhcp_option"];
+          if (!Array.isArray(diff.settingsChanged) || !diff.settingsChanged.every((field, index, list) =>
+            dnsFields.includes(field) && (index === 0 || dnsFields.indexOf(list[index - 1]) < dnsFields.indexOf(field)))) {
+            throw new Error("invalid DNS diff");
+          }
+          const owned = new Map(facts.required.map(({ section, fields }) => [
+            section, new Map(Object.entries(fields)),
+          ]));
+          if (!Array.isArray(diff.missing) || !Array.isArray(diff.changed)
+              || !diff.missing.every((section) => typeof section === "string" && owned.has(section))
+              || !diff.changed.every((change) => change && typeof change.section === "string"
+                && typeof change.field === "string" && typeof change.to === "string"
+                && (change.from === null || typeof change.from === "string")
+                && owned.get(change.section)?.get(change.field) === change.to
+                && !diff.missing.includes(change.section))) {
+            throw new Error("diff exceeds owned firewall fields");
+          }
+          resolve(diff);
+        } catch (cause) {
+          reject(new Error("router firewall planner returned an invalid diff", { cause }));
+        }
+      });
+      child.stdin?.on("error", (cause) => reject(new Error("router firewall planner input failed", { cause })));
+      child.stdin?.end(request);
+    } catch (cause) {
+      reject(new Error("router firewall planner could not start", { cause }));
+    }
+  });
+}
+
+/** Select the configured planner before any router mutation; do not silently fall back. */
+export async function inspectRouterLanSnapshot(
+  domains: string[], dump: string, planner = process.env.VPN_PANEL_ROUTER_FIREWALL_PLANNER,
+): Promise<RouterState> {
+  if (!planner) return inspectRouterLanDump(domains, dump);
+  const facts = firewallFacts(dump);
+  const dns = dnsFacts(dump, facts.failoverManaged);
+  const { missing, changed, settingsChanged, policyChanged } = await nativeFirewallDiff(
+    planner, facts, dns, policyFacts(domains, dump),
+  );
+  return assembleRouterState(domains, facts.required, dns.required, { missing, changed }, settingsChanged, policyChanged);
 }
 
 /** Compare a captured router snapshot without changing its active failover lane. */
 export function inspectRouterLanDump(domains: string[], dump: string): RouterState {
-  const failoverManaged = section(dump, "FAILOVER") === "enabled=1";
-  const required = requiredRedirects();
-  if (failoverManaged) {
-    for (const redirect of required) {
-      delete redirect.fields.dest_ip;
-      delete redirect.fields.dest_port;
-    }
-  }
-  const requiredSettings = requiredDnsSettings();
-  const firewallDiff = diffRedirects(parseFirewallSections(section(dump, "FIREWALL")), required);
+  const facts = firewallFacts(dump);
+  const dns = dnsFacts(dump, facts.failoverManaged);
+  const firewallDiff = diffRedirects(parseFirewallSections(facts.dump), facts.required);
+  const { policyText, rulesText } = policyFacts(domains, dump);
+  const policyChanged =
+    !sameContent(policyText, renderPolicyFile(domains)) || !sameContent(rulesText, renderRulesFile(domains));
+  return assembleRouterState(
+    domains, facts.required, dns.required, firewallDiff, diffDnsSettings(dns.current, dns.required), policyChanged,
+  );
+}
+
+function policyFacts(domains: string[], dump: string) {
+  return { domains, policyText: section(dump, "POLICY"), rulesText: section(dump, "RULES") };
+}
+
+function dnsFacts(dump: string, failoverManaged: boolean) {
+  const required = requiredDnsSettings();
 
   const settingsLines = section(dump, "SETTINGS")
     .split("\n")
@@ -476,18 +562,26 @@ export function inspectRouterLanDump(domains: string[], dump: string): RouterSta
   // Preserve the controller's current upstream even when applying domain policy.
   // This is ownership delegation, not acceptance of an arbitrary destination:
   // the failover controller remains responsible for validating/repairing it.
-  if (failoverManaged) requiredSettings.server = currentSettings.server;
+  return {
+    current: currentSettings,
+    required: failoverManaged ? { ...required, server: currentSettings.server } : required,
+  };
+}
 
-  const policyChanged =
-    !sameContent(section(dump, "POLICY"), renderPolicyFile(domains)) ||
-    !sameContent(section(dump, "RULES"), renderRulesFile(domains));
-
+function assembleRouterState(
+  domains: string[],
+  required: RouterRedirect[],
+  requiredSettings: DnsSettings,
+  firewallDiff: RouterState["firewallDiff"],
+  settingsChanged: string[],
+  policyChanged: boolean,
+): RouterState {
   return {
     domains,
     required,
     requiredSettings,
     firewallDiff,
-    settingsChanged: diffDnsSettings(currentSettings, requiredSettings),
+    settingsChanged,
     policyChanged,
   };
 }

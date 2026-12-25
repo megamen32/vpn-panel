@@ -150,24 +150,32 @@ export function withRegionalFiHysteria2TelegramLane(baseConfig: XrayObject, regi
   return base;
 }
 
+export type LanListenerProjection = (tags: Array<string | null>, listenAddress: string) => number[];
+
+function projectLanListeners(tags: Array<string | null>): number[] {
+  return tags.flatMap((tag, index) => tag !== null && LAN_SMART_INBOUND_TAGS.has(tag) ? [index] : []);
+}
+
 /** Derive the DNS-addressable Xray listeners for a second LAN Smart Edge. */
-export function renderLanSmartEdgeConfig(baseConfig: XrayObject, listenAddress: string): XrayObject {
+export function renderLanSmartEdgeConfig(
+  baseConfig: XrayObject, listenAddress: string, project: LanListenerProjection = projectLanListeners,
+): XrayObject {
   if (net.isIP(listenAddress) !== 4) {
     throw new Error(`LAN Smart Edge requires an IPv4 listen address, got ${JSON.stringify(listenAddress)}`);
   }
   const baseInbounds = baseConfig.inbounds;
   if (!Array.isArray(baseInbounds)) throw new Error("Xray config must contain an inbounds array");
+  const tags = baseInbounds.map((inbound): string | null =>
+    inbound && typeof inbound === "object" && !Array.isArray(inbound) ? String(inbound.tag) : null);
+  const selected = project(tags, listenAddress);
 
-  const inbounds = baseInbounds
-    .filter((inbound): inbound is XrayObject => Boolean(inbound) && typeof inbound === "object" && !Array.isArray(inbound))
-    .filter((inbound) => LAN_SMART_INBOUND_TAGS.has(String(inbound.tag)))
-    .map((inbound) => ({ ...inbound, listen: listenAddress }));
-
-  if (inbounds.length !== LAN_SMART_INBOUND_TAGS.size) {
+  if (selected.length !== LAN_SMART_INBOUND_TAGS.size ||
+      selected.some((index, position) => !Number.isSafeInteger(index) || !tags[index] ||
+        !LAN_SMART_INBOUND_TAGS.has(tags[index]!) || (position > 0 && index <= selected[position - 1]))) {
     throw new Error("Xray config must contain both in-lan-smart-http and in-lan-smart-tls inbounds");
   }
 
-  return { ...baseConfig, inbounds };
+  return { ...baseConfig, inbounds: selected.map((index) => ({ ...baseInbounds[index], listen: listenAddress })) };
 }
 
 /** Add the existing Telegram DC TPROXY candidate to the backup edge only. */
@@ -175,8 +183,9 @@ export function renderLanSmartEdgeWithTelegramTproxy(
   baseConfig: XrayObject,
   listenAddress: string,
   telegramConfig: TelegramTransparentLaneConfig,
+  project?: LanListenerProjection,
 ): XrayObject {
-  const edge = renderLanSmartEdgeConfig(baseConfig, listenAddress);
+  const edge = renderLanSmartEdgeConfig(baseConfig, listenAddress, project);
   const routing = baseConfig.routing as { balancers?: Array<{ tag?: string }> } | undefined;
   // The DE-only legacy group is unusable during a home-to-DE outage. The
   // backup edge already carries a US transport balancer, verified with native

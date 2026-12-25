@@ -1,0 +1,42 @@
+[
+  {
+    "endpointId": "quality-fixture",
+    "score": 75,
+    "passed": 3,
+    "effectiveObservations": 4,
+    "endpointFailures": 1,
+    "runnerErrors": 2,
+    "telegramMedianMs": 46,
+    "telegramP95Ms": 860
+  },
+  {
+    "endpointId": "working",
+    "score": 51.7,
+    "passed": 2,
+    "effectiveObservations": 3,
+    "endpointFailures": 1,
+    "runnerErrors": 1,
+    "telegramMedianMs": 1250,
+    "telegramP95Ms": 1475
+  },
+  {
+    "endpointId": "failed",
+    "score": 0,
+    "passed": 0,
+    "effectiveObservations": 1,
+    "endpointFailures": 1,
+    "runnerErrors": 0,
+    "telegramMedianMs": null,
+    "telegramP95Ms": null
+  },
+  {
+    "endpointId": "runner-only",
+    "score": null,
+    "passed": 0,
+    "effectiveObservations": 0,
+    "endpointFailures": 0,
+    "runnerErrors": 1,
+    "telegramMedianMs": null,
+    "telegramP95Ms": null
+  }
+]

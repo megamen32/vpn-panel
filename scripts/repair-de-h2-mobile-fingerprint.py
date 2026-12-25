@@ -13,12 +13,61 @@ import os
 from pathlib import Path
 
 
+def fixture_operator(path, args):
+    """Delegate only a disposable typed operation; never read the live path."""
+    import re
+    import subprocess
+    binary = Path(os.environ.get("VPN_PANEL_SECURE_FIXTURE_OPERATOR", ""))
+    if (path.name != "secure.json" or not path.is_absolute()
+            or not binary.is_absolute() or binary.name != "secure_fingerprint_operator_fixture"
+            or not binary.is_file() or binary.resolve() != binary):
+        raise SystemExit("secure fingerprint fixture operator denied")
+    def invoke(command, *extra):
+        result = subprocess.run([str(binary), command, str(path.parent), *extra],
+            capture_output=True, text=True, timeout=10,
+            env={"PATH":"/usr/bin:/bin", "HOME":str(path.parent)})
+        if result.returncode or len(result.stdout)>4096:
+            raise SystemExit("secure fingerprint fixture operator denied")
+        receipt = json.loads(result.stdout)
+        if (set(receipt) != {"status","revision","changed","fixtureOnly"} or receipt["fixtureOnly"] is not True
+                or type(receipt["changed"]) is not bool
+                or not re.fullmatch(r"[a-f0-9]{64}",receipt["revision"])):
+            raise SystemExit("secure fingerprint fixture operator denied")
+        return receipt
+    if args.rollback_fixture:
+        if args.apply or not all(re.fullmatch(r"[a-f0-9]{64}",v) for v in args.rollback_fixture):
+            raise SystemExit("secure fingerprint fixture operator denied")
+        receipt=invoke("rollback",*args.rollback_fixture)
+        if receipt["status"]!="rolled-back":
+            raise SystemExit("secure fingerprint fixture operator denied")
+        print("fixture rollback confirmed")
+        return
+    observed=invoke("inspect")
+    if observed["status"]=="unchanged":
+        print("unchanged: DE H2 already uses Firefox")
+        return
+    if observed["status"]!="reviewed":
+        raise SystemExit("secure fingerprint fixture operator denied")
+    print("reviewed: DE H2 query.fp chrome -> firefox; all other fields unchanged")
+    print("input-sha256="+observed["revision"])
+    if args.apply:
+        result=invoke("apply",observed["revision"])
+        if result["status"]!="applied":
+            raise SystemExit("secure fingerprint fixture operator denied")
+        print("fixture applied; protected digest backup committed")
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--rollback-fixture', nargs=2, metavar=('BACKUP_SHA', 'EXPECTED_POST_SHA'))
     args = parser.parse_args()
     path = Path(os.environ.get('VPN_PANEL_SECURE_CONFIG', '/etc/vpn-panel/secure.json'))
+    if os.environ.get("VPN_PANEL_LEGACY_SECURE_FIXTURE") == "1":
+        fixture_operator(path,args)
+        return
+    if args.rollback_fixture:
+        raise SystemExit("fixture rollback requires disposable owner")
     before = path.read_bytes()
     stat = path.stat()
     secure = json.loads(before)

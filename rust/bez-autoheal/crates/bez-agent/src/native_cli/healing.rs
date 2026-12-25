@@ -275,7 +275,7 @@ impl RepairIo for LocalRepair<'_> {
     }
     fn ready(&mut self) -> Result<()> {
         if !DesktopSnapshot::read(self.root)?.socks_listening {
-            return Err("enable a BezVPN connection before testing a proxy repair".into());
+            return Err("enable a Bez connection before testing a proxy repair".into());
         }
         check_stop()?;
         if let Some(guard) = self.guard.as_mut() {

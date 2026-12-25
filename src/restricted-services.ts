@@ -430,7 +430,7 @@ export async function saveRestrictedServicesStatus(status: RestrictedServicesSta
 }
 
 /** Add catalog-managed service domains without deleting administrator overrides, except retired catalog suffixes. */
-export function mergeRestrictedServiceRoutes(policy: SmartDnsPolicy, catalog: RestrictedServicesCatalog): SmartDnsPolicy {
+function generateRestrictedServiceRoutes(catalog: RestrictedServicesCatalog): RoutingRule[] {
   const generated: RoutingRule[] = [];
   for (const service of catalog.services) {
     const through = service.route === "vusa-proxy" ? ["vusa"] as const : service.route === "local-proxy" || service.route === "proxy" ? ["vpn2"] as const : null;
@@ -440,6 +440,14 @@ export function mergeRestrictedServiceRoutes(policy: SmartDnsPolicy, catalog: Re
     const conditions = ["externalDns", "internalDns", "vpn"] as const;
     for (const domain of service.domains) generated.push({ id: `restricted:${service.id}:${normalizeDomain(domain)}`, text: normalizeDomain(domain), match: "suffix", through: [...through], conditions: [...conditions] });
   }
+  return generated;
+}
+
+export function mergeRestrictedServiceRoutes(
+  policy: SmartDnsPolicy,
+  catalog: RestrictedServicesCatalog,
+  generated = generateRestrictedServiceRoutes(catalog),
+): SmartDnsPolicy {
   const base = policy.rules ?? migrateLegacySmartDnsPolicyToRoutingRules(policy);
   return { ...policy, rules: normalizeRoutingRules([
     ...base.filter((rule) => !rule.id.startsWith("restricted:") && !rule.id.startsWith("default:")),

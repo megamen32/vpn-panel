@@ -17,9 +17,10 @@ test("Windows registration validates exact launcher paths and fixed native actio
     const evidence = JSON.parse(result.stdout.trim());
     assert.equal(evidence.schema, "bez.windows.registration.validation.v1");
     assert.equal(evidence.passed, true);
-    assert.equal(evidence.decisionCases, 12);
+    assert.equal(evidence.decisionCases, 16);
     assert.equal(evidence.literalSpecialPaths, true);
     assert.equal(evidence.unexpectedArgumentsRejected, true);
-    assert.equal(evidence.nativeParserCases, process.platform === "win32" ? 6 : 0);
+    assert.equal(evidence.nativeParserCases, process.platform === "win32" ? 7 : 0);
+    assert.equal(evidence.shortcutRoundTrips.length, process.platform === "win32" ? 2 : 0);
   } finally { await rm(temporary, {recursive: true, force: true}); }
 });

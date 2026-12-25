@@ -1,3 +1,4 @@
+import type { ServiceCatalogLanRule } from "./service-catalog-projection-native-adapter.js";
 import type {
   ProjectedScopeRoute,
   ProjectedServiceDomain,
@@ -53,6 +54,21 @@ export interface XrayConfigWithRouting {
  */
 export const LAN_DE_TRANSPORT_TAGS = ["de-xhttp-h2", "de-grpc"];
 export const LAN_US_TRANSPORT_TAGS = ["to-us-reality", "to-us-cdn", "to-us-cdn2", "to-us-xhttp-h2"];
+type UsLaneFacts = { catalogFiltered: boolean; present: boolean[] };
+export type UsLaneSelector = (facts: UsLaneFacts) => { selector: string[]; fallbackTag: string };
+
+function selectLegacyUsLane({ catalogFiltered, present }: UsLaneFacts): ReturnType<UsLaneSelector> {
+  const selector = LAN_US_TRANSPORT_TAGS.filter((_, index) => !catalogFiltered || present[index]);
+  if (selector.length === 0) throw new Error("US LAN transport pool has no enabled endpoint");
+  if (!catalogFiltered && present.some((exists) => !exists)) {
+    throw new Error("US LAN transport pool is missing an outbound");
+  }
+  return {
+    selector,
+    fallbackTag: selector.includes("to-us-xhttp-h2") ? "to-us-xhttp-h2" : selector[0],
+  };
+}
+
 export const LAN_OBSERVATORY_PROBE_INTERVAL = "10s";
 /** LAN SNI destinations which require VUSA rather than the general DE pool. */
 export const VUSA_SMART_EDGE_DOMAINS = [
@@ -119,38 +135,51 @@ export function withStableDeLane(input: XrayConfigWithRouting, enabledEndpointId
   return base;
 }
 
+interface VusaRuleMetadata {
+  matchesSmartLane: boolean;
+  balancer: "us" | "de" | "other";
+  domains: Array<"managed" | "retired" | "other">;
+}
+
+export type VusaEdgePlanner = (
+  rules: readonly VusaRuleMetadata[],
+) => { insertBefore: number; remove: number[] } | null;
+
+function vusaRuleMetadata(rule: XrayRule): VusaRuleMetadata {
+  return {
+    matchesSmartLane: rule.inboundTag?.length === LAN_SMART_INBOUND_TAGS.length
+      && LAN_SMART_INBOUND_TAGS.every((tag) => rule.inboundTag?.includes(tag)),
+    balancer: rule.balancerTag === "proxy" ? "de" : rule.balancerTag === "us-auto" ? "us" : "other",
+    domains: (rule.domain ?? []).map((domain) => VUSA_SMART_EDGE_DOMAINS.includes(domain) ? "managed"
+      : domain === RETIRED_CLOUDFLARE_CHALLENGE_DOMAIN ? "retired" : "other"),
+  };
+}
+
+const legacyVusaEdgePlan: VusaEdgePlanner = (rules) => {
+  const insertBefore = rules.findIndex(({ matchesSmartLane, balancer, domains }) =>
+    matchesSmartLane && balancer === "de" && domains.length === 0);
+  if (insertBefore < 0) return null;
+  const remove = rules.flatMap(({ matchesSmartLane, balancer, domains }, index) =>
+    matchesSmartLane && balancer === "us" && domains.length > 0 && domains.every((domain) => domain !== "other")
+      ? [index] : []);
+  return { insertBefore, remove };
+};
+
 /** Put VUSA-only LAN SNI traffic before the general DE Smart Edge rule. */
-export function withVusaSmartEdgeLanes(input: XrayConfigWithRouting): XrayConfigWithRouting {
+export function withVusaSmartEdgeLanes(
+  input: XrayConfigWithRouting, plan: VusaEdgePlanner = legacyVusaEdgePlan,
+): XrayConfigWithRouting {
   const base = structuredClone(input);
   requireBalancer(base, "us-auto");
-  const isGenericSmartEdgeRule = (rule: XrayRule): boolean =>
-    rule.inboundTag?.length === LAN_SMART_INBOUND_TAGS.length
-      && LAN_SMART_INBOUND_TAGS.every((tag) => rule.inboundTag?.includes(tag))
-      && rule.balancerTag === "proxy"
-      && !rule.domain?.length;
-  if (!base.routing.rules.some(isGenericSmartEdgeRule)) {
-    throw new Error("LAN Smart Edge DE routing rule is missing");
-  }
-  const isPreviousVusaRule = (rule: XrayRule): boolean =>
-    rule.balancerTag === "us-auto"
-      && rule.inboundTag?.length === LAN_SMART_INBOUND_TAGS.length
-      && LAN_SMART_INBOUND_TAGS.every((tag) => rule.inboundTag?.includes(tag))
-      && Boolean(rule.domain?.length)
-      // Remove the prior generated rule during the one-time rollback. It had
-      // the same managed VUSA domains plus a retired Cloudflare challenge
-      // hostname; do not treat arbitrary future VUSA service rules as ours.
-      && (rule.domain!.every((domain) => VUSA_SMART_EDGE_DOMAINS.includes(domain))
-        || (rule.domain!.includes(RETIRED_CLOUDFLARE_CHALLENGE_DOMAIN)
-          && rule.domain!.every((domain) => VUSA_SMART_EDGE_DOMAINS.includes(domain) || domain === RETIRED_CLOUDFLARE_CHALLENGE_DOMAIN)));
-  const withoutPrevious = base.routing.rules.filter((rule) => !isPreviousVusaRule(rule));
-  const insertionIndex = withoutPrevious.findIndex(isGenericSmartEdgeRule);
-  withoutPrevious.splice(insertionIndex, 0, {
-    type: "field",
-    inboundTag: [...LAN_SMART_INBOUND_TAGS],
-    domain: [...VUSA_SMART_EDGE_DOMAINS],
-    balancerTag: "us-auto",
-  });
-  base.routing.rules = withoutPrevious;
+  const order = plan(base.routing.rules.map(vusaRuleMetadata));
+  if (order === null) throw new Error("LAN Smart Edge DE routing rule is missing");
+  const removed = new Set(order.remove);
+  const added: XrayRule = {
+    type: "field", inboundTag: [...LAN_SMART_INBOUND_TAGS],
+    domain: [...VUSA_SMART_EDGE_DOMAINS], balancerTag: "us-auto",
+  };
+  base.routing.rules = base.routing.rules.flatMap((rule, index) =>
+    index === order.insertBefore ? [added, rule] : removed.has(index) ? [] : [rule]);
   return base;
 }
 
@@ -162,12 +191,14 @@ export function withVusaSmartEdgeLanes(input: XrayConfigWithRouting): XrayConfig
 export function withServiceCatalogLanRules(
   input: XrayConfigWithRouting,
   projection: ServiceRoutingProjection,
+  plannedRules?: readonly ServiceCatalogLanRule[],
 ): XrayConfigWithRouting {
   const base = structuredClone(input);
-  const generatedEntries = projection.domains
+  const generatedEntries = plannedRules ?? projection.domains
     .map((entry) => prepareServiceCatalogLanEntry(base, entry))
     .filter((entry): entry is ServiceCatalogLanEntry => entry !== null)
     .sort(compareServiceCatalogLanEntries);
+  if (plannedRules) for (const { balancerTag } of plannedRules) requireBalancer(base, balancerTag);
 
   const withoutManaged = base.routing.rules.filter((rule) => rule.comment !== SERVICE_CATALOG_LAN_RULE_MARKER);
   if (generatedEntries.length === 0) {
@@ -259,6 +290,7 @@ export function withRegionalUsLane(
   baseInput: XrayConfigWithRouting,
   regionalInput: XrayConfigWithRouting,
   enabledEndpointIds?: ReadonlySet<string>,
+  selectUsLane: UsLaneSelector = selectLegacyUsLane,
 ): XrayConfigWithRouting {
   const base = structuredClone(baseInput);
   const regional = structuredClone(regionalInput);
@@ -273,19 +305,16 @@ export function withRegionalUsLane(
   const usTags = new Set(usOutbounds.map((outbound) => outbound.tag));
   const regionalSelector = new Set(usBalancer.selector);
   if ([...usTags].some((tag) => !regionalSelector.has(tag))) throw new Error("US balancer references an absent outbound");
-  const selectedTags = enabledEndpointIds
-    ? LAN_US_TRANSPORT_TAGS.filter((tag) => usTags.has(tag))
-    : [...LAN_US_TRANSPORT_TAGS];
-  if (selectedTags.length === 0) throw new Error("US LAN transport pool has no enabled endpoint");
-  if (selectedTags.some((tag) => !usTags.has(tag))) throw new Error("US LAN transport pool is missing an outbound");
-  const streamingTag = selectedTags.includes("to-us-xhttp-h2") ? "to-us-xhttp-h2" : selectedTags[0];
+  const selection = selectUsLane({
+    catalogFiltered: Boolean(enabledEndpointIds),
+    present: LAN_US_TRANSPORT_TAGS.map((tag) => usTags.has(tag)),
+  });
   // server-88 is a relay in the restricted zone. Keep several independent
   // VUSA paths in leastPing so one broken transport cannot black-hole a
   // request, while retaining the proven stream-up H2 path for cold start.
   const pinnedUsBalancer: XrayBalancer = {
     ...usBalancer,
-    selector: [...selectedTags],
-    fallbackTag: streamingTag,
+    ...selection,
   };
 
   base.outbounds = [

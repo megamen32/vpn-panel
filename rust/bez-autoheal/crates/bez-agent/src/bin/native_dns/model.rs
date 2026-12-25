@@ -69,7 +69,7 @@ pub fn valid_service(value: &str) -> bool {
 }
 
 /// Inspect only the first unscoped resolver; a secondary/scoped localhost entry
-/// does not establish that the current default resolver uses BezVPN.
+/// does not establish that the current default resolver uses Bez.
 pub fn primary_dns_applied(output: &str) -> bool {
     let mut started = false;
     let mut addresses = Vec::new();

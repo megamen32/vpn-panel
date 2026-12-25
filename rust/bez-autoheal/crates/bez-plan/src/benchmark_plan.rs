@@ -31,28 +31,53 @@ fn mode_name(mode: Mode) -> &'static str {
     }
 }
 
+fn enabled_nodes(fixture: &Value) -> Result<impl Iterator<Item = (usize, &Value)>, &'static str> {
+    Ok(fixture
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or("fixture.nodes must be an array")?
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| flag(node, "enabled")))
+}
+
+fn candidate_hosts(fixture: &Value) -> CandidateHosts<'_> {
+    let empty = &Value::Null;
+    let hosts = fixture.get("hosts").unwrap_or(empty);
+    CandidateHosts {
+        germany: text(hosts, "germany"),
+        us: text(hosts, "us"),
+        us_relay_override: text(hosts, "usRelayOverride"),
+    }
+}
+
+pub fn lookup_requests(fixture: &Value) -> Result<Vec<Value>, &'static str> {
+    let hosts = candidate_hosts(fixture);
+    let geo = flag(fixture, "geoAuto");
+    let rotate = flag(fixture, "rotateProxy5Us");
+    enabled_nodes(fixture)?
+        .filter_map(|(index, node)| {
+            let Some(id) = text(node, "id") else {
+                return Some(Err("enabled node has no string id"));
+            };
+            endpoint_expectation(id, geo, rotate, hosts)
+                .lookup_host
+                .map(|host| Ok(json!({ "index": index, "host": host })))
+        })
+        .collect()
+}
+
 pub fn render(template: Value, fixture: &Value) -> Result<(Value, usize), &'static str> {
     let source = template
         .as_object()
         .ok_or("template must be a JSON object")?;
-    let nodes = fixture
-        .get("nodes")
-        .and_then(Value::as_array)
-        .ok_or("fixture.nodes must be an array")?;
-    let empty = Value::Null;
-    let hosts = fixture.get("hosts").unwrap_or(&empty);
-    let hosts = CandidateHosts {
-        germany: text(hosts, "germany"),
-        us: text(hosts, "us"),
-        us_relay_override: text(hosts, "usRelayOverride"),
-    };
+    let hosts = candidate_hosts(fixture);
     let geo = flag(fixture, "geoAuto");
     let rotate = flag(fixture, "rotateProxy5Us");
     let resolved = fixture.get("resolvedIpv4").and_then(Value::as_object);
-    let (catalog, expectations) = nodes
-        .iter()
-        .filter(|node| flag(node, "enabled"))
-        .map(|node| {
+    let per_node = fixture.get("resolvedIpv4ByNode").and_then(Value::as_object);
+    let (catalog, expectations) = enabled_nodes(fixture)?
+        .map(|(index, node)| {
             let id = text(node, "id").ok_or("enabled node has no string id")?;
             let label = text(node, "label").unwrap_or(id);
             let kind = text(node, "kind").ok_or("enabled node has no string kind")?;
@@ -73,7 +98,10 @@ pub fn render(template: Value, fixture: &Value) -> Result<(Value, usize), &'stat
             }
             if let Some(ip) = expected
                 .lookup_host
-                .and_then(|host| resolved.and_then(|m| m.get(host)))
+                .and_then(|host| match per_node {
+                    Some(entries) => entries.get(&index.to_string()),
+                    None => resolved.and_then(|entries| entries.get(host)),
+                })
                 .and_then(Value::as_str)
                 .and_then(|value| value.parse::<Ipv4Addr>().ok())
             {

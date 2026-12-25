@@ -1,0 +1,19 @@
+<form method="post" action="@@ACTION@@" data-service-id="@@SERVICE_ATTRIBUTE@@" class="service-card">
+    <input type="hidden" name="serviceId" value="@@SERVICE_INPUT@@">
+    <input type="hidden" name="revision" value="@@REVISION@@">
+    <h3>@@LABEL@@</h3>
+    <p class="service-id">@@SERVICE_TEXT@@</p>
+    <p>@@ENABLED@@</p>
+    <fieldset><legend>Work in</legend>
+      @@LAN@@
+      @@EXTERNAL@@
+    </fieldset>
+    <fieldset><legend>Route to</legend>
+      <label><input type="radio" name="routeKind" value="direct"@@DIRECT@@> Direct</label>
+      <label><input type="radio" name="routeKind" value="vps-pool"@@POOL@@> VPS pool</label>
+      @@FALLBACK@@
+    </fieldset>
+    <fieldset><legend>VPS pool members</legend>@@TARGETS@@</fieldset>
+    <table><caption>Domain rules</caption><thead><tr><th>Match</th><th>Value</th></tr></thead><tbody>@@DOMAINS@@</tbody></table>
+    <button type="submit">Save service</button>
+  </form>

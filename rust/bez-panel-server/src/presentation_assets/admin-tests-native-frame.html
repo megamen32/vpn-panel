@@ -1,0 +1,68 @@
+<div class="test-dashboard" id="test-workspace">
+
+<section class="test-hero">
+        <div>
+          <div class="eyebrow">VPN / diagnostics</div>
+          <h2>Test center</h2>
+          <p>Every check lives here: run a test, see the endpoint state and open the history of any run.</p>
+        </div>
+      </section>
+
+__BEZ_NATIVE_STATUS__
+
+__BEZ_NATIVE_SUMMARY__
+
+<section class="card test-card" id="current-endpoints">
+        <div class="card-header test-section-header">
+          <div><h3>Current endpoint state</h3><p>The last known result. See the history below for the full picture.</p></div>
+          <span class="section-kicker">Endpoint Health</span>
+        </div>
+        __BEZ_NATIVE_MATRIX__
+      </section>
+
+<section class="card test-card" id="recent-tests">
+        <div class="card-header test-section-header">
+          <div><h3>Run history</h3><p>Past quick, health and benchmark checks are visible here — without switching to another panel.</p></div>
+        </div>
+        <p class="test-empty">Run history is not loaded in this read-only view.</p>
+      </section>
+
+<style>
+      .test-dashboard { max-width: 1480px; }
+      .test-hero { display:flex;justify-content:space-between;gap:28px;align-items:flex-end;margin-bottom:22px; }
+      .test-hero h2 { font-size:30px;letter-spacing:-.03em;margin:3px 0 5px; }
+      .test-hero p { color:var(--text-secondary);font-size:14px;max-width:680px; }
+      .eyebrow,.section-kicker { color:var(--primary-hover);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase; }
+      .test-actions,.probe-controls,.history-shortcuts { display:flex;gap:8px;align-items:center;flex-wrap:wrap; }
+      .test-summary-grid { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px; }
+      .test-summary-card { background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px 18px;min-height:116px; }
+      .summary-label { color:var(--text-secondary);font-size:12px;font-weight:600; }
+      .summary-value { color:var(--text);font-size:27px;font-weight:700;line-height:1.2;margin:8px 0 5px; }
+      .summary-value.summary-date { font-size:18px;margin-top:13px; }
+      .summary-note { color:var(--text-muted);font-size:11px; }
+      .success-text { color:var(--success); }.warning-text { color:var(--warning); }
+      .score-note { color:var(--text-secondary);font-size:12px;margin:-4px 0 14px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated); }
+      .score-value { font-weight:700; }.score-value.ok { color:var(--success); }.score-value.warning { color:var(--warning); }.score-value.error { color:var(--error); }.score-value.unknown { color:var(--text-secondary); }
+      .score-row-disabled { background:rgba(239,68,68,.045); }
+      .test-card { margin-bottom:18px;overflow:hidden; }
+      .test-section-header { display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap; }
+      .test-section-header h3 { margin-bottom:3px; }.test-section-header p { color:var(--text-muted);font-size:12px; }
+      .table-scroll { overflow-x:auto; }
+      .endpoint-table { width:100%;border-collapse:collapse;min-width:920px; }
+      .endpoint-table th { color:var(--text-muted);font-size:10px;font-weight:700;letter-spacing:.04em;text-align:left;text-transform:uppercase;padding:11px 18px;border-bottom:1px solid var(--border);white-space:nowrap; }
+      .endpoint-table td { padding:13px 18px;border-bottom:1px solid var(--border-light);font-size:12px;vertical-align:middle; }
+      .endpoint-table tbody tr:last-child td { border-bottom:0; }.endpoint-table tbody tr:hover { background:var(--bg-hover); }
+      .endpoint-clickable { cursor:pointer; }.endpoint-clickable:focus { outline:2px solid var(--primary-hover);outline-offset:-2px; }.endpoint-clickable:hover { background:var(--bg-hover); }
+      .endpoint-detail-card[hidden] { display:none; }.endpoint-detail-card { border-color:var(--primary); }.endpoint-detail-toolbar { display:flex;justify-content:space-between;align-items:flex-start;gap:16px; }.endpoint-detail-title { font-size:20px;font-weight:700; }.endpoint-detail-subtitle { color:var(--text-secondary);font-size:12px;margin-top:4px; }.endpoint-detail-summary { display:grid;grid-template-columns:repeat(5,minmax(120px,1fr));gap:10px;margin-bottom:16px; }.endpoint-detail-metric { background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);padding:11px 12px; }.endpoint-detail-metric .summary-value { font-size:20px;margin:4px 0 0; }.endpoint-detail-metric .summary-label { font-size:10px; }.endpoint-detail-table { width:100%;border-collapse:collapse;min-width:1180px; }.endpoint-detail-table th { color:var(--text-muted);font-size:10px;text-align:left;text-transform:uppercase;padding:10px 12px;border-bottom:1px solid var(--border);white-space:nowrap; }.endpoint-detail-table td { padding:11px 12px;border-bottom:1px solid var(--border-light);font-size:11px;vertical-align:top; }.endpoint-detail-table tr:last-child td { border-bottom:0; }.matrix-dimension { color:var(--text-secondary);line-height:1.5; }.matrix-dimension strong { color:var(--text); }.matrix-metric { white-space:nowrap; }.matrix-metric .metric-sub { white-space:nowrap; }.endpoint-site-grid { display:flex;flex-wrap:wrap;gap:5px;min-width:360px; }.endpoint-site-chip { display:inline-flex;flex-direction:column;gap:1px;padding:5px 7px;border-radius:6px;border:1px solid var(--border);background:var(--bg-elevated);min-width:78px; }.endpoint-site-chip.ok { border-color:rgba(34,197,94,.45); }.endpoint-site-chip.warning { border-color:rgba(245,158,11,.45); }.endpoint-site-chip.error { border-color:rgba(239,68,68,.45); }.endpoint-site-chip .site-name { color:var(--text);font-weight:700; }.endpoint-site-chip .site-metric { color:var(--text-muted);font-size:10px; }.site-result-matrix { padding:14px 16px 16px;border-top:1px solid var(--border); }.site-result-matrix h4 { margin:0 0 10px;font-size:13px; }.site-result-table { width:100%;border-collapse:collapse;min-width:760px; }.site-result-table th { color:var(--text-muted);font-size:10px;text-align:left;text-transform:uppercase;padding:8px 10px;border-bottom:1px solid var(--border); }.site-result-table td { padding:9px 10px;border-bottom:1px solid var(--border-light);font-size:11px;vertical-align:top; }.site-result-table tr:last-child td { border-bottom:0; }.site-result-endpoint { padding:10px 0 14px; }.site-result-endpoint + .site-result-endpoint { border-top:1px solid var(--border); }.site-result-endpoint-header { display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:8px; }.site-result-error { color:var(--error);font-size:11px;overflow-wrap:anywhere; }.run-site-summary { color:var(--text-secondary);font-size:11px;margin-bottom:10px; }
+      .endpoint-name { display:flex;align-items:center;gap:7px;font-size:13px; }.endpoint-flag { width:20px; }.endpoint-id,.endpoint-kind,.metric-sub { color:var(--text-muted);font-size:10px;margin-top:3px; }.endpoint-purpose { display:block;color:var(--text-secondary); }.state-pill { display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;white-space:nowrap; }.state-dot { width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block; }.state-pill.ok { color:var(--success); }.state-pill.warning { color:var(--warning); }.state-pill.error { color:var(--error); }.state-pill.unknown { color:var(--text-muted); }.metric-main { color:var(--text);font-weight:600; }.test-empty { color:var(--text-muted);padding:25px;text-align:center; }
+      .history-filters { display:grid;grid-template-columns:repeat(4,minmax(130px,1fr));gap:10px;padding:0 20px 14px;align-items:end; }.history-filters .form-group { margin:0; }.history-filters label { font-size:11px; }.history-filters .btn { min-height:40px; }
+      .test-target-grid { display:grid;grid-template-columns:repeat(3,minmax(180px,1fr));gap:8px;padding:0 20px 20px; }.test-target-option { display:flex;gap:9px;align-items:flex-start;padding:10px 11px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated); }.test-target-option label { display:flex;gap:9px;align-items:flex-start;flex:1;cursor:pointer; }.test-target-option input { margin-top:2px;accent-color:var(--primary-hover); }.test-target-option strong { display:block;font-size:12px; }.test-target-option small { display:block;color:var(--text-muted);font-size:10px;margin-top:3px;overflow-wrap:anywhere; }
+      .history-legend { display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:0 20px 10px;font-size:11px; }.history-legend-note { color:var(--text-muted); }.history-result-count { display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--text-muted);font-size:11px;padding:0 20px 10px; }.history-live-status { color:var(--primary-hover); }.history-auto-refresh { display:inline-flex;align-items:center;gap:6px;color:var(--primary-hover);cursor:pointer; }.history-auto-refresh input { accent-color:var(--primary-hover); }.test-history-list { padding:0 20px 20px; }
+      .vpn-test-run { background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;margin-bottom:8px; }.vpn-test-run[open] { border-color:var(--primary); }.vpn-test-run > summary { cursor:pointer;list-style:none;padding:14px 16px; }.vpn-test-run > summary::-webkit-details-marker { display:none; }.run-summary { display:flex;justify-content:space-between;align-items:center;gap:18px; }.run-topline { display:flex;gap:8px;align-items:center;flex-wrap:wrap; }.run-profile { color:var(--text);font-weight:700; }.run-meta { color:var(--text-secondary);font-size:12px;margin-top:4px; }.run-id { color:var(--text-muted);font-family:monospace;font-size:10px;margin-top:4px; }.run-result { text-align:right;white-space:nowrap; }.run-summary-text { color:var(--text-secondary);font-size:11px;margin-bottom:4px; }.run-chevron { color:var(--text-muted);font-size:18px; }.vpn-test-run[open] .run-chevron { transform:rotate(180deg); }.vpn-test-stages { border-top:1px solid var(--border); }.vpn-test-stage { display:grid;grid-template-columns:minmax(130px,1.2fr) minmax(120px,1fr) minmax(90px,.7fr) minmax(180px,2fr) auto;gap:10px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border-light);font-size:11px; }.vpn-test-stage:last-child { border-bottom:0; }.stage-message { color:var(--text-secondary);overflow-wrap:anywhere; }.stage-kind { color:var(--text-muted); }
+      .probe-controls .input { width:auto;min-width:120px; }.probe-status { color:var(--text-muted);font-size:12px;padding:0 20px 10px; }.probe-logs { background:var(--bg);border:1px solid var(--border);border-radius:8px;margin:0 20px 12px;padding:12px;max-height:260px;overflow:auto;color:var(--text-secondary);font:11px/1.5 monospace; }.probe-results { padding:0 20px 20px; }.probe-result-card { background:var(--bg-elevated);border:1px solid var(--border);border-radius:8px;margin-top:10px;overflow:hidden; }.probe-result-header { display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid var(--border); }.probe-result-meta { color:var(--text-secondary);font-size:12px; }.probe-result-file { color:var(--text-muted);font:10px monospace; }.probe-result-table { width:100%;border-collapse:collapse;font-size:11px; }.probe-result-table th { color:var(--text-muted);font-size:10px;text-align:left;text-transform:uppercase;padding:8px 12px;border-bottom:1px solid var(--border); }.probe-result-table td { padding:8px 12px;border-bottom:1px solid var(--border-light); }.probe-result-table tr:last-child td { border-bottom:0; }.probe-ok { color:var(--success);font-weight:700; }.probe-fail { color:var(--error);font-weight:700; }
+      .btn-quiet { background:transparent;border:1px solid var(--border);color:var(--text-secondary); }.btn-quiet:hover { background:var(--bg-hover);color:var(--text); }
+      @media (max-width:1050px) { .test-summary-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.history-filters { grid-template-columns:repeat(3,minmax(130px,1fr)); }.test-hero { align-items:flex-start;flex-direction:column; } }
+      @media (max-width:700px) { .test-summary-grid,.history-filters,.endpoint-detail-summary { grid-template-columns:1fr; }.test-hero h2 { font-size:25px; }.test-actions,.test-actions .btn { width:100%; }.test-actions .btn { justify-content:center; }.run-summary { align-items:flex-start;flex-direction:column;gap:8px; }.run-result { text-align:left; }.vpn-test-stage { grid-template-columns:1fr 1fr; }.probe-controls,.probe-controls .input,.probe-controls .btn { width:100%; }.probe-controls .btn { justify-content:center; } }
+    </style>
+
+</div>

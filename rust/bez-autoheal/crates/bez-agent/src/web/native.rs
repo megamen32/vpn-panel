@@ -313,7 +313,6 @@ pub(super) fn arguments(payload: &Value) -> Result<Vec<String>, &'static str> {
                 "remove"
             },
         ],
-        "browser-extension-folder" => vec!["browser", "reveal"],
         "heal" => vec![
             "heal",
             if payload["value"] == true {
@@ -362,8 +361,6 @@ pub(super) fn browser_recovery_state(
         "registrationSupported": registration_supported,
         "registered": registration.and_then(|value| value["registered"].as_bool()),
         "managed": registration.and_then(|value| value["managed"].as_bool()),
-        "folder": registration.map(|value| &value["folder"]),
-        "extension": registration.map(|value| &value["extension"]),
         "enabled": if supported { healing.and_then(|value| value["enabled"].as_bool()) } else { None },
     })
 }
@@ -441,7 +438,6 @@ pub(super) fn capabilities(state: &mut Value, supports: impl Fn(&[String]) -> bo
         && supported(json!({"action":"browser-integration","value":false}))
     {
         actions.push("browser-integration");
-        actions.push("browser-extension-folder");
     }
     if state["browserRecovery"]["supported"] == true
         && supported(json!({"action":"heal","value":true}))
@@ -491,7 +487,7 @@ mod tests {
     }
     fn state() -> Value {
         json!({
-            "running": true, "statusLabel":"BezVPN: Local", "clientVersion":"1.3.3",
+            "running": true, "statusLabel":"Bez: Local", "clientVersion":"1.3.3",
             "connection":"local","connectionStatus":"Local",
             "routing":{"mode":"smart"}, "endpoint":{"selected":"de-test","strategy":"leastping","candidates":[{"id":"de-test","label":"DE"}]},
             "hosts":{"targets":[],"groups":[]},"activeTunnels":[],"update":{"automatic":false},
@@ -641,7 +637,7 @@ mod tests {
         state["menu"] = menu(&contract(), &state);
         let parsed = bez_platform::ui::tray::DesktopTraySnapshot::from_value(state)
             .expect("unknown OS state must not emit null booleans in the native menu");
-        assert_eq!(parsed.button_title(), "BezVPN · ?");
+        assert_eq!(parsed.button_title(), "Bez · ?");
     }
     #[test]
     fn browser_recovery_actions_are_bounded_and_platform_gated() {

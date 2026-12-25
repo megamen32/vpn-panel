@@ -1,0 +1,20 @@
+<div class="card" role="status" aria-live="polite" style="border-color:@@COLOR@@">
+        <div class="card-header"><h3>Route check</h3><span class="tag @@TAG@@">@@ROUTE@@</span></div>
+        <p style="margin:0 0 10px"><strong>@@TITLE@@</strong><br><span style="color:var(--text-secondary);font-size:13px">@@DETAIL@@</span></p>
+        <div style="display:grid;grid-template-columns:160px 1fr;gap:8px;font-size:13px">
+          <div style="color:var(--text-muted)">Input</div><div><code>@@INPUT@@</code></div>
+          <div style="color:var(--text-muted)">Host</div><div><code>@@HOST@@</code></div>
+          <div style="color:var(--text-muted)">Reason</div><div>@@REASON@@</div>
+          <div style="color:var(--text-muted)">Matched rule</div><div><code>@@MATCHED@@</code></div>
+          <div style="color:var(--text-muted)">LAN</div><div><span class="tag @@LAN_TAG@@">@@LAN_ROUTE@@</span></div>
+          <div style="color:var(--text-muted)">PUBLIC / external DNS</div><div><span class="tag @@PUBLIC_TAG@@">@@PUBLIC_ROUTE@@</span></div>
+          <div style="color:var(--text-muted)">VPN</div><div><span class="tag @@VPN_TAG@@">@@VPN_ROUTE@@</span> <code>@@VPN_MATCHED@@</code></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+          <button class="btn btn-primary btn-sm" type="button" onclick="quickVpnRoute('smart-dns')">Add SmartDNS bypass</button>
+          <button class="btn btn-secondary btn-sm" type="button" onclick="quickVpnRoute('vpn')">Add VPN bypass (DPI)</button>
+          <button class="btn btn-quiet btn-sm" type="button" onclick="quickVpnRoute('direct')">Add to Direct</button>
+          <span style="font-size:12px;color:var(--text-muted)">SmartDNS bypass: LAN + VPN, without external DNS. VPN bypass (DPI): LAN + external DNS + VPN. Direct: all three scopes go direct.</span>
+        </div>
+        <details style="margin-top:12px"><summary>How the connection is built</summary><pre style="white-space:pre-wrap;font-size:12px">@@DIMENSIONS@@</pre></details>
+      </div>

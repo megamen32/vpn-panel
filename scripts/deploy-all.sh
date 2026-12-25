@@ -30,6 +30,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PANEL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DEPLOY_DIR="$PANEL_DIR/deploy"
+# This explicit preflight is local only and never creates deployment output.
+if [[ "${1:-}" == --telegram-validator-preflight ]]; then
+  [[ $# -eq 1 ]] || { echo "Use --telegram-validator-preflight without targets" >&2; exit 2; }
+  exec node "$SCRIPT_DIR/verify-panel-native-validator.mjs" "$PANEL_DIR" "${BEZ_PANEL_NATIVE_VALIDATOR_PACKAGE:-}"
+fi
 LOG_DIR="$PANEL_DIR/logs/deploy"
 LAN_SMART_EDGE_IP="${LAN_SMART_EDGE_IP:-10.77.0.10}"
 # The LAN resolver and the SNI gateway live on the HAOS edge, not on the panel
@@ -80,6 +85,11 @@ if [ -f "$PANEL_DIR/.env" ]; then
   set -a; source "$PANEL_DIR/.env"; set +a
 fi
 
+native_telegram_report=
+if [[ -n "${BEZ_PANEL_NATIVE_VALIDATOR_PACKAGE:-}" ]]; then
+  native_telegram_report="$(node "$SCRIPT_DIR/verify-panel-native-validator.mjs" "$PANEL_DIR" "$BEZ_PANEL_NATIVE_VALIDATOR_PACKAGE")"
+fi
+
 VPN2_PROXY_CREDENTIALS_FILE="${VPN2_PROXY_CREDENTIALS_FILE:-/etc/vpn-panel/vpn2-auth-proxy.env}"
 
 load_vpn2_proxy_credentials() {
@@ -99,7 +109,11 @@ regenerate_canonical() {
   # The candidate describes the IP-set and TPROXY/rollback prerequisites but
   # never edits server-88, router, kernel policy, or any live dataplane.
   log "  Telegram transparent lane: validating dry-run contract..."
-  (cd "$PANEL_DIR" && npm run validate:telegram-lane > /tmp/telegram-transparent-lane-validation.json 2>>"$LOG_DIR/gen.err")
+  if [[ -n "$native_telegram_report" ]]; then
+    printf '%s\n' "$native_telegram_report" > /tmp/telegram-transparent-lane-validation.json
+  else
+    (cd "$PANEL_DIR" && npm run validate:telegram-lane > /tmp/telegram-transparent-lane-validation.json 2>>"$LOG_DIR/gen.err")
+  fi
   (cd "$PANEL_DIR" && npm run render:telegram-lane-candidate > /tmp/telegram-transparent-lane-xray-candidate.json 2>>"$LOG_DIR/gen.err")
   log "  Telegram transparent lane: validation-only (no live target)"
 

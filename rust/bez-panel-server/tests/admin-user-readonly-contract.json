@@ -1,0 +1,30 @@
+[
+  {
+    "display_name": "Иван Петров",
+    "login": "fixture-owner",
+    "account_enabled": true,
+    "client_enabled": true,
+    "header": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">ИП</div>\n      <div>\n        <h2>Иван Петров</h2>\n        <p>@fixture-owner</p>\n      </div>\n      <span class=\"tag tag-success\" style=\"margin-left:auto\">Active</span>\n    </div>"
+  },
+  {
+    "display_name": " A <&> ",
+    "login": "fixture\"quoted",
+    "account_enabled": true,
+    "client_enabled": false,
+    "header": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">A&lt;</div>\n      <div>\n        <h2> A &lt;&amp;&gt; </h2>\n        <p>@fixture&quot;quoted</p>\n      </div>\n      <span class=\"tag tag-error\" style=\"margin-left:auto\">Disabled</span>\n    </div>"
+  },
+  {
+    "display_name": "😀 Demo",
+    "login": "fixture'disabled",
+    "account_enabled": false,
+    "client_enabled": true,
+    "header": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\">�D</div>\n      <div>\n        <h2>😀 Demo</h2>\n        <p>@fixture&#39;disabled</p>\n      </div>\n      <span class=\"tag tag-error\" style=\"margin-left:auto\">Disabled</span>\n    </div>"
+  },
+  {
+    "display_name": "",
+    "login": "fixture-empty",
+    "account_enabled": false,
+    "client_enabled": false,
+    "header": "<div class=\"page-header\" style=\"display:flex;align-items:center;gap:16px\">\n      <div class=\"user-avatar\" style=\"width:52px;height:52px;font-size:20px\"></div>\n      <div>\n        <h2></h2>\n        <p>@fixture-empty</p>\n      </div>\n      <span class=\"tag tag-error\" style=\"margin-left:auto\">Disabled</span>\n    </div>"
+  }
+]

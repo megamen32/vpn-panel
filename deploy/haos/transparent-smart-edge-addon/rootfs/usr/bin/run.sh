@@ -135,7 +135,9 @@ fi
 # copied from another host. The projection validates independent upstreams,
 # migrates the base safely, and writes the next startup config atomically.
 # Its --check mode is the release preflight for the next restart.
-/usr/bin/project-smartdns-config.py "$CONFIG_PATH" "$OPTIONS_PATH" "$RUNTIME_CONFIG_PATH"
+# The image bundles the matching planner; direct host preflight stays separate.
+BEZ_HAOS_SUFFIX_ENGINE="${BEZ_HAOS_SUFFIX_ENGINE-/usr/bin/bez-plan}" \
+    /usr/bin/project-smartdns-config.py "$CONFIG_PATH" "$OPTIONS_PATH" "$RUNTIME_CONFIG_PATH"
 
 export SMART_DNS_CONFIG="$RUNTIME_CONFIG_PATH"
 export LISTEN_HOST="$EDGE_LISTEN_HOST"

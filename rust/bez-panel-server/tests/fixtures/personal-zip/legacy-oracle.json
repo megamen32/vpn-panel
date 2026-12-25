@@ -1,0 +1,142 @@
+[
+  {
+    "login": "",
+    "platform": "macos-arm64",
+    "filename": "Bez--macos-arm64.zip"
+  },
+  {
+    "login": "",
+    "platform": "macos-x64",
+    "filename": "Bez--macos-x64.zip"
+  },
+  {
+    "login": "",
+    "platform": "windows-x64",
+    "filename": "Bez--windows-x64.zip"
+  },
+  {
+    "login": "",
+    "platform": "windows-arm64",
+    "filename": "Bez--windows-arm64.zip"
+  },
+  {
+    "login": "user_1-2.test",
+    "platform": "macos-arm64",
+    "filename": "Bez-user_1-2.test-macos-arm64.zip"
+  },
+  {
+    "login": "user_1-2.test",
+    "platform": "macos-x64",
+    "filename": "Bez-user_1-2.test-macos-x64.zip"
+  },
+  {
+    "login": "user_1-2.test",
+    "platform": "windows-x64",
+    "filename": "Bez-user_1-2.test-windows-x64.zip"
+  },
+  {
+    "login": "user_1-2.test",
+    "platform": "windows-arm64",
+    "filename": "Bez-user_1-2.test-windows-arm64.zip"
+  },
+  {
+    "login": "a/b\\c\n",
+    "platform": "macos-arm64",
+    "filename": "Bez-a_b_c_-macos-arm64.zip"
+  },
+  {
+    "login": "a/b\\c\n",
+    "platform": "macos-x64",
+    "filename": "Bez-a_b_c_-macos-x64.zip"
+  },
+  {
+    "login": "a/b\\c\n",
+    "platform": "windows-x64",
+    "filename": "Bez-a_b_c_-windows-x64.zip"
+  },
+  {
+    "login": "a/b\\c\n",
+    "platform": "windows-arm64",
+    "filename": "Bez-a_b_c_-windows-arm64.zip"
+  },
+  {
+    "login": "é漢😀",
+    "platform": "macos-arm64",
+    "filename": "Bez-____-macos-arm64.zip"
+  },
+  {
+    "login": "é漢😀",
+    "platform": "macos-x64",
+    "filename": "Bez-____-macos-x64.zip"
+  },
+  {
+    "login": "é漢😀",
+    "platform": "windows-x64",
+    "filename": "Bez-____-windows-x64.zip"
+  },
+  {
+    "login": "é漢😀",
+    "platform": "windows-arm64",
+    "filename": "Bez-____-windows-arm64.zip"
+  },
+  {
+    "login": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀",
+    "platform": "macos-arm64",
+    "filename": "Bez-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_-macos-arm64.zip"
+  },
+  {
+    "login": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀",
+    "platform": "macos-x64",
+    "filename": "Bez-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_-macos-x64.zip"
+  },
+  {
+    "login": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀",
+    "platform": "windows-x64",
+    "filename": "Bez-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_-windows-x64.zip"
+  },
+  {
+    "login": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx😀",
+    "platform": "windows-arm64",
+    "filename": "Bez-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_-windows-arm64.zip"
+  },
+  {
+    "login": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "platform": "macos-arm64",
+    "filename": "Bez-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-macos-arm64.zip"
+  },
+  {
+    "login": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "platform": "macos-x64",
+    "filename": "Bez-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-macos-x64.zip"
+  },
+  {
+    "login": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "platform": "windows-x64",
+    "filename": "Bez-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-windows-x64.zip"
+  },
+  {
+    "login": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "platform": "windows-arm64",
+    "filename": "Bez-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-windows-arm64.zip"
+  },
+  {
+    "login": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+    "platform": "macos-arm64",
+    "filename": "Bez-__________________________________________________-macos-arm64.zip"
+  },
+  {
+    "login": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+    "platform": "macos-x64",
+    "filename": "Bez-__________________________________________________-macos-x64.zip"
+  },
+  {
+    "login": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+    "platform": "windows-x64",
+    "filename": "Bez-__________________________________________________-windows-x64.zip"
+  },
+  {
+    "login": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+    "platform": "windows-arm64",
+    "filename": "Bez-__________________________________________________-windows-arm64.zip"
+  }
+]

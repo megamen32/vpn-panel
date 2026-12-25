@@ -191,6 +191,29 @@ fn no_private_file_loads_the_bundled_example() {
 }
 
 #[test]
+fn configured_retirement_and_provider_defaults_do_not_depend_on_the_example() {
+    let mut value = configuration();
+    value["app"]["happProviderCode"] = json!("operator-provider");
+    let infrastructure =
+        InfrastructureConfig::from_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let secure = json!({"nodes":[{"id":"old","address":"exit.example.org","port":443}]});
+    let config = bez_platform::model::config::SecureConfig::from_json_with_infrastructure(
+        &serde_json::to_vec(&secure).unwrap(),
+        &infrastructure,
+    )
+    .unwrap();
+    assert!(!config.nodes[0].enabled);
+    assert_eq!(config.happ.provider_code, "operator-provider");
+    let explicit = json!({"nodes":[],"happ":{"provider_code":""}});
+    let config = bez_platform::model::config::SecureConfig::from_json_with_infrastructure(
+        &serde_json::to_vec(&explicit).unwrap(),
+        &infrastructure,
+    )
+    .unwrap();
+    assert!(config.happ.provider_code.is_empty());
+}
+
+#[test]
 fn tailscale_plan_protects_configured_control_domains_and_their_parent_zone() {
     use bez_platform::adapters::tailscale_smart::{
         client_plan_with_infrastructure, ClientConfig, ClientPlatform, Observation,

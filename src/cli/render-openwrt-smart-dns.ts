@@ -1,7 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { loadOpenWrtSmartDnsPolicy, renderOpenWrtAddressRules } from "../openwrt-smart-dns.js";
+import { loadOpenWrtSmartDnsPolicy, openWrtRoutingRules, renderOpenWrtAddressRules } from "../openwrt-smart-dns.js";
+import type { SmartDnsPolicy } from "../smart-dns-policy.js";
 
 function outputPath(argv: string[]): string | null {
   if (!argv.length) return null;
@@ -10,9 +12,30 @@ function outputPath(argv: string[]): string | null {
   throw new Error("usage: render-openwrt-smart-dns [--output PATH]");
 }
 
+function renderWithPlanner(policy: SmartDnsPolicy, planner: string): string {
+  if (!path.isAbsolute(planner)) throw new Error("VPN_PANEL_OPENWRT_PLANNER must be an absolute path");
+  const rules = openWrtRoutingRules(policy).map(({ text, match, through, conditions }) => ({
+    text, match, through, conditions,
+  }));
+  const result = spawnSync(planner, ["openwrt-dns-rules", "--json"], {
+    input: JSON.stringify({ schemaVersion: 1, rules }),
+    encoding: "utf8",
+    timeout: 15_000,
+    maxBuffer: 4 * 1024 * 1024,
+    shell: false,
+  });
+  if (result.error) throw new Error("OpenWrt native planner failed to run", { cause: result.error });
+  if (result.status !== 0 || !result.stdout.endsWith("\n")) {
+    throw new Error("OpenWrt native planner failed or returned an incomplete render");
+  }
+  return result.stdout;
+}
+
 async function main(): Promise<void> {
   const output = outputPath(process.argv.slice(2));
-  const rendered = renderOpenWrtAddressRules(await loadOpenWrtSmartDnsPolicy());
+  const policy = await loadOpenWrtSmartDnsPolicy();
+  const planner = process.env.VPN_PANEL_OPENWRT_PLANNER;
+  const rendered = planner ? renderWithPlanner(policy, planner) : renderOpenWrtAddressRules(policy);
   if (!output) {
     process.stdout.write(rendered);
     return;

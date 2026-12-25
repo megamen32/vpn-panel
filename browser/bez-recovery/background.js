@@ -1,14 +1,11 @@
 import { createController } from './controller.js';
 import { createNativeTransport } from './native-transport.js';
-import { createPresence } from './presence.js';
 import { createProxyController } from './proxy-controller.js';
 
 const HOST = 'com.bezrabotnyi.bez.recovery';
 const SESSION_KEY = 'bezRecoverySessionV1';
 const AUTOMATIC_KEY = 'bezRecoveryAutomatic';
 const BROWSER_PROXY_KEY = 'bezBrowserProxyEnabledV1';
-const HELLO_KEY = 'bezHelloAtV1';
-const ATTEMPTED_KEY = 'bezAttemptedVersionV1';
 const paintedTabs = new Set();
 
 const nativeMessage = createNativeTransport({
@@ -19,18 +16,6 @@ const nativeMessage = createNativeTransport({
   onStale: id => dispatch({ type: 'native_pending', id }),
 });
 
-const hello = createPresence({
-  now: () => Date.now(),
-  version: chrome.runtime.getManifest().version,
-  hasSiteAccess: () => chrome.permissions.contains({ origins: ['https://*/*'] }),
-  loadLast: async () => (await chrome.storage.local.get(HELLO_KEY))[HELLO_KEY],
-  saveLast: at => chrome.storage.local.set({ [HELLO_KEY]: at }),
-  loadAttempted: async () => (await chrome.storage.local.get(ATTEMPTED_KEY))[ATTEMPTED_KEY],
-  saveAttempted: version => chrome.storage.local.set({ [ATTEMPTED_KEY]: version }),
-  nativeMessage,
-  reload: () => chrome.runtime.reload(),
-});
-
 async function paint(state) {
   const current = new Set(Object.keys(state.tabs).map(Number));
   const updates = [];
@@ -38,7 +23,7 @@ async function paint(state) {
     const status = state.tabs[tabId]?.status;
     const text = ['probing', 'checking'].includes(status) ? '…' : status === 'recovered' ? '✓' : status && !['loading', 'loaded', 'retrying'].includes(status) ? '!' : '';
     updates.push(chrome.action.setBadgeText({ tabId, text }).catch(() => {}));
-    if (text) updates.push(chrome.action.setBadgeBackgroundColor({ tabId, color: status === 'recovered' ? '#1b7560' : '#6a54c9' }).catch(() => {}));
+    if (text) updates.push(chrome.action.setBadgeBackgroundColor({ tabId, color: status === 'recovered' ? '#1b7560' : '#2d5ee8' }).catch(() => {}));
   }
   paintedTabs.clear();
   for (const tabId of current) paintedTabs.add(tabId);
@@ -75,10 +60,6 @@ const filter = { urls: ['https://*/*'], types: ['main_frame'] };
 
 chrome.proxy.settings.onChange.addListener(details => { void browserProxy.changed(details).catch(() => browserProxy.unavailable()); });
 chrome.proxy.onProxyError.addListener(() => browserProxy.unavailable());
-chrome.runtime.onInstalled.addListener(() => { void hello(true); });
-chrome.runtime.onStartup.addListener(() => { void hello(true); });
-chrome.permissions.onAdded.addListener(() => { void hello(true); });
-chrome.permissions.onRemoved.addListener(() => { void hello(true); });
 chrome.runtime.onStartup.addListener(() => { void browserProxy.reconcile().catch(() => browserProxy.unavailable()); });
 
 // Register listeners synchronously, before session storage finishes loading.
@@ -97,11 +78,7 @@ const changed = details => {
   if (details.frameId === 0) dispatch({ type: 'tab_changed', tabId: details.tabId, url: details.url });
 };
 chrome.webNavigation.onBeforeNavigate.addListener(changed);
-chrome.webNavigation.onCommitted.addListener(details => {
-  changed(details);
-  // Not at the start of the worker: open pages can keep it alive for days.
-  if (details.frameId === 0) void hello();
-});
+chrome.webNavigation.onCommitted.addListener(changed);
 const historyChanged = details => {
   if (details.frameId === 0) dispatch({ type: 'tab_changed', tabId: details.tabId, url: details.url, force: true });
 };
@@ -114,7 +91,6 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const run = async () => {
     await controller.ready;
     if (message.type === 'get_view') return controller.view(tabId);
-    if (message.type === 'connection') void hello(true);
     if (message.type === 'set_automatic' && typeof message.value === 'boolean') await controller.dispatch({ type: 'set_automatic', value: message.value });
     else if (message.type === 'set_browser_proxy' && typeof message.value === 'boolean') await controller.setBrowserProxyEnabled(message.value);
     else if (message.type === 'repair_tab' && tabId >= 0) await controller.dispatch({ type: 'manual', tabId });

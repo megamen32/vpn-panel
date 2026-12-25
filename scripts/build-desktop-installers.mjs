@@ -5,7 +5,6 @@ import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {buildRuntime,verifyRuntimeFiles,artifactFilename,components} from "./build-native-runtime.mjs";
 import {verifyRelease} from "./bez-release-lib.mjs";
-import {packageName} from "./desktop-installer-artifacts.mjs";
 import path from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
 const run=promisify(execFile);
@@ -13,6 +12,7 @@ const run=promisify(execFile);
 // plain runtime tree and must not contain them.
 process.env.COPYFILE_DISABLE="1";
 const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
+const ui={title:"Установка Bez",heading:"Bez для вашего компьютера",login:"Логин",password:"Пароль",status:"Статус установки",install:"Установить и подключить",hint:"Войдите в свой аккаунт VPN Panel. Телеметрия и удалённая поддержка включаются отдельно в настройках.",activationReady:"Персональная активация загружена. Можно установить Bez без ввода пароля.",invalidActivation:"Файл активации не подходит. Войдите по логину и паролю.",progress:"Устанавливаем Bez. Это может занять несколько минут.",complete:"Bez установлен. Открываем приложение.",upgrading:"Обновляем Bez до новой версии. Это может занять минуту.",upgradeFailed:"Не удалось обновить Bez: работает прежняя версия. Нажмите «Повторить обновление».",retryUpgrade:"Повторить обновление",openFailed:"Bez обновлён, но не открылся. Нажмите «Повторить обновление».",badLogin:"Логин или пароль не подходят. Нужны логин и пароль вашего аккаунта VPN, а не пароль администратора компьютера.",installFailed:"Вход прошёл, но установка не завершилась. Повторите попытку; если не выйдет, откройте диагностику в Bez.",failed:"Не удалось связаться с панелью. Проверьте интернет и повторите попытку."};
 export function parseArgs(args){
  const out={root:sourceRoot,baseUrl:"https://vpn.example.com"};
  for(let i=0;i<args.length;i++){
@@ -26,7 +26,14 @@ export function parseArgs(args){
  out.baseUrl=base.origin;
  return out;
 }
+/** Match the exact here-doc bytes written by the installed CLI. */
+export function macosNativeComponentSource(name,source){
+ if(!["network-services","smart-dns-preferences","bez-network-control"].includes(name))throw Error("Unknown macOS native component: "+name);
+ return ["smart-dns-preferences","bez-network-control"].includes(name)?source.trimEnd()+"\n":source+"\n";
+}
 /** The packaged runtime must stay root-owned and readable for the desktop user.
+ * The python runtime ships with private 0700 directories, so the installed
+ * package would be unreadable for the user that runs the client.
  */
 export async function normalizePayloadModes(root){
  const pending=[root];
@@ -42,6 +49,9 @@ export async function normalizePayloadModes(root){
    await chmod(full,(mode&0o111)?0o755:0o644);
   }
  }
+}
+export function renderTemplate(template,values){
+ return template.replace(/__(BASE_URL|VERSION|PLATFORM|UI_B64|COMMIT)__/g,(_,key)=>values[key]);
 }
 export async function verifyFile(file,expected){
  const data=await readFile(file);
@@ -74,15 +84,7 @@ export const macosIconset=Object.fromEntries([16,32,128,256,512].flatMap(size=>[
  ["icon_"+size+"x"+size+"@2x.png","app-"+size*2+".png"],
 ]));
 export function macosAppPlist(version){
- const words={CFBundleIdentifier:"com.bezrabotnyi.bez.setup",CFBundleName:"BezVPN",CFBundleExecutable:"BezVPN",CFBundleIconFile:"BezVPN",CFBundlePackageType:"APPL",CFBundleShortVersionString:version,CFBundleVersion:version,LSMinimumSystemVersion:"12.0"};
- // It opens the page and leaves, so it needs no place in the Dock.
- return '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>'
-  +Object.entries(words).map(([key,value])=>"<key>"+key+"</key><string>"+value+"</string>").join("")+"<key>LSUIElement</key><true/></dict></plist>";
-}
-/** Without it the installer puts the application wherever it finds one of the same
- * identity, for example into the earlier Bez.app. */
-export function macosComponentPlist(){
- return '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><array><dict><key>RootRelativeBundlePath</key><string>Applications/BezVPN.app</string><key>BundleIsRelocatable</key><false/><key>BundleIsVersionChecked</key><false/><key>BundleHasStrictIdentifier</key><false/><key>BundleOverwriteAction</key><string>upgrade</string></dict></array></plist>';
+ return '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.bezrabotnyi.bez.setup</string><key>CFBundleName</key><string>Bez</string><key>CFBundleExecutable</key><string>Bez</string><key>CFBundleIconFile</key><string>Bez</string><key>CFBundleShortVersionString</key><string>'+version+'</string><key>CFBundleVersion</key><string>'+version+'</string><key>NSHighResolutionCapable</key><true/><key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Bez Activation</string><key>CFBundleTypeExtensions</key><array><string>bezactivation</string></array><key>CFBundleTypeRole</key><string>Viewer</string></dict></array></dict></plist>';
 }
 export function windowsArchiveExtractionSource(){
  return "param([string]$Archive,[string]$Destination)\n$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName System.IO.Compression.FileSystem\n[IO.Compression.ZipFile]::ExtractToDirectory($Archive,$Destination)\n";
@@ -96,52 +98,48 @@ export async function prepareWindowsPayload({root,platform,commit,version,work,n
  await copyFile(path.join(built.directory,"runtime-manifest.json"),path.join(payload,"runtime-manifest.json"));
  await verifyRuntimeFiles(payload,{commit,platform,version});
  const pins=JSON.parse(await readFile(path.join(root,"scripts/desktop/dependencies.json"),"utf8")).windows?.[platform.split("-")[1]];
- if(!pins?.xray||!pins.singbox)throw Error("Pinned Windows engine is not available for this architecture");
- const unpack=async(pin,name)=>{
-  const archive=await download(pin,work,name+".zip"),directory=path.join(work,name);
-  await rm(directory,{recursive:true,force:true});await mkdir(directory,{recursive:true});
-  if(process.platform==="win32"){
-   const extract=path.join(work,"extract.ps1");
-   await writeFile(extract,windowsArchiveExtractionSource());
-   await run("powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",extract,archive,directory],{timeout:60000,maxBuffer:1024*1024});
-  }else await run("unzip",["-o","-q",archive,"-d",directory],{timeout:60000});
-  return directory;
- };
- const engine=await unpack(pins.xray,"xray"),tunnelRoot=await unpack(pins.singbox,"singbox");
- // The archive has one folder named after its version.
- const tunnel=path.join(tunnelRoot,(await readdir(tunnelRoot)).find(name=>name.startsWith("sing-box-"))??"");
+ if(!pins?.xray)throw Error("Pinned Windows engine is not available for this architecture");
+ const archive=await download(pins.xray,work,"xray.zip"),engine=path.join(work,"xray");
+ await rm(engine,{recursive:true,force:true});await mkdir(engine,{recursive:true});
+ if(process.platform==="win32"){
+  const extract=path.join(work,"extract.ps1");
+  await writeFile(extract,windowsArchiveExtractionSource());
+  await run("powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",extract,archive,engine],{timeout:60000,maxBuffer:1024*1024});
+ }else await run("unzip",["-o","-q",archive,"-d",engine],{timeout:60000});
  const artifacts={};
- for(const [name,from] of [["xray.exe",engine],["geoip.dat",engine],["geosite.dat",engine],["sing-box.exe",tunnel]]){
-  const source=path.join(from,name);
+ for(const name of ["xray.exe","geoip.dat","geosite.dat"]){
+  const source=path.join(engine,name);
   if(!(await lstat(source)).isFile())throw Error("Incomplete pinned Windows engine payload: "+name);
   await copyFile(source,path.join(payload,name));const bytes=await readFile(path.join(payload,name));
   artifacts[name]={sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
  }
- await writeFile(path.join(payload,"engine-manifest.json"),JSON.stringify({schema:"bez.desktop.engines.v1",platform,xrayArchive:pins.xray,singboxArchive:pins.singbox,artifacts},null,2)+"\n");
- await writeFile(path.join(payload,"third-party-notices.txt"),"Xray-core v26.6.1\nLicense: Mozilla Public License 2.0\nSource: https://github.com/XTLS/Xray-core/tree/v26.6.1\nThe upstream engine keeps its own package ownership; native runtime updates preserve it.\n\nsing-box v1.13.14\nLicense: GNU General Public License 3.0 or later, see LICENSE.sing-box.txt\nSource: https://github.com/SagerNet/sing-box/tree/v1.13.14\nIt runs as a program of its own and carries the full VPN.\n");
- await copyFile(path.join(tunnel,"LICENSE"),path.join(payload,"LICENSE.sing-box.txt"));
+ await writeFile(path.join(payload,"engine-manifest.json"),JSON.stringify({schema:"bez.desktop.engines.v1",platform,xrayArchive:pins.xray,artifacts},null,2)+"\n");
+ await writeFile(path.join(payload,"third-party-notices.txt"),"Xray-core v26.6.1\nLicense: Mozilla Public License 2.0\nSource: https://github.com/XTLS/Xray-core/tree/v26.6.1\nThe upstream engine keeps its own package ownership; native runtime updates preserve it.\n");
  try{await copyFile(path.join(engine,"LICENSE"),path.join(payload,"LICENSE.Xray.txt"));}catch(error){if(error.code!=="ENOENT")throw error;}
  return {payload,manifest};
 }
 // Compile-time File/OutFile paths keep native separators and literal dollar bytes.
 function nsisPath(value){return String(value).replaceAll('"','$\\"');}
-export function windowsInstallerSource({artifact,payload,icon,site,includeLicense=false}){
- const files=[...components.map(name=>artifactFilename("windows-x64",name)),"runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json","third-party-notices.txt","LICENSE.sing-box.txt"];
+export function windowsInstallerSource({artifact,script,core,payload,icon,includeLicense=false}){
+ const files=[...components.map(name=>artifactFilename("windows-x64",name)),"runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json","third-party-notices.txt"];
  if(includeLicense)files.push("LICENSE.Xray.txt");
  // Mark the UTF-8 script independently of the Windows ANSI codepage.
  return "\ufeff"+[
-  "Unicode true","Name \"BezVPN\"","Icon \""+nsisPath(icon)+"\"","OutFile \""+nsisPath(artifact)+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
-  "Section","InitPluginsDir","SetOutPath \"$PLUGINSDIR\\native\"",
-  "Banner::show \"BezVPN устанавливается…\"",
+  "Unicode true","Name \"Bez\"","Icon \""+nsisPath(icon)+"\"","OutFile \""+nsisPath(artifact)+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
+  "Section","InitPluginsDir","SetOutPath \"$PLUGINSDIR\"","File /oname=setup.ps1 \""+nsisPath(script)+"\"",
+  "File /oname=bez-native-install.ps1 \""+nsisPath(core)+"\"","SetOutPath \"$PLUGINSDIR\\native\"",
   ...files.map(name=>"File /oname="+name+" \""+nsisPath(path.join(payload,name))+"\""),
-  "SetOutPath \"$PLUGINSDIR\"",
-  // The client installs itself. The site put a one-time code into the name of
-  // this very file, so the client needs the name. It has no window of its own.
-  "nsExec::Exec '\"$PLUGINSDIR\\native\\bez.exe\" setup --package \"$EXEPATH\" \""+site+"\"'","Pop $1",
-  "Banner::destroy","StrCmp $1 0 bez_done","StrCpy $3 \"\"","ClearErrors",
-  "FileOpen $2 \"$PLUGINSDIR\\native\\error.txt\" r","IfErrors bez_tell","FileReadUTF16LE $2 $3","FileClose $2",
-  "bez_tell:","MessageBox MB_OK|MB_ICONSTOP \"BezVPN не установился.$\\r$\\n$\\r$\\n$3\"","SetErrorLevel 1","Quit",
-  "bez_done:","SetErrorLevel 0","SectionEnd",""
+  "SetOutPath \"$PLUGINSDIR\"","StrCpy $0 \"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\"",
+  "IfFileExists \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\" 0 +2",
+  "StrCpy $0 \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\"",
+  // NSIS inherits PowerShell 7's module paths when launched from pwsh. Let
+  // Windows PowerShell rebuild its own defaults before loading native modules.
+  // This changes only the installer process; an already absent variable is valid.
+  "StrCpy $2 error","System::Call 'kernel32::SetEnvironmentVariableW(w \"PSModulePath\", p 0) i.r2 ?e'",
+  "Pop $3","StrCmp $2 error bez_module_path_failed","IntCmp $2 0 0 bez_module_path_ready bez_module_path_ready",
+  "StrCmp $3 203 bez_module_path_ready","bez_module_path_failed:","SetErrorLevel 1","Quit","bez_module_path_ready:",
+  "ExecWait '\"$0\" -NoProfile -ExecutionPolicy Bypass -STA -File \"$PLUGINSDIR\\setup.ps1\" -PayloadDir \"$PLUGINSDIR\\native\" -ActivationPath \"$EXEDIR\\activation.bezactivation\"' $1",
+  "SetErrorLevel $1","SectionEnd",""
  ].join("\n");
 }
 export async function buildInstaller(options){
@@ -157,16 +155,21 @@ export async function buildInstaller(options){
  const out=path.resolve(options.out),work=path.join(out,".build-"+platform);
  const {BEZ_CLIENT_VERSION:version}=await import(pathToFileURL(path.join(root,"dist/bez-version.js")).href);
  await mkdir(work,{recursive:true});await mkdir(path.join(out,version),{recursive:true});
+ const values={BASE_URL:baseUrl,VERSION:version,PLATFORM:platform,COMMIT:commit,UI_B64:Buffer.from(JSON.stringify(ui)).toString("base64")};
  let artifact,signing="unsigned";
  if(platform.startsWith("windows")){
-  artifact=path.join(out,version,packageName(version,platform));
+  const template=await readFile(path.join(root,"scripts/desktop/bez-setup.ps1.in"),"utf8");
+  const script=path.join(work,"setup.ps1");
+  await writeFile(script,Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from(renderTemplate(template,values))]));
+  artifact=path.join(out,version,"Bez-"+version+"-"+platform+".exe");
   const {payload}=await prepareWindowsPayload({root,platform,commit,version,work,nativeRuntimeDir:options.nativeRuntimeDir,targetDir:options.targetDir});
+  const core=path.join(root,"scripts/desktop/bez-native-install.ps1");
   const includeLicense=await lstat(path.join(payload,"LICENSE.Xray.txt")).then(()=>true,()=>false);
   const icon=path.join(root,iconFolder,"app.ico");
   for(const name of components)await requireIcon(path.join(payload,artifactFilename(platform,name)),icon);
-  const nsi=windowsInstallerSource({artifact,payload,icon,site:baseUrl,includeLicense});
+  const nsi=windowsInstallerSource({artifact,script,core,payload,icon,includeLicense});
   const input=path.join(work,"setup.nsi");await writeFile(input,nsi);
-  await run(options.makensis||process.env.MAKENSIS||"makensis",[process.platform==="win32"?"/V2":"-V2",input],{timeout:900000,maxBuffer:1024*1024});
+  await run(options.makensis||process.env.MAKENSIS||"makensis",[process.platform==="win32"?"/V2":"-V2",input],{timeout:60000,maxBuffer:1024*1024});
   await requireIcon(artifact,icon);
  }else{
   if(process.platform!=="darwin")throw Error("macOS package requires Apple's native toolchain");
@@ -193,34 +196,41 @@ export async function buildInstaller(options){
    nativeArtifacts[name]={sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
   }
   await writeFile(path.join(runtime,"runtime-manifest.json"),JSON.stringify({schema:"bez.runtime.v1",version,sourceCommit:commit,platform,artifacts:nativeArtifacts},null,2)+"\n");
-  await writeFile(path.join(runtime,"site"),baseUrl+"\n");
+  const python=await download(pins.python,work,"python.tar.gz");
+  await run("tar",["-xzf",python,"-C",runtime],{timeout:60000});
   const xray=await download(pins.xray,work,"xray.zip");
   const xr=path.join(work,"xray");await mkdir(xr,{recursive:true});await run("unzip",["-o","-q",xray,"-d",xr]);
-  for(const name of ["xray","geoip.dat","geosite.dat"])await copyFile(path.join(xr,name),path.join(runtime,name));
-  await chmod(path.join(runtime,"xray"),0o755);
-  await copyFile(path.join(xr,"LICENSE"),path.join(runtime,"LICENSE.Xray.txt"));
+  await copyFile(path.join(xr,"xray"),path.join(runtime,"xray"));await chmod(path.join(runtime,"xray"),0o755);
   const sb=await download(pins.singbox,work,"singbox.tar.gz");
   const sbRoot=path.join(work,"singbox");await mkdir(sbRoot,{recursive:true});await run("tar",["-xzf",sb,"-C",sbRoot]);
   const sbDir=(await readdir(sbRoot)).find(x=>x.startsWith("sing-box-"));
   await copyFile(path.join(sbRoot,sbDir,"sing-box"),path.join(runtime,"sing-box"));await chmod(path.join(runtime,"sing-box"),0o755);
-  await copyFile(path.join(sbRoot,sbDir,"LICENSE"),path.join(runtime,"LICENSE.sing-box.txt"));
-  const app=path.join(payload,"Applications/BezVPN.app/Contents");
+  const {macNetworkTool}=await import(pathToFileURL(path.join(root,"dist/macos-network-services.js")).href);
+  const {macosSmartDnsPreferences}=await import(pathToFileURL(path.join(root,"dist/macos-smart-dns.js")).href);
+  const {macosNetworkControlSwift}=await import(pathToFileURL(path.join(root,"dist/macos-network-control.js")).href);
+  for(const [name,source] of [["network-services",macNetworkTool],["smart-dns-preferences",macosSmartDnsPreferences],["bez-network-control",macosNetworkControlSwift]]){
+   const input=path.join(runtime,name+".swift");await writeFile(input,macosNativeComponentSource(name,source));
+   await run("xcrun",["swiftc","-target",arch+"-apple-macos12.0",input,"-o",path.join(runtime,name)],{timeout:180000,maxBuffer:1024*1024});
+  }
+  const app=path.join(payload,"Applications/Bez.app/Contents");
   await mkdir(path.join(app,"MacOS"),{recursive:true});
-  // The application is the client itself: it sees where it was started from.
-  await copyFile(path.join(runtime,"bez"),path.join(app,"MacOS/BezVPN"));await chmod(path.join(app,"MacOS/BezVPN"),0o755);
-  const iconset=path.join(work,"BezVPN.iconset");
+  const setup=renderTemplate(await readFile(path.join(root,"scripts/desktop/BezSetup.swift.in"),"utf8"),values);
+  const input=path.join(work,"BezSetup.swift");await writeFile(input,setup);
+  await run("xcrun",["swiftc","-target",arch+"-apple-macos12.0",input,"-o",path.join(app,"MacOS/Bez")],{timeout:180000,maxBuffer:1024*1024});
+  const iconset=path.join(work,"Bez.iconset");
   await rm(iconset,{recursive:true,force:true});await mkdir(iconset);
   for(const [name,drawing] of Object.entries(macosIconset))await copyFile(path.join(root,iconFolder,drawing),path.join(iconset,name));
   await mkdir(path.join(app,"Resources"),{recursive:true});
   // iconutil fails on a missing or wrong image, so a package cannot lose its icon.
-  await run("iconutil",["--convert","icns",iconset,"--output",path.join(app,"Resources/BezVPN.icns")],{timeout:60000});
+  await run("iconutil",["--convert","icns",iconset,"--output",path.join(app,"Resources/Bez.icns")],{timeout:60000});
   await writeFile(path.join(app,"Info.plist"),macosAppPlist(version));
   const scripts=path.join(work,"package-scripts");await mkdir(scripts,{recursive:true});
   const {macosPackagePostinstall}=await import(pathToFileURL(path.join(root,"dist/macos-installer.js")).href);
   if(typeof macosPackagePostinstall!=="function")throw Error("Package privilege setup generator is missing");
-  // The package also sets the client up for the person at the computer; the
-  // client's own privilege repair (bez-setup-root) does only the root part.
-  await writeFile(path.join(scripts,"postinstall"),macosPackagePostinstall({site:baseUrl}),{mode:0o755});
+  // The package postinstall also hands an existing install over to the setup
+  // app, which adopts the packaged runtime; the client's own privilege repair
+  // (bez-setup-root) must not reopen that app.
+  await writeFile(path.join(scripts,"postinstall"),macosPackagePostinstall({openSetupApp:true}),{mode:0o755});
   await writeFile(path.join(runtime,"bez-setup-root"),macosPackagePostinstall(),{mode:0o755});
   // The recommended ownership maps every system domain file to root:wheel, so
   // the installed runtime stays trusted. "preserve" would archive the ownership
@@ -230,13 +240,10 @@ export async function buildInstaller(options){
   // payload with files the runtime never needs. com.apple.provenance is
   // protected, so pkgbuild still stores it as an AppleDouble file on macOS 26.
   await run("/usr/bin/xattr",["-cr",payload],{timeout:120000,maxBuffer:1024*1024});
-  artifact=path.join(out,version,packageName(version,platform));
-  const bundles=path.join(work,"components.plist");await writeFile(bundles,macosComponentPlist());
-  await run("pkgbuild",["--root",payload,"--component-plist",bundles,"--scripts",scripts,"--identifier","com.bezrabotnyi.bez","--version",version,"--install-location","/","--ownership","recommended",artifact],{timeout:180000,maxBuffer:1024*1024});
+  artifact=path.join(out,version,"Bez-"+version+"-"+platform+".pkg");
+  await run("pkgbuild",["--root",payload,"--scripts",scripts,"--identifier","com.bezrabotnyi.bez","--version",version,"--install-location","/","--ownership","recommended",artifact],{timeout:180000,maxBuffer:1024*1024});
  }
- const bytes=await readFile(artifact),receipt={schema:"bez.desktop.installer.v1",sourceCommit:commit,version,platform,file:path.basename(artifact),size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),signing,
-  // Such a package trusts the key of a test and is refused before a release.
-  ...(process.env.BEZ_TEST_RELEASE_KEY?{testBuild:true}:{})};
+ const bytes=await readFile(artifact),receipt={schema:"bez.desktop.installer.v1",sourceCommit:commit,version,platform,file:path.basename(artifact),size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),signing};
  await writeFile(artifact+".json",JSON.stringify(receipt,null,2)+"\n");
  return receipt;
 }

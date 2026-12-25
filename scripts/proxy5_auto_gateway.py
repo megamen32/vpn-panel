@@ -391,8 +391,66 @@ def finite_nonnegative(value) -> bool:
         return False
 
 
-def restore_geo_cache(data, now):
-    """Pure fail-closed decoder; one bad record must not poison valid peers."""
+def native_geo_cache_health(engine, candidates, data, now, *, compact_ids=False):
+    """Send only score fields for already admitted IDs, never addresses or metadata."""
+    if not os.path.isabs(engine):
+        return None
+
+    def number(value):
+        if value is None:
+            return None
+        return value if finite_nonnegative(value) else False
+
+    ids = {ident: str(index) if compact_ids else ident for index, ident in enumerate(candidates)}
+    by_wire = {wire_id: ident for ident, wire_id in ids.items()}
+    score_facts = {}
+    for ident in candidates:
+        item = data["scores"].get(ident)
+        if not isinstance(item, dict):
+            continue
+        history, country, ok = item.get("history"), item.get("country"), item.get("ok")
+        score_facts[ids[ident]] = {
+            "history": [value if type(value) is int and value in (0, 1) else None for value in history]
+            if isinstance(history, list) else None,
+            "last_success": number(item.get("last_success")), "last_checked": number(item.get("last_checked", 0)),
+            "latency_ms": number(item.get("latency_ms")),
+            "country": country if country is None or isinstance(country, str) and country in COUNTRIES else False,
+            "ok": ok if type(ok) is bool else None,
+        }
+    stored_selected = data.get("selected")
+    if not isinstance(stored_selected, dict):
+        stored_selected = {}
+    selected = {group: ids[ident] for group, ident in stored_selected.items()
+                if group in ("US", "DE", "FI", "WORLD") and isinstance(ident, str) and ident in candidates}
+    try:
+        payload = json.dumps({
+            "scores": score_facts, "selected": selected, "ids": list(by_wire),
+            "countries": sorted(COUNTRIES), "now": now,
+        }, allow_nan=False, separators=(",", ":")).encode()
+        if len(payload) > 4 * 1024 * 1024:
+            return None
+        result = subprocess.run([engine, "proxy5-cache-health", "--json"], input=payload,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True)
+        if len(result.stdout) > 4 * 1024 * 1024:
+            return None
+        output = json.loads(result.stdout)
+        scores, selected = output["scores"], output["selected"]
+        fields = {"history", "last_success", "last_checked", "latency_ms", "country", "ok"}
+        if (not isinstance(scores, dict) or not set(scores) <= by_wire.keys()
+                or not all(isinstance(item, dict) and set(item) == fields for item in scores.values())
+                or not isinstance(selected, dict) or any(
+                    group not in ("US", "DE", "FI", "WORLD") or not isinstance(ident, str) or ident not in scores
+                    for group, ident in selected.items()
+                )):
+            return None
+        return ({by_wire[ident]: score for ident, score in scores.items()},
+                {group: by_wire[ident] for group, ident in selected.items()})
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+        return None
+
+
+def restore_geo_cache(data, now, *, cache_engine=None, compact_ids=False):
+    """Admit cached candidates and decode legacy health through a bounded worker."""
     empty = ({}, {}, {}, 0.0)
     if (not isinstance(data, dict) or type(data.get("version")) is not int
             or data["version"] != 1 or not isinstance(data.get("candidates"), list)
@@ -429,30 +487,13 @@ def restore_geo_cache(data, now):
         if tier is not None:
             candidate["failoverTier"] = tier
         candidates[ident] = candidate
-    scores = {}
-    for ident in candidates:
-        score = data["scores"].get(ident)
-        if not isinstance(score, dict):
-            continue
-        history, country, latency = (score.get(key) for key in ("history", "country", "latency_ms"))
-        last_success, last_checked = score.get("last_success"), score.get("last_checked", 0)
-        if (not isinstance(history, list) or not all(type(x) is int and x in (0, 1) for x in history)
-                or type(score.get("ok")) is not bool
-                or not finite_nonnegative(last_success) or not finite_nonnegative(last_checked)
-                or not last_success <= last_checked <= now
-                or (latency is not None and (not finite_nonnegative(latency) or latency >= 60000))
-                or (country is not None and (not isinstance(country, str) or country not in COUNTRIES))
-                or (score["ok"] and (not last_success or latency is None or country in (None, "RU")
-                                    or not history or history[-1] != 1))):
-            continue
-        scores[ident] = {"history": history[-20:], "last_success": last_success,
-                         "last_checked": last_checked, "latency_ms": latency,
-                         "country": country, "ok": score["ok"]}
-    stored_selected = data.get("selected")
-    selected = {group: ident for group, ident in stored_selected.items()
-                if group in ("US", "DE", "FI", "WORLD") and isinstance(ident, str) and ident in scores
-                } if isinstance(stored_selected, dict) else {}
-    return candidates, scores, selected, data["updated"]
+    if cache_engine is not None:
+        restored = native_geo_cache_health(cache_engine, candidates, data, now, compact_ids=compact_ids)
+        if restored is None:
+            return candidates, {}, {}, 0.0
+        scores, selected = restored
+        return candidates, scores, selected, data["updated"]
+    return candidates, {}, {}, 0.0
 
 
 class GeoState:
@@ -471,6 +512,7 @@ class GeoState:
         self.persistence_error = None
         self.refresh_error = None
         restored = None
+        engine = engine or os.environ.get("BEZ_AUTOHEAL_ENGINE", "/usr/local/lib/vpn-panel/bez-autoheal")
         if state_file:
             try:
                 with open(state_file, encoding="utf-8") as source:
@@ -480,7 +522,15 @@ class GeoState:
                     raise ValueError("geographic cache exceeds limit")
                 data = json.loads(encoded)
                 now = self.clock()
-                self.candidates, scores, selected, updated = restore_geo_cache(data, now)
+                # The paired Rust worker owns only the old rollback cache's health.
+                # A modern geo_core_state remains authoritative exactly as before.
+                override = os.environ.get("BEZ_PROXY5_CACHE_ENGINE")
+                legacy = isinstance(data, dict) and "geo_core_state" not in data
+                cache_engine = (engine if override is None else override) if legacy else None
+                self.candidates, scores, selected, updated = restore_geo_cache(
+                    data, now, cache_engine=cache_engine, compact_ids=legacy and override is None)
+                if not isinstance(data, dict):
+                    raise ValueError("invalid geographic cache")
                 if "geo_core_state" not in data:
                     restored = legacy_state(self.candidates, scores, selected, updated)
                 elif valid_state(data["geo_core_state"]):
@@ -489,7 +539,6 @@ class GeoState:
                         restored = data["geo_core_state"]
             except (OSError, ValueError, TypeError, KeyError, AttributeError, json.JSONDecodeError):
                 pass
-        engine = engine or os.environ.get("BEZ_AUTOHEAL_ENGINE", "/usr/local/lib/vpn-panel/bez-autoheal")
         self.planner = GeoGatewayAdapter(engine, state=restored)
         self.planner.set_candidates(self.candidates)
         self._plan("view")

@@ -22,7 +22,7 @@ fn input() -> Value {
     json!({
         "schema": "bez.desktop.state.v1", "contractVersion": 1,
         "clientVersion": "1.4.1", "connection": "local", "routing": {"mode": "smart"},
-        "statusLabel": "BezVPN: локальный прокси", "connectionStatus": "Локальный прокси",
+        "statusLabel": "Bez: локальный прокси", "connectionStatus": "Локальный прокси",
         "trayStatus": {
             "routingMode": "smart", "selectedEndpoint": "manually-selected",
             "observedAtUnixMs": NOW,
@@ -40,11 +40,11 @@ fn input() -> Value {
             }
         },
         "menu": [
-            {"id":"status","kind":"status","label":"BezVPN: локальный прокси"},
-            {"id":"release","kind":"status","label":"BezVPN 1.4.1"},
+            {"id":"status","kind":"status","label":"Bez: локальный прокси"},
+            {"id":"release","kind":"status","label":"Bez 1.4.1"},
             {"id":"network","kind":"status","label":"Сеть: Wi-Fi · abc123"},
             {"id":"connection-state","kind":"status","label":"Локальный прокси"},
-            {"id":"open","kind":"action","label":"Открыть BezVPN","enabled":true,"local":"open"},
+            {"id":"open","kind":"action","label":"Открыть Bez","enabled":true,"local":"open"},
             {"id":"routing","kind":"submenu","label":"Маршрутизация","enabled":true,"children":[
                 {"id":"profile:smart","kind":"action","label":"Smart","enabled":true,"checked":true,"payload":{"action":"profile","value":"smart"}},
                 {"id":"profile:full","kind":"action","label":"Full","enabled":false,"payload":{"action":"profile","value":"full"}}
@@ -128,7 +128,7 @@ fn icon_only_status_keeps_connection_and_policy_accessible() {
         let presentation = view(value);
         assert!(presentation.button_title.is_empty());
         assert!(!presentation.icon_plan.glyphs.is_empty());
-        assert!(presentation.accessibility_label.contains("BezVPN"));
+        assert!(presentation.accessibility_label.contains("Bez"));
         assert!(presentation
             .accessibility_label
             .contains("Маршрутизация: Умная"));
@@ -136,10 +136,6 @@ fn icon_only_status_keeps_connection_and_policy_accessible() {
     let presentation = view(input());
     assert_eq!(
         find(&presentation.menu, "compact-summary").label,
-        "BezVPN: локальный прокси"
-    );
-    assert_eq!(
-        find(&presentation.menu, "compact-mode").label,
         "Smart · Локальный прокси"
     );
     assert_eq!(
@@ -167,7 +163,7 @@ fn primary_and_group_routes_are_actual_and_not_selected_policy() {
     let presentation = view(input());
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: fi-actual"
+        "Основной выход: fi-actual"
     );
     let groups = find(&presentation.menu, "compact-groups");
     assert!(groups.children[0].label.contains("AI → us-actual"));
@@ -179,32 +175,11 @@ fn primary_and_group_routes_are_actual_and_not_selected_policy() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: не определён"
+        "Основной выход: не определён"
     );
     assert!(!find(&presentation.menu, "compact-primary")
         .label
         .contains("manually-selected"));
-}
-
-// Protects: a person sees where the sites think they are, once, and only when
-// it was observed.
-#[test]
-fn an_observed_country_is_named_unless_the_server_already_names_it() {
-    let shown = |label: &str, country: Value| {
-        let mut value = input();
-        value["trayStatus"]["active"]["endpointLabel"] = json!(label);
-        value["trayStatus"]["active"]["exitCountry"] = country;
-        find(&view(value).menu, "compact-primary").label.clone()
-    };
-    assert_eq!(
-        shown("Berlin 1", json!("Германия")),
-        "Сервер: Berlin 1 · выход: Германия"
-    );
-    assert_eq!(
-        shown("Германия · Hysteria 2", json!("Германия")),
-        "Сервер: Германия · Hysteria 2"
-    );
-    assert_eq!(shown("Berlin 1", Value::Null), "Сервер: Berlin 1");
 }
 
 #[test]
@@ -216,7 +191,7 @@ fn unverified_or_blocked_routes_never_inherit_latency_and_speed() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: не подтверждён"
+        "Основной выход: не подтверждён"
     );
     assert!(!find(&presentation.menu, "compact-measurements")
         .label
@@ -236,7 +211,7 @@ fn measurements_keep_age_source_and_last_test_separate_from_live_traffic() {
     assert!(tooltip.contains("endpoint-diagnostics"));
     assert!(tooltip.contains("2026-12-13T11:55:00Z"));
     let traffic = &find(&presentation.menu, "compact-traffic").label;
-    assert_eq!(traffic, "Трафик BezVPN: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с");
+    assert_eq!(traffic, "Трафик Bez: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с");
     assert!(!traffic.contains("37.5"));
     assert!(presentation.tooltips["compact-traffic"].contains("процесса Xray"));
 }
@@ -248,7 +223,7 @@ fn known_human_label_retains_actual_endpoint_identity_in_tooltip() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: Хельсинки · основной"
+        "Основной выход: Хельсинки · основной"
     );
     assert!(presentation.tooltips["compact-primary"].contains("fi-actual"));
 }
@@ -264,7 +239,7 @@ fn missing_and_stale_observations_do_not_render_invented_zeroes_or_current_speed
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-traffic").label,
-        "Трафик BezVPN: нет счётчиков"
+        "Трафик Bez: нет счётчиков"
     );
     assert!(!find(&presentation.menu, "compact-measurements")
         .label
@@ -274,7 +249,7 @@ fn missing_and_stale_observations_do_not_render_invented_zeroes_or_current_speed
         value["trayStatus"]["traffic"][field] = Value::Null;
         assert_eq!(
             find(&view(value).menu, "compact-traffic").label,
-            "Трафик BezVPN: данные устарели"
+            "Трафик Bez: данные устарели"
         );
     }
     let state = snapshot(input());
@@ -287,7 +262,7 @@ fn missing_and_stale_observations_do_not_render_invented_zeroes_or_current_speed
     );
     assert_eq!(
         find(&presentation.menu, "compact-traffic").label,
-        "Трафик BezVPN: данные устарели"
+        "Трафик Bez: данные устарели"
     );
     assert!(find(&presentation.menu, "compact-measurements")
         .label
@@ -364,7 +339,7 @@ fn routine_cli_success_is_not_repeated_as_a_top_level_status() {
     let presentation = compact_mac_tray_view(
         Some(&state),
         DesktopTrayContext {
-            action_message: Some("BezVPN: connection local"),
+            action_message: Some("bez: connection local"),
             now_unix_ms: NOW,
             ..Default::default()
         },
@@ -372,10 +347,10 @@ fn routine_cli_success_is_not_repeated_as_a_top_level_status() {
     assert!(!presentation
         .menu
         .iter()
-        .any(|node| node.label.contains("BezVPN: connection local")));
+        .any(|node| node.label.contains("bez: connection local")));
     assert_eq!(
         presentation.tooltips["compact-last-action"],
-        "BezVPN: connection local"
+        "bez: connection local"
     );
     let failed = compact_mac_tray_view(
         Some(&state),
@@ -401,11 +376,11 @@ fn old_snapshot_is_compatible_but_cannot_claim_new_observations() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: не определён"
+        "Основной выход: не определён"
     );
     assert_eq!(
         find(&presentation.menu, "compact-traffic").label,
-        "Трафик BezVPN: нет счётчиков"
+        "Трафик Bez: нет счётчиков"
     );
 }
 
@@ -468,7 +443,7 @@ fn compact_view_retains_independent_icons_and_metrics_during_actions() {
                     .contains("AI → us-actual"));
                 assert_eq!(
                     find(&presentation.menu, "compact-traffic").label,
-                    "Трафик BezVPN: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с",
+                    "Трафик Bez: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с",
                 );
             }
             assert_eq!(
@@ -493,7 +468,7 @@ fn compact_view_uses_typed_routing_and_invalidates_icons_on_api_failure() {
         },
     );
     assert_eq!(
-        find(&presentation.menu, "compact-mode").label,
+        find(&presentation.menu, "compact-summary").label,
         "Full · Локальный прокси"
     );
     let unavailable = compact_mac_tray_view(
@@ -519,11 +494,11 @@ fn compact_view_uses_typed_routing_and_invalidates_icons_on_api_failure() {
     );
     assert_eq!(
         find(&unavailable.menu, "compact-traffic").label,
-        "Трафик BezVPN: данные устарели"
+        "Трафик Bez: данные устарели"
     );
     assert_eq!(
         find(&unavailable.menu, "compact-summary").label,
-        "Состояние BezVPN недоступно"
+        "Состояние Bez недоступно"
     );
 }
 

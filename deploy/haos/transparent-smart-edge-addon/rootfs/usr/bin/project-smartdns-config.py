@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Project HAOS/standby edge network settings separately from panel-owned policy."""
+"""Project HAOS/standby edge network settings separately from panel-owned policy.
+
+BEZ_HAOS_SUFFIX_ENGINE can select a reviewed bez-plan absolute path for suffix
+projection. A selected worker failure stops before publication.
+"""
 import argparse
 import copy
 import datetime
@@ -8,6 +12,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 import tempfile
 import uuid
@@ -78,7 +83,60 @@ def private_dns_suffixes(values):
     return result
 
 
+def native_private_dns_suffixes(config, infrastructure, engine):
+    """Project only a suffix-only envelope; never pass protected config or options."""
+    def suffixes(values):
+        return [value if isinstance(value, str) else None for value in values] if isinstance(values, list) else None
+
+    def infrastructure_fields(value):
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            return False
+        version = value.get("version")
+        output = {"version": version if type(version) is int and -(2**63) <= version < 2**63 else None}
+        if "routing" in value:
+            routing = value["routing"]
+            output["routing"] = (
+                {"privateDnsSuffixes": suffixes(routing["privateDnsSuffixes"])} if "privateDnsSuffixes" in routing else {}
+            ) if isinstance(routing, dict) else None
+        return output
+
+    if not os.path.isabs(engine):
+        raise ValueError("HAOS Rust suffix engine must use an absolute path")
+    try:
+        payload = json.dumps({
+            "base": suffixes(config.get("privateDnsSuffixes", [])),
+            "infrastructure": infrastructure_fields(infrastructure),
+        }, separators=(",", ":"), ensure_ascii=False).encode()
+        if len(payload) > 65536:
+            raise ValueError("native request exceeds bound")
+        result = subprocess.run([engine, "haos-private-suffix", "--json"], input=payload,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True)
+        if len(result.stdout) > 65536:
+            raise ValueError("native output exceeds bound")
+        decoded = json.loads(result.stdout)
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
+        raise ValueError("HAOS Rust suffix engine unavailable") from None
+    if isinstance(decoded, dict):
+        suffixes_out = decoded.get("suffixes")
+        if set(decoded) == {"suffixes"} and isinstance(suffixes_out, list) and all(
+            isinstance(value, str) for value in suffixes_out
+        ):
+            return suffixes_out
+        errors = ("infrastructure version must be 1", "infrastructure routing must be an object",
+                  "privateDnsSuffixes must be an array of DNS suffixes",
+                  "privateDnsSuffixes entries must be DNS suffixes",
+                  "privateDnsSuffixes cannot contain literal IP addresses")
+        if set(decoded) == {"error"} and decoded["error"] in errors:
+            raise ValueError(decoded["error"])
+    raise ValueError("HAOS Rust suffix engine returned a malformed response")
+
+
 def shared_private_dns_suffixes(config, infrastructure):
+    engine = os.environ.get("BEZ_HAOS_SUFFIX_ENGINE")
+    if engine is not None:
+        return native_private_dns_suffixes(config, infrastructure, engine)
     values = config.get("privateDnsSuffixes", [])
     if infrastructure is not None:
         if not isinstance(infrastructure, dict) or type(infrastructure.get("version")) is not int or infrastructure["version"] != 1:
