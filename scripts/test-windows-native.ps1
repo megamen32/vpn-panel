@@ -173,6 +173,8 @@ try {
  $report.nsis=Invoke-NativeInstallerAcceptance -InstallerPath $InstallerPath -PayloadDir $PayloadDir -App $app -Directory (Join-Path $ReportDir 'nsis')
  Write-SmokePhase 'installer-end'
  Assert-True $report.nsis.passed 'Actual NSIS installer acceptance failed'
+ # The acceptance ends with a removal: a person may install it again.
+ [void](Invoke-Bounded -File $powershell -Arguments $installArguments -Seconds 90)
  $installed=(Invoke-Bounded -File $bez -Arguments @('runtime','verify')).Stdout|ConvertFrom-Json
  Assert-True ($installed.sourceCommit -ceq $ExpectedCommit -and $installed.platform -ceq $ExpectedPlatform) 'Installed runtime is not the verified native release'
  $launcher=Join-Path $app 'bin\bez.ps1'

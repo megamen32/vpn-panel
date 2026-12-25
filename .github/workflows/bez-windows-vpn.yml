@@ -47,7 +47,7 @@ jobs:
       - name: Build the client
         working-directory: rust/bez-autoheal
         run: |
-          cargo +stable build --locked --release -p bez-agent --bin bez --bin bez-native-xray
+          cargo +stable build --locked --release -p bez-agent --bin bez --bin bez-native-xray --bin bez-native-dns
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Fetch the pinned engines
         run: |

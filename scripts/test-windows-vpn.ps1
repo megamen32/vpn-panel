@@ -2,7 +2,7 @@
 # through the server, names included, and whatever dies gives the network back.
 # Needs an administrator and a machine that nobody works on.
 param(
- [Parameter(Mandatory)][string]$Programs, # bez.exe, bez-native-xray.exe
+ [Parameter(Mandatory)][string]$Programs, # bez.exe, bez-native-xray.exe, bez-native-dns.exe
  [Parameter(Mandatory)][string]$Engine    # xray.exe, geoip.dat, geosite.dat, sing-box.exe
 )
 $ErrorActionPreference='Stop'

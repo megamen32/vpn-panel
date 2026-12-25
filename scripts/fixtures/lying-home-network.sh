@@ -48,7 +48,9 @@ class Page(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 class Country(Page):
     def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b"ip=8.8.4.4\nloc=" + (here / "country").read_bytes())
+        # Without the length an older curl takes the end of the connection for a broken one.
+        body = b"ip=8.8.4.4\nloc=" + (here / "country").read_bytes()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 class Six(http.server.ThreadingHTTPServer): address_family = socket.AF_INET6
 class Echo(socketserver.BaseRequestHandler):
     def handle(self): self.request[1].sendto(self.request[0] + self.client_address[0].encode(), self.client_address)

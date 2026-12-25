@@ -176,7 +176,7 @@ export async function buildInstaller(options){
   for(const name of components)await requireIcon(path.join(payload,artifactFilename(platform,name)),icon);
   const nsi=windowsInstallerSource({artifact,script,core,payload,icon,includeLicense});
   const input=path.join(work,"setup.nsi");await writeFile(input,nsi);
-  await run(options.makensis||process.env.MAKENSIS||"makensis",[process.platform==="win32"?"/V2":"-V2",input],{timeout:60000,maxBuffer:1024*1024});
+  await run(options.makensis||process.env.MAKENSIS||"makensis",[process.platform==="win32"?"/V2":"-V2",input],{timeout:900000,maxBuffer:1024*1024});
   await requireIcon(artifact,icon);
  }else{
   if(process.platform!=="darwin")throw Error("macOS package requires Apple's native toolchain");
