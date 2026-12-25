@@ -558,6 +558,63 @@ fn history_view(network: &Value, config: &Value) -> Value {
         "decisionAt":state["lastCheck"],"decisionSource":"history","autoEnabled":runtime["enabled"],
         "autoChecking":runtime["running"],"autoStrategy":null,"probePlan":null,"activity24h":null})
 }
+/// The connection as the person had it, whichever server carried it.
+fn connection(history: &Value, group: &str, from: f64, to: f64) -> Value {
+    use bez_platform::policy::connection_history::{story, Round, Seen};
+    let mut rounds = array(&history["runs"])
+        .iter()
+        .filter(|run| completed(run))
+        .filter_map(|run| {
+            let decision = &run["autoResult"]["decisions"][group];
+            let number = |row: &Value, key: &str| {
+                row[key]
+                    .as_f64()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+            };
+            Some(Round {
+                at: run_stamp(run)?,
+                network: run["network"]["key"].as_str().unwrap_or("").into(),
+                active: decision["active"].as_str().map(str::to_owned),
+                switched: decision["status"] == "confirmed",
+                seen: array(&run["results"])
+                    .iter()
+                    .filter(|row| row["group"].as_str().is_none_or(|value| value == group))
+                    .filter_map(|row| {
+                        Some(Seen {
+                            at: sample_stamp(row, run).filter(|at| *at >= from && *at <= to)?,
+                            server: row["endpoint"].as_str()?.to_owned(),
+                            reachable: successful(row),
+                            latency_ms: number(row, "latencyMs"),
+                            speed_mbps: number(row, "speedMbps"),
+                        })
+                    })
+                    .collect(),
+            })
+        })
+        .collect::<Vec<_>>();
+    rounds.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let told = story(&rounds);
+    let values = |read: fn(&Seen) -> Option<f64>| {
+        told.points
+            .iter()
+            .filter(|seen| seen.reachable)
+            .filter_map(|seen| Some(json!([seen.at, read(seen)?, seen.server])))
+            .collect::<Vec<_>>()
+    };
+    let reach = told
+        .points
+        .iter()
+        .map(|seen| json!([seen.at, seen.reachable, seen.server]))
+        .collect::<Vec<_>>();
+    let changes = told
+        .changes
+        .iter()
+        .filter(|change| change.at >= from && change.at <= to)
+        .map(|change| json!({"at":change.at,"from":change.from,"to":change.to,"why":change.why}))
+        .collect::<Vec<_>>();
+    json!({"group":group,"from":from,"to":to,"ping":values(|seen|seen.latency_ms),
+        "speed":values(|seen|seen.speed_mbps),"reach":reach,"changes":changes})
+}
 pub(super) fn trend(target: &str) -> WebResponse {
     let q = match query(target) {
         Ok(value) => value,
@@ -565,6 +622,7 @@ pub(super) fn trend(target: &str) -> WebResponse {
     };
     let key = q.get("network").map(String::as_str).unwrap_or("unknown");
     let group = q.get("group").map(String::as_str).unwrap_or("");
+    let whole = !q.contains_key("route");
     let tag = q.get("route").map(String::as_str).unwrap_or("");
     let hours = q.get("hours").map(String::as_str).unwrap_or("6");
     if !matches!(hours, "6" | "24") || key.len() > 128 || group.len() > 128 || tag.len() > 128 {
@@ -576,6 +634,9 @@ pub(super) fn trend(target: &str) -> WebResponse {
         Ok(value) => value,
         Err(error) => return super::native_failure("history_unavailable", &error),
     };
+    if whole {
+        return reply(connection(&history, group, from, current));
+    }
     let revision = operations::config_revision();
     let mut ping = Vec::new();
     let mut speed = Vec::new();
@@ -624,6 +685,42 @@ pub(super) fn trend(target: &str) -> WebResponse {
 mod tests {
     use super::*;
 
+    // Protects: the charts of the main page follow the server that was in use.
+    #[test]
+    fn the_connection_is_told_from_the_saved_rounds() {
+        let round = |at: u64, active: &str, status: &str, rows: Value| {
+            json!({"finishedAtUnixMs":at*1000,"finishedAt":"2026-12-25T00:00:00Z","error":null,
+                "network":{"key":"home"},"results":rows,
+                "autoResult":{"decisions":{"main":{"active":active,"status":status}}}})
+        };
+        let row = |at: u64, server: &str, latency: Option<u32>| {
+            json!({"group":"main","endpoint":server,"reachable":latency.is_some(),
+                "latencyMs":latency,"speedMbps":null,"checkedAtUnixMs":at*1000})
+        };
+        // The newest round is saved first.
+        let history = json!({"runs":[
+            round(200, "b", "confirmed", json!([row(200, "a", None), row(200, "b", Some(40))])),
+            round(100, "a", "stable", json!([row(100, "a", Some(90)), row(100, "b", Some(50))])),
+        ]});
+        let told = connection(&history, "main", 50.0, 300.0);
+        assert_eq!(
+            told["ping"],
+            json!([[100.0, 90.0, "a"], [200.0, 40.0, "b"]])
+        );
+        assert_eq!(
+            told["reach"],
+            json!([[100.0, true, "a"], [200.0, false, "a"], [200.0, true, "b"]])
+        );
+        assert_eq!(
+            told["changes"][0]["why"],
+            "прежний сервер перестал отвечать"
+        );
+        assert_eq!(told["changes"][0]["from"], "a");
+        assert_eq!(
+            connection(&history, "other", 50.0, 300.0)["reach"],
+            json!([])
+        );
+    }
     #[test]
     fn earlier_measurements_show_only_until_new_ones_appear() {
         let old = (false, 1.0, json!("old"));

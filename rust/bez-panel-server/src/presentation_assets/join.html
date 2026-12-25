@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>BezVPN</title>
+<style>
+:root{color-scheme:dark;--bg:#141722;--card:#1d2130;--line:#363c52;--text:#eef0f8;--muted:#a3a9bf;--main:#bdf09c;--on-main:#162010}
+@media(prefers-color-scheme:light){:root{color-scheme:light;--bg:#f3f4f8;--card:#fff;--line:#d5d8e3;--text:#1b1e2b;--muted:#5d6378;--main:#2f7d1f;--on-main:#fff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:560px;margin:0 auto;padding:36px 18px 60px}
+h1{font-size:30px;line-height:1.2;margin:0 0 8px}
+p{margin:0 0 14px}
+.muted{color:var(--muted);font-size:15px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-top:18px}
+h2{font-size:19px;margin:0 0 10px}
+.button{display:block;width:100%;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--text);font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer;margin-top:10px}
+.button.main{background:var(--main);border-color:var(--main);color:var(--on-main)}
+.button:focus-visible{outline:3px solid #8e7dff;outline-offset:2px}
+code{display:block;overflow-wrap:anywhere;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:11px;font-size:14px;margin:10px 0 0}
+ol{margin:0;padding-left:22px}
+li{margin-bottom:8px}
+img{display:block;width:180px;height:180px;background:#fff;border-radius:10px;padding:8px;margin:12px 0 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body data-state="__STATE__" data-ready="__READY__">
+<main>
+<h1>BezVPN</h1>
+<div id="gone" hidden><p id="gone-text"></p><p class="muted">Попросите того, кто дал ссылку, прислать новую. Она действует три дня и подключает одно устройство.</p></div>
+<div id="fresh" hidden>
+<p>Эта ссылка подключает одно устройство. Логин и пароль не нужны.</p>
+<section id="computer" hidden>
+<h2 id="computer-title"></h2>
+<div id="downloads"></div>
+<p class="muted" id="computer-after" style="margin:12px 0 0"></p>
+</section>
+<section id="linux" hidden>
+<h2>Linux</h2>
+<p class="muted">Выполните в терминале. Пароль администратора не нужен.</p>
+<code id="linux-command"></code>
+<button class="button main" type="button" id="linux-copy">Скопировать команду</button>
+</section>
+<section id="phone" hidden>
+<h2>Телефон</h2>
+<ol>
+<li>Поставьте из магазина приложений V2Box или Happ.</li>
+<li>Вернитесь сюда и нажмите кнопку.</li>
+</ol>
+<button class="button main" type="button" id="phone-add">Добавить подписку</button>
+<div id="phone-ready" hidden>
+<a class="button main" id="phone-v2box">Открыть в V2Box</a>
+<a class="button main" id="phone-happ">Открыть в Happ</a>
+<p class="muted" style="margin:12px 0 0">Для другого приложения скопируйте ссылку и добавьте её как подписку. Она ваша, не пересылайте её.</p>
+<code id="phone-link"></code>
+<button class="button" type="button" id="phone-copy">Скопировать ссылку</button>
+</div>
+<p id="phone-error" role="alert" hidden></p>
+</section>
+<section id="installed" hidden>
+<h2>BezVPN уже стоит?</h2>
+<p class="muted">Откройте его и подтвердите вход. Или вставьте эту ссылку на его странице в разделе «Подписки».</p>
+<a class="button" id="open-client">Открыть в BezVPN</a>
+</section>
+<section id="other" hidden>
+<h2>Другое устройство</h2>
+<p class="muted">Наведите на код камеру телефона.</p>
+<img src="" alt="QR-код этой страницы" id="qr">
+</section>
+</div>
+</main>
+<script>
+(() => {
+  const byId = id => document.getElementById(id), show = id => { byId(id).hidden = false; };
+  const { state, ready } = document.body.dataset, code = location.pathname.split("/").pop(), here = location.origin + "/join/" + code;
+  if (state !== "fresh") {
+    byId("gone-text").textContent = { used: "Эта ссылка уже подключила другое устройство.", expired: "Срок этой ссылки вышел." }[state] || "Такой ссылки нет. Проверьте, целиком ли она скопирована.";
+    show("gone");
+    return;
+  }
+  show("fresh");
+  const published = ready.split(" ").filter(Boolean), agent = navigator.userAgent;
+  const phone = /Android|iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1);
+  const system = phone ? "phone" : /Windows/.test(agent) ? "windows" : /Macintosh/.test(agent) ? "macos" : /Linux/.test(agent) ? "linux" : "other";
+  const copy = (text, button) => navigator.clipboard.writeText(text).then(() => { button.textContent = "Скопировано"; }, () => { button.textContent = "Не вышло, выделите текст сами"; });
+  const names = { "windows-x64": "Скачать", "windows-arm64": "Скачать для Windows на ARM", "macos-arm64": "Скачать для Mac с чипом Apple", "macos-x64": "Скачать для Mac с Intel" };
+  function computer(kind, best) {
+    const list = published.filter(name => name.startsWith(kind + "-")).sort((a, b) => Number(b === best) - Number(a === best));
+    byId("computer-title").textContent = kind === "macos" ? "Mac" : "Windows";
+    list.forEach((name, index) => {
+      const link = document.createElement("a");
+      link.className = index ? "button" : "button main";
+      link.href = "/join/" + code + "/download/" + name;
+      link.textContent = names[name];
+      byId("downloads").append(link);
+    });
+    byId("computer-after").textContent = list.length ? "Откройте скачанный файл. BezVPN подключится сам, имя файла не меняйте." : "Установщик ещё готовится. Загляните позже.";
+    show("computer");
+  }
+  if (phone) {
+    show("phone");
+  } else {
+    if (system === "windows" || system === "macos") {
+      const guess = system === "windows" ? "windows-x64" : "macos-arm64";
+      const data = navigator.userAgentData;
+      if (data && data.getHighEntropyValues) data.getHighEntropyValues(["architecture"]).then(facts => computer(system, facts.architecture ? system + (facts.architecture === "arm" ? "-arm64" : "-x64") : guess), () => computer(system, guess));
+      else computer(system, guess);
+    }
+    if (system === "linux" || system === "other") { byId("linux-command").textContent = "curl -fsSL " + here + "/linux | sh"; show("linux"); }
+    byId("open-client").href = "http://127.0.0.1:28110/#join=" + encodeURIComponent(here);
+    show("installed");
+    byId("qr").src = "/join/" + code + "/qr";
+    show("other");
+  }
+  byId("linux-copy").onclick = event => copy(byId("linux-command").textContent, event.currentTarget);
+  byId("phone-copy").onclick = event => copy(byId("phone-link").textContent, event.currentTarget);
+  // This page alone may ask again if the answer was lost on the way.
+  const device = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+  byId("phone-add").onclick = async event => {
+    const button = event.currentTarget, error = byId("phone-error");
+    button.disabled = true; error.hidden = true;
+    try {
+      const answer = await fetch("/join/" + code + "/phone", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device }) }), body = await answer.json();
+      if (!answer.ok) throw new Error(body.error);
+      byId("phone-link").textContent = body.link;
+      byId("phone-v2box").href = body.v2box;
+      byId("phone-happ").href = body.happ;
+      button.hidden = true; show("phone-ready");
+    } catch (reason) {
+      error.textContent = reason.message || "Не получилось. Проверьте интернет и попробуйте ещё раз."; error.hidden = false; button.disabled = false;
+    }
+  };
+})();
+</script>
+</body>
+</html>

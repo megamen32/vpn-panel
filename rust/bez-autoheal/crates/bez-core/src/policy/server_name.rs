@@ -79,6 +79,14 @@ fn parse(id: &str) -> Option<Parsed> {
     })
 }
 
+/// The country of a two-letter code, as an observed exit gives it.
+pub fn country_name(code: &str) -> Option<&'static str> {
+    let code = code.to_ascii_lowercase();
+    COUNTRIES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map(|(_, country)| country.name)
+}
 pub fn exit_country(id: &str) -> Option<Country> {
     parse(id).map(|parsed| parsed.country)
 }

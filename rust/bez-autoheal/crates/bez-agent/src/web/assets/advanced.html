@@ -386,11 +386,15 @@
     .history-plot { position:relative; }
     .history-plot svg { cursor:crosshair; touch-action:pan-y; }
     .history-plot svg .hover-guide { stroke:var(--muted); stroke-width:1; stroke-dasharray:3 3; pointer-events:none; }
-    .history-tip { position:absolute; z-index:5; pointer-events:none; transform:translate(-50%,calc(-100% - 10px)); background:#11131c; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:12px; line-height:1.35; white-space:nowrap; box-shadow:0 6px 18px rgba(0,0,0,.35); }
+    .history-tip { position:absolute; z-index:5; pointer-events:none; transform:translate(-50%,calc(-100% - 10px)); background:#11131c; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:12px; line-height:1.35; width:max-content; max-width:min(250px,70vw); box-shadow:0 6px 18px rgba(0,0,0,.35); }
     .history-tip[data-side="start"] { transform:translate(0,calc(-100% - 10px)); }
     .history-tip[data-side="end"] { transform:translate(-100%,calc(-100% - 10px)); }
     .history-tip strong { display:block; font-size:14px; font-weight:650; }
     .history-tip small { color:var(--muted); font-size:11px; }
+    .history-tip span { display:block; margin-top:3px; }
+    .history-tip .history-tip-change { border-top:1px solid var(--line); margin-top:6px; padding-top:6px; }
+    .history-plot svg .server-change { stroke:var(--muted); stroke-width:1; opacity:.55; }
+    .history-plot svg .server-change-mark { fill:var(--text); }
     .history-plot-empty { min-height:135px; display:grid; place-items:center; color:var(--muted); font-size:12px; text-align:center; }
     .history-chart-note { margin:10px 0 0; color:var(--muted); font-size:11px; line-height:1.5; }
     .history-evidence { margin-top:12px; padding-top:11px; border-top:1px solid var(--line); }
@@ -534,7 +538,8 @@
       .quality-heading,.quality-chart-heading,.quality-details-link { grid-column:1/-1; }
       .quality-plots { grid-column:1; }
       .quality-analysis { display:contents; }
-      .quality-comparison { grid-column:2; grid-row:3 / span 2; }
+      .quality-comparison { grid-column:2; grid-row:3 / span 3; }
+      #dashboard-changes { grid-column:1; }
       .quality-decision { grid-column:1; margin-top:10px; }
       .quality-plots .history-plot svg { height:auto; }
       .quality-table th { font-size:10px; }
@@ -582,6 +587,7 @@
     <label><input type="radio" name="dashboard-period" value="6" checked><span>6 ч</span></label><label><input type="radio" name="dashboard-period" value="24"><span>24 ч</span></label>
   </fieldset></div>
   <div class="quality-plots"><div id="dashboard-ping"></div><div id="dashboard-speed"></div></div>
+  <p class="quality-footnote" id="dashboard-changes"></p>
   <div class="quality-analysis"><div class="quality-comparison">
     <div class="quality-subheading"><h3>Сравнение серверов</h3><span id="dashboard-route-count"></span></div>
     <table class="quality-table"><thead><tr><th scope="col">Сервер</th><th scope="col">Задержка ↓</th><th scope="col">Скорость ↑</th></tr></thead><tbody id="dashboard-routes"></tbody></table>
@@ -1478,13 +1484,14 @@ function historySvg(tag,attrs) {
   for(const [k,v] of Object.entries(attrs||{}))node.setAttribute(k,String(v));
   return node;
 }
+function historyClock(t) { return new Date(t*1000).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}); }
 // Nearest mark in time, so the whole chart area answers the pointer.
 function historyNearest(marks,t) {
   let best=null;
   for(const m of marks){ if(!best || Math.abs(m.t-t)<Math.abs(best.t-t)) best=m; }
   return best;
 }
-function historyPlot(series,title,unit,color,start,end,failures=[],prominent=false,emptyText="За это время замеров не было") {
+function historyPlot(series,title,unit,color,start,end,failures=[],prominent=false,emptyText="За это время замеров не было",story=null) {
   const panel=historyNode("div",null,"history-plot");
   const points=(series||[]).filter(p=>Array.isArray(p)&&historyValid(p[0])&&historyValid(p[1])&&p[0]>=start&&p[0]<=end).sort((a,b)=>a[0]-b[0]);
   const head=historyNode("div",null,"history-plot-title");head.append(historyNode("span",title),historyNode("small",(points.length?"Замеров: "+points.length+" · ":"")+unit));panel.append(head);
@@ -1494,7 +1501,10 @@ function historyPlot(series,title,unit,color,start,end,failures=[],prominent=fal
     head.lastElementChild.textContent="Последний замер · "+historyAt(last[0]);
     panel.append(value);
   }
-  const missing=failures.filter(p=>Array.isArray(p)&&p[1]===0&&p[0]>=start&&p[0]<=end);
+  const missing=failures.filter(p=>Array.isArray(p)&&!p[1]&&p[0]>=start&&p[0]<=end);
+  const changes=(story?.changes||[]).filter(c=>c.at>=start&&c.at<=end);
+  // The line breaks where nothing was measured and where the server was silent.
+  const joined=(a,b)=>b[0]-a[0]<=15*60&&!missing.some(m=>m[0]>a[0]&&m[0]<=b[0]);
   if (!points.length && !missing.length) {panel.append(historyNode("div",emptyText,"history-plot-empty"));return panel;}
   const width=420,height=160,left=43,right=12,top=10,bottom=26;
   const pw=width-left-right,ph=height-top-bottom;
@@ -1502,15 +1512,15 @@ function historyPlot(series,title,unit,color,start,end,failures=[],prominent=fal
   const x=t=>left+Math.max(0,Math.min(1,(t-start)/Math.max(1,end-start)))*pw;
   const y=v=>top+ph-Math.min(1,Math.max(0,v/max))*ph;
   const svg=historySvg("svg",{viewBox:"0 0 "+width+" "+height,role:"img","aria-label":title+" за выбранный период"});
-  for(let i=0;i<=3;i++){
-    const v=max*i/3, yy=y(v);
+  for(let i=0;i<=5;i++){
+    const v=max*i/5, yy=y(v);
     svg.append(historySvg("line",{x1:left,y1:yy,x2:width-right,y2:yy,class:"grid"}));
     const text=historySvg("text",{x:left-5,y:yy+3,"text-anchor":"end"});text.textContent=historyNum(v,v>=100?0:1);svg.append(text);
   }
   for(let i=0;i<=3;i++){
     const t=start+(end-start)*i/3,xx=x(t);
     const text=historySvg("text",{x:xx,y:height-7,"text-anchor":i===0?"start":i===3?"end":"middle"});
-    text.textContent=new Date(t*1000).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"});svg.append(text);
+    text.textContent=historyClock(t);svg.append(text);
   }
   if (prominent && points.length>1) {
     let segment=[];
@@ -1521,15 +1531,18 @@ function historyPlot(series,title,unit,color,start,end,failures=[],prominent=fal
       svg.append(historySvg("path",{d:"M "+x(first[0])+" "+base+" L "+line+" L "+x(last[0])+" "+base+" Z", fill:color,opacity:.09}));
     };
     for(const p of points){
-      if(segment.length && p[0]-segment[segment.length-1][0]>15*60){fillSegment();segment=[];}
+      if(segment.length && !joined(segment[segment.length-1],p)){fillSegment();segment=[];}
       segment.push(p);
     }
     fillSegment();
   }
+  for(const change of changes){
+    const cx=x(change.at);
+    svg.append(historySvg("line",{x1:cx,y1:top,x2:cx,y2:top+ph,class:"server-change"}),historySvg("path",{d:"M"+(cx-3.5)+" "+(top-6)+" h7 l-3.5 5 z",class:"server-change-mark"}));
+  }
   let path="",prev=null;
   for(const p of points){
-    // Do not draw a continuous curve across a gap without observations.
-    const command=prev && p[0]-prev[0]<=15*60?" L ":" M ";
+    const command=prev && joined(prev,p)?" L ":" M ";
     path+=command+x(p[0]).toFixed(2)+" "+y(p[1]).toFixed(2);prev=p;
   }
   if(path)svg.append(historySvg("path",{d:path,stroke:color,class:"trend-line"}));
@@ -1540,9 +1553,9 @@ function historyPlot(series,title,unit,color,start,end,failures=[],prominent=fal
   for(const p of missing){
     const cx=x(p[0]),yy=top+ph-3;
     const mark=historySvg("path",{d:"M"+(cx-2.5)+" "+(yy-2.5)+" l5 5 M"+(cx-2.5)+" "+(yy+2.5)+" l5 -5",stroke:"#f1a4b1","stroke-width":1.4});
-    const tip=historySvg("title");tip.textContent=historyAt(p[0])+" · маршрут недоступен";mark.append(tip);svg.append(mark);
+    const tip=historySvg("title");tip.textContent=historyAt(p[0])+" · сервер не отвечал";mark.append(tip);svg.append(mark);
   }
-  const marks=points.map(p=>({t:p[0],v:p[1]})).concat(missing.map(p=>({t:p[0],v:null})));
+  const marks=points.map(p=>({t:p[0],v:p[1],server:p[2]})).concat(missing.map(p=>({t:p[0],v:null,server:p[2]})));
   const guide=historySvg("line",{x1:0,y1:top,x2:0,y2:top+ph,class:"hover-guide",visibility:"hidden"});
   const dot=historySvg("circle",{cx:0,cy:0,r:4.5,fill:color,stroke:"#ffffff","stroke-width":1.5,visibility:"hidden","pointer-events":"none"});
   svg.append(guide,dot);
@@ -1558,7 +1571,12 @@ function historyPlot(series,title,unit,color,start,end,failures=[],prominent=fal
     const cx=x(m.t), cy=m.v===null?top+ph-3:y(m.v);
     guide.setAttribute("x1",cx);guide.setAttribute("x2",cx);guide.setAttribute("visibility","visible");
     dot.setAttribute("cx",cx);dot.setAttribute("cy",cy);dot.setAttribute("fill",m.v===null?"#f1a4b1":color);dot.setAttribute("visibility","visible");
-    hover.replaceChildren(historyNode("strong",m.v===null?"Маршрут недоступен":historyNum(m.v,unit==="мс"?0:1)+" "+unit),historyNode("small",historyAt(m.t)));
+    const lines=[historyNode("strong",m.v===null?"Сервер не отвечал":historyNum(m.v,unit==="мс"?0:1)+" "+unit),historyNode("small",historyAt(m.t))];
+    if(m.server)lines.push(historyNode("span",story.name(m.server)));
+    // A change is told near its mark, wherever the nearest measurement is.
+    const change=historyNearest(changes.map(c=>({t:c.at,c})),t);
+    if(change&&Math.abs(x(change.t)-x(t))<=9)lines.push(historyNode("span",historyClock(change.t)+": "+story.name(change.c.from)+" → "+story.name(change.c.to)+". "+change.c.why[0].toUpperCase()+change.c.why.slice(1)+".","history-tip-change"));
+    hover.replaceChildren(...lines);
     const outer=panel.getBoundingClientRect();
     hover.dataset.side=cx<width*0.25?"start":cx>width*0.75?"end":"";
     hover.style.left=(box.left-outer.left+cx*box.width/width).toFixed(1)+"px";
@@ -1582,6 +1600,15 @@ function dashboardEmpty(group,route) {
   const next=choice?choice.title+". "+choice.detail:"Замеры появятся через несколько минут.";
   return (route?"Через этот сервер замеров ещё нет. ":"")+next;
 }
+/** The connection as it was, whichever server carried it. Where automatic
+ * rounds have not told that yet, the measurements of the present server. */
+function dashboardTrend(network,group,route,hours) {
+  const ask=more=>request("/api/route-history/trend?"+new URLSearchParams({group,hours:String(hours),...more}));
+  return ask({}).then(data=>data.reach?.length?data:ask({network,route}).then(own=>{
+    if (own.networkKey!==network || own.endpoint!==route) throw new Error("Сеть или сервер только что сменились.");
+    return own;
+  }));
+}
 function dashboardLoadTrend(network,group,route) {
   const v=dashboardHistory, key=JSON.stringify([network,group,route,v.period]);
   if (v.trendKey===key && Date.now()-v.loadedAt<60000) return;
@@ -1592,15 +1619,15 @@ function dashboardLoadTrend(network,group,route) {
     return;
   }
   if (changed) dashboardPlotState("Загружаем измерения…");
-  const params=new URLSearchParams({network,group,route,hours:String(v.period)});
-  request("/api/route-history/trend?"+params).then(data=>{
+  dashboardTrend(network,group,route,v.period).then(data=>{
     if (seq!==v.request || v.trendKey!==key || activePage!=="dashboard") return;
-    if (data.networkKey!==network || data.group!==group || data.endpoint!==route) {
-      dashboardPlotState("Физическая сеть или маршрут изменились"); v.trendKey=""; return;
-    }
     const empty=dashboardEmpty(group,route), age=data.earlierSettings?" (до смены настроек)":"";
-    document.getElementById("dashboard-ping").replaceChildren(historyPlot(data.ping,"Задержка"+age,"мс","#b4a2f7",data.from,data.to,data.reach,true,empty));
-    document.getElementById("dashboard-speed").replaceChildren(historyPlot(data.speed,"Скорость"+age,"Мбит/с","#80cdb8",data.from,data.to,[],true,empty));
+    const story={changes:data.changes,name:id=>friendlyEndpointName(v.data?.endpoint,id)};
+    const draw=(id,series,title,unit,color,failures)=>document.getElementById(id).replaceChildren(historyPlot(series,title+age,unit,color,data.from,data.to,failures,true,empty,story));
+    draw("dashboard-ping",data.ping,"Задержка","мс","#b4a2f7",data.reach);
+    draw("dashboard-speed",data.speed,"Скорость","Мбит/с","#80cdb8",[]);
+    const count=data.changes?.length||0;
+    document.getElementById("dashboard-changes").textContent=count?"Стрелка сверху: сменился сервер. Наведите на неё, чтобы увидеть почему.":"";
   }).catch(error=>{if(seq===v.request) dashboardPlotState("Не удалось загрузить замеры. "+error.message);});
 }
 function dashboardGroupTabs(groups,chosen,names) {

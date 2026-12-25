@@ -140,7 +140,8 @@ try {
   [void](Invoke-Bounded -File $Bez -Arguments @('connection','http') -Seconds 25)
   $status=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/status' -TimeoutSec 10 -NoProxy
   $seen='connection='+$status.connection+' proxyManaged='+$status.proxyManaged+' running='+$status.running+' proxyError='+$(if($status.PSObject.Properties['proxyError']){$status.proxyError}else{'-'})+' journal='+(Test-Path -LiteralPath (Join-Path $App 'windows-proxy.json'))+' set='+(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings').ProxyEnable
-  Assert-True ($status.connection -ceq 'global' -and $status.proxyManaged -eq $true) ('WinINet proxy was not owned and verified by the native Windows adapter: '+$seen)
+  # This route names the kind of the system proxy, /api/v1/state says 'global'.
+  Assert-True ($status.connection -ceq 'http' -and $status.proxyManaged -eq $true) ('WinINet proxy was not owned and verified by the native Windows adapter: '+$seen)
   $journal=[IO.File]::ReadAllText((Join-Path $App 'windows-proxy.json'))|ConvertFrom-Json
   Assert-True ($journal.applied.server -ceq ('http=127.0.0.1:'+$http+';https=127.0.0.1:'+$http)) 'Windows adapter applied an unexpected system proxy'
   $result.systemProxyReadbackPassed=$true

@@ -139,6 +139,11 @@ fn switch_on(root: &Path, kind: Kind) -> Result<()> {
     let sites = (kind == Kind::ChosenSites)
         .then(|| chosen_sites(root))
         .transpose()?;
+    if sites.as_ref().is_some_and(Vec::is_empty) {
+        return Err(
+            "Smart DNS открывает через VPN только выбранные сайты, а их пока нет. Добавьте сайт на странице или включите VPN".into(),
+        );
+    }
     let request = wanted(root, sites)?;
     let bytes = serde_json::to_vec(&request)?;
     atomic_write(&root.join(REQUEST), &bytes)?;
@@ -175,9 +180,10 @@ pub(super) fn follow_servers(root: &Path) -> Result<()> {
         return Ok(());
     };
     // A list that came from the panel stays until the mode is chosen again.
-    let whole = matches!(DesktopSnapshot::read(root)?.profile.as_str(), "all" | "ru");
+    let from_panel = matches!(DesktopSnapshot::read(root)?.profile.as_str(), "all" | "ru")
+        && super::sources::has_account(root);
     let names = match &before.names {
-        Some(_) if !whole => Some(chosen_sites(root)?),
+        Some(_) if !from_panel => Some(chosen_sites(root)?),
         names => names.clone(),
     };
     let now = wanted(root, names)?;

@@ -136,6 +136,10 @@ fn icon_only_status_keeps_connection_and_policy_accessible() {
     let presentation = view(input());
     assert_eq!(
         find(&presentation.menu, "compact-summary").label,
+        "Bez: локальный прокси"
+    );
+    assert_eq!(
+        find(&presentation.menu, "compact-mode").label,
         "Smart · Локальный прокси"
     );
     assert_eq!(
@@ -163,7 +167,7 @@ fn primary_and_group_routes_are_actual_and_not_selected_policy() {
     let presentation = view(input());
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Основной выход: fi-actual"
+        "Сервер: fi-actual"
     );
     let groups = find(&presentation.menu, "compact-groups");
     assert!(groups.children[0].label.contains("AI → us-actual"));
@@ -175,11 +179,32 @@ fn primary_and_group_routes_are_actual_and_not_selected_policy() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Основной выход: не определён"
+        "Сервер: не определён"
     );
     assert!(!find(&presentation.menu, "compact-primary")
         .label
         .contains("manually-selected"));
+}
+
+// Protects: a person sees where the sites think they are, once, and only when
+// it was observed.
+#[test]
+fn an_observed_country_is_named_unless_the_server_already_names_it() {
+    let shown = |label: &str, country: Value| {
+        let mut value = input();
+        value["trayStatus"]["active"]["endpointLabel"] = json!(label);
+        value["trayStatus"]["active"]["exitCountry"] = country;
+        find(&view(value).menu, "compact-primary").label.clone()
+    };
+    assert_eq!(
+        shown("Berlin 1", json!("Германия")),
+        "Сервер: Berlin 1 · выход: Германия"
+    );
+    assert_eq!(
+        shown("Германия · Hysteria 2", json!("Германия")),
+        "Сервер: Германия · Hysteria 2"
+    );
+    assert_eq!(shown("Berlin 1", Value::Null), "Сервер: Berlin 1");
 }
 
 #[test]
@@ -191,7 +216,7 @@ fn unverified_or_blocked_routes_never_inherit_latency_and_speed() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Основной выход: не подтверждён"
+        "Сервер: не подтверждён"
     );
     assert!(!find(&presentation.menu, "compact-measurements")
         .label
@@ -223,7 +248,7 @@ fn known_human_label_retains_actual_endpoint_identity_in_tooltip() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Основной выход: Хельсинки · основной"
+        "Сервер: Хельсинки · основной"
     );
     assert!(presentation.tooltips["compact-primary"].contains("fi-actual"));
 }
@@ -376,7 +401,7 @@ fn old_snapshot_is_compatible_but_cannot_claim_new_observations() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Основной выход: не определён"
+        "Сервер: не определён"
     );
     assert_eq!(
         find(&presentation.menu, "compact-traffic").label,
@@ -468,7 +493,7 @@ fn compact_view_uses_typed_routing_and_invalidates_icons_on_api_failure() {
         },
     );
     assert_eq!(
-        find(&presentation.menu, "compact-summary").label,
+        find(&presentation.menu, "compact-mode").label,
         "Full · Локальный прокси"
     );
     let unavailable = compact_mac_tray_view(

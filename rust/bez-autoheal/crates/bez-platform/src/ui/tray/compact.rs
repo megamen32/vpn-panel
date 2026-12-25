@@ -15,6 +15,9 @@ pub struct DesktopTrayRoute {
     pub endpoint: Option<String>,
     #[serde(default)]
     pub endpoint_label: Option<String>,
+    /// Where the sites see this person, as it was really observed.
+    #[serde(default)]
+    pub exit_country: Option<String>,
     pub verified: bool,
     pub latency_ms: Option<f64>,
     pub latency_measured_at: Option<String>,
@@ -89,6 +92,7 @@ impl DesktopTrayStatus {
                 || route
                     .endpoint_label
                     .iter()
+                    .chain(route.exit_country.iter())
                     .chain(route.latency_measured_at.iter())
                     .chain(route.speed_test_measured_at.iter())
                     .any(|value| !valid_text(value, 512))
@@ -249,6 +253,17 @@ fn route_name(route: &DesktopTrayRoute) -> String {
     }
 }
 
+/// The server, and the country of its exit where the name does not tell it.
+fn server(route: &DesktopTrayRoute) -> String {
+    let name = route_name(route);
+    match &route.exit_country {
+        Some(country) if route.verified && !name.contains(country.as_str()) => {
+            format!("{name} · выход: {country}")
+        }
+        _ => name,
+    }
+}
+
 fn has_endpoint_measurements(route: &DesktopTrayRoute) -> bool {
     route.verified
         && route.endpoint.as_deref().is_some_and(|endpoint| {
@@ -397,21 +412,27 @@ pub fn compact_mac_tray_view(
                 / 1_000
         })
         .unwrap_or(0);
+    let stage = transition_stage(snapshot);
+    // Whether it works, in the words of the page. A stage has a line of its own.
     let summary = match snapshot {
         _ if context.api_error.is_some() => "Состояние Bez недоступно".into(),
         None => "Получаю состояние Bez…".into(),
-        Some(snapshot) if snapshot.connection == "off" => {
-            format!("Выключено · {} сохранён", routing_label(snapshot))
-        }
-        Some(snapshot) => format!(
-            "{} · {}",
-            routing_label(snapshot),
-            connection_label(&snapshot.connection)
-        ),
+        Some(_) if stage.is_some() => "Меняю подключение…".into(),
+        Some(snapshot) => text(&snapshot.status_label),
     };
     menu.push(node("compact-summary", "status", label(&summary)));
+    let mode = snapshot.map(|snapshot| match snapshot.connection.as_str() {
+        "off" => format!("Выключено · {} сохранён", routing_label(snapshot)),
+        connection => format!(
+            "{} · {}",
+            routing_label(snapshot),
+            connection_label(connection)
+        ),
+    });
+    if let Some(mode) = &mode {
+        menu.push(node("compact-mode", "status", label(mode)));
+    }
     // A change reported by the client names its stage; only an unexplained wait is generic.
-    let stage = transition_stage(snapshot);
     let changing = context.busy || stage.is_some();
     if let Some(stage) = &stage {
         menu.push(node("compact-busy", "status", label(stage)));
@@ -432,7 +453,7 @@ pub fn compact_mac_tray_view(
     let active = status
         .and_then(|status| status.active.as_ref())
         .filter(|_| !off);
-    let primary_name = active.map(route_name).unwrap_or_else(|| {
+    let primary_name = active.map(server).unwrap_or_else(|| {
         if off {
             "выключен".into()
         } else {
@@ -442,9 +463,9 @@ pub fn compact_mac_tray_view(
     let primary = format!(
         "{}: {primary_name}",
         if context.api_error.is_some() {
-            "Последний основной выход"
+            "Последний сервер"
         } else {
-            "Основной выход"
+            "Сервер"
         }
     );
     menu.push(node("compact-primary", "status", label(&primary)));
@@ -499,7 +520,7 @@ pub fn compact_mac_tray_view(
             } else {
                 &route.role
             };
-            let mut title = format!("{role} → {}", route_name(route));
+            let mut title = format!("{role} → {}", server(route));
             if has_endpoint_measurements(route) {
                 title.push_str(&format!(
                     " · {} · замер {}",
@@ -587,8 +608,9 @@ pub fn compact_mac_tray_view(
         changing,
         context.api_error.is_some(),
     ));
-    let accessibility_label = format!("{}. {primary}", icon_plan.accessibility_label);
-    let mut tooltip = format!("Bez\n{summary}\n{primary}\n{measurements}\n{traffic}");
+    let accessibility_label = format!("{summary}. {}. {primary}", icon_plan.accessibility_label);
+    let mode = mode.map(|mode| format!("\n{mode}")).unwrap_or_default();
+    let mut tooltip = format!("Bez\n{summary}{mode}\n{primary}\n{measurements}\n{traffic}");
     match &stage {
         Some(stage) => tooltip.push_str(&format!("\n{stage}")),
         None if context.busy => tooltip.push_str("\nВыполняется действие"),

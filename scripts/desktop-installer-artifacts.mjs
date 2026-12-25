@@ -2,10 +2,17 @@ import {open,readdir,mkdir,lstat,writeFile} from "node:fs/promises";
 import {constants} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
-const platforms=["macos-arm64","macos-x64","windows-arm64","windows-x64"];
-/** The platforms a release publishes: all four unless an explicit, known subset is named. */
+const computers=["macos-arm64","macos-x64","windows-arm64","windows-x64"];
+const platforms=[...computers,"linux-arm64","linux-x64"];
+/** Everything a version has to publish. Linux joined in 1.5.0. */
+export function releasePlatforms(version){
+ const [major,minor]=version.split(".").map(Number);
+ return major>1||major===1&&minor>=5?platforms:computers;
+}
+const packageName=(version,platform)=>platform.startsWith("linux")?"BezVPN-"+version+"-"+platform+".tar.gz":"Bez-"+version+"-"+platform+(platform.startsWith("macos")?".pkg":".exe");
+/** The platforms named for one release; undefined means all the version has. */
 export function installerPlatforms(list){
- if(list===undefined)return platforms;
+ if(list===undefined)return undefined;
  const names=String(list).split(",").map(name=>name.trim()).filter(Boolean);
  if(!names.length||names.some(name=>!platforms.includes(name))||new Set(names).size!==names.length)throw Error("Unknown or repeated desktop installer platform");
  return platforms.filter(name=>names.includes(name));
@@ -38,24 +45,25 @@ async function regular(file,limit){
   throw Error("Installer input exceeds its bound");
  }finally{await handle.close();}
 }
-export async function verifyDesktopInstallers(source,{commit,version,publicSource,platforms:required=platforms}){
+export async function verifyDesktopInstallers(source,{commit,version,publicSource,platforms:required=releasePlatforms(version)}){
  const requested=installerPlatforms(required.join(','));
  const allowed=new Set([commit]);
  if(publicSource!==undefined)allowed.add(validateDesktopSourceProvenance(publicSource,commit));
  const directory=path.join(path.resolve(source),version);
  if(!(await lstat(directory)).isDirectory())throw Error("Installer directory must be ordinary");
- const receipts=(await readdir(directory)).filter(name=>/^Bez-[0-9.]+-(macos|windows)-(arm64|x64)\.(pkg|exe)\.json$/.test(name)&&requested.some(platform=>name.endsWith("-"+platform+".pkg.json")||name.endsWith("-"+platform+".exe.json")));
+ const receipts=(await readdir(directory)).filter(name=>requested.some(platform=>name===packageName(version,platform)+".json"));
  const found=new Set(),verified=[];
  for(const name of receipts){
   const raw=await regular(path.join(directory,name),8192),receipt=JSON.parse(raw.toString("utf8"));
-  const expected="Bez-"+version+"-"+receipt.platform+(receipt.platform?.startsWith("macos")?".pkg":".exe");
-  if(receipt.schema!=="bez.desktop.installer.v1"||!allowed.has(receipt.sourceCommit)||receipt.version!==version||!platforms.includes(receipt.platform)||receipt.file!==expected||name!==expected+".json"||found.has(receipt.platform))throw Error("Installer source receipt mismatch");
+  if(!platforms.includes(receipt.platform))throw Error("Installer source receipt mismatch");
+  const expected=packageName(version,receipt.platform);
+  if(receipt.schema!=="bez.desktop.installer.v1"||!allowed.has(receipt.sourceCommit)||receipt.version!==version||receipt.file!==expected||name!==expected+".json"||found.has(receipt.platform))throw Error("Installer source receipt mismatch");
   const bytes=await regular(path.join(directory,expected),256*1024*1024);
   if(bytes.length!==receipt.size||createHash("sha256").update(bytes).digest("hex")!==receipt.sha256)throw Error("Installer artifact hash mismatch");
   found.add(receipt.platform);
   verified.push({name,receipt,raw});
  }
- if(requested.some(platform=>!found.has(platform)))throw Error(required.length===platforms.length?"All four desktop installers are required":"Every requested desktop installer is required");
+ if(requested.some(platform=>!found.has(platform)))throw Error(required.length===releasePlatforms(version).length?"All desktop installers are required":"Every requested desktop installer is required");
  return verified;
 }
 export async function copyDesktopInstallers(source,destination,options){

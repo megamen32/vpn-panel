@@ -3,6 +3,7 @@
 pub mod browser_extension;
 pub mod choice_status;
 pub mod connection_check;
+pub mod connection_history;
 pub mod connection_pulse;
 pub mod doors;
 pub mod egress;

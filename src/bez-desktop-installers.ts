@@ -14,20 +14,23 @@ import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 
 const run = promisify(execFile);
-export const desktopPlatforms = ["macos-arm64", "macos-x64", "windows-x64", "windows-arm64"] as const;
+export const desktopPlatforms = ["macos-arm64", "macos-x64", "windows-x64", "windows-arm64", "linux-x64", "linux-arm64"] as const;
 export type DesktopPlatform = typeof desktopPlatforms[number];
 const platformSchema = z.enum(desktopPlatforms);
+/** Systems whose installer signs in with a file of its own. Linux has only links. */
+const activatedSchema = platformSchema.exclude(["linux-x64", "linux-arm64"]);
 export const desktopInstallerFilename = (platform: DesktopPlatform) =>
-  "Bez-" + BEZ_CLIENT_VERSION + "-" + platform + (platform.startsWith("macos") ? ".pkg" : ".exe");
+  platform.startsWith("linux") ? "BezVPN-" + BEZ_CLIENT_VERSION + "-" + platform + ".tar.gz"
+    : "Bez-" + BEZ_CLIENT_VERSION + "-" + platform + (platform.startsWith("macos") ? ".pkg" : ".exe");
 
-function artifact(platform: DesktopPlatform): string {
+export function desktopInstallerPath(platform: DesktopPlatform): string {
   const root = process.env.BEZ_DESKTOP_INSTALLERS_DIR;
   return resolve(root || join(process.cwd(), "desktop-installers"), BEZ_CLIENT_VERSION, desktopInstallerFilename(platform));
 }
 const verifiedArtifacts=new Map<string,string>();
 export function desktopInstallerAvailable(platform: DesktopPlatform): boolean {
   try {
-    const file=artifact(platform),metadata=file+".json";
+    const file=desktopInstallerPath(platform),metadata=file+".json";
     const info=statSync(file),receiptInfo=statSync(metadata);
     if(!info.isFile()||!receiptInfo.isFile()||receiptInfo.size>8192)return false;
     const fingerprint=[info.size,info.mtimeMs,info.ctimeMs,receiptInfo.size,receiptInfo.mtimeMs,receiptInfo.ctimeMs].join(":");
@@ -51,7 +54,7 @@ export function registerDesktopInstallerRoutes(app: FastifyInstance, deps: {pool
   const attempts = new Map<string, {start: number; count: number}>();
   let authenticating = 0;
   let packaging = 0;
-  const activation = z.object({login:z.string().min(1).max(128), password:z.string().min(1).max(1024), platform:platformSchema}).strict();
+  const activation = z.object({login:z.string().min(1).max(128), password:z.string().min(1).max(1024), platform:activatedSchema}).strict();
   app.post("/install/bez-activate", {bodyLimit:8192}, async (request, reply) => {
     noStore(reply);
     const parsed = activation.safeParse(request.body);
@@ -82,12 +85,12 @@ export function registerDesktopInstallerRoutes(app: FastifyInstance, deps: {pool
     const platform = platformSchema.safeParse((request.params as {platform?:string}).platform);
     if (!platform.success) return reply.code(404).send("Unknown platform");
     if (!desktopInstallerAvailable(platform.data)) return reply.code(404).send("Installer not published for this version");
-    return noStore(reply).type("application/octet-stream").header("content-disposition",'attachment; filename="'+desktopInstallerFilename(platform.data)+'"').send(createReadStream(artifact(platform.data)));
+    return noStore(reply).type("application/octet-stream").header("content-disposition",'attachment; filename="'+desktopInstallerFilename(platform.data)+'"').send(createReadStream(desktopInstallerPath(platform.data)));
   });
   app.post("/api/user/bez-installer/:platform/:account", {bodyLimit:4096}, async (request,reply) => {
     noStore(reply);
     const params = request.params as {platform:string;account:string};
-    const platform = platformSchema.safeParse(params.platform);
+    const platform = activatedSchema.safeParse(params.platform);
     if (!platform.success) return reply.code(404).send("Unknown platform");
     // A cross-origin page must not be able to cause a credential-bearing download.
     if (request.headers.origin !== new URL(deps.baseUrl).origin) return reply.code(403).send("Origin rejected");
@@ -107,7 +110,7 @@ export function registerDesktopInstallerRoutes(app: FastifyInstance, deps: {pool
       const name = desktopInstallerFilename(platform.data);
       const mac = platform.data.startsWith("macos");
       const activationName = mac ? "Activate.bezactivation" : "activation.bezactivation";
-      await copyFile(artifact(platform.data),join(dir,name));
+      await copyFile(desktopInstallerPath(platform.data),join(dir,name));
       await writeFile(join(dir,activationName),JSON.stringify({platform:platform.data,version:BEZ_CLIENT_VERSION,grant:issue(platform.data,id,bundle.token)})+"\n",{mode:0o600});
       // ZIP preserves the signature of the generic installer; no password is embedded.
       const archive = join(dir,"Bez-personal.zip");

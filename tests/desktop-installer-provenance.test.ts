@@ -55,7 +55,7 @@ test("mixed-source packages need explicit matching provenance and still require 
     publicSource: { ...proof, publicCommit: "3".repeat(40) } }), /source receipt mismatch/);
   const removed = f.receipts[0];
   await rm(path.join(f.source, version, removed.file + ".json"));
-  await assert.rejects(copyDesktopInstallers(f.source, f.destination, { commit: canonicalCommit, version, publicSource: proof }), /All four/);
+  await assert.rejects(copyDesktopInstallers(f.source, f.destination, { commit: canonicalCommit, version, publicSource: proof }), /All desktop/);
   await writeFile(path.join(f.source, version, removed.file + ".json"), JSON.stringify(removed));
   await writeFile(path.join(f.source, version, removed.file), "modified package");
   await assert.rejects(copyDesktopInstallers(f.source, f.destination, { commit: canonicalCommit, version, publicSource: proof }), /hash mismatch/);

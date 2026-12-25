@@ -17,6 +17,8 @@ const STOP_PENDING: u32 = 3;
 const RUNNING: u32 = 4;
 const NOT_INSTALLED: i32 = 1060;
 const ALREADY_RUNNING: i32 = 1056;
+/// Already on its way down, or not up yet: there is only to wait.
+const BETWEEN_STATES: i32 = 1061;
 const NOT_RUNNING: i32 = 1062;
 
 #[repr(C)]
@@ -42,6 +44,12 @@ const PROGRAM_FILES: Guid = Guid(
     0xc1bf,
     0x494e,
     [0xb2, 0x9c, 0x65, 0xb7, 0x32, 0xd3, 0xd2, 0x1a],
+);
+const PROGRAM_DATA: Guid = Guid(
+    0x62ab_5d82,
+    0xfdc1,
+    0x4dc3,
+    [0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97],
 );
 
 #[link(name = "Advapi32")]
@@ -79,10 +87,17 @@ unsafe extern "system" {
 /// Where only an administrator may write. Asked from Windows itself: the
 /// environment belongs to whoever starts the program.
 pub fn program_files() -> Result<PathBuf> {
+    known_folder(&PROGRAM_FILES)
+}
+/// Data of all users of this computer.
+pub fn program_data() -> Result<PathBuf> {
+    known_folder(&PROGRAM_DATA)
+}
+fn known_folder(id: &Guid) -> Result<PathBuf> {
     let mut text = ptr::null_mut();
-    let code = unsafe { SHGetKnownFolderPath(&PROGRAM_FILES, 0, ptr::null_mut(), &mut text) };
+    let code = unsafe { SHGetKnownFolderPath(id, 0, ptr::null_mut(), &mut text) };
     if code != 0 || text.is_null() {
-        return Err(format!("Program Files is not found: {code}"));
+        return Err(format!("a folder of Windows is not found: {code}"));
     }
     let path = unsafe {
         let length = (0..32768).take_while(|at| *text.add(*at) != 0).count();
@@ -158,7 +173,7 @@ pub fn stop(name: &str) -> Result<()> {
                 let mut status = Status::default();
                 if unsafe { ControlService(service.0, 1, &mut status) } == 0 {
                     let error = std::io::Error::last_os_error();
-                    if error.raw_os_error() != Some(NOT_RUNNING) {
+                    if !matches!(error.raw_os_error(), Some(NOT_RUNNING | BETWEEN_STATES)) {
                         return Err(format!("stop a Windows service: {error}"));
                     }
                 }

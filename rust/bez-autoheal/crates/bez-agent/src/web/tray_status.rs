@@ -124,6 +124,25 @@ fn measurement(
     }
 }
 
+/// Where the last check of this server came out, never what its name promises.
+/// A check under other settings or in another network speaks of another server.
+fn observed_country(state: &Value, endpoint: &str) -> Option<String> {
+    let checked = &state["autoHeal"]["state"];
+    let same = |mine: &Value, theirs: &Value| mine.is_string() && mine == theirs;
+    if !same(&state["configRevision"], &checked["configRevision"])
+        || !same(&state["network"]["key"], &checked["network"]["key"])
+    {
+        return None;
+    }
+    let code = checked["checks"]
+        .as_array()?
+        .iter()
+        .filter(|check| check["endpoint"] == endpoint && check["reachable"] == true)
+        .find_map(|check| text(&check["egressCountry"], 2))?;
+    let name = bez_platform::policy::server_name::country_name(&code);
+    Some(name.map_or_else(|| code.to_ascii_uppercase(), str::to_owned))
+}
+
 fn route(row: &Value, state: &Value, now: u64) -> Option<Value> {
     let group = text(&row["group"], 128)?;
     let verified = row["verified"] == true && state["running"] == true;
@@ -143,9 +162,12 @@ fn route(row: &Value, state: &Value, now: u64) -> Option<Value> {
         measurement(candidate, "latencyMs", "checkedAt", now)
     };
     let (speed, speed_at, speed_age) = measurement(candidate, "speedMbps", "speedCheckedAt", now);
+    let country = endpoint
+        .as_deref()
+        .and_then(|endpoint| observed_country(state, endpoint));
     Some(
         json!({"group":group,"role":label(&row["role"], &group),"endpoint":endpoint,
-        "endpointLabel":text(&candidate["label"], 256),"verified":endpoint.is_some(),
+        "endpointLabel":text(&candidate["label"], 256),"verified":endpoint.is_some(),"exitCountry":country,
         "latencyMs":latency,"latencyMeasuredAt":latency_at,"latencyAgeSeconds":latency_age,
         "speedTestMbps":speed,"speedTestMeasuredAt":speed_at,"speedTestAgeSeconds":speed_age,
         "measurementSource":"endpoint-diagnostics","measurementScope":"endpoint"}),
@@ -247,6 +269,27 @@ mod tests {
         assert_eq!(output["groups"][1]["measurementScope"], "endpoint");
         assert_eq!(output["traffic"]["status"], "unavailable");
         assert!(output["traffic"]["downloadBytesPerSecond"].is_null());
+    }
+
+    #[test]
+    fn the_country_comes_from_a_check_and_not_from_the_name() {
+        let mut input = state();
+        assert!(project(&input, NOW, &Value::Null)["active"]["exitCountry"].is_null());
+        input["configRevision"] = json!("now");
+        input["network"] = json!({"key":"home"});
+        input["autoHeal"] = json!({"state":{"configRevision":"now","network":{"key":"home"},"checks":[
+            {"endpoint":"fi-a","reachable":false,"egressCountry":"RU"},
+            {"endpoint":"fi-a","reachable":true,"egressCountry":"SE"},
+            {"endpoint":"us-a","reachable":true,"egressCountry":"XK"}]}});
+        let output = project(&input, NOW, &Value::Null);
+        assert_eq!(output["active"]["exitCountry"], "Швеция");
+        assert_eq!(output["groups"][1]["exitCountry"], "XK");
+        for place in ["/autoHeal/state/configRevision", "/network/key"] {
+            let mut other = input.clone();
+            *other.pointer_mut(place).unwrap() = json!("other");
+            let output = project(&other, NOW, &Value::Null);
+            assert!(output["active"]["exitCountry"].is_null(), "{place}");
+        }
     }
 
     #[test]

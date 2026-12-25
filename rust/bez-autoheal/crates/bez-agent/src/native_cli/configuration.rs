@@ -1201,12 +1201,15 @@ pub(super) fn set_country(root: &Path, profile: &str, cc: &str, ai: &str) -> Res
     saved.finish(action)
 }
 /// Which sites Smart DNS sends through the VPN. A profile that sends everything
-/// there names none, so the list of the ordinary profile helps out.
+/// there names none, so the list of the ordinary profile helps out. Without an
+/// account there is no such list, only the person's own rules.
 pub(super) fn chosen_sites(root: &Path) -> Result<Vec<Value>> {
     let runtime: Value =
         serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
     Ok(match DesktopSnapshot::read(root)?.profile.as_str() {
-        "all" | "ru" => dns_rules(&download_profile(root, "smart")?, &own_rules(runtime)),
+        "all" | "ru" if super::sources::has_account(root) => {
+            dns_rules(&download_profile(root, "smart")?, &own_rules(runtime))
+        }
         _ => dns_rules(&runtime, &runtime),
     })
 }

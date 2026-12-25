@@ -72,6 +72,7 @@ import { registerMacosRoutes } from "./macos-api.js";
 import { macosInstallerScript } from "./macos-installer.js";
 import { registerWindowsRoutes } from "./windows-api.js";
 import { registerDesktopInstallerRoutes } from "./bez-desktop-installers.js";
+import { registerInviteRoutes } from "./bez-invites.js";
 import { registerBezSupportRoutes, getBezDeviceReports } from "./bez-support.js";
 import {
   happAddInstall,
@@ -451,6 +452,7 @@ async function main(): Promise<void> {
   registerMacosRoutes(app, { baseUrl: config.publicBaseUrl, pool, secure });
   registerWindowsRoutes(app, { baseUrl: config.publicBaseUrl, pool });
   registerDesktopInstallerRoutes(app, {baseUrl:config.publicBaseUrl,pool});
+  registerInviteRoutes(app, {baseUrl:config.publicBaseUrl,pool});
   registerBezSupportRoutes(app, {baseUrl:config.publicBaseUrl,pool});
 
   const macosInstaller = async (request: FastifyRequest, reply: FastifyReply) => {

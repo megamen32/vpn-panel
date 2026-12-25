@@ -38,3 +38,12 @@ TEXT
 tar --create --gzip --owner=0 --group=0 --numeric-owner --sort=name \
   --mtime="@${SOURCE_DATE_EPOCH:-0}" --file "$out/$name.tar.gz" --directory "$stage" "$name"
 (cd "$out" && sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256")
+# The panel publishes the archive only with a receipt of what it was built from.
+node --input-type=module - "$out/$name.tar.gz" "$runtime/runtime-manifest.json" <<'NODE'
+import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { basename } from "node:path";
+const [file, manifest] = process.argv.slice(2), bytes = readFileSync(file);
+const { sourceCommit, version, platform } = JSON.parse(readFileSync(manifest));
+writeFileSync(file + ".json", JSON.stringify({ schema: "bez.desktop.installer.v1", sourceCommit, version, platform, file: basename(file), size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }, null, 2) + "\n");
+NODE

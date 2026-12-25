@@ -1039,6 +1039,14 @@ fn routes_owned_by_tailscale(plan: &ClientPlan, platform: ClientPlatform) -> Res
 // pending. The authoritative journal remains protected to Administrators/SYSTEM.
 #[cfg(windows)]
 fn windows_observation_directory(create: bool) -> Result<PathBuf, String> {
+    // Every change of the mode asks this, and almost nobody has the folder.
+    // Starting PowerShell only to learn that takes from two to twenty seconds.
+    let place = super::windows_service::program_data()?.join("BezVPN-observation");
+    if !create
+        && matches!(fs::symlink_metadata(&place), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(place);
+    }
     let result = powershell(
         r#"
 $ErrorActionPreference='Stop'

@@ -54,30 +54,44 @@ test("recommendation becomes active only when Smart and running Smart DNS are bo
   "assert(!nodes['mode-recommendation'].classes.has('is-active'));",
 ].join("\n")));
 
-test("dashboard trend binds the series to its route, network and period and discards late responses", async () => {
-  const body = web.slice(web.indexOf("function dashboardLoadTrend("), web.indexOf("function dashboardGroupTabs("));
+test("the main page draws the whole connection, else its present server, and discards late answers", async () => {
+  const body = web.slice(web.indexOf("function dashboardTrend("), web.indexOf("function dashboardGroupTabs("));
   const view = {trendKey:"", period:6, request:0, loadedAt:0};
   const jobs: Array<{params:URLSearchParams, resolve:(value:unknown)=>void}> = [];
-  const cells = new Map<string, unknown>();
-  const load = new Function("dashboardHistory", "activePage", "request", "dashboardPlotState", "dashboardEmpty", "historyPlot", "document", body+"; return dashboardLoadTrend;")(
+  const cells = new Map<string, any>();
+  const load = new Function("dashboardHistory", "activePage", "request", "dashboardPlotState", "dashboardEmpty", "historyPlot", "friendlyEndpointName", "document", body+"; return dashboardLoadTrend;")(
     view, "dashboard",
     (url:string) => new Promise(resolve => jobs.push({params:new URL(url,"http://localhost").searchParams,resolve})),
     (message:string) => cells.set("message",message),
     () => "Первый замер скоро начнётся",
-    (series:unknown)=>series,
-    {getElementById:(id:string)=>({replaceChildren:(value:unknown)=>cells.set(id,value)})},
+    (series:unknown,...rest:any[])=>({series,story:rest[8]}),
+    (_:unknown,id:string)=>id.toUpperCase(),
+    {getElementById:(id:string)=>({replaceChildren:(value:unknown)=>cells.set(id,value),set textContent(value:string){cells.set(id,value);}})},
   );
+  const settled = () => new Promise(resolve=>setImmediate(resolve));
   load("wifi","bez-de","de");
   view.period=24;
   load("usb","bez-ai-us","us");
-  assert.deepEqual(Object.fromEntries(jobs[1].params),{network:"usb",group:"bez-ai-us",route:"us",hours:"24"});
-  jobs[1].resolve({networkKey:"usb",group:"bez-ai-us",endpoint:"us",from:1,to:100,ping:[[80,24]],speed:[]});
-  jobs[0].resolve({networkKey:"wifi",group:"bez-de",endpoint:"de",from:1,to:100,ping:[[80,999]],speed:[[80,999]]});
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(cells.get("dashboard-ping"),[[80,24]]);
-  assert.deepEqual(cells.get("dashboard-speed"),[]);
+  assert.deepEqual(Object.fromEntries(jobs[1].params),{group:"bez-ai-us",hours:"24"});
+  jobs[1].resolve({group:"bez-ai-us",from:1,to:100,ping:[],speed:[],reach:[],changes:[]});
+  await settled();
+  assert.deepEqual(Object.fromEntries(jobs[2].params),{network:"usb",group:"bez-ai-us",route:"us",hours:"24"});
+  jobs[2].resolve({networkKey:"usb",group:"bez-ai-us",endpoint:"us",from:1,to:100,ping:[[80,24]],speed:[]});
+  jobs[0].resolve({group:"bez-de",from:1,to:100,ping:[[80,999,"de"]],speed:[],reach:[[80,true,"de"]],changes:[]});
+  await settled();
+  assert.deepEqual(cells.get("dashboard-ping").series,[[80,24]]);
+  assert.equal(cells.get("dashboard-changes"),"");
+  view.period=6;
+  load("usb","bez-ai-us","us");
+  const change={at:50,from:"us",to:"de",why:"прежний сервер перестал отвечать"};
+  jobs[3].resolve({group:"bez-ai-us",from:1,to:100,ping:[[80,25,"de"]],speed:[],reach:[[80,true,"de"]],changes:[change]});
+  await settled();
+  assert.equal(jobs.length,4);
+  for (const id of ["dashboard-ping","dashboard-speed"]) assert.deepEqual(cells.get(id).story.changes,[change]);
+  assert.equal(cells.get("dashboard-ping").story.name("de"),"DE");
+  assert.match(cells.get("dashboard-changes"),/сменился сервер/);
   load("unknown","bez-de","de");
-  assert.equal(jobs.length,2);
+  assert.equal(jobs.length,4);
   assert.match(String(cells.get("message")), /Первый замер/);
 });
 
