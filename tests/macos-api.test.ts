@@ -12,6 +12,9 @@ import { BEZ_CONTROL_DIRECT_CIDRS } from "../src/routing-rules.js";
 import { VPS_REGISTRY } from "../src/vps-registry.js";
 import { bundleByToken, plainSubscription } from "../src/subscriptions.js";
 
+// A server may have its own recommendations in /etc; what is checked here does not depend on it.
+process.env.VPN_PANEL_BEZ_RECOMMENDATIONS_PATH = join(tmpdir(), "bez-no-recommendations-of-this-server.json");
+
 const secure: SecureConfig = {
   defaults: { fingerprint: "chrome", flow: "xtls-rprx-vision", sni: "ya.ru", domain_strategy: "IPIfNonMatch" },
   nodes: [],

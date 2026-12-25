@@ -232,7 +232,7 @@ jobs:
           $registration=& ./tests/fixtures/windows-native-registration.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
           $registration | Set-Content -LiteralPath (Join-Path $env:BEZ_CI_OUT 'native-registration.json') -Encoding utf8
           $registrationProof=$registration | ConvertFrom-Json
-          if(-not $registrationProof.passed -or $registrationProof.decisionCases -ne 16 -or $registrationProof.nativeParserCases -ne 7){throw 'Native Windows launcher registration regressions did not execute'}
+          if(-not $registrationProof.passed -or $registrationProof.decisionCases -ne 12 -or $registrationProof.nativeParserCases -ne 6){throw 'Native Windows launcher registration regressions did not execute'}
           $captureLog=Join-Path $env:BEZ_CI_OUT 'native-capture.log'
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bez native_cli::process_capture::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $captureLog
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}

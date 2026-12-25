@@ -36,6 +36,8 @@ img{display:block;width:180px;height:180px;background:#fff;border-radius:10px;pa
 <section id="computer" hidden>
 <h2 id="computer-title"></h2>
 <div id="downloads"></div>
+<p id="computer-note" hidden></p>
+<div id="computer-others"></div>
 <p class="muted" id="computer-after" style="margin:12px 0 0"></p>
 </section>
 <section id="linux" hidden>
@@ -87,28 +89,25 @@ img{display:block;width:180px;height:180px;background:#fff;border-radius:10px;pa
   const system = phone ? "phone" : /Windows/.test(agent) ? "windows" : /Macintosh/.test(agent) ? "macos" : /Linux/.test(agent) ? "linux" : "other";
   const copy = (text, button) => navigator.clipboard.writeText(text).then(() => { button.textContent = "Скопировано"; }, () => { button.textContent = "Не вышло, выделите текст сами"; });
   const names = { "windows-x64": "Скачать", "windows-arm64": "Скачать для Windows на ARM", "macos-arm64": "Скачать для Mac с чипом Apple", "macos-x64": "Скачать для Mac с Intel" };
-  function computer(kind, best) {
-    const list = published.filter(name => name.startsWith(kind + "-")).sort((a, b) => Number(b === best) - Number(a === best));
-    byId("computer-title").textContent = kind === "macos" ? "Mac" : "Windows";
-    list.forEach((name, index) => {
+__CHOOSE__  function computer(architecture) {
+    const { best, rest, note } = choose(system, architecture, published);
+    byId("computer-title").textContent = system === "macos" ? "Mac" : "Windows";
+    [best, ...rest].filter(Boolean).forEach(name => {
       const link = document.createElement("a");
-      link.className = index ? "button" : "button main";
+      link.className = name === best ? "button main" : "button";
       link.href = "/join/" + code + "/download/" + name;
       link.textContent = names[name];
-      byId("downloads").append(link);
+      byId(best ? "downloads" : "computer-others").append(link);
     });
-    byId("computer-after").textContent = list.length ? "Откройте скачанный файл. BezVPN подключится сам, имя файла не меняйте." : "Установщик ещё готовится. Загляните позже.";
+    byId("computer-note").textContent = note;
+    byId("computer-note").hidden = !note;
+    byId("computer-after").textContent = best || rest.length ? "Откройте скачанный файл. BezVPN подключится сам, имя файла не меняйте." : "";
     show("computer");
   }
   if (phone) {
     show("phone");
   } else {
-    if (system === "windows" || system === "macos") {
-      const guess = system === "windows" ? "windows-x64" : "macos-arm64";
-      const data = navigator.userAgentData;
-      if (data && data.getHighEntropyValues) data.getHighEntropyValues(["architecture"]).then(facts => computer(system, facts.architecture ? system + (facts.architecture === "arm" ? "-arm64" : "-x64") : guess), () => computer(system, guess));
-      else computer(system, guess);
-    }
+    if (system === "windows" || system === "macos") withProcessor(computer);
     if (system === "linux" || system === "other") { byId("linux-command").textContent = "curl -fsSL " + here + "/linux | sh"; show("linux"); }
     byId("open-client").href = "http://127.0.0.1:28110/#join=" + encodeURIComponent(here);
     show("installed");

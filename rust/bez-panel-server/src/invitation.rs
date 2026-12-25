@@ -8,6 +8,8 @@ const LENGTH: usize = 16;
 /// Without letters and digits that look alike, so a code may also be read aloud.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const PAGE: &str = include_str!("presentation_assets/join.html");
+/// The choice of a file, the same on both pages with files.
+pub const CHOOSE: &str = include_str!("presentation_assets/choose.js");
 const SECTION: &str = include_str!("presentation_assets/account-invite.html");
 const SCRIPT: &str = include_str!("../../../scripts/desktop/join-linux.sh");
 
@@ -85,6 +87,7 @@ pub fn read_by(version: &str) -> bool {
 pub fn page(state: InviteState, installers: &[&str]) -> String {
     PAGE.replacen("__STATE__", state.name(), 1)
         .replacen("__READY__", &installers.join(" "), 1)
+        .replacen("__CHOOSE__", CHOOSE, 1)
 }
 
 /// Without a link the person signs in later, on the page of the client.

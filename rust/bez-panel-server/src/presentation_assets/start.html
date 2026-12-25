@@ -52,6 +52,8 @@ footer{border-top:1px solid var(--line);padding-top:18px;padding-bottom:40px;col
 <section id="computer" hidden>
 <h2 id="computer-title"></h2>
 <div id="downloads"></div>
+<p id="computer-note" hidden></p>
+<div id="computer-others"></div>
 <p class="muted" id="computer-after" style="margin:12px 0 0"></p>
 </section>
 <section id="linux" hidden>
@@ -72,7 +74,7 @@ footer{border-top:1px solid var(--line);padding-top:18px;padding-bottom:40px;col
 <details id="others" hidden><summary>Для другого компьютера</summary><div id="other-downloads"></div></details>
 </div>
 </main>
-<footer><p>BezVPN уже стоит? Новые версии приходят сами. В версиях 1.3 и 1.4 один раз нажмите «Обновить» на странице программы.</p><p><a href="__SITE__/admin">Управление сервером</a></p></footer>
+<footer><p>BezVPN уже стоит? Новые версии приходят сами. Версию 1.3 один раз обновите кнопкой «Обновить» на её странице. На Mac с версией 1.4 скачайте новую здесь и поставьте поверх: вход и настройки останутся.</p><p><a href="__SITE__/admin">Управление сервером</a></p></footer>
 <script>
 (() => {
   const byId = id => document.getElementById(id), show = id => { byId(id).hidden = false; };
@@ -93,19 +95,18 @@ footer{border-top:1px solid var(--line);padding-top:18px;padding-bottom:40px;col
       byId(place).append(link);
     });
   }
-  function computer(best) {
-    const own = published.filter(name => name.startsWith(system + "-")).sort((a, b) => Number(b === best) - Number(a === best));
+__CHOOSE__  function computer(architecture) {
+    const { best, rest, note } = choose(system, architecture, published);
     byId("computer-title").textContent = system === "macos" ? "BezVPN для Mac" : "BezVPN для Windows";
-    offer(own, "downloads", true);
-    byId("computer-after").textContent = own.length ? "Откройте скачанный файл, потом вставьте ссылку для подключения на странице BezVPN." : "Установщик ещё готовится. Загляните позже.";
+    if (best) offer([best], "downloads", true);
+    byId("computer-note").textContent = note;
+    byId("computer-note").hidden = !note;
+    offer(rest, best ? "downloads" : "computer-others", false);
+    byId("computer-after").textContent = best || rest.length ? "Откройте скачанный файл, потом вставьте ссылку для подключения на странице BezVPN." : "";
     show("computer");
   }
   if (phone) show("phone");
-  if (system === "windows" || system === "macos") {
-    const guess = system === "windows" ? "windows-x64" : "macos-arm64", data = navigator.userAgentData;
-    if (data && data.getHighEntropyValues) data.getHighEntropyValues(["architecture"]).then(facts => computer(facts.architecture ? system + (facts.architecture === "arm" ? "-arm64" : "-x64") : guess), () => computer(guess));
-    else computer(guess);
-  }
+  if (system === "windows" || system === "macos") withProcessor(computer);
   if (system === "linux" && published.some(name => name.startsWith("linux-"))) {
     byId("linux-command").textContent = "curl -fsSL '" + site + "/install/linux' | sh";
     show("linux");

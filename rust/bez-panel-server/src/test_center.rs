@@ -169,8 +169,41 @@ pub(super) fn render(mut endpoints: Vec<Value>, plan: &Value, scores: &[Value]) 
             .max()
             .unwrap_or("never"),
     );
+    let fact = |label: &str, class: &str, value: &str, below: &str| {
+        format!(
+            r#"<div class="test-status-fact"><span class="test-status-label">{label}</span><span class="test-status-value{class}">{value}</span>{below}</div>"#
+        )
+    };
+    let hint = |words: &str| format!(r#"<span class="test-status-hint">{words}</span>"#);
+    let facts = [
+        fact(
+            "Last run",
+            "",
+            &last,
+            r##"<a class="test-status-link" href="#recent-tests">Open the run history</a>"##,
+        ),
+        fact(
+            "Checks passed",
+            " ok",
+            &pass.to_string(),
+            &hint("individual checks that passed"),
+        ),
+        fact(
+            "Checks failed",
+            if fail > 0 { " fail" } else { "" },
+            &fail.to_string(),
+            &hint("individual checks that did not pass"),
+        ),
+        fact(
+            "Endpoints",
+            "",
+            &format!("{working} ok · {link} · {unknown} unchecked"),
+            &hint("endpoints by the result of the last run"),
+        ),
+    ]
+    .concat();
     let bar = format!(
-        r#"<section class="card test-status-bar" id="test-status-bar" data-verdict="{class}"><div class="test-status-verdict {class}">{verdict}</div><div>Last run: {last}</div><div>Checks passed: {pass}</div><div>Checks failed: {fail}</div><div>Endpoints: {working} ok · {link} · {unknown} unchecked</div></section>"#
+        r#"<section class="card test-status-bar" id="test-status-bar" data-verdict="{class}"><div class="test-status-verdict {class}">{verdict}</div><div class="test-status-facts">{facts}</div><p class="test-status-legend">Checks failed counts the individual checks that did not pass; the failed endpoints counter counts the endpoints whose overall result was FAILED.</p></section>"#
     );
     let options = |key: &str, target: bool| {
         plan[key]
@@ -193,4 +226,22 @@ pub(super) fn render(mut endpoints: Vec<Value>, plan: &Value, scores: &[Value]) 
         "main-content test-dashboard-main",
         1,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    // Protects: the summary keeps the parts that the page's styles expect.
+    #[test]
+    fn the_summary_is_laid_out_in_facts() {
+        let server = |state: &str, failed: u64| json!({"id": state, "label": state, "kind": "vless", "enabled": true, "last_ok": state == "ok", "status": state, "pass_count": 3, "fail_count": failed, "checked": "2026-12-25 10:00"});
+        let page = super::render(vec![server("ok", 0)], &json!({}), &[]);
+        assert_eq!(page.matches("test-status-fact\"").count(), 4, "{page}");
+        assert!(page.contains(r#"<span class="test-status-value ok">3</span>"#));
+        assert!(page.contains(r#"<span class="test-status-value">0</span>"#));
+        assert!(page.contains("test-status-legend"));
+        let page = super::render(vec![server("ok", 2)], &json!({}), &[]);
+        assert!(page.contains(r#"<span class="test-status-value fail">2</span>"#));
+    }
 }

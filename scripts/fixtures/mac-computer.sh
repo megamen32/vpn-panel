@@ -22,7 +22,11 @@ trap 'fail "line $LINENO: $BASH_COMMAND"' ERR
 soon() { local end=$((SECONDS + $1)); shift; until "$@" >/dev/null 2>&1; do ((SECONDS < end)) || return 1; sleep 0.3; done; }
 page() { curl -q --silent --show-error --fail --noproxy '*' --max-time 5 "http://127.0.0.1:28110$1"; }
 through_proxy() { [[ $(curl -q --silent --max-time 10 --proxy http://127.0.0.1:10809 --output /dev/null --write-out '%{http_code}' https://www.gstatic.com/generate_204) == 204 ]]; }
-system_proxy() { scutil --proxy | grep -E 'Enable|Proxy|Port' | sort; }
+# Only the proxies in use: a Mac that never had one names none, not even as off.
+system_proxy() {
+  scutil --proxy | awk '$1 ~ /(Enable|Proxy|Port|URLString)$/ { value[$1] = $3 }
+    END { for (name in value) { kind = name; sub(/(Enable|Proxy|Port|URLString)$/, "", kind); if (value[kind "Enable"] == 1) print name, value[name] } }' | sort
+}
 install_package() { sudo installer -verboseR -pkg "$1" -target / || fail "the package does not install"; }
 
 # The site of the package, only on this computer.

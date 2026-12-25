@@ -47,7 +47,8 @@ pub fn router(catalog: Option<&Catalog>, site: &str) -> io::Result<Router> {
 fn page(base: &InstallBaseUrl) -> String {
     // As an address in quotes.
     let icon = ICON.replace('"', "'").replace('#', "%23");
-    PAGE.replace("__ICON__", &icon)
+    PAGE.replace("__CHOOSE__", invitation::CHOOSE)
+        .replace("__ICON__", &icon)
         .replace("__SITE__", &base.as_str().replace('&', "&amp;"))
 }
 const FRESH: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-store");

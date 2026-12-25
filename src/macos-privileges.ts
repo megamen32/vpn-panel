@@ -179,7 +179,7 @@ install_root 0440 "$stage/sudoers" "$policy"
 # REMOVE_AFTER(2027-12-31): the programs in Swift and the Python that packages
 # before 1.5.0 left here; the installer of macOS does not take them away.
 rm -f "$support/smart-dns-preferences" "$support/bez-network-control" \
-  "$support/runtime/smart-dns-preferences" "$support/runtime/bez-network-control" "$support/runtime/network-services"
+  "$support/runtime/smart-dns-preferences" "$support/runtime/bez-network-control" "$support/runtime/network-services" "$support/runtime/"*.swift
 rm -rf "$support/runtime/python"
 "$helper" proxy-capabilities >/dev/null
 BEZ_PRIVILEGE_SETUP
