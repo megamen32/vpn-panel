@@ -31,7 +31,7 @@ tidy() { [[ ! -e $system/runtime-next && ! -e $system/runtime-before && ! -e $sy
 settings() { (cd "$state" && shasum -a 256 state endpoint native-client.json); }
 refused() { # WHAT REASON
   local answer
-  if answer=$("$bez" upgrade 2>&1); then fail "taken: $1"; fi
+  if answer=$(trap - ERR; "$bez" upgrade 2>&1); then fail "taken: $1"; fi
   echo "$1: $answer"
   [[ $answer == *"$2"* ]] || fail "$1: the reason is not told"
   [[ $(installed) == "$first" ]] && package_is "$first" && tidy || fail "$1: something was replaced"
@@ -39,7 +39,7 @@ refused() { # WHAT REASON
 }
 offer() { # WHAT REASON FOLDER: past the client, straight to the system part
   local answer
-  if answer=$(printf '%s' "$3" | sudo -k -n "$helper" renew 2>&1); then fail "the system part took: $1"; fi
+  if answer=$(trap - ERR; printf '%s' "$3" | sudo -k -n "$helper" renew 2>&1); then fail "the system part took: $1"; fi
   echo "$1: $answer"
   [[ $answer == *"$2"* ]] || fail "$1: the reason is not told"
   package_is "$first" && tidy || fail "$1: the system part was replaced"
@@ -133,7 +133,10 @@ ln -sfn "$(readlink "$commands/bezvpn")" "$commands/bez"; rm "$commands/bezvpn";
 "$bez" auto-update on || fail "auto-update on"
 soon 180 page_is "$second" || fail "the new version did not come: $("$bez" auto-update status 2>&1)"
 [[ $(installed) == "$second" ]] || fail "the programs are not the new ones"
-package_is "$second" && tidy || fail "the system part is not the new one"
+# The page answers before the update is over: the tray has to show itself too,
+# and only then the earlier system part goes.
+settled() { package_is "$second" && tidy; }
+soon 90 settled || fail "the system part is not the new one"
 for file in "$build/new"/*; do
   name=$(basename "$file")
   [[ $(sum "$file") == "$(sum "$system/runtime/$name")" ]] || fail "the system part has another $name"
