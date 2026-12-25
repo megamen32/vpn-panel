@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("windows_publication", ROOT / "scripts/publish-windows-native.py")
 publication = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publication)
-PRIVATE, PUBLIC, BASELINE = "a" * 40, "b" * 40, "c" * 40
+PRIVATE, PUBLIC = "a" * 40, "b" * 40
 PLATFORM, VERSION = "windows-x64", "1.4.1"
 
 
@@ -62,10 +62,7 @@ class PublicationTests(unittest.TestCase):
                      "installerSha256": publication.proof.sha(package),
                      **{key: True for key in ("passed", "productionArtifactExecuted", "runtimePayloadUnchanged", "authenticatedHttpsPassed", "installedRuntimePassed",
                                             "installedTrayPassed", "hostsRestored", "proxyRestored", "temporaryTrustRemoved", "ownedProcessesStopped")}}
-        self.update = {"schema": "bez.windows.updater.acceptance.v1", "sourceCommit": PUBLIC, "baselineSourceCommit": BASELINE,
-                       "platform": PLATFORM, "version": VERSION,
-                       **{key: True for key in ("passed", "httpsAuthenticated", "baselineInstalled", "modifiedDownloadRejected", "automaticUpgradePassed", "settingsPreserved",
-                                              "currentConsumersVerified", "interruptedJournalRecoveryPassed", "temporaryTrustRemoved", "ownedProcessesStopped")}}
+        self.update = {"schema": "bez.windows.signed-update.v1", "sourceCommit": PUBLIC, "platform": PLATFORM, "version": VERSION, "passed": True}
         self.save()
 
     def save(self):
@@ -79,7 +76,7 @@ class PublicationTests(unittest.TestCase):
         self.release_sha = publication.proof.sha(self.release_file.read_bytes())
 
     def load(self):
-        return publication.load_bundle(self.archive, self.archive_sha, self.release_file, self.release_sha, BASELINE, PLATFORM)
+        return publication.load_bundle(self.archive, self.archive_sha, self.release_file, self.release_sha, PLATFORM)
 
     def current(self):
         return self.channels / PLATFORM / "current.json"
@@ -200,7 +197,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_failed_or_wrong_source_acceptance_and_tampered_archives_never_plan(self):
         for row, key, value in [(self.smoke, "trayRegistered", False), (self.nsis, "productionArtifactExecuted", False),
-                                (self.update, "automaticUpgradePassed", False), (self.update, "baselineSourceCommit", PUBLIC),
+                                (self.update, "passed", False), (self.update, "sourceCommit", PRIVATE),
                                 (self.smoke, "sourceCommit", PRIVATE), (self.nsis, "installerSha256", "0" * 64),
                                 (self.release["desktopInstallerProvenance"], "canonicalCommit", "0" * 40)]:
             with self.subTest(key=key):

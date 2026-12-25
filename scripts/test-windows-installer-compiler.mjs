@@ -21,12 +21,9 @@ export async function verifyWindowsInstallerCompiler(makensis){
   for(const folder of folders){
    const work=path.join(root,folder),payload=path.join(work,"payload");
    await mkdir(payload,{recursive:true});
-   const script=path.join(work,"setup.ps1"),core=path.join(work,"core.ps1");
    const artifact=path.join(work,"output Ω $TEMP $$.exe"),input=path.join(work,"setup.nsi");
-   await writeFile(script,"# compiler fixture only\n");
-   await writeFile(core,"# compiler fixture only\n");
    for(const name of names)await writeFile(path.join(payload,name),Buffer.from("fixture "+name+"\u0000\u00ff"));
-   await writeFile(input,windowsInstallerSource({artifact,script,core,payload,icon:applicationIcon,includeLicense:true}));
+   await writeFile(input,windowsInstallerSource({artifact,payload,icon:applicationIcon,site:"https://vpn.example",includeLicense:true}));
    // Reproduce a Windows ANSI fallback even on UTF-8 development hosts.
    // The generated source BOM must override it without changing literal paths.
    const flag=process.platform==="win32"?"/":"-";
@@ -40,12 +37,12 @@ export async function verifyWindowsInstallerCompiler(makensis){
    assert.ok(bytes.length>2,"compiler output is empty");
    assert.ok(carriesIcon(bytes,await readFile(applicationIcon)),"the installer has no application icon");
    // A missing source must fail compilation, not silently produce a partial package.
-   await rm(script);await rm(artifact);
+   await rm(path.join(payload,"bez.exe"));await rm(artifact);
    const missing=compile();
    assert.equal(missing.error,undefined,String(missing.error));
-   assert.notEqual(missing.status,0,"missing setup.ps1 was silently accepted");
-   assert.match(missing.stdout+missing.stderr,/setup\.ps1[\s\S]*no files found/i);
-   cases.push({quotedPath:folder.includes('"'),compiled:true,exactOutputPath:true,embeddedFiles:names.length+2,missingSourceRejected:true});
+   assert.notEqual(missing.status,0,"missing bez.exe was silently accepted");
+   assert.match(missing.stdout+missing.stderr,/bez\.exe[\s\S]*no files found/i);
+   cases.push({quotedPath:folder.includes('"'),compiled:true,exactOutputPath:true,embeddedFiles:names.length,missingSourceRejected:true});
   }
   return {schema:"bez.windows.nsis.compiler-boundary.v1",hostPlatform:process.platform,inputCharsetFallback:"CP1252",fixtureOnly:true,installerExecuted:false,cases};
  }finally{await rm(root,{recursive:true,force:true})}

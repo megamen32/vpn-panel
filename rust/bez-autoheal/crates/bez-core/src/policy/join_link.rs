@@ -50,6 +50,18 @@ impl Invitation {
             code: code(rest)?,
         })
     }
+    /// The site names the file of an installer after the invitation:
+    /// `BezVPN-XXXX-XXXX-XXXX-XXXX (1).exe`. Nothing for a renamed file.
+    pub fn from_file_name(origin: &str, path: &str) -> Option<Self> {
+        const MARK: &str = "BezVPN-";
+        let name = path.rsplit(['/', '\\']).next()?;
+        let written = CODE_LETTERS + 3;
+        let start = name.find(MARK)? + MARK.len();
+        Some(Self {
+            origin: origin.to_owned(),
+            code: code(name.get(start..start + written)?)?,
+        })
+    }
     pub fn host(&self) -> &str {
         self.origin.trim_start_matches("https://")
     }
@@ -132,6 +144,29 @@ mod tests {
             "",
         ] {
             assert_eq!(Invitation::read(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_an_installer_carries_the_code() {
+        let site = "https://vpn.example";
+        let code = |path| Invitation::from_file_name(site, path).map(|found| found.code);
+        for path in [
+            r"C:\Users\Тест\Downloads\BezVPN-0ABC-DEFG-HJKM-NPQR.exe",
+            r"C:\Users\Тест\Downloads\BezVPN-0ABC-DEFG-HJKM-NPQR (1).exe",
+            "/Users/me/Downloads/BezVPN-0ABC-DEFG-HJKM-NPQR-2.pkg",
+            "Копия BezVPN-0ABC-DEFG-HJKM-NPQR.pkg",
+        ] {
+            assert_eq!(code(path).as_deref(), Some("0ABCDEFGHJKMNPQR"), "{path}");
+        }
+        for path in [
+            "Bez-1.4.5-windows-x64.exe",
+            "BezVPN-1.5.0-windows-x64.exe",
+            "BezVPN-0ABC-DEFG.exe",
+            "BezVPN-ЯЯЯЯ-ЯЯЯЯ-ЯЯЯЯ-ЯЯЯЯ.exe",
+            r"C:\BezVPN-0ABC-DEFG-HJKM-NPQR\setup.exe",
+        ] {
+            assert_eq!(code(path), None, "{path}");
         }
     }
 

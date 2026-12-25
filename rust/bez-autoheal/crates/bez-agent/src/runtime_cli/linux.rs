@@ -70,14 +70,14 @@ pub(super) fn authorize_components() -> Result<String> {
     Err("На Linux отдельное разрешение не нужно: BezVPN работает от имени пользователя".into())
 }
 /// Opens the page where there is a desktop; over SSH its address is enough.
-pub(super) fn open_dashboard() -> Result<()> {
+pub(super) fn open_dashboard(place: &str) -> Result<()> {
     let desktop = ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
         .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
     if desktop && Path::new("/usr/bin/xdg-open").is_file() {
         let _ = native_cli::run(
             Path::new("/usr/bin/xdg-open"),
-            &["http://127.0.0.1:28110/"],
+            &[&format!("http://127.0.0.1:28110/{place}")],
             None,
             10,
         );
@@ -91,5 +91,35 @@ pub(super) fn after_first_start() -> Result<String> {
         String::new()
     } else {
         "BezVPN запустится после входа в систему. Чтобы он работал и до входа, один раз выполните: sudo loginctl enable-linger $USER\n".into()
+    })
+}
+
+/// Stops everything and removes the programs. Settings stay unless asked for.
+pub(super) fn remove(settings_too: bool) -> Result<String> {
+    native_cli::execute(&["off".into()])?;
+    native_cli::full_tunnel::uninstall()?;
+    for label in [UPDATE_LABEL, WEB_LABEL] {
+        stop_service(label)?;
+    }
+    native_cli::linux_services::forget()?;
+    let launcher = home()?.join(".local/bin").join(system::LAUNCHER);
+    let programs = runtime_root()?;
+    if fs::read_link(&launcher).is_ok_and(|target| target.starts_with(&programs)) {
+        fs::remove_file(&launcher)?;
+    }
+    if programs.exists() {
+        fs::remove_dir_all(&programs)?;
+    }
+    let root = native_cli::state_dir()?;
+    Ok(if settings_too {
+        if root.exists() {
+            fs::remove_dir_all(&root)?;
+        }
+        "BezVPN удалён вместе с настройками.\n".into()
+    } else {
+        format!(
+            "BezVPN удалён. Настройки и подписки остались в {}\n",
+            root.display()
+        )
     })
 }

@@ -137,8 +137,9 @@ pub(super) const WITH_TRAY: bool = true;
 #[cfg(target_os = "macos")]
 pub(super) use super::macos_services::{capture, reload, restore, Backup};
 
-pub(super) fn open_dashboard() -> Result<()> {
-    checked("/usr/bin/open", &["http://127.0.0.1:28110/"], None, 5).map(|_| ())
+pub(super) fn open_dashboard(place: &str) -> Result<()> {
+    let page = format!("http://127.0.0.1:28110/{place}");
+    checked("/usr/bin/open", &[&page], None, 5).map(|_| ())
 }
 pub(super) fn kick_update() -> Result<()> {
     if run_launch(&["kickstart", &job(UPDATE_LABEL)?], 5)?.status != 0 {

@@ -68,9 +68,7 @@ pub(super) fn write_json(path: &Path, value: &Value) -> Result<(), String> {
             .and_then(|_| file.sync_all())
             .map_err(|e| e.to_string())?;
         fs::rename(&temporary, path).map_err(|e| e.to_string())?;
-        File::open(parent)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| e.to_string())?;
+        bez_platform::runtime_update::sync_directory(parent)?;
         Ok(())
     })();
     if result.is_err() {

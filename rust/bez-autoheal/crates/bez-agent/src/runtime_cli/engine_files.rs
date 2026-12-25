@@ -15,14 +15,36 @@ fn put(from: &Path, to: &Path) -> Result<()> {
     if fs::rename(from, to).is_ok() {
         return Ok(());
     }
+    put_copy(from, to)
+}
+fn put_copy(from: &Path, to: &Path) -> Result<()> {
     let near = to.with_extension("new");
-    fs::copy(from, &near)?;
-    File::open(&near)?.sync_all()?;
+    if !missing(&near) {
+        fs::remove_file(&near)?;
+    }
+    // Windows flushes only a file that is open for writing.
+    let (mut source, mut copy) = (File::open(from)?, File::create(&near)?);
+    std::io::copy(&mut source, &mut copy)?;
+    copy.set_permissions(source.metadata()?.permissions())?;
+    copy.sync_all()?;
+    drop(copy);
     fs::rename(&near, to)?;
     Ok(())
 }
 /// Takes the named files from `new`. A program that runs keeps its own file.
 pub(super) fn replace(bin: &Path, new: &Path, names: &[String]) -> Result<()> {
+    replace_by(put, bin, new, names)
+}
+/// The same, but `new` keeps its files: it is a package that a person holds.
+pub(super) fn copy(bin: &Path, new: &Path, names: &[String]) -> Result<()> {
+    replace_by(put_copy, bin, new, names)
+}
+fn replace_by(
+    put: fn(&Path, &Path) -> Result<()>,
+    bin: &Path,
+    new: &Path,
+    names: &[String],
+) -> Result<()> {
     undo(bin)?;
     let aside = bin.join(ASIDE);
     fs::create_dir_all(&aside)?;
@@ -117,6 +139,24 @@ mod tests {
         assert!(replace(&bin, &root.join("new"), &names()).is_err());
         assert!(undo(&bin).unwrap());
         assert!(holds(&root, "old"));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn a_package_keeps_its_files_and_their_permissions() {
+        let root = folder("package");
+        let (bin, new) = (root.join("bin"), root.join("new"));
+        let mut only_read = fs::metadata(new.join("xray")).unwrap().permissions();
+        only_read.set_readonly(true);
+        fs::set_permissions(new.join("xray"), only_read).unwrap();
+        fs::write(bin.join("xray.new"), "a copy that was cut off").unwrap();
+        copy(&bin, &new, &names()).unwrap();
+        assert!(holds(&root, "new"));
+        assert_eq!(fs::read_to_string(new.join("xray")).unwrap(), "new");
+        assert!(fs::metadata(bin.join("xray"))
+            .unwrap()
+            .permissions()
+            .readonly());
+        finish(&bin).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }

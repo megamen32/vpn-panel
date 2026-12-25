@@ -24,6 +24,8 @@ mod first_choice;
 pub(crate) mod full_tunnel;
 mod healing;
 mod invitation;
+#[cfg_attr(target_os = "macos", allow(unused_imports))]
+pub(crate) use invitation::{HOME_SITE, INVITATION_PROBLEM};
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod launchctl_state;
 mod log_limits;
@@ -129,6 +131,14 @@ pub(crate) fn check_account() -> Result<()> {
         client_configuration()?;
     }
     Ok(())
+}
+/// The page has nothing to ask about the subscription.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn signed_in() -> bool {
+    state_dir().is_ok_and(|root| {
+        !root.join(INVITATION_PROBLEM).exists()
+            && (sources::has_account(&root) || sources::without_panel(&root).unwrap_or(false))
+    })
 }
 pub fn client_configuration() -> Result<ClientConfiguration> {
     let path = state_dir()?.join("native-client.json");
@@ -780,7 +790,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         fs::rename(&temp, path)?;
-        File::open(parent)?.sync_all()?;
+        bez_platform::runtime_update::sync_directory(parent)?;
         Ok(())
     })();
     let _ = fs::remove_file(&temp);

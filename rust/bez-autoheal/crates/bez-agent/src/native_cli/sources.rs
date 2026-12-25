@@ -321,7 +321,7 @@ pub(super) fn still_there(endpoint: &str, config: &Value) -> String {
 }
 
 /// For the page: everything but the addresses and the keys.
-fn view(state: &Sources, account: bool, site: Option<String>) -> Value {
+fn view(state: &Sources, account: bool, site: Option<String>, first: &Value) -> Value {
     let used = sources::in_use(state)
         .iter()
         .map(|server| server.tag.clone())
@@ -329,6 +329,8 @@ fn view(state: &Sources, account: bool, site: Option<String>) -> Value {
     json!({
         "account": account,
         "site": site,
+        "home": first["home"],
+        "problem": first["problem"],
         "choice": state.choice,
         "sources": state.sources.iter().map(|source| json!({
             "id": source.id,
@@ -355,7 +357,7 @@ pub(super) fn execute(root: &Path, parts: &[&str]) -> Result<String> {
         save(root, &state, next)
     };
     match parts {
-        ["list", "--json"] => Ok(format!("{}\n", view(&load(root)?, has_account(root), invitation::site()))),
+        ["list", "--json"] => Ok(format!("{}\n", view(&load(root)?, has_account(root), invitation::site(), &invitation::first_steps(root)))),
         [] | ["list"] => {
             let state = load(root)?;
             if state.sources.is_empty() {
@@ -526,7 +528,7 @@ mod tests {
     /// Protects the key inside the address: the page never receives it.
     #[test]
     fn the_page_sees_the_host_but_not_the_key() {
-        let shown = view(&state(), true, None).to_string();
+        let shown = view(&state(), true, None, &json!({})).to_string();
         assert!(shown.contains("sub.example"));
         for secret in ["secret-key", "one@", "5f6f3c43", "outbound"] {
             assert!(!shown.contains(secret), "{secret}");

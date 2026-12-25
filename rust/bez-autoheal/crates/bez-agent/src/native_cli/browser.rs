@@ -313,7 +313,7 @@ fn create_manifest(path: &Path, bytes: &[u8]) -> Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::hard_link(&temporary, path)?;
-        File::open(parent)?.sync_all()?;
+        bez_platform::runtime_update::sync_directory(parent)?;
         Ok(())
     })();
     let _ = fs::remove_file(&temporary);

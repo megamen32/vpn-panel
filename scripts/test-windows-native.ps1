@@ -116,6 +116,7 @@ function Get-NetworkFingerprint {
 }
 . (Join-Path $PSScriptRoot 'test-windows-native-transport.ps1')
 . (Join-Path $PSScriptRoot 'test-windows-native-installer.ps1')
+. (Join-Path $PSScriptRoot 'fixtures/windows-installer-run.ps1')
 
 function Assert-Settings($Before,$After) {
  Assert-True (($Before|ConvertTo-Json -Compress) -ceq ($After|ConvertTo-Json -Compress)) 'Installation changed existing user settings'
@@ -133,7 +134,6 @@ $env:BEZ_HOME=$app
 $env:BEZ_RUNTIME_ROOT=Join-Path $app 'runtime'
 $env:BEZ_XRAY_CONFIG=Join-Path $app 'config.json'
 $bez=Join-Path $PayloadDir 'bez.exe'
-$installer=Join-Path $PSScriptRoot 'desktop\bez-native-install.ps1'
 $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $failures=[Collections.Generic.List[string]]::new()
 $report=[ordered]@{
@@ -166,15 +166,15 @@ try {
  Assert-True ($smartStatus.configured -eq $false -and $smartStatus.active -eq $false -and $smartStatus.capability -ceq 'configuration-required') 'A clean host must report Tailscale Smart unavailable until configured'
  $report.tailscaleSmartStatusPassed=$true
 
- $provision=Join-Path $scratch 'fixture-provision.json'
- Write-Json $provision @{schema='bez.native.provision.v1';baseUrl='https://fixture.invalid';configToken='fixture-token';version=$ExpectedVersion}
- $installArguments=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$installer,'-PayloadDir',$PayloadDir,'-ProvisionPath',$provision,'-ExpectedCommit',$ExpectedCommit,'-ExpectedVersion',$ExpectedVersion,'-ExpectedPlatform',$ExpectedPlatform,'-AppDir',$app,'-NoDesktop','-SkipConfigurationDownload')
+ # The package installs itself; without a desktop nothing is started.
+ $setup=@('setup','--no-desktop')
  Write-SmokePhase 'installer-begin'
  $report.nsis=Invoke-NativeInstallerAcceptance -InstallerPath $InstallerPath -PayloadDir $PayloadDir -App $app -Directory (Join-Path $ReportDir 'nsis')
  Write-SmokePhase 'installer-end'
  Assert-True $report.nsis.passed 'Actual NSIS installer acceptance failed'
  # The acceptance ends with a removal: a person may install it again.
- [void](Invoke-Bounded -File $powershell -Arguments $installArguments -Seconds 90)
+ [void](Invoke-Bounded -File $bez -Arguments $setup -Seconds 90)
+ Write-Json (Join-Path $app 'native-client.json') @{schema='bez.native.client.v1';baseUrl='https://fixture.invalid';configToken='fixture-token';version=$ExpectedVersion}
  $installed=(Invoke-Bounded -File $bez -Arguments @('runtime','verify')).Stdout|ConvertFrom-Json
  Assert-True ($installed.sourceCommit -ceq $ExpectedCommit -and $installed.platform -ceq $ExpectedPlatform) 'Installed runtime is not the verified native release'
  $launcher=Join-Path $app 'bin\bez.ps1'
@@ -194,21 +194,18 @@ try {
  foreach($name in $settings.Keys){[IO.File]::WriteAllText((Join-Path $app $name),$settings[$name],$Utf8)}
  $preservedNames=@($settings.Keys)+@('runtime\current.json')
  $before=Get-SettingsHashes $app $preservedNames
- [void](Invoke-Bounded -File $powershell -Arguments $installArguments -Seconds 90)
+ [void](Invoke-Bounded -File $bez -Arguments $setup -Seconds 90)
  Assert-Settings $before (Get-SettingsHashes $app $preservedNames)
  $report.settingsPreserved=$true
 
  $tampered=Join-Path $scratch 'tampered-payload'
  Copy-Item -LiteralPath $PayloadDir -Destination $tampered -Recurse
- $altered=Join-Path $tampered 'bez.exe'
+ $altered=Join-Path $tampered 'bez-tray.exe'
  $bytes=[IO.File]::ReadAllBytes($altered);$bytes[0]=$bytes[0] -bxor 1;[IO.File]::WriteAllBytes($altered,$bytes)
  $rejected=Invoke-Bounded -File $bez -Arguments @('runtime','verify',$tampered) -AllowFailure
  Assert-True ($rejected.Code -ne 0) 'Native verification accepted a modified executable'
- $badArguments=@($installArguments)
- $payloadIndex=[Array]::IndexOf($badArguments,'-PayloadDir')
- $badArguments[$payloadIndex+1]=$tampered
- $rejected=Invoke-Bounded -File $powershell -Arguments $badArguments -Seconds 90 -AllowFailure
- Assert-True ($rejected.Code -ne 0 -and ($rejected.Stderr+$rejected.Stdout) -match 'digest mismatch') 'Installer did not reject the changed payload digest'
+ $rejected=Invoke-Bounded -File (Join-Path $tampered 'bez.exe') -Arguments $setup -Seconds 90 -AllowFailure
+ Assert-True ($rejected.Code -ne 0 -and ($rejected.Stderr+$rejected.Stdout) -match 'verification failed') 'A package with a changed program was installed'
  Assert-Settings $before (Get-SettingsHashes $app $preservedNames)
  $report.tamperedPayloadRejected=$true
  $recovery=(Invoke-Bounded -File $bez -Arguments @('runtime','recover')).Stdout|ConvertFrom-Json

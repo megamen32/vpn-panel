@@ -1937,7 +1937,10 @@ function renderSources(data){
   select.replaceChildren(...choices.map(([value,label])=>new Option(label,value)));
   select.value=data.choice;
   const site=document.getElementById("site-login-site");
-  if(!site.value)site.value=data.site||"";
+  if(!site.value)site.value=data.site||data.home||"";
+  const notice=document.getElementById("source-notice");
+  if(data.problem&&!notice.textContent)notice.textContent=data.problem;
+  if(!data.account&&!data.sources.length&&!notice.textContent)notice.textContent="Осталось добавить подписку: вставьте ссылку, которую вам прислали, или войдите по логину и паролю.";
 }
 async function loadSources(){
   try{renderSources(await request("/api/sources"))}

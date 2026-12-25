@@ -54,7 +54,7 @@ pub(super) fn ensure_service(label: &str, _enable: bool) -> Result<()> {
     )?;
     Ok(())
 }
-pub(super) fn open_dashboard() -> Result<()> {
+pub(super) fn open_dashboard(place: &str) -> Result<()> {
     #[link(name = "shell32")]
     unsafe extern "system" {
         fn ShellExecuteW(
@@ -67,7 +67,7 @@ pub(super) fn open_dashboard() -> Result<()> {
         ) -> isize;
     }
     let verb = "open\0".encode_utf16().collect::<Vec<_>>();
-    let url = "http://127.0.0.1:28110/\0"
+    let url = format!("http://127.0.0.1:28110/{place}\0")
         .encode_utf16()
         .collect::<Vec<_>>();
     if unsafe {
@@ -360,7 +360,7 @@ pub(super) fn remove(settings_too: bool) -> Result<String> {
 }
 pub(super) fn bootstrap(directory: &Path, start_desktop: bool) -> Result<String> {
     stop_latch()?;
-    native_cli::client_configuration()?;
+    native_cli::check_account()?;
     let manifest = runtime_update::verify_bundle(directory)?;
     verify_identity(directory, &manifest)?;
     let root = native_cli::state_dir()?;

@@ -1,7 +1,7 @@
 //! Signs this computer in with an invitation of the site.
 use super::configuration::{change_profile, policy_sync, SavedFiles};
 use super::*;
-use bez_platform::policy::join_link::{account, refusal, Account, Invitation};
+use bez_platform::policy::join_link::{self, account, refusal, Account, Invitation};
 
 const ACCOUNT: &str = "native-client.json";
 const FILES: [&str; 11] = [
@@ -24,6 +24,9 @@ const OFFLINE: [&str; 4] = [
     "config-all.json",
     "config-ru.json",
 ];
+/// The site that the installer came from, and why its invitation did not work.
+pub(crate) const HOME_SITE: &str = "home-site";
+pub(crate) const INVITATION_PROBLEM: &str = "invitation-problem";
 /// The name of this computer for the site. With it a lost answer may be asked
 /// for again, and nobody else can use the same link.
 const DEVICE: &str = "invitation-device";
@@ -82,6 +85,19 @@ pub(super) fn site() -> Option<String> {
         .ok()
         .map(|account| account.base_url)
         .and_then(|url| Some(url.split("://").nth(1)?.trim_end_matches('/').to_owned()))
+}
+
+/// What the page tells and offers before the first sign-in.
+pub(super) fn first_steps(root: &Path) -> Value {
+    let kept = |name: &str| {
+        text(&root.join(name))
+            .ok()
+            .map(|text| text.trim().to_owned())
+    };
+    let home = kept(HOME_SITE)
+        .and_then(|home| join_link::site(&home))
+        .map(|home| home.trim_start_matches("https://").to_owned());
+    json!({"home": home, "problem": kept(INVITATION_PROBLEM)})
 }
 
 pub(super) fn join(root: &Path, invitation: &Invitation, replace: bool) -> Result<String> {
@@ -145,6 +161,7 @@ fn enter(
     sign_in(root, &account, saved, |profile| {
         change_profile(root, profile, false)
     })?;
+    remove_if_exists(&root.join(INVITATION_PROBLEM))?;
     // The recommended rules come again by themselves; the servers are here.
     let _ = policy_sync(root);
     Ok(format!(

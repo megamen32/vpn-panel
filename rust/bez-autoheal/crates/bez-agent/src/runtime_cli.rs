@@ -2,8 +2,6 @@
 mod engine_files;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
-mod linux_setup;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;
@@ -13,6 +11,8 @@ mod macos_services;
 #[cfg(not(target_os = "macos"))]
 mod plain_services;
 mod root_code;
+#[cfg(not(target_os = "macos"))]
+mod setup;
 mod signed_update;
 #[cfg(windows)]
 mod windows;
@@ -38,8 +38,10 @@ pub fn supports(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
         Some("runtime" | "web" | "tray" | "upgrade" | "auto-update" | "setup-privileges")
-    ) || (cfg!(target_os = "linux") && args.first().is_some_and(|word| word == "setup"))
-        || (cfg!(not(target_os = "macos")) && args.first().is_some_and(|word| word == "remove"))
+    ) || (cfg!(not(target_os = "macos"))
+        && args
+            .first()
+            .is_some_and(|word| word == "setup" || word == "remove"))
 }
 fn home() -> Result<PathBuf> {
     let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -108,14 +110,12 @@ pub fn execute(args: &[String]) -> Result<String> {
         }
         #[cfg(windows)]
         ["auto-update","watch"]=>windows::watch_updates(),
+        #[cfg(not(target_os = "macos"))]
+        ["setup",words @ ..]=>setup::setup(words),
         #[cfg(target_os = "linux")]
-        ["setup"]=>linux_setup::setup(None),
+        ["remove"]=>linux::remove(false),
         #[cfg(target_os = "linux")]
-        ["setup",link]=>linux_setup::setup(Some(link)),
-        #[cfg(target_os = "linux")]
-        ["remove"]=>linux_setup::remove(false),
-        #[cfg(target_os = "linux")]
-        ["remove","--settings"]=>linux_setup::remove(true),
+        ["remove","--settings"]=>linux::remove(true),
         #[cfg(windows)]
         ["remove"]=>windows::remove(false),
         #[cfg(windows)]
@@ -125,7 +125,7 @@ pub fn execute(args: &[String]) -> Result<String> {
             ensure_service(WEB_LABEL,true)?;
             wait_web(None,Duration::from_secs(12))?;
             #[cfg(windows)] ensure_service(TRAY_LABEL,true)?;
-            system::open_dashboard()?;
+            system::open_dashboard("")?;
             Ok("Bez: http://127.0.0.1:28110/\n".into())
         }
         ["tray"]|["tray","start"]=>{
@@ -919,7 +919,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&temp, path)?;
-        File::open(parent)?.sync_all()?;
+        bez_platform::runtime_update::sync_directory(parent)?;
         Ok(())
     })();
     if result.is_err() {

@@ -276,14 +276,16 @@ fn ensure_directory(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+/// Makes a rename in the folder last. Windows does not open a folder as a file,
+/// its renames are journaled by the file system.
 #[cfg(unix)]
-fn sync_directory(path: &Path) -> Result<(), String> {
+pub fn sync_directory(path: &Path) -> Result<(), String> {
     File::open(path)
         .and_then(|f| f.sync_all())
         .map_err(|e| e.to_string())
 }
 #[cfg(windows)]
-fn sync_directory(_path: &Path) -> Result<(), String> {
+pub fn sync_directory(_path: &Path) -> Result<(), String> {
     // Windows has no supported directory fsync. Every written file is flushed
     // before publication, and atomic_rename requests a write-through rename.
     Ok(())

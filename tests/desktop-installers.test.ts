@@ -71,18 +71,6 @@ test("a release can publish an explicit subset of desktop packages",async()=>{
  }finally{await rm(root,{recursive:true,force:true})}
 });
 
-test("Windows setup form parses as PowerShell without executing setup", {skip:!process.env.BEZ_PWSH && process.platform!=="win32"},async()=>{
- const dir=await mkdtemp(path.join(tmpdir(),"bez-setup-parser-"));
- try{
-  const harness=path.join(dir,"parse.ps1");
-  await writeFile(harness, "param([string]$Source)\n$tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors);if($errors.Count){$errors|ForEach-Object {$_.Message};exit 1}");
-  for(const file of ["scripts/desktop/bez-setup.ps1.in","scripts/desktop/bez-native-install.ps1"]){
-   const result=spawnSync(process.env.BEZ_PWSH||"powershell.exe",["-NoLogo","-NoProfile","-NonInteractive","-File",harness,path.resolve(file)],{encoding:"utf8",timeout:10000});
-   assert.equal(result.status,0,file+"\n"+result.stdout+result.stderr);
-  }
- }finally{await rm(dir,{recursive:true,force:true})}
-});
-
 import {bezMacInstallerScript} from "../src/macos-installer.js";
 import {macNetworkTool} from "../src/macos-network-services.js";
 import {macosSmartDnsPreferences} from "../src/macos-smart-dns.js";
@@ -109,13 +97,14 @@ test("packaged Swift sources match the exact generated CLI heredoc bytes", () =>
 
 
 test("Windows installer embeds the complete shared native client and pinned engine without personal files", () => {
- const source=windowsInstallerSource({artifact:"out/Bez.exe",script:"work/setup.ps1",core:"scripts/desktop/bez-native-install.ps1",payload:"work/native",icon:"icon/app.ico"});
+ const source=windowsInstallerSource({artifact:"out/Bez.exe",payload:"work/native",icon:"icon/app.ico",site:"https://vpn.example"});
  for(const name of ["bez.exe","bez-tray.exe","bez-native-xray.exe","bez-native-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json"]){
   assert.ok(source.includes("File /oname="+name+" "), "missing complete payload component "+name);
  }
  assert.ok(source.includes('Icon "icon/app.ico"'));
  assert.match(source,/RequestExecutionLevel user/);
- assert.match(source,/File \/oname=bez-native-install.ps1/);
+ assert.ok(source.includes('bez.exe" setup --package "$EXEPATH" "https://vpn.example"'));
+ assert.doesNotMatch(source,/powershell|\.ps1/i);
  assert.doesNotMatch(source,/File \/r|File \/oname=(?:native-client|config|state|activation)\./);
  assert.equal(renderTemplate("__COMMIT__",{COMMIT:sha}),sha);
 });
@@ -141,12 +130,10 @@ test("Windows engine ZIP extraction is independent of Archive module discovery",
 
 test("NSIS compile-time paths retain Windows separators and literal dollars",()=>{
  const artifact=String.raw`D:\native space Ω $TEMP $$\Bez.exe`;
- const script=String.raw`D:\native space Ω $TEMP $$\setup.ps1`;
- const core=String.raw`D:\native space Ω $TEMP $$\core.ps1`;
- const source=windowsInstallerSource({artifact,script,core,payload:"fixture/native",icon:"fixture/app.ico"});
+ const payload=String.raw`D:\native space Ω $TEMP $$`;
+ const source=windowsInstallerSource({artifact,payload,icon:"fixture/app.ico",site:"https://vpn.example"});
  assert.ok(source.includes('OutFile "'+artifact+'"'));
- assert.ok(source.includes('File /oname=setup.ps1 "'+script+'"'));
- assert.ok(source.includes('File /oname=bez-native-install.ps1 "'+core+'"'));
+ assert.ok(source.includes('File /oname=bez.exe "'+path.join(payload,"bez.exe")+'"'));
 });
 
 import {verifyWindowsInstallerCompiler} from "../scripts/test-windows-installer-compiler.mjs";
@@ -156,7 +143,7 @@ test("NSIS compiles the generated installer with native literal paths",{skip:!na
  assert.ok(receipt.cases.length>=1);
  for(const result of receipt.cases){
   assert.equal(result.compiled,true);assert.equal(result.exactOutputPath,true);
-  assert.equal(result.embeddedFiles,15);assert.equal(result.missingSourceRejected,true);
+  assert.equal(result.embeddedFiles,13);assert.equal(result.missingSourceRejected,true);
  }
  t.diagnostic(JSON.stringify(receipt));
 });

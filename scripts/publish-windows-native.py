@@ -122,9 +122,9 @@ def pe_matches(value, platform):
             and int.from_bytes(value[offset + 4:offset + 6], "little") == {"windows-x64": 0x8664, "windows-arm64": 0xAA64}[platform])
 
 
-def load_bundle(archive, archive_sha, release_file, release_sha, baseline, platform):
-    if platform not in PLATFORMS or not all(proof.exact_hash(v, 64) for v in (archive_sha, release_sha)) or not proof.exact_hash(baseline, 40):
-        fail("exact archive, release and baseline identities are required")
+def load_bundle(archive, archive_sha, release_file, release_sha, platform):
+    if platform not in PLATFORMS or not all(proof.exact_hash(v, 64) for v in (archive_sha, release_sha)):
+        fail("exact archive and release identities are required")
     raw_release = proof.regular(release_file)[0]
     if proof.sha(raw_release) != release_sha:
         fail("reviewed panel release manifest changed")
@@ -137,7 +137,7 @@ def load_bundle(archive, archive_sha, release_file, release_sha, baseline, platf
             or mapping.get("publicRepository") != proof.PUBLIC or not proof.exact_hash(commit, 40)
             or not proof.exact_hash(mapping.get("canonicalCommit"), 40) or not proof.exact_hash(mapping.get("publicTree"), 40)
             or not all(proof.exact_hash(mapping.get(k), 64) for k in ("exportTreeSha256", "exportReceiptSha256", "validationReceiptSha256", "publicationReceiptSha256"))
-            or not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version) or baseline == commit):
+            or not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version)):
         fail("Windows publication requires admitted canonical/public release provenance")
     inventory = release.get("artifacts", {})
     for kind in ("macos-arm64", "macos-x64", *PLATFORMS):
@@ -200,23 +200,21 @@ def load_bundle(archive, archive_sha, release_file, release_sha, baseline, platf
         reports = {key: json.loads(read(name, 1024 * 1024)) for key, name in
                    [("smoke", "smoke/smoke-result.json"), ("nsis", "smoke/nsis/installer-result.json"), ("update", "update/update-result.json")]}
         smoke, nsis, update = reports["smoke"], reports["nsis"], reports["update"]
-        identities = [(smoke, "bez.windows.smoke.v1"), (nsis, "bez.windows.nsis.acceptance.v1"), (update, "bez.windows.updater.acceptance.v1")]
+        identities = [(smoke, "bez.windows.smoke.v1"), (nsis, "bez.windows.nsis.acceptance.v1"), (update, "bez.windows.signed-update.v1")]
         if any(row.get("schema") != schema or row.get("sourceCommit") != commit or row.get("passed") is not True for row, schema in identities):
-            fail("actual Windows install and genuine upgrade acceptance are required")
+            fail("actual Windows install and signed update acceptance are required")
         if (smoke.get("platform") != platform or smoke.get("version") != version or nsis.get("platform") != platform
                 or update.get("platform") != platform or update.get("version") != version
-                or nsis.get("installerSha256") != proof.sha(installer_bytes) or update.get("baselineSourceCommit") != baseline):
-            fail("Windows acceptance identities differ from the selected build or baseline")
+                or nsis.get("installerSha256") != proof.sha(installer_bytes)):
+            fail("Windows acceptance identities differ from the selected build")
         required = [(smoke, ("runtimeVerified", "allFourExecutablesRan", "installerPassed", "trayRegistered", "nativeWebPassed",
                              "realTransportPassed", "systemProxyPassed", "networkAndStartupUnchanged", "ownedProcessesStopped")),
                     (nsis, ("productionArtifactExecuted", "runtimePayloadUnchanged", "authenticatedHttpsPassed", "installedRuntimePassed",
-                            "installedTrayPassed", "hostsRestored", "proxyRestored", "temporaryTrustRemoved", "ownedProcessesStopped")),
-                    (update, ("httpsAuthenticated", "baselineInstalled", "modifiedDownloadRejected", "automaticUpgradePassed", "settingsPreserved",
-                              "currentConsumersVerified", "interruptedJournalRecoveryPassed", "temporaryTrustRemoved", "ownedProcessesStopped"))]
+                            "installedTrayPassed", "hostsRestored", "proxyRestored", "temporaryTrustRemoved", "ownedProcessesStopped"))]
         if any(row.get(key) is not True for row, keys in required for key in keys):
             fail("Windows acceptance has an incomplete required gate")
     return {"files": files, "manifest": manifest, "canonical_commit": mapping["canonicalCommit"],
-            "archive_sha256": archive_sha, "release_sha256": release_sha, "baseline_commit": baseline}
+            "archive_sha256": archive_sha, "release_sha256": release_sha}
 
 
 def verify_installed(target, bundle):
@@ -242,7 +240,7 @@ def inspect(root, bundle, run_id, artifact_id):
     if type(run_id) is not int or type(artifact_id) is not int or run_id <= 0 or artifact_id <= 0:
         fail("the reviewed public CI run and artifact IDs are required")
     return {"schema": SCHEMA, "root": str(root), "platform": manifest["platform"], "sourceCommit": manifest["sourceCommit"],
-            "canonicalCommit": bundle["canonical_commit"], "version": manifest["version"], "baselineCommit": bundle["baseline_commit"],
+            "canonicalCommit": bundle["canonical_commit"], "version": manifest["version"],
             "ciRunId": run_id, "ciArtifactId": artifact_id, "artifactSha256": bundle["archive_sha256"],
             "releaseManifestSha256": bundle["release_sha256"], "runtimeManifestSha256": proof.sha(bundle["files"]["runtime-manifest.json"]),
             "files": {name: proof.sha(value) for name, value in bundle["files"].items()}, "immutablePresent": present,
@@ -342,14 +340,13 @@ def main():
     parser.add_argument("--artifact-sha256", required=True)
     parser.add_argument("--release-manifest", type=Path, required=True)
     parser.add_argument("--release-sha256", required=True)
-    parser.add_argument("--baseline-commit", required=True)
     parser.add_argument("--platform", choices=PLATFORMS, required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--ci-run-id", type=int, required=True)
     parser.add_argument("--ci-artifact-id", type=int, required=True)
     parser.add_argument("--expected", type=Path)
     args = parser.parse_args()
-    bundle = load_bundle(args.artifact, args.artifact_sha256, args.release_manifest, args.release_sha256, args.baseline_commit, args.platform)
+    bundle = load_bundle(args.artifact, args.artifact_sha256, args.release_manifest, args.release_sha256, args.platform)
     if args.apply:
         if not args.expected:
             parser.error("--apply requires the reviewed --expected plan")

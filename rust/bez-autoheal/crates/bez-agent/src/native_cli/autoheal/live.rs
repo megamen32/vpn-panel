@@ -145,7 +145,7 @@ impl SelectionEffects for Effects<'_> {
     }
     fn clear_pending(&mut self) -> Result<()> {
         remove_if_exists(&self.root.join(JOURNAL))?;
-        File::open(self.root)?.sync_all()?;
+        bez_platform::runtime_update::sync_directory(self.root)?;
         Ok(())
     }
     fn archive_pending(&mut self, pending: &Pending) -> Result<()> {

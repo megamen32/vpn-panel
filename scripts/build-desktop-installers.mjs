@@ -127,26 +127,23 @@ export async function prepareWindowsPayload({root,platform,commit,version,work,n
 }
 // Compile-time File/OutFile paths keep native separators and literal dollar bytes.
 function nsisPath(value){return String(value).replaceAll('"','$\\"');}
-export function windowsInstallerSource({artifact,script,core,payload,icon,includeLicense=false}){
+export function windowsInstallerSource({artifact,payload,icon,site,includeLicense=false}){
  const files=[...components.map(name=>artifactFilename("windows-x64",name)),"runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json","third-party-notices.txt","LICENSE.sing-box.txt"];
  if(includeLicense)files.push("LICENSE.Xray.txt");
  // Mark the UTF-8 script independently of the Windows ANSI codepage.
  return "\ufeff"+[
-  "Unicode true","Name \"Bez\"","Icon \""+nsisPath(icon)+"\"","OutFile \""+nsisPath(artifact)+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
-  "Section","InitPluginsDir","SetOutPath \"$PLUGINSDIR\"","File /oname=setup.ps1 \""+nsisPath(script)+"\"",
-  "File /oname=bez-native-install.ps1 \""+nsisPath(core)+"\"","SetOutPath \"$PLUGINSDIR\\native\"",
+  "Unicode true","Name \"BezVPN\"","Icon \""+nsisPath(icon)+"\"","OutFile \""+nsisPath(artifact)+"\"","RequestExecutionLevel user","SilentInstall silent","SetCompressor /SOLID lzma",
+  "Section","InitPluginsDir","SetOutPath \"$PLUGINSDIR\\native\"",
+  "Banner::show \"BezVPN устанавливается…\"",
   ...files.map(name=>"File /oname="+name+" \""+nsisPath(path.join(payload,name))+"\""),
-  "SetOutPath \"$PLUGINSDIR\"","StrCpy $0 \"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe\"",
-  "IfFileExists \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\" 0 +2",
-  "StrCpy $0 \"$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe\"",
-  // NSIS inherits PowerShell 7's module paths when launched from pwsh. Let
-  // Windows PowerShell rebuild its own defaults before loading native modules.
-  // This changes only the installer process; an already absent variable is valid.
-  "StrCpy $2 error","System::Call 'kernel32::SetEnvironmentVariableW(w \"PSModulePath\", p 0) i.r2 ?e'",
-  "Pop $3","StrCmp $2 error bez_module_path_failed","IntCmp $2 0 0 bez_module_path_ready bez_module_path_ready",
-  "StrCmp $3 203 bez_module_path_ready","bez_module_path_failed:","SetErrorLevel 1","Quit","bez_module_path_ready:",
-  "ExecWait '\"$0\" -NoProfile -ExecutionPolicy Bypass -STA -File \"$PLUGINSDIR\\setup.ps1\" -PayloadDir \"$PLUGINSDIR\\native\" -ActivationPath \"$EXEDIR\\activation.bezactivation\"' $1",
-  "SetErrorLevel $1","SectionEnd",""
+  "SetOutPath \"$PLUGINSDIR\"",
+  // The client installs itself. The site put a one-time code into the name of
+  // this very file, so the client needs the name. It has no window of its own.
+  "nsExec::Exec '\"$PLUGINSDIR\\native\\bez.exe\" setup --package \"$EXEPATH\" \""+site+"\"'","Pop $1",
+  "Banner::destroy","StrCmp $1 0 bez_done","StrCpy $3 \"\"","ClearErrors",
+  "FileOpen $2 \"$PLUGINSDIR\\native\\error.txt\" r","IfErrors bez_tell","FileReadUTF16LE $2 $3","FileClose $2",
+  "bez_tell:","MessageBox MB_OK|MB_ICONSTOP \"BezVPN не установился.$\\r$\\n$\\r$\\n$3\"","SetErrorLevel 1","Quit",
+  "bez_done:","SetErrorLevel 0","SectionEnd",""
  ].join("\n");
 }
 export async function buildInstaller(options){
@@ -165,16 +162,12 @@ export async function buildInstaller(options){
  const values={BASE_URL:baseUrl,VERSION:version,PLATFORM:platform,COMMIT:commit,UI_B64:Buffer.from(JSON.stringify(ui)).toString("base64")};
  let artifact,signing="unsigned";
  if(platform.startsWith("windows")){
-  const template=await readFile(path.join(root,"scripts/desktop/bez-setup.ps1.in"),"utf8");
-  const script=path.join(work,"setup.ps1");
-  await writeFile(script,Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from(renderTemplate(template,values))]));
   artifact=path.join(out,version,"Bez-"+version+"-"+platform+".exe");
   const {payload}=await prepareWindowsPayload({root,platform,commit,version,work,nativeRuntimeDir:options.nativeRuntimeDir,targetDir:options.targetDir});
-  const core=path.join(root,"scripts/desktop/bez-native-install.ps1");
   const includeLicense=await lstat(path.join(payload,"LICENSE.Xray.txt")).then(()=>true,()=>false);
   const icon=path.join(root,iconFolder,"app.ico");
   for(const name of components)await requireIcon(path.join(payload,artifactFilename(platform,name)),icon);
-  const nsi=windowsInstallerSource({artifact,script,core,payload,icon,includeLicense});
+  const nsi=windowsInstallerSource({artifact,payload,icon,site:baseUrl,includeLicense});
   const input=path.join(work,"setup.nsi");await writeFile(input,nsi);
   await run(options.makensis||process.env.MAKENSIS||"makensis",[process.platform==="win32"?"/V2":"-V2",input],{timeout:900000,maxBuffer:1024*1024});
   await requireIcon(artifact,icon);

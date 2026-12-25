@@ -119,6 +119,10 @@ pub enum Offer {
     /// A server gives a version that was already replaced: never go back.
     Old,
 }
+/// Whether one published version came after another.
+pub fn newer(version: &str, than: &str) -> bool {
+    numbers(version) > numbers(than)
+}
 /// `version` and `commit` are of what is installed now.
 pub fn offer(release: &Release, version: &str, commit: &str) -> Offer {
     if release.commit == commit {
@@ -165,6 +169,13 @@ impl Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        assert!(newer("1.10.0", "1.9.3"));
+        assert!(!newer("1.5.0", "1.5.0"));
+        assert!(!newer("a build of my own", "1.5.0"));
+    }
 
     fn release(version: &str) -> Release {
         let part = Part {

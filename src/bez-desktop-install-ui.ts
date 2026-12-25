@@ -13,14 +13,23 @@ export function inviteSection(account: string, admin = false): string {
   return `<div class="link-item"><strong>${text.title}</strong><p>${text.about}</p>
     <button class="btn btn-primary btn-sm" type="button" data-invite="/api/user/invite/${escapeHtml(account)}" data-failed="${text.failed}" onclick="makeInvite(this)">${text.make}</button>
     <div hidden><code style="display:block;overflow-wrap:anywhere;margin:10px 0"></code><button class="btn btn-secondary btn-sm" type="button" onclick="copyText(this.dataset.copy)">${text.copy}</button></div></div>
-    <script>async function makeInvite(button) {
+    <script>async function askInvite(button) {
+      const answer = await fetch(button.dataset.invite, { method: "POST" }), body = await answer.json();
+      if (!answer.ok) throw new Error(body.error);
+      return body.link;
+    }
+    // The file for one system, already signed in: the site names it after the code.
+    async function personalFile(button) {
+      button.disabled = true;
+      try { location.href = await askInvite(button) + "/download/" + button.dataset.platform; }
+      catch (error) { alert(error.message); }
+      button.disabled = false;
+    }
+    async function makeInvite(button) {
       const place = button.nextElementSibling, [link, copy] = place.children;
       button.disabled = true;
       try {
-        const answer = await fetch(button.dataset.invite, { method: "POST" });
-        const body = await answer.json();
-        if (!answer.ok) throw new Error(body.error);
-        link.textContent = copy.dataset.copy = body.link; copy.hidden = false;
+        link.textContent = copy.dataset.copy = await askInvite(button); copy.hidden = false;
       } catch (error) { link.textContent = button.dataset.failed + ": " + error.message; copy.hidden = true; }
       place.hidden = false; button.disabled = false;
     }</script>`;
@@ -55,7 +64,9 @@ export function desktopInstallSection(input:{baseUrl:string;accountId:string;tok
     '<div class="link-item"><strong>'+row.title+'</strong>'+row.platforms.map(p=>{
       const label=p.endsWith("arm64")?(row.title==="macOS"?"Apple Silicon":"ARM64"):(row.title==="macOS"?"Intel":"x64");
       if(!desktopInstallerAvailable(p))return '<p>'+label+': '+text.unavailable+'</p>';
-      return '<div class="link-item-actions"><a class="btn btn-primary btn-sm" href="/install/bez-package/'+p+'">'+text.download+' '+label+'</a><form method="post" action="/api/user/bez-installer/'+p+'/'+escapeHtml(account)+'" style="display:inline"><button class="btn btn-secondary btn-sm" type="submit">'+text.personal+' '+label+'</button></form></div>';
+      return '<div class="link-item-actions"><a class="btn btn-primary btn-sm" href="/install/bez-package/'+p+'">'+text.download+' '+label+'</a>'+(invites&&p.startsWith("windows")
+        ?'<button class="btn btn-secondary btn-sm" type="button" data-invite="/api/user/invite/'+escapeHtml(account)+'" data-platform="'+p+'" onclick="personalFile(this)">'+text.personal+' '+label+'</button>'
+        :'<form method="post" action="/api/user/bez-installer/'+p+'/'+escapeHtml(account)+'" style="display:inline"><button class="btn btn-secondary btn-sm" type="submit">'+text.personal+' '+label+'</button></form>')+'</div>';
     }).join("")+
     '<details><summary>'+text.command+'</summary><code style="display:block;overflow-wrap:anywhere">'+escapeHtml(row.command)+'</code><button class="btn btn-secondary btn-sm" data-copy="'+escapeHtml(row.command)+'" onclick="copyText(this.dataset.copy)">'+text.copy+'</button></details></div>'
   ).join("")+'<p>'+text.otherPlatforms+'</p></div>';

@@ -25,11 +25,12 @@ export async function startInstallerFixture(config) {
   const handler = (request, response) => {
     const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
     const correctHost = [hostname, `${hostname}:443`].includes(request.headers.host);
-    const provision = request.url === '/install/bez-windows?format=native';
-    const authenticated = request.headers.authorization === `Bearer ${provision ? config.grant : config.token}`;
+    // The code of the invitation is the key here, and it is good for one device.
+    const provision = request.url === `/join/${config.code}`;
+    const authenticated = provision || request.headers.authorization === `Bearer ${config.token}`;
     let status = 404, body = Buffer.from('Not found'), type = 'text/plain';
     if (!loopback || !correctHost || !authenticated) status = 401;
-    else if (request.method !== 'GET') status = 405;
+    else if (request.method !== (provision ? 'POST' : 'GET')) status = 405;
     else if (provision) {
       status = 200; type = 'application/json';
       body = Buffer.from(JSON.stringify({schema: 'bez.native.provision.v1', baseUrl: `https://${hostname}`, configToken: config.token, version: manifest.version}));
@@ -43,7 +44,7 @@ export async function startInstallerFixture(config) {
       status = 200; type = 'application/octet-stream'; body = fs.readFileSync(path.join(config.runtime, path.basename(request.url)));
     }
     // Credentials never enter the evidence bundle.
-    fs.appendFileSync(config.audit, JSON.stringify({method: request.method, path: request.url, status, authenticated, loopback, correctHost}) + '\n');
+    fs.appendFileSync(config.audit, JSON.stringify({method: request.method, path: provision ? '/join/CODE' : request.url, status, authenticated, loopback, correctHost}) + '\n');
     response.writeHead(status, {'content-type': type, 'content-length': body.length, 'cache-control': 'no-store', connection: 'close'});
     response.end(body);
   };

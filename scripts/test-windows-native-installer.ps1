@@ -66,40 +66,10 @@ function Restore-InstallerRegistryValue($Saved) {
  $actual=Save-InstallerRegistryValue $Saved.path $Saved.name
  Assert-True (($actual|ConvertTo-Json -Compress) -ceq ($Saved|ConvertTo-Json -Compress)) ('Registry value was not restored: '+$Saved.path+'\'+$Saved.name)
 }
-function Copy-InstallerFailureDiagnostic([string]$App,[string]$Directory) {
- $source=Join-Path $App 'setup-failure.json'
- if(-not (Test-Path -LiteralPath $source)){return $false}
- Assert-True (-not ((Get-Item -LiteralPath $App).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Setup diagnostic parent must not be a reparse point'
- $item=Get-Item -LiteralPath $source
- Assert-True (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $item.Length -gt 0 -and $item.Length -le 4096) 'Setup diagnostic must be a bounded regular file'
- $bytes=[IO.File]::ReadAllBytes($source)
- Assert-True ($bytes.Length -eq $item.Length -and $bytes.Length -le 4096) 'Setup diagnostic changed during collection'
- # Validate the copied bytes before ConvertFrom-Json can collapse duplicate keys.
- Add-Type -AssemblyName System.Text.Json
- $inputStream=[IO.MemoryStream]::new($bytes,$false);$document=$null
- try {
-  $document=[System.Text.Json.JsonDocument]::Parse($inputStream,[System.Text.Json.JsonDocumentOptions]::new())
-  Assert-True ($document.RootElement.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) 'Setup diagnostic must be one JSON object'
-  $names=@($document.RootElement.EnumerateObject()|ForEach-Object {$_.Name}|Sort-Object)
-  $hasNativeFailure=($names -join ',') -ceq 'exceptionType,hresult,nativeCommand,nativeExitCode,platform,schema,scriptLine,sourceCommit'
-  Assert-True ($hasNativeFailure -or ($names -join ',') -ceq 'exceptionType,hresult,platform,schema,scriptLine,sourceCommit') 'Setup diagnostic contains unexpected, duplicate or unpaired fields'
- }finally{if($document){$document.Dispose()};$inputStream.Dispose()}
- $record=$Utf8.GetString($bytes)|ConvertFrom-Json
- Assert-True ($record.schema -is [string] -and $record.sourceCommit -is [string] -and $record.platform -is [string] -and $record.schema -ceq 'bez.windows.setup.failure.v1' -and $record.sourceCommit -ceq $ExpectedCommit -and $record.platform -ceq $ExpectedPlatform) 'Setup diagnostic release identity differs'
- Assert-True ($record.exceptionType -is [string] -and $record.exceptionType.Length -le 256 -and $record.exceptionType -cmatch '^[A-Za-z_][A-Za-z0-9_.+`]*$') 'Setup diagnostic exception type is invalid'
- Assert-True (($record.hresult -is [int] -or $record.hresult -is [long]) -and $record.hresult -ge [int]::MinValue -and $record.hresult -le [int]::MaxValue -and ($record.scriptLine -is [int] -or $record.scriptLine -is [long]) -and $record.scriptLine -ge 0 -and $record.scriptLine -le 1000000) 'Setup diagnostic error metadata is invalid'
- if($hasNativeFailure){
-  Assert-True ($record.nativeCommand -is [string] -and @('runtime','profile','policy-sync','auto-update') -ccontains $record.nativeCommand -and ($record.nativeExitCode -is [int] -or $record.nativeExitCode -is [long]) -and $record.nativeExitCode -ge [int]::MinValue -and $record.nativeExitCode -le [int]::MaxValue) 'Setup diagnostic native failure metadata is invalid'
- }
- $destination=Join-Path $Directory 'setup-failure.json'
- $stream=[IO.File]::Open($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
- try{$stream.Write($bytes,0,$bytes.Length)}finally{$stream.Dispose()}
- return $true
-}
 function Copy-NativeInstallerDiagnostics([string]$App,[string]$Directory,[string[]]$Secrets) {
  if(-not (Test-Path -LiteralPath $App)){return}
  Assert-True (-not ((Get-Item -LiteralPath $App).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Native diagnostic parent must not be a reparse point'
- $names=@('native-command.json','native-install.json','setup-progress.json','tray-state.json','runtime-jobs/com.bezrabotnyi.bez-web.stdout.log','runtime-jobs/com.bezrabotnyi.bez-web.stderr.log','runtime-jobs/com.bezrabotnyi.bez-tray.stdout.log','runtime-jobs/com.bezrabotnyi.bez-tray.stderr.log')
+ $names=@('tray-state.json','runtime-jobs/com.bezrabotnyi.bez-web.stdout.log','runtime-jobs/com.bezrabotnyi.bez-web.stderr.log','runtime-jobs/com.bezrabotnyi.bez-tray.stdout.log','runtime-jobs/com.bezrabotnyi.bez-tray.stderr.log')
  $files=@()
  foreach($name in $names){
   $source=Join-Path $App $name
@@ -117,27 +87,6 @@ function Copy-NativeInstallerDiagnostics([string]$App,[string]$Directory,[string
   if($item.Length -gt $limit){
    # Never export a partial credential at the read boundary.
    $line=$text.LastIndexOf([char]10);$text=if($line -ge 0){$text.Substring(0,$line)}else{''}
-  }
-  if($name -ceq 'native-command.json'){
-   Assert-True ($item.Length -le 16384) 'Native command diagnostic is oversized'
-   $record=$text|ConvertFrom-Json
-   Assert-True (($record.PSObject.Properties.Name|Sort-Object) -join ',' -ceq 'command,nativeExitCode,observedAt,operation,output,phase,platform,schema,sourceCommit') 'Native command diagnostic fields differ'
-   Assert-True ($record.schema -ceq 'bez.windows.native.command.v1' -and $record.sourceCommit -ceq $ExpectedCommit -and $record.platform -ceq $ExpectedPlatform) 'Native command diagnostic release identity differs'
-  }
-  if($name -ceq 'native-install.json'){
-   Assert-True ($item.Length -le 4096) 'Native install receipt is oversized'
-   $record=$text|ConvertFrom-Json
-   Assert-True (($record.PSObject.Properties.Name|Sort-Object) -join ',' -ceq 'configurationDownloaded,desktopStarted,installedAt,platform,schema,sourceCommit,version') 'Native install receipt fields differ'
-   Assert-True ($record.schema -ceq 'bez.windows.install.v1' -and $record.sourceCommit -ceq $ExpectedCommit -and $record.platform -ceq $ExpectedPlatform) 'Native install receipt release identity differs'
-   $text=$record|Select-Object schema,sourceCommit,platform,desktopStarted,configurationDownloaded|ConvertTo-Json -Compress
-  }
-  if($name -ceq 'setup-progress.json'){
-   Assert-True ($item.Length -le 4096) 'Setup progress receipt is oversized'
-   $record=$text|ConvertFrom-Json
-   Assert-True (($record.PSObject.Properties.Name|Sort-Object) -join ',' -ceq 'nativeProcessId,phase,platform,processId,schema,sourceCommit,stderrCompleted,stdoutCompleted') 'Setup progress receipt fields differ'
-   Assert-True ($record.schema -ceq 'bez.windows.setup.progress.v1' -and $record.sourceCommit -ceq $ExpectedCommit -and $record.platform -ceq $ExpectedPlatform) 'Setup progress receipt release identity differs'
-   Assert-True (@('native-started','native-exited','native-output-drained','install-returned') -ccontains $record.phase -and $record.stdoutCompleted -is [bool] -and $record.stderrCompleted -is [bool]) 'Setup progress stage differs'
-   Assert-True (($record.processId -is [int] -or $record.processId -is [long]) -and $record.processId -gt 0 -and $record.processId -le [int]::MaxValue -and ($record.nativeProcessId -is [int] -or $record.nativeProcessId -is [long]) -and $record.nativeProcessId -ge 0 -and $record.nativeProcessId -le [int]::MaxValue) 'Setup progress process identity differs'
   }
   if($name -ceq 'tray-state.json'){
    Assert-True ($item.Length -le 1048576) 'Tray diagnostic is oversized'
@@ -179,8 +128,6 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
  $work=Join-Path $localAppData '.nsis-fixture'
  [void][IO.Directory]::CreateDirectory($work)
  $hostname='vpn.example.com';$origin='https://'+$hostname
- $activation=Join-Path (Split-Path -Parent $InstallerPath) 'activation.bezactivation'
- Assert-True (-not (Test-Path -LiteralPath $activation)) 'An activation sidecar already exists beside the built installer'
  $hosts=Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
  Assert-True (-not ((Get-Item -LiteralPath $hosts).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Hosts file must not be a reparse point'
  Write-SmokePhase 'installer-hosts-read-begin'
@@ -202,11 +149,11 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
  if($programsExisted){Assert-True (-not ((Get-Item -LiteralPath $programs).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Start Menu directory must not be a reparse point'}
  $shortcut=Join-Path $programs 'Bez.lnk'
  $shortcutBefore=if(Test-Path -LiteralPath $shortcut){[IO.File]::ReadAllBytes($shortcut)}else{$null}
- $result=[ordered]@{schema='bez.windows.nsis.acceptance.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;installerSha256=$installerHash;productionArtifactExecuted=$false;runtimePayloadUnchanged=$false;removalPassed=$false;activationAccepted=$false;freshConfigurationDownloaded=$false;installedRuntimePassed=$false;installedTrayPassed=$false;desktopRegistrationPassed=$false;authenticatedHttpsPassed=$false;ownedProcessesStopped=$false;hostsRestored=$false;proxyRestored=$false;desktopRegistrationRestored=$false;temporaryTrustStore='LocalMachine\Root';temporaryTrustThumbprint=$null;temporaryTrustVerified=$false;temporaryTrustRemoved=$false;setupFailureDiagnosticCollected=$false;passed=$false}
+ $result=[ordered]@{schema='bez.windows.nsis.acceptance.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;installerSha256=$installerHash;productionArtifactExecuted=$false;runtimePayloadUnchanged=$false;removalPassed=$false;invitationAccepted=$false;freshConfigurationDownloaded=$false;installedRuntimePassed=$false;installedTrayPassed=$false;desktopRegistrationPassed=$false;authenticatedHttpsPassed=$false;ownedProcessesStopped=$false;hostsRestored=$false;proxyRestored=$false;desktopRegistrationRestored=$false;temporaryTrustStore='LocalMachine\Root';temporaryTrustThumbprint=$null;temporaryTrustVerified=$false;temporaryTrustRemoved=$false;passed=$false}
  $errors=[Collections.Generic.List[string]]::new()
- $password=$null;$grant=$null;$token=$null
+ $password=$null;$code=$null;$token=$null
  $fixture=$null;$fixtureOut=$null;$fixtureError=$null;$certificate=$null;$key=$null;$store=$null;$trustAddAttempted=$false
- $hostsOwned=$null;$activationOwned=$false;$clientsStopped=$true;$runtimeStopped=$true;$uiLaunched=$false;$uiReceipt=$null;$proxyChanged=$false;$desktopMayExist=$false
+ $hostsOwned=$null;$clientsStopped=$true;$runtimeStopped=$true;$run=$null;$launched=$false;$proxyChanged=$false;$desktopMayExist=$false
  $bez=Join-Path $PayloadDir 'bez.exe'
  try {
   # Reserve/check both fixture sockets and the desktop listener before starting
@@ -243,11 +190,11 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   $result.temporaryTrustVerified=$true;$result.temporaryTrustThumbprint=$certificate.Thumbprint
   $password=[Guid]::NewGuid().ToString('N');$pfx=Join-Path $work 'fixture.pfx'
   [IO.File]::WriteAllBytes($pfx,$certificate.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx,$password))
-  $nonce=[byte[]]::new(16);[Security.Cryptography.RandomNumberGenerator]::Fill($nonce)
-  $grant='bezwin1.1.'+[DateTimeOffset]::UtcNow.AddMinutes(30).ToUnixTimeSeconds()+'.'+[Convert]::ToBase64String($nonce).TrimEnd('=').Replace('+','-').Replace('/','_')+'.'+[Guid]::NewGuid().ToString('N')+[Guid]::NewGuid().ToString('N')
+  $letters='0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+  $code=-join(1..16|ForEach-Object {$letters[[Security.Cryptography.RandomNumberGenerator]::GetInt32($letters.Length)]})
   $token='bez-nsis-fixture-'+[Guid]::NewGuid().ToString('N')
   $ready=Join-Path $work 'ready.json';$audit=Join-Path $Directory 'https-requests.jsonl';$config=Join-Path $work 'fixture.json'
-  Write-Json $config @{hostname=$hostname;runtime=$PayloadDir;pfx=$pfx;password=$password;grant=$grant;token=$token;ready=$ready;audit=$audit}
+  Write-Json $config @{hostname=$hostname;runtime=$PayloadDir;pfx=$pfx;password=$password;code=$code;token=$token;ready=$ready;audit=$audit}
   $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=(Get-Command node.exe).Source;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
   $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
   [void]$info.ArgumentList.Add((Join-Path $PSScriptRoot 'fixtures/windows-native-installer-server.mjs'));[void]$info.ArgumentList.Add($config)
@@ -288,37 +235,19 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   $addresses=@([Net.Dns]::GetHostAddresses($hostname))
   Write-SmokePhase 'installer-dns-lookup-end'
   Assert-True ($addresses.Count -gt 0 -and @($addresses|Where-Object {-not [Net.IPAddress]::IsLoopback($_)}).Count -eq 0) 'Installer hostname did not resolve exclusively to loopback'
-  $probe=Invoke-WebRequest -Uri ($origin+'/install/bez-windows?format=native') -NoProxy -SkipHttpErrorCheck -TimeoutSec 10
-  Assert-True ($probe.StatusCode -eq 401) 'Local TLS fixture did not reject missing activation authentication'
-  # Exercise the installer's actual PowerShell 5.1 TLS/default-proxy path too.
-  $preflight=Join-Path $work 'powershell51-preflight.ps1'
-  $preflightSource=@'
-param([string]$Origin)
-$ErrorActionPreference='Stop'
-[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-try {
- [void](Invoke-RestMethod -UseBasicParsing -TimeoutSec 10 -MaximumRedirection 0 -Uri ($Origin+'/install/bez-windows?format=native'))
- throw 'Unauthenticated native installer preflight unexpectedly succeeded'
-}catch {
- if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401){Write-Output '401'}else{throw}
-}
-'@
-  [IO.File]::WriteAllText($preflight,$preflightSource,$Utf8)
-  $probeShell=Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
-  if(-not (Test-Path -LiteralPath $probeShell)){$probeShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'}
-  $beforeProbe=@(Get-Content -LiteralPath $audit).Count
-  $nativeProbe=Invoke-Bounded -File $probeShell -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$preflight,'-Origin',$origin) -Seconds 15
-  $probeRequests=@(Get-Content -LiteralPath $audit|ForEach-Object {$_|ConvertFrom-Json})
-  Assert-True ($nativeProbe.Stdout.Trim() -ceq '401' -and $probeRequests.Count -gt $beforeProbe -and $probeRequests[-1].status -eq 401 -and $probeRequests[-1].loopback -and $probeRequests[-1].correctHost) 'Native PowerShell installer preflight did not reach the owned HTTPS fixture'
-  Write-Json $activation @{platform=$ExpectedPlatform;grant=$grant};$activationOwned=$true
-  $uiReceipt=Join-Path $Directory 'installer-ui.json'
-  $clientsStopped=$false;$runtimeStopped=$false;$uiLaunched=$true;$desktopMayExist=$true
-  [void](Invoke-Bounded -File (Join-Path $PSHOME 'pwsh.exe') -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'fixtures/windows-native-installer-ui.ps1'),'-Installer',$InstallerPath,'-Receipt',$uiReceipt,'-WindowTitle','Установка Bez','-ButtonText','Установить и подключить') -Seconds 180)
-  $ui=Get-Content -LiteralPath $uiReceipt -Raw|ConvertFrom-Json
-  Assert-True ($ui.passed -and $ui.activationAccepted -and $ui.installButtonClicked -and $ui.installerExitCode -eq 0 -and $ui.ownedInstallerProcessesStopped -and $ui.ownedBrowserProcessesStopped) 'Actual installer UI acceptance did not complete'
-  $result.productionArtifactExecuted=$true;$result.activationAccepted=$true
-  $installed=Get-Content -LiteralPath (Join-Path $App 'native-install.json') -Raw|ConvertFrom-Json
-  Assert-True ($installed.sourceCommit -ceq $ExpectedCommit -and $installed.version -ceq $ExpectedVersion -and $installed.platform -ceq $ExpectedPlatform -and $installed.desktopStarted -and $installed.configurationDownloaded) 'Real package did not complete a fresh native desktop installation'
+  $probe=Invoke-WebRequest -Uri ($origin+'/api/user/client-policy?schema=2') -NoProxy -SkipHttpErrorCheck -TimeoutSec 10
+  Assert-True ($probe.StatusCode -eq 401) 'Local TLS fixture let a stranger in'
+  # The site gives everybody the same file under a name of its own.
+  $personal=Join-Path $work ('BezVPN-'+($code -replace '(.{4})(?=.)','$1-')+' (1).exe')
+  Copy-Item -LiteralPath $InstallerPath -Destination $personal
+  $clientsStopped=$false;$runtimeStopped=$false;$launched=$true;$desktopMayExist=$true
+  $run=Invoke-PackedInstaller $personal 150
+  Write-Json (Join-Path $Directory 'installer-run.json') $run
+  Assert-True ($run.exitCode -eq 0 -and $run.processStopped -and $run.browserStopped) ('The packed installer did not finish: exit '+$run.exitCode+' '+$run.reason)
+  $result.productionArtifactExecuted=$true;$result.invitationAccepted=$true
+  $problem=Join-Path $App 'invitation-problem'
+  Assert-True (-not (Test-Path -LiteralPath $problem)) ('The invitation did not work: '+$(if(Test-Path -LiteralPath $problem){[IO.File]::ReadAllText($problem)}))
+  Assert-True ((Test-Path -LiteralPath (Join-Path $App 'config.json')) -and [IO.File]::ReadAllText((Join-Path $App 'auto-update')) -ceq "enabled=1`n") 'The installer did not load the servers or left updates off'
   $result.freshConfigurationDownloaded=$true
   $client=Get-Content -LiteralPath (Join-Path $App 'native-client.json') -Raw|ConvertFrom-Json
   Assert-True ($client.baseUrl -ceq $origin -and $client.configToken -ceq $token) 'Installed client did not consume authenticated provisioning'
@@ -383,7 +312,7 @@ try {
   $registration.startupExecuted=$true;$registration.phase='startup-executed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
   $result.desktopRegistrationPassed=$true
   $requests=@(Get-Content -LiteralPath $audit|ForEach-Object {$_|ConvertFrom-Json})
-  foreach($route in @('/install/bez-windows?format=native','/api/user/client-xray-config?mode=smart','/api/user/client-policy?schema=2')){
+  foreach($route in @('/join/CODE','/api/user/client-xray-config?mode=smart','/api/user/client-policy?schema=2')){
    Assert-True (@($requests|Where-Object {$_.path -ceq $route -and $_.status -eq 200 -and $_.authenticated -and $_.loopback -and $_.correctHost}).Count -gt 0) ('Actual installer omitted authenticated HTTPS request: '+$route)
   }
   $result.authenticatedHttpsPassed=$true
@@ -426,20 +355,13 @@ try {
    $runtimeStopped=$true
   }catch{$errors.Add('Runtime cleanup: '+$_.Exception.Message)}
   try {
-   $uiStopped=-not $uiLaunched
-   if($uiLaunched -and $uiReceipt -and (Test-Path -LiteralPath $uiReceipt)){
-    $cleanup=Get-Content -LiteralPath $uiReceipt -Raw|ConvertFrom-Json
-    $uiStopped=$cleanup.ownedInstallerProcessesStopped -eq $true -and $cleanup.ownedBrowserProcessesStopped -eq $true
-   }
+   $uiStopped=-not $launched -or ($run -and $run.processStopped -and $run.browserStopped)
    $clientsStopped=$runtimeStopped -and $uiStopped
    Assert-True $clientsStopped 'Installer, browser and runtime cleanup were not all independently confirmed; keep disposable runner isolated'
    $result.ownedProcessesStopped=$true
   }catch{$clientsStopped=$false;$errors.Add('Client cleanup proof: '+$_.Exception.Message)}
   try {
-   if($clientsStopped){$result.setupFailureDiagnosticCollected=Copy-InstallerFailureDiagnostic $App $Directory}
-  }catch{$errors.Add('Setup diagnostic could not be collected as a bounded record for this release')}
-  try {
-   $result.runtimeDiagnosticsCollected=@(Copy-NativeInstallerDiagnostics $App $Directory @($token,$grant,$password))
+   $result.runtimeDiagnosticsCollected=@(Copy-NativeInstallerDiagnostics $App $Directory @($token,$code,$password))
   }catch{$errors.Add('Native runtime diagnostics could not be collected as bounded allowlisted records')}
   try {
    if($fixture -and -not $fixture.HasExited){$fixture.Kill($true);Assert-True ($fixture.WaitForExit(5000)) 'HTTPS fixture survived cleanup'}
@@ -486,7 +408,6 @@ try {
    $result.temporaryTrustRemoved=$true
   }catch{$errors.Add('Trust cleanup: '+$_.Exception.Message)}
   if($store){$store.Dispose()};if($certificate){$certificate.Dispose()};if($key){$key.Dispose()};if($fixture){$fixture.Dispose()}
-  if($activationOwned){try{Remove-Item -LiteralPath $activation -Force -ErrorAction Stop}catch{$errors.Add('Activation cleanup: '+$_.Exception.Message)}}
   foreach($name in $names){[Environment]::SetEnvironmentVariable($name,$environment[$name],'Process')}
   $result.passed=$errors.Count -eq 0;$result.errors=$errors.ToArray()
   Write-Json (Join-Path $Directory 'installer-result.json') $result

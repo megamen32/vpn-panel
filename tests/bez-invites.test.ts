@@ -168,6 +168,9 @@ test("the button of the cabinet shows the link it was given", async () => {
   };
   const made = await press({ ok: true, json: async () => ({ link: "https://vpn.example/join/A" }) });
   assert.deepEqual(made, { link: "https://vpn.example/join/A", copy: { dataset: { copy: "https://vpn.example/join/A" }, hidden: false }, hidden: false, disabled: false });
+  const place = { href: "" }, file = { disabled: false, dataset: { invite: "/x", platform: "windows-x64" } };
+  await new Function("fetch", "location", "button", script + "; return personalFile(button);")(async () => ({ ok: true, json: async () => ({ link: "https://vpn.example/join/A" }) }), place, file);
+  assert.deepEqual([place.href, file.disabled], ["https://vpn.example/join/A/download/windows-x64", false]);
   const failed = await press({ ok: false, json: async () => ({ error: "Sign in first" }) });
   assert.equal(failed.link, "Ссылка не создалась: Sign in first");
   assert.equal(failed.copy.hidden, true);
