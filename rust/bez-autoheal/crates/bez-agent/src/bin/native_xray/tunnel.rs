@@ -132,6 +132,11 @@ impl Tunnel {
         if request.kill_switch {
             doors.keep_shut(request.socks_port)?;
         }
+        // A resolver that never learns of the card must not stop the tunnel.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !system::names_ready() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
         Ok(tunnel)
     }
     /// Whether a program gets through. The card is there a little before its

@@ -113,6 +113,10 @@ pub(super) fn ipv6() -> bool {
 pub(super) fn card_ready() -> bool {
     windows_network::card_exists(CARD)
 }
+/// The card comes with its name server.
+pub(super) fn names_ready() -> bool {
+    true
+}
 /// The card and all its settings go away together with sing-box, only the kill
 /// switch stays until somebody opens it.
 pub(super) fn clean() -> Result<()> {

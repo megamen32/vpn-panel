@@ -170,6 +170,46 @@ fn cards() -> BTreeSet<String> {
 pub(super) fn card_ready() -> bool {
     cards().contains(CARD)
 }
+/// sing-box tells systemd-resolved of its card in the background. Until then a
+/// name still goes to the home network, and a site gets the address from there.
+pub(super) fn names_ready() -> bool {
+    if !Path::new("/run/systemd/resolve").is_dir() {
+        return true;
+    }
+    match tool("resolvectl") {
+        Ok(program) => resolver_knows_card(&resolver_answer(&program).unwrap_or_default()),
+        // sing-box needs the same program, so nothing would come later either.
+        Err(_) => true,
+    }
+}
+/// What the resolver says about the card. It is not waited for longer than a
+/// second: a resolver that has been stopped may never answer.
+fn resolver_answer(program: &Path) -> Option<String> {
+    let mut asked = Command::new(program)
+        .args(["dns", CARD])
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while matches!(asked.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
+            let _ = asked.kill();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut answer = String::new();
+    asked.stdout.take()?.read_to_string(&mut answer).ok()?;
+    Some(answer)
+}
+/// Pure: `Link 6 (bezvpn0): 172.19.0.2` names a server for the card.
+fn resolver_knows_card(answer: &str) -> bool {
+    answer
+        .split_once("):")
+        .is_some_and(|(_, servers)| !servers.trim().is_empty())
+}
 
 fn ip(rule: &[String]) -> Result<()> {
     call(
@@ -480,6 +520,14 @@ pub fn execute(arguments: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Protects: "connected" is not said while names still go past the tunnel.
+    #[test]
+    fn a_resolver_that_does_not_know_the_card_yet_is_waited_for() {
+        assert!(!resolver_knows_card(""));
+        assert!(!resolver_knows_card("Link 6 (bezvpn0):\n"));
+        assert!(resolver_knows_card("Link 6 (bezvpn0): 172.19.0.2\n"));
+    }
 
     // Protects: the client gets no right beyond its own four commands.
     #[test]

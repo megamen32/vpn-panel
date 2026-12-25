@@ -161,6 +161,12 @@ if [[ -x /usr/lib/systemd/systemd-resolved ]]; then
   inside resolvectl dns card0 10.50.0.1 && inside resolvectl default-route card0 yes || fail "resolvectl"
   asks() { [[ $(inside curl --silent --max-time 4 --noproxy '*' "http://$1/") == "$2 "* ]]; }
   asks blocked.example router || fail "the resolver does not work without the VPN"
+  # On a busy computer the resolver learns of the tunnel late.
+  inside sh -c 'cat > /run/slow; cp /usr/bin/resolvectl /run/resolvectl; chmod 755 /run/slow; mount --bind /run/slow /usr/bin/resolvectl' <<'END'
+#!/bin/sh
+case " $* " in *" bezvpn0 "*) sleep 0.3;; esac
+exec /run/resolvectl "$@"
+END
   bezvpn connection vpn --unverified; : > "$work/home-names.log"; inside resolvectl flush-caches
   asks blocked.example site || fail "the resolver goes past the VPN"
   asks nas.lan router || fail "a computer of the home network has no name"
