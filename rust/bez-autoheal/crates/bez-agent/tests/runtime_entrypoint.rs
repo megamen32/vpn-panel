@@ -20,6 +20,9 @@ fn native_help_does_not_read_legacy_state() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("Usage:"));
 }
 
+/// On macOS and Windows a status always describes the installed client; the
+/// test of the installed facts below covers it.
+#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
 fn native_status_does_not_read_legacy_state() {
     let result = bez().arg("status").output().unwrap();
@@ -43,6 +46,8 @@ fn native_probe_reaches_native_entrypoint() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("service=telegram"));
 }
 
+/// On macOS and Windows the client is always there and this command is real.
+#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
 fn missing_platform_effect_fails_without_reading_or_writing_shadow_state() {
     let result = bez().args(["connection", "smart-dns"]).output().unwrap();
@@ -128,6 +133,8 @@ fn version_matches_installed_cli_and_auto_updater_contract() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1.3.3");
 }
 
+/// The bridge to the old script answers only where there is no client.
+#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
 fn installed_wrapper_preserves_human_cli_and_json_is_explicit() {
     use std::fs;

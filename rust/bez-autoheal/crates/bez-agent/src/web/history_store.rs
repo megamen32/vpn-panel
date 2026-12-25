@@ -381,15 +381,19 @@ impl Directory {
     }
 }
 
+#[cfg(windows)]
+const BUSY: io::ErrorKind = io::ErrorKind::PermissionDenied;
+#[cfg(target_os = "macos")]
+const BUSY: io::ErrorKind = io::ErrorKind::NotFound;
 fn lock(root: &Directory) -> Result<File> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let file = match root.open_file("endpoint-diagnostics-history.lock", true, false) {
             Ok(file) => file,
-            #[cfg(windows)]
-            Err(error)
-                if error.kind() == io::ErrorKind::PermissionDenied && Instant::now() < deadline =>
-            {
+            // Windows refuses while another writer holds the file. macOS answers
+            // "not found" to one of several writers that create it at once.
+            #[cfg(any(windows, target_os = "macos"))]
+            Err(error) if error.kind() == BUSY && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
             }

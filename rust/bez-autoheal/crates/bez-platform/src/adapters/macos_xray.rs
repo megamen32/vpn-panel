@@ -1318,9 +1318,10 @@ mod native_fd_tests {
         let (tun, mut wire) = UnixStream::pair().unwrap();
         send_tun_fd(&sender, "utun1", tun.as_raw_fd()).unwrap();
         let lease = receive_tun_fd(&receiver).unwrap();
+        // macOS refuses to change a socket whose other end is already closed.
+        wire.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         drop(tun);
         drop(lease);
-        wire.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         assert_eq!(wire.read(&mut [0u8; 1]).unwrap(), 0);
     }
 }

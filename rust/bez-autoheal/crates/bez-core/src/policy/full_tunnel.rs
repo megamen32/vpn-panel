@@ -246,6 +246,10 @@ pub fn tunnel(
         ],
         "route":{
             "rules":[
+                // sing-box now and then loses a question that comes while it still
+                // opens the conversation, and the program waits for five seconds.
+                // Reading the question first closes that gap.
+                {"network":"udp","port":53,"action":"sniff","sniffer":["dns"]},
                 {"port":53,"action":"hijack-dns"},
                 {"process_name":["xray","xray.exe"],"action":"route","outbound":"direct"},
                 {"ip_is_private":true,"action":"route","outbound":"direct"},
@@ -284,7 +288,7 @@ pub fn tunnel(
             let route = config["route"]["rules"].as_array_mut();
             if let Some(route) = route {
                 route.insert(
-                    1,
+                    2,
                     json!({"ip_cidr":near,"port":[443,853],"action":"reject"}),
                 );
                 route.push(json!({"ip_cidr":near,"action":"route","outbound":"direct"}));
@@ -451,7 +455,8 @@ mod tests {
         assert_eq!(near[0]["domain"], json!(["vpn.example"]));
         assert_eq!(config["dns"]["final"], "far");
         assert_eq!(config["dns"]["servers"][1]["detour"], "engine");
-        assert_eq!(config["route"]["rules"][0]["action"], "hijack-dns");
+        let first = |rule: usize| config["route"]["rules"][rule]["action"].clone();
+        assert_eq!([first(0), first(1)], ["sniff", "hijack-dns"]);
         assert_eq!(config["route"]["final"], "engine");
         assert_eq!(
             config["inbounds"][0]["route_exclude_address"],
@@ -621,7 +626,7 @@ mod tests {
         assert_eq!(config["dns"]["rules"][3]["domain"], json!(["one.test"]));
         // The resolver itself stays reachable, but not past our answers.
         let route = config["route"]["rules"].as_array().unwrap();
-        assert_eq!(route[1]["action"], "reject");
+        assert_eq!(route[2]["action"], "reject");
         assert_eq!(route.last().unwrap()["outbound"], "direct");
     }
     #[test]

@@ -468,8 +468,16 @@ pub fn compile_smart_dns_config(
         json!({"type": "direct", "tag": "dns", "listen": SMART_DNS_LOCAL, "listen_port": resolver_port}),
         json!({"type": "tun", "tag": "sites", "address": ["172.31.255.249/30"], "auto_route": true, "route_address": [format!("{SMART_DNS_SITE_IP}/32"), SMART_DNS_VIRTUAL_NET], "stack": "system"}),
     ];
+    let listeners = if platform == "windows" {
+        json!(["dns", "dns6"])
+    } else {
+        json!(["dns"])
+    };
     let mut route_rules = vec![
-        json!({"inbound": ["dns"], "action": "hijack-dns"}),
+        // sing-box now and then loses a question that comes while it still opens
+        // the conversation. Reading the question first closes that gap.
+        json!({"inbound": listeners, "network": "udp", "action": "sniff", "sniffer": ["dns"]}),
+        json!({"inbound": listeners, "action": "hijack-dns"}),
         json!({"inbound": ["sites"], "ip_cidr": [format!("{SMART_DNS_SITE_IP}/32")], "action": "sniff", "sniffer": ["tls", "http"]}),
     ];
     route_rules.extend(sites);
@@ -485,9 +493,8 @@ pub fn compile_smart_dns_config(
             json!({"type": "direct", "tag": "dns6", "listen": "::1", "listen_port": 53}),
         );
         inbounds.last_mut().unwrap()["interface_name"] = json!("Bez Smart DNS");
-        route_rules[0]["inbound"] = json!(["dns", "dns6"]);
         route_rules.insert(
-            1,
+            2,
             json!({"inbound": ["sites"], "port": [53], "action": "hijack-dns"}),
         );
     }
@@ -1319,8 +1326,8 @@ mod compiler_tests {
         assert_eq!(config["inbounds"][1]["tag"], "dns6");
         assert_eq!(config["inbounds"][2]["interface_name"], "Bez Smart DNS");
         assert_eq!(
-            config["route"]["rules"][0]["inbound"],
-            json!(["dns", "dns6"])
+            [0, 1].map(|rule| &config["route"]["rules"][rule]["inbound"]),
+            [&json!(["dns", "dns6"]); 2]
         );
     }
 }

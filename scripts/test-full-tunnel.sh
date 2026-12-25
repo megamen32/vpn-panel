@@ -64,6 +64,19 @@ try: wire.sendto(question if port == 53 else b"hello ", (address, port)); print(
 except OSError as error: sys.exit(str(error))
 PY
 at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through the VPN"
+# One lost question is five seconds of waiting for a site.
+cat > "$work/names.py" <<'PY'
+import socket, sys
+lost = 0
+for number in range(20000):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as wire:
+        wire.settimeout(1); wire.connect(("172.19.0.2", 53))
+        wire.send(number.to_bytes(2, "big") + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07blocked\x07example\x00\x00\x01\x00\x01")
+        try: wire.recv(512)
+        except TimeoutError: lost += 1
+if lost: sys.exit(f"{lost} questions of 20000 got no answer")
+PY
+at_home python3 -I "$work/names.py" || fail "questions about names are lost"
 if at_home python3 -I "$work/ask.py" bound 10.50.0.1 53 2>/dev/null; then fail "a program tied to the card asked the home network"; fi
 sleep 0.5
 grep 'query\[' "$work/home-names.log" | grep -vE '(server\.example|nas\.lan) ' && fail "the home network heard the name of a site"

@@ -141,6 +141,13 @@ try{
  if((Sum (Join-Path $App 'bin\xray.exe')) -cne (Sum (Join-Path $NewFolder 'xray.exe'))){throw 'the engine is not the new one'}
  $after=Settings
  if($after -cne $settings){throw ('the update changed the settings: '+$settings+' -> '+$after)}
+ # The page and the tray come back a moment before the update writes its last word.
+ Within 60 {-not (Test-Path -LiteralPath (Join-Path $App 'auto-update-request'))} 'the update does not end'
+ Say 'The next wish to update is heard'
+ [void](Client @('auto-update','now'))
+ $watcher=Get-Content -LiteralPath (Join-Path $App 'runtime-jobs\com.bezrabotnyi.bez-auto-update.json') -Raw|ConvertFrom-Json
+ if($watcher.executable -notmatch $NewCommit){throw 'the old version still looks for updates'}
+ Within 60 {-not (Test-Path -LiteralPath (Join-Path $App 'auto-update-request'))} 'the second look for an update does not end'
 
  Say 'An update that was cut off'
  $bez=Join-Path $NewFolder 'bez.exe'

@@ -33,6 +33,15 @@ pub(super) fn ensure_service(label: &str, _enable: bool) -> Result<()> {
     };
     let root = native_cli::state_dir()?;
     os::secure_directory(&root)?;
+    let program = stable_binary(binary)?;
+    // The watcher outlives the update that it made. Until it was replaced, every
+    // later wish to update was refused because of its old release.
+    if label == UPDATE_LABEL
+        && os::job_running(&root, label)?.is_some()
+        && !os::job_uses_executable(&root, label, &program)?
+    {
+        os::stop_job(&root, label)?;
+    }
     let environment = vec![
         (
             "BEZ_DESKTOP_STATE_DIR".to_owned(),
@@ -50,7 +59,7 @@ pub(super) fn ensure_service(label: &str, _enable: bool) -> Result<()> {
     os::start_job(
         &root,
         label,
-        &stable_binary(binary)?,
+        &program,
         &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         &environment,
     )?;
