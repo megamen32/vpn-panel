@@ -5,6 +5,8 @@ mod account_page;
 mod clash;
 #[path = "happ.rs"]
 mod happ;
+#[path = "server_data.rs"]
+mod server_data;
 #[path = "sing_box.rs"]
 mod sing_box;
 #[path = "xray.rs"]
@@ -47,18 +49,13 @@ struct Secure {
     defaults: Defaults,
     happ: Provider,
 }
-#[derive(Deserialize)]
-struct Greetings {
-    pools: HashMap<String, Vec<String>>,
-    names: HashMap<String, String>,
-}
 struct Context {
-    catalog: Option<happ::Catalog>,
+    catalog: happ::Catalog,
     geo: std::path::PathBuf,
     store: Store,
     base: String,
     secure: Secure,
-    greetings: Greetings,
+    greetings: server_data::Greetings,
 }
 pub(super) async fn configure(
     app: Router,
@@ -70,17 +67,10 @@ pub(super) async fn configure(
         return Ok(app);
     };
     let secure = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-    let greetings = match std::env::var_os("BEZ_GREETINGS_FILE") {
-        Some(path) => serde_json::from_slice(&tokio::fs::read(path).await?)?,
-        None => Greetings {
-            pools: HashMap::new(),
-            names: HashMap::new(),
-        },
-    };
-    let catalog = match std::env::var_os("BEZ_CATALOG_FILE") {
-        Some(path) => Some(serde_json::from_slice(&tokio::fs::read(path).await?)?),
-        None => None,
-    };
+    let infra = serde_json::from_slice(&tokio::fs::read(server_data::file()).await?)?;
+    let broken = || std::io::Error::other("invalid infrastructure configuration");
+    let greetings = server_data::greetings(&infra).ok_or_else(broken)?;
+    let catalog = server_data::catalog(&infra).ok_or_else(broken)?;
     let state = Arc::new(Context {
         catalog,
         geo,
@@ -98,6 +88,8 @@ pub(super) async fn configure(
             .route("/sub/:token/clash", get(text))
             .route("/sub/:token/v2ray", get(text))
             .route("/sub/:token/happ", get(text))
+            // A subscription carries the keys of its owner.
+            .layer(axum::middleware::map_response(super::bootstrap::no_store))
             .merge(happ::routes())
             .merge(account_page::routes())
             .with_state(state),
@@ -258,7 +250,7 @@ fn routing(base: &str, rules: &[RoutingRule]) -> String {
     format!("happ://routing/onadd/{}", STANDARD.encode(data.to_string()))
 }
 fn announce(
-    g: &Greetings,
+    g: &server_data::Greetings,
     login: &str,
     name: &str,
     day: usize,

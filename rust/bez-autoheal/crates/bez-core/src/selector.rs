@@ -1,4 +1,4 @@
-//! Pure Xray outbound selection plans for the macOS Bez runtime.
+//! Pure Xray outbound selection plans for the macOS BezVPN runtime.
 //!
 //! The legacy macOS controller kept route selection, Xray API calls, and
 //! process management together.  This module keeps only the deterministic
@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
-const COUNTRY_POLICY_GROUPS: [&str; 2] = ["bez-all", "bez-de"];
 const MAX_XRAY_LABEL_LENGTH: usize = 128;
 
 pub type OutboundTag = String;
@@ -204,43 +203,6 @@ pub fn auto_groups(
     groups
 }
 
-/// Restore base-config candidates without widening an explicit country policy.
-pub fn effective_auto_groups(
-    config: &SelectorConfigInput,
-    base: &SelectorConfigInput,
-) -> BTreeMap<BalancerTag, Vec<OutboundTag>> {
-    let mut groups = auto_groups(config, true);
-    let configured_groups = auto_groups(base, true);
-    let base_selectors = base
-        .balancers
-        .iter()
-        .filter_map(|balancer| Some((balancer.tag.as_ref()?.clone(), balancer.selectors.clone())))
-        .collect::<BTreeMap<_, _>>();
-
-    for balancer in &config.balancers {
-        let Some(group) = balancer.tag.as_ref() else {
-            continue;
-        };
-        if COUNTRY_POLICY_GROUPS.contains(&group.as_str())
-            && base_selectors.get(group) != Some(&balancer.selectors)
-        {
-            groups.remove(group);
-        }
-    }
-
-    for (group, candidates) in &mut groups {
-        let Some(configured) = configured_groups.get(group) else {
-            continue;
-        };
-        for candidate in configured {
-            if !candidates.contains(candidate) {
-                candidates.push(candidate.clone());
-            }
-        }
-    }
-    groups
-}
-
 /// Create the pure two-phase selector plan from a fresh `bi` observation.
 pub fn prepare_selection(
     config: &SelectorConfigInput,
@@ -395,21 +357,6 @@ pub fn verify_commit(
         Ok(())
     } else {
         Err(SelectorPlanError::CommitReadbackMismatch)
-    }
-}
-
-/// Verify the readback after the adapter applies `PreparedSelection::rollback`.
-pub fn verify_rollback(
-    prepared: &PreparedSelection,
-    observed: &SelectorObservation,
-) -> Result<(), SelectorPlanError> {
-    let Some(rollback) = prepared.rollback.as_ref() else {
-        return Ok(());
-    };
-    if observed.override_tag == rollback.previous_override {
-        Ok(())
-    } else {
-        Err(SelectorPlanError::RollbackReadbackMismatch)
     }
 }
 

@@ -112,10 +112,10 @@
     "sync": "Синхронизировать hosts"
   },
   "statusLabels": {
-    "ready": "Bez: подключено",
-    "off": "Bez: выключено",
-    "degraded": "Bez: проверьте соединение",
-    "unknown": "Bez: состояние неизвестно"
+    "ready": "BezVPN: подключено",
+    "off": "BezVPN: выключено",
+    "degraded": "BezVPN: проверьте соединение",
+    "unknown": "BezVPN: состояние неизвестно"
   },
   "confirmationUi": {
     "title": "Предупреждение",
@@ -217,7 +217,7 @@
       "id": "release",
       "kind": "status",
       "labelPath": "clientVersion",
-      "labelPrefix": "Bez "
+      "labelPrefix": "BezVPN "
     },
     {
       "id": "update-state",
@@ -240,7 +240,7 @@
     {
       "id": "open",
       "kind": "action",
-      "label": "Открыть Bez",
+      "label": "Открыть BezVPN",
       "local": "open"
     },
     {
@@ -364,7 +364,7 @@
         {
           "id": "stop-all-bez-tunnels",
           "kind": "action",
-          "label": "Остановить все туннели Bez",
+          "label": "Остановить все туннели BezVPN",
           "action": "stop-all-bez-tunnels"
         }
       ]
@@ -378,7 +378,7 @@
     {
       "id": "upgrade",
       "kind": "action",
-      "label": "Обновить Bez",
+      "label": "Обновить BezVPN",
       "action": "upgrade"
     },
     {

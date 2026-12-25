@@ -81,7 +81,7 @@ impl Context {
             match hosts_probe_decision(exit, &status, confirmed) {
                 HostsProbeDecision::TlsFailure => return Err("TLS certificate verification failed; hosts unchanged".into()),
                 HostsProbeDecision::Confirmation => return Err(format!("BEZ_CONFIRM_HOSTS_UNVERIFIED: Проверка HTTPS для {target} ({ip}) не прошла. Записи hosts пока не изменены.")),
-                HostsProbeDecision::Confirmed => eprintln!("bez: applying explicitly confirmed hosts target {target} without successful HTTPS verification"),
+                HostsProbeDecision::Confirmed => eprintln!("BezVPN: applying explicitly confirmed hosts target {target} without successful HTTPS verification"),
                 HostsProbeDecision::Verified => {}
             }
             render_hosts_block(

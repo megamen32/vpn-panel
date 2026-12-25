@@ -6,8 +6,9 @@ import path from "node:path";
 import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {existsSync} from "node:fs";
-import {copyDesktopInstallers,installerPlatforms,releasePlatforms} from "../scripts/desktop-installer-artifacts.mjs";
-import {parseArgs,verifyFile,macosNativeComponentSource,windowsInstallerSource,windowsArchiveExtractionSource,carriesIcon,macosIconset,macosAppPlist} from "../scripts/build-desktop-installers.mjs";
+import {copyDesktopInstallers,installerPlatforms,packageName,releasePlatforms} from "../scripts/desktop-installer-artifacts.mjs";
+import {parseArgs,verifyFile,windowsInstallerSource,windowsArchiveExtractionSource,carriesIcon,macosIconset,macosAppPlist} from "../scripts/build-desktop-installers.mjs";
+import {installerFilename,type DesktopPlatform} from "../src/bez-desktop-installers.js";
 const sha="a".repeat(40),version="1.3.0";
 test("release staging CLI parses installer selection without starting a build",()=>{
  const noInstallers=spawnSync(process.execPath,[
@@ -45,6 +46,13 @@ test("all desktop packages are bound to exact release bytes and source before pu
   await assert.rejects(verifyFile(windows,"0".repeat(64)),/SHA-256 mismatch/);
  }finally{await rm(root,{recursive:true,force:true})}
 });
+test("the build and the site name one file for a version: BezVPN since 1.5.0, Bez before",()=>{
+ const name=(version:string,platform:DesktopPlatform)=>{const file=packageName(version,platform);assert.equal(installerFilename(version,platform),file);return file;};
+ assert.equal(name("1.4.5","windows-x64"),"Bez-1.4.5-windows-x64.exe");
+ assert.equal(name("1.5.0","windows-x64"),"BezVPN-1.5.0-windows-x64.exe");
+ assert.equal(name("1.10.0","macos-arm64"),"BezVPN-1.10.0-macos-arm64.pkg");
+ assert.equal(name("2.0.0","linux-arm64"),"BezVPN-2.0.0-linux-arm64.tar.gz");
+});
 test("a release can publish an explicit subset of desktop packages",async()=>{
  assert.equal(installerPlatforms(undefined),undefined);
  assert.deepEqual(releasePlatforms("1.4.5"),["macos-arm64","macos-x64","windows-arm64","windows-x64"]);
@@ -68,30 +76,6 @@ test("a release can publish an explicit subset of desktop packages",async()=>{
   const incomplete=installerPlatforms("macos-x64,windows-x64");
   await assert.rejects(copyDesktopInstallers(source,path.join(root,"mixed"),{commit:sha,version,platforms:incomplete}),/Every requested/);
  }finally{await rm(root,{recursive:true,force:true})}
-});
-
-import {bezMacInstallerScript} from "../src/macos-installer.js";
-import {macNetworkTool} from "../src/macos-network-services.js";
-import {macosSmartDnsPreferences} from "../src/macos-smart-dns.js";
-import {macosNetworkControlSwift} from "../src/macos-network-control.js";
-
-test("packaged Swift sources match the exact generated CLI heredoc bytes", () => {
-  const cli=bezMacInstallerScript("https://fixture.invalid","fixture-token");
-  const entries=[
-    ["network-services","BEZ_SERVICE_SWIFT",macNetworkTool],
-    ["smart-dns-preferences","BEZ_SMART_DNS_SWIFT",macosSmartDnsPreferences],
-    ["bez-network-control","BEZ_NETWORK_CONTROL_SWIFT",macosNetworkControlSwift],
-  ];
-  for(const [name,marker,source] of entries){
-    const start=cli.indexOf("<<'"+marker+"'\n");
-    assert.ok(start>=0,"missing generated heredoc "+marker);
-    const bodyStart=start+("<<'"+marker+"'\n").length;
-    const end=cli.indexOf("\n"+marker+"\n",bodyStart);
-    assert.ok(end>bodyStart,"missing heredoc terminator "+marker);
-    const staged=cli.slice(bodyStart,end)+"\n";
-    assert.equal(macosNativeComponentSource(name,source),staged,name);
-  }
-  assert.throws(()=>macosNativeComponentSource("unknown",""),/Unknown/);
 });
 
 

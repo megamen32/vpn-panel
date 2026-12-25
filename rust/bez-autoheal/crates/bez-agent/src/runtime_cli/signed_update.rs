@@ -2,14 +2,12 @@
 //! downloads what is not here yet and hands a checked folder to the installer.
 //! It does not matter who gives the files, only who signed the list.
 use super::*;
-#[cfg(any(target_os = "linux", windows))]
-use bez_platform::policy::release::TUNNEL_PROGRAM;
 use bez_platform::policy::release::{
-    file_name, offer, Offer, Place, Release, ENGINE, PROGRAMS, TUNNEL,
+    engine, file_name, offer, Offer, Place, Release, ENGINE, PROGRAMS,
 };
-use bez_platform::release_files::{is_part, read, trusted};
 #[cfg(any(target_os = "linux", windows))]
-use bez_platform::release_files::{LIST, SIGNATURE};
+use bez_platform::policy::release::{TUNNEL, TUNNEL_PROGRAM};
+use bez_platform::release_files::{self, is_part, read, trusted, LIST, SIGNATURE};
 
 const PUBLIC_RELEASES: &str = "megamen32/vpn-panel";
 const DOWNLOADS: &str = "downloads";
@@ -27,15 +25,31 @@ pub(super) struct Found {
     signed: (String, String),
 }
 impl Found {
+    /// Installs the client and takes the administrator's part along.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) fn settle(&self, install: impl FnOnce() -> Result<String>) -> Result<String> {
+        let out = install()?;
+        self.give_to_administrator()?;
+        Ok(out)
+    }
+    /// The programs of the Mac run together with those of its package, so the
+    /// package goes first, and it goes back when the client does.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub(super) fn settle(&self, install: impl FnOnce() -> Result<String>) -> Result<String> {
+        let renewed = self.give_to_administrator()?;
+        let out = install();
+        // After a good update a leftover only takes space until the next one.
+        match (&out, renewed.then(|| macos::package_follows(out.is_ok()))) {
+            (Err(reason), Some(Err(second))) => Err(format!("{reason}; {second}").into()),
+            _ => out,
+        }
+    }
     /// The administrator's part takes this version too. The client already has
     /// all the files of it.
     #[cfg(any(target_os = "linux", windows))]
     pub(super) fn give_to_administrator(&self) -> Result<()> {
         native_cli::full_tunnel::renew(&self.release, |folder| {
-            let _ = fs::remove_dir_all(folder);
-            fs::create_dir_all(folder)?;
-            fs::write(folder.join(LIST), &self.signed.0)?;
-            fs::write(folder.join(SIGNATURE), &self.signed.1)?;
+            self.lay_list(folder)?;
             for part in [TUNNEL_PROGRAM, TUNNEL] {
                 let from = installed(&self.release, part).ok_or("клиент не установлен")?;
                 fs::copy(from, folder.join(file_name(&self.release.platform, part)))?;
@@ -44,32 +58,49 @@ impl Found {
         })
         .map_err(|error| format!("системная часть BezVPN не обновилась: {error}").into())
     }
-    /// The Mac has no such part yet, its helpers come with the package.
+    /// On the Mac this is the whole installed package. One that is older than
+    /// 1.5.0 cannot do it, there the person installs the new package. Says
+    /// whether the package has changed.
     #[cfg(not(any(target_os = "linux", windows)))]
-    pub(super) fn give_to_administrator(&self) -> Result<()> {
-        Ok(())
+    pub(super) fn give_to_administrator(&self) -> Result<bool> {
+        if self.package_has_it() || !macos::package_renews_itself() {
+            return Ok(false);
+        }
+        let folder = native_cli::state_dir()?.join("administrator-update");
+        let result = self
+            .lay_package(&folder)
+            .and_then(|()| macos::renew_package(&folder));
+        let _ = fs::remove_dir_all(&folder);
+        result.map_err(|error| format!("системная часть BezVPN не обновилась: {error}"))?;
+        if !self.package_has_it() {
+            return Err("на диске осталась прежняя версия системной части BezVPN".into());
+        }
+        Ok(true)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn package_has_it(&self) -> bool {
+        let package = Path::new(ROOT_PACKAGE);
+        !package.with_file_name("renewal-unfinished").exists()
+            && release_files::complete(&self.release, package).is_ok()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn lay_package(&self, folder: &Path) -> Result<()> {
+        let downloads = fetch(self)?;
+        self.lay_list(folder)?;
+        self.release.parts.iter().try_for_each(|(name, part)| {
+            let to = folder.join(file_name(&self.release.platform, name));
+            same_file(&downloads.join(&part.sha256), &to)
+        })
+    }
+    fn lay_list(&self, folder: &Path) -> Result<()> {
+        let _ = fs::remove_dir_all(folder);
+        fs::create_dir_all(folder)?;
+        fs::write(folder.join(LIST), &self.signed.0)?;
+        Ok(fs::write(folder.join(SIGNATURE), &self.signed.1)?)
     }
 
-    /// The programs, as the installed client describes them.
     pub(super) fn manifest(&self) -> Manifest {
-        let artifacts = PROGRAMS
-            .iter()
-            .filter_map(|name| {
-                let part = self.release.parts.get(*name)?;
-                let artifact = runtime_update::Artifact {
-                    sha256: part.sha256.clone(),
-                    bytes: part.bytes,
-                };
-                Some(((*name).to_owned(), artifact))
-            })
-            .collect();
-        Manifest {
-            schema: runtime_update::SCHEMA.into(),
-            version: self.release.version.clone(),
-            source_commit: self.release.commit.clone(),
-            platform: self.release.platform.clone(),
-            artifacts,
-        }
+        release_files::manifest(&self.release)
     }
 }
 
@@ -176,16 +207,17 @@ pub(super) fn engine_is(release: &Release, bin: &Path) -> bool {
     })
 }
 fn engine_parts(release: &Release) -> impl Iterator<Item = &'static str> + '_ {
-    ENGINE
-        .into_iter()
-        .chain([TUNNEL])
-        .filter(|part| release.parts.contains_key(*part))
+    engine(&release.platform).filter(|part| release.parts.contains_key(*part))
 }
 fn installed(release: &Release, part: &str) -> Option<PathBuf> {
     let name = file_name(&release.platform, part);
     if PROGRAMS.contains(&part) {
         let programs = runtime_update::current_directory(&runtime_root().ok()?).ok()??;
         return Some(programs.join(name));
+    }
+    // The rest is only in the package.
+    if cfg!(target_os = "macos") && !ENGINE.contains(&part) {
+        return Some(Path::new(ROOT_PACKAGE).join(name));
     }
     Some(native_cli::state_dir().ok()?.join("bin").join(name))
 }
@@ -233,9 +265,9 @@ fn same_file(from: &Path, to: &Path) -> Result<()> {
     }
     Ok(())
 }
-/// Gathers the version in `stage`: the programs with their manifest, and the
-/// engine in a folder of its own. Files that did not change are not downloaded.
-pub(super) fn gather(found: &Found, stage: &Path) -> Result<Vec<String>> {
+/// Has every file of the version in one folder, under their sums. Files that
+/// did not change are not downloaded.
+fn fetch(found: &Found) -> Result<PathBuf> {
     let release = &found.release;
     let downloads = runtime_root()?.join(DOWNLOADS);
     fs::create_dir_all(&downloads)?;
@@ -258,13 +290,21 @@ pub(super) fn gather(found: &Found, stage: &Path) -> Result<Vec<String>> {
                 .map_err(|error| format!("файл обновления {name} не скачался: {error}"))?,
         }
     }
+    Ok(downloads)
+}
+/// Gathers the version in `stage`: the programs with their manifest, and the
+/// engine in a folder of its own.
+pub(super) fn gather(found: &Found, stage: &Path) -> Result<Vec<String>> {
+    let release = &found.release;
+    let downloads = fetch(found)?;
     let engine = stage.join(NEW_ENGINE);
     fs::create_dir_all(&engine)?;
-    for (name, part) in &release.parts {
-        let program = PROGRAMS.contains(&name.as_str());
+    let own = || PROGRAMS.into_iter().chain(engine_parts(release));
+    for name in own() {
+        let program = PROGRAMS.contains(&name);
         let folder = if program { stage } else { &engine };
         let to = folder.join(file_name(&release.platform, name));
-        same_file(&downloads.join(&part.sha256), &to)?;
+        same_file(&downloads.join(&release.parts[name].sha256), &to)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -288,7 +328,7 @@ pub(super) fn gather(found: &Found, stage: &Path) -> Result<Vec<String>> {
             &folder.join(file_name(&release.platform, part)),
         )
     };
-    if let Some(part) = release.parts.keys().find(|part| !both(part)) {
+    if let Some(part) = own().find(|part| !both(part)) {
         return Err(format!("файл обновления {part} изменился на диске").into());
     }
     write_private(

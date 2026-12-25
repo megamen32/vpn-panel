@@ -151,6 +151,9 @@ fn journal(root: &Path) -> Result<Option<ProxyJournal>> {
     Ok(Some(value))
 }
 pub(super) fn refusal(words: &[&str]) -> Option<&'static str> {
+    if matches!(words, ["source", "reserve", ..]) {
+        return Some("Запасной путь на Windows пока недоступен: для неё нет сборки WhiteTransport");
+    }
     refusal_without_network_services(words)
 }
 pub(super) fn apply_proxy(root: &Path, mode: &str) -> Result<()> {
@@ -161,7 +164,7 @@ pub(super) fn apply_proxy(root: &Path, mode: &str) -> Result<()> {
     let desktop = DesktopSnapshot::read(root)?;
     let pid = engine_identity(root)?;
     if !os::tcp_listeners_owned(pid, &[desktop.http_port, desktop.socks_port])? {
-        return Err("local proxy listeners do not belong to Bez".into());
+        return Err("local proxy listeners do not belong to BezVPN".into());
     }
     // Reconcile an earlier transaction first; it preserves external changes.
     if journal(root)?.is_some() {

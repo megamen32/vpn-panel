@@ -191,11 +191,12 @@ fn config(
         .collect::<Vec<_>>();
     let de = if de.is_empty() { vec!["block"] } else { de };
     let mut groups = publication["groups"].as_array()?.clone();
-    let mut rules = vec![
-        json!({"type":"field","ruleTag":"bez-control-direct","ip":[c.control],"outboundTag":"direct"}),
-    ];
+    let mut rules = Vec::new();
+    if !c.control.is_empty() {
+        rules.push(json!({"type":"field","ruleTag":"bez-control-direct","ip":c.control,"outboundTag":"direct"}));
+    }
     rules.extend(direct());
-    rules.push(json!({"type":"field","domain":["domain:local","domain:lan","full:localhost","domain:example.com"],"outboundTag":"direct"}));
+    rules.push(json!({"type":"field","domain":c.local,"outboundTag":"direct"}));
     let mut domains = Vec::new();
     let mut ips = Vec::new();
     let mut balancers = Vec::new();
@@ -428,7 +429,7 @@ async fn read(
     if policy && !matches!(q.schema.as_deref(), None | Some("1" | "2")) {
         return bad("unsupported policy schema");
     }
-    let c = ctx.catalog.as_ref().ok_or(UNAVAILABLE)?;
+    let c = &ctx.catalog;
     let rows = endpoints(&ctx, client).await?;
     let now = std::time::UNIX_EPOCH
         .elapsed()
@@ -450,7 +451,7 @@ async fn read(
         if let Some(time) = p.updated {
             doc["updatedAt"] = json!(time);
         }
-        doc["protectedDirectCidrs"] = json!([c.control]);
+        doc["protectedDirectCidrs"] = json!(c.control);
         doc["routeCatalog"] = routes;
         doc["bezRecommendations"] = if q.schema.as_deref() == Some("2") {
             let labels = assigned

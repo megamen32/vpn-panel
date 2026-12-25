@@ -1,8 +1,11 @@
+use super::package_renewal;
 use super::policy::{Ipv4Net, Policy};
+use bez_core::policy::release::{Release, TUNNEL};
 use bez_platform::adapters::macos_xray::{
     prepare_native_tun_config, send_tun_fd, MacosXrayAdapter, MacosXrayPlan, XrayStatus,
     NATIVE_XRAY_ROUTE_SETUP_TIMEOUT,
 };
+use bez_platform::release_files;
 use std::ffi::{CStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -41,6 +44,27 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             lend(owner_argument(uid)?)?;
             Ok(0)
         }
+        ["renewal-check", "--owner-uid", uid] => {
+            read_policy(owner_argument(uid)?)?;
+            if release_files::trusted().is_empty() {
+                return Err("в этой сборке нет ключа обновлений, она не обновляется сама".into());
+            }
+            Ok(0)
+        }
+        ["renew", "--owner-uid", uid] => {
+            renew(owner_argument(uid)?)?;
+            Ok(0)
+        }
+        ["renewal-back", "--owner-uid", uid] => {
+            read_policy(owner_argument(uid)?)?;
+            package_renewal::back(Path::new(SUPPORT), settle_in)?;
+            Ok(0)
+        }
+        ["renewal-done", "--owner-uid", uid] => {
+            read_policy(owner_argument(uid)?)?;
+            package_renewal::done(Path::new(SUPPORT))?;
+            Ok(0)
+        }
         ["run", binary, config] => run(Path::new(binary), Path::new(config)),
         ["status", config] => status(Path::new(config)),
         ["--help"] => {
@@ -49,6 +73,50 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
         }
         _ => Err("unsupported native Xray arguments".into()),
     }
+}
+
+/// Takes the signed version from the folder that comes by the standard input.
+/// The setup of the package gives its rights to whoever sits at the computer,
+/// so the update waits until this is the person who asks.
+fn renew(owner: u32) -> Result<()> {
+    read_policy(owner)?;
+    let at_the_computer = fs::metadata("/dev/console").map_err(|error| error.to_string())?;
+    if at_the_computer.uid() != owner {
+        return Err("системная часть обновится, когда вы войдёте в систему".into());
+    }
+    let mut folder = Vec::new();
+    std::io::stdin()
+        .take(4096)
+        .read_to_end(&mut folder)
+        .map_err(|error| error.to_string())?;
+    let folder = PathBuf::from(OsString::from_vec(folder));
+    if !folder.is_absolute() {
+        return Err("нечитаемый путь обновления".into());
+    }
+    let here = package_renewal::Here {
+        support: Path::new(SUPPORT),
+        version: env!("BEZ_RELEASE_VERSION"),
+        commit: env!("BEZ_SOURCE_COMMIT"),
+        keys: &release_files::trusted(),
+    };
+    package_renewal::renew(&here, &folder, new_programs_start, settle_in)
+}
+fn new_programs_start(next: &Path, release: &Release) -> Result<()> {
+    let identity = package_renewal::answer(&next.join("bez"), &["runtime", "identity"])?;
+    if !identity.contains(&release.commit) {
+        return Err("программа называет другую версию".into());
+    }
+    ["xray", TUNNEL]
+        .into_iter()
+        .try_for_each(|name| package_renewal::answer(&next.join(name), &["version"]).map(drop))
+}
+/// The package itself puts its helper, the rights and the policies in order, as
+/// after an installation.
+fn settle_in(runtime: &Path) -> Result<()> {
+    let setup = runtime.join("bez-setup-root");
+    let setup = setup.to_str().ok_or("нечитаемый путь")?;
+    package_renewal::answer(Path::new("/bin/bash"), &[setup])?;
+    package_renewal::answer(Path::new(HELPER), &["check"]).map(drop)
 }
 
 fn owner_argument(value: &str) -> Result<u32> {
@@ -550,6 +618,8 @@ fn run(binary: &Path, config: &Path) -> Result<i32> {
         socks,
     )
     .with_config_revision(source_revision.clone());
+    let mut second =
+        super::second::Second::beside(binary, root, &runtime_config, Some(physical.as_str()));
     let mut child = MacosXrayAdapter
         .apply(&plan)
         .map_err(|error| error.to_string())?;
@@ -576,6 +646,7 @@ fn run(binary: &Path, config: &Path) -> Result<i32> {
                 child.stop().map_err(|error| error.to_string())?;
                 return Err(error);
             }
+            second.iter_mut().for_each(super::second::Second::tick);
             guard_checked = Instant::now();
         }
         if checked.elapsed() >= Duration::from_secs(5) {

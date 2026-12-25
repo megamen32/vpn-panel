@@ -16,6 +16,8 @@ pub const PROGRAMS: [&str; 4] = ["bez", "bez-tray", "bez-native-xray", "bez-nati
 pub const ENGINE: [&str; 3] = ["xray", "geoip.dat", "geosite.dat"];
 /// Carries the full VPN where the system needs it.
 pub const TUNNEL: &str = "sing-box";
+/// Sets up the administrator's part of the Mac.
+pub const MAC_SYSTEM: &str = "bez-setup-root";
 /// The program that the administrator's part is a copy of.
 pub const TUNNEL_PROGRAM: &str = "bez-native-xray";
 
@@ -62,12 +64,29 @@ fn numbers(version: &str) -> Option<[u64; 3]> {
         .collect::<Option<Vec<u64>>>()?;
     parts.try_into().ok()
 }
+fn is_mac(platform: &str) -> bool {
+    platform.starts_with("macos-")
+}
+/// What the client itself runs next to its programs. On the Mac the full VPN
+/// belongs to the administrator's part alone.
+pub fn engine(platform: &str) -> impl Iterator<Item = &'static str> {
+    ENGINE
+        .into_iter()
+        .chain((!is_mac(platform)).then_some(TUNNEL))
+}
 /// Which files a system gets.
 pub fn parts(platform: &str) -> impl Iterator<Item = &'static str> {
     PROGRAMS
         .into_iter()
         .chain(ENGINE)
-        .chain((!platform.starts_with("macos-")).then_some(TUNNEL))
+        .chain([TUNNEL])
+        .chain(is_mac(platform).then_some(MAC_SYSTEM))
+}
+fn is_plain_name(name: &str) -> bool {
+    !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, b'-' | b'.' | b'_'))
 }
 /// The name of the file on the disk.
 pub fn file_name(platform: &str, part: &str) -> String {
@@ -82,9 +101,10 @@ pub fn file_name(platform: &str, part: &str) -> String {
 
 impl Release {
     /// Reads a list whose signature was already checked. It still has to be
-    /// complete and for this very system.
+    /// complete and for this very system. A later version may have files that
+    /// this one does not know: they are left for that version to fetch.
     pub fn read(text: &[u8], platform: &str) -> Result<Self, String> {
-        let release = serde_json::from_slice::<Self>(text)
+        let mut release = serde_json::from_slice::<Self>(text)
             .map_err(|error| format!("непонятный список файлов обновления: {error}"))?;
         if release.platform != platform {
             return Err(format!(
@@ -93,7 +113,7 @@ impl Release {
             ));
         }
         let complete = parts(platform).all(|name| release.parts.contains_key(name))
-            && release.parts.len() == parts(platform).count();
+            && release.parts.keys().all(|name| is_plain_name(name));
         let sound = release
             .parts
             .values()
@@ -106,6 +126,9 @@ impl Release {
         {
             return Err("список файлов обновления неполный".into());
         }
+        release
+            .parts
+            .retain(|name, _| parts(platform).any(|known| known == name));
         Ok(release)
     }
 }
@@ -196,7 +219,8 @@ mod tests {
         Release::read(&serde_json::to_vec(release).unwrap(), "linux-x64")
     }
 
-    // Protects: a list that names less, more or another system is refused whole.
+    // Protects: a list that names less, a strange place or another system is
+    // refused whole.
     #[test]
     fn a_list_is_complete_or_nothing() {
         let good = release("1.5.0");
@@ -221,6 +245,15 @@ mod tests {
             change(&mut list);
             assert!(read(&list).is_err(), "{list:?}");
         }
+    }
+    // Protects: a client of today can take a version that has one more file.
+    #[test]
+    fn a_file_of_a_later_version_is_left_for_it() {
+        let good = release("1.5.0");
+        let mut later = good.clone();
+        let part = later.parts["bez"].clone();
+        later.parts.insert("bez-something-new".into(), part);
+        assert_eq!(read(&later).unwrap(), good);
     }
     // Protects: nobody can bring an old version with a known hole back.
     #[test]
@@ -257,6 +290,12 @@ mod tests {
         assert_eq!(file_name("windows-x64", "xray"), "xray.exe");
         assert_eq!(file_name("windows-x64", "geoip.dat"), "geoip.dat");
         assert_eq!(file_name("linux-x64", "sing-box"), "sing-box");
-        assert!(!parts("macos-arm64").any(|name| name == TUNNEL));
+    }
+    #[test]
+    fn the_client_of_the_mac_does_not_take_the_administrators_files() {
+        assert!(!engine("macos-arm64").any(|name| name == TUNNEL));
+        assert!(parts("macos-arm64").any(|name| name == TUNNEL));
+        assert!(engine("linux-x64").any(|name| name == TUNNEL));
+        assert!(!parts("linux-x64").any(|name| name == MAC_SYSTEM));
     }
 }

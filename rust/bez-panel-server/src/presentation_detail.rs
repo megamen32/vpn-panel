@@ -251,7 +251,7 @@ fn diagnostics(v: &Value, api: &str) -> String {
         .collect::<Vec<_>>()
         .concat();
     format!(
-        r#"<section class="card"><h3>Bez diagnostics and support</h3>{devices}{reports}<h4>Remote support</h4><p>Requires local consent from the device owner.</p>{sessions}</section>"#
+        r#"<section class="card"><h3>BezVPN diagnostics and support</h3>{devices}{reports}<h4>Remote support</h4><p>Requires local consent from the device owner.</p>{sessions}</section>"#
     )
 }
 pub fn detail(

@@ -5,10 +5,10 @@ pub(super) fn authorize_components() -> Result<String> {
     stop_latch()?;
     let setup = Path::new("/Library/Application Support/BezVPN/runtime/bez-setup-root");
     trusted_packaged_file(setup)
-        .map_err(|_| "установите актуальный пакет Bez для регистрации системных компонентов")?;
+        .map_err(|_| "установите актуальный пакет BezVPN для регистрации системных компонентов")?;
     // Explicit setup/repair only. This is the fixed root-owned package payload;
     // normal DNS, VPN and hosts controls stay in native Rust.
-    let script="do shell script \"/bin/bash '/Library/Application Support/BezVPN/runtime/bez-setup-root'\" with administrator privileges with prompt \"Bez: разрешить системные компоненты VPN и DNS\"";
+    let script="do shell script \"/bin/bash '/Library/Application Support/BezVPN/runtime/bez-setup-root'\" with administrator privileges with prompt \"BezVPN: разрешить системные компоненты VPN и DNS\"";
     checked("/usr/bin/osascript", &["-e", script], None, 180)?;
     let value: Value = serde_json::from_str(&checked(
         "/usr/bin/sudo",
@@ -30,7 +30,29 @@ pub(super) fn authorize_components() -> Result<String> {
             "системные компоненты не подтвердили регистрацию для текущего пользователя".into(),
         );
     }
-    Ok("Bez: системные компоненты настроены и проверены\n".into())
+    Ok("BezVPN: системные компоненты настроены и проверены\n".into())
+}
+/// Whether the installed package takes signed versions by itself.
+#[cfg(target_os = "macos")]
+pub(super) fn package_renews_itself() -> bool {
+    native_cli::ask_package("renewal-check", None, 15).is_ok()
+}
+/// Gives the folder with a signed version to the package.
+#[cfg(target_os = "macos")]
+pub(super) fn renew_package(folder: &Path) -> Result<()> {
+    let folder = folder.to_str().ok_or("нечитаемый путь")?;
+    native_cli::ask_package("renew", Some(folder.as_bytes()), 180)
+}
+/// The package follows the client of the new version: it stays with a good one
+/// and goes back with a bad one.
+#[cfg(target_os = "macos")]
+pub(super) fn package_follows(works: bool) -> Result<()> {
+    let action = if works {
+        "renewal-done"
+    } else {
+        "renewal-back"
+    };
+    native_cli::ask_package(action, None, 60)
 }
 pub(super) fn run_launch(args: &[&str], seconds: u64) -> Result<native_cli::ProcessResult> {
     native_cli::run(Path::new("/bin/launchctl"), args, None, seconds)
@@ -139,6 +161,21 @@ pub(super) fn opened_as_application(args: &[String]) -> bool {
     };
     args.is_empty() && inside()
 }
+/// The application stays as it was installed, while the package next to it goes
+/// on to new versions, so it only starts the program of the package.
+#[cfg(target_os = "macos")]
+pub(super) fn application() -> Result<String> {
+    use std::os::unix::process::CommandExt;
+    let program = Path::new(ROOT_PACKAGE).join("bez");
+    let error = std::process::Command::new(&program)
+        .arg("open-application")
+        .exec();
+    show_failure(&format!(
+        "{}: {error}. Установите BezVPN заново.",
+        program.display()
+    ));
+    Err(error.into())
+}
 /// Opens the page. The package could have been installed while nobody was signed
 /// in to the computer, or by another person: then it is set up for this one first.
 #[cfg(target_os = "macos")]
@@ -180,10 +217,10 @@ pub(super) fn show_failure(line: &str) {
     }
 }
 /// The name people type.
-pub(super) const LAUNCHER: &str = "bez";
+pub(super) const LAUNCHER: &str = "bezvpn";
 pub(super) const WITH_TRAY: bool = true;
 #[cfg(target_os = "macos")]
-pub(super) use super::macos_services::{capture, reload, restore, Backup};
+pub(super) use super::macos_services::{capture, reload, restore};
 
 pub(super) fn open_dashboard(place: &str) -> Result<()> {
     let page = format!("http://127.0.0.1:28110/{place}");
@@ -195,13 +232,63 @@ pub(super) fn kick_update() -> Result<()> {
     }
     Ok(())
 }
+// REMOVE_AFTER(2027-03-25): the command `bez` of 1.4; `bezvpn` replaces it.
+const OLD_LAUNCHER: &str = "bez";
 pub(super) fn after_first_start() -> Result<String> {
+    lead(&home()?.join(".local/bin"), OLD_LAUNCHER, LAUNCHER.as_ref())?;
     Ok(String::new())
+}
+/// An update replaces only the programs, so the new version gives an older
+/// installation its new command itself.
+#[cfg(target_os = "macos")]
+pub(crate) fn keep_command() -> Result<()> {
+    new_name(
+        &home()?.join(".local/bin"),
+        &runtime_root()?.join("current/bez"),
+    )
+}
+fn new_name(folder: &Path, program: &Path) -> Result<()> {
+    let taken = fs::symlink_metadata(folder.join(LAUNCHER)).is_ok();
+    let ours = fs::read_link(folder.join(OLD_LAUNCHER)).is_ok_and(|to| to == program);
+    if taken || !ours {
+        return Ok(());
+    }
+    lead(folder, LAUNCHER, program)?;
+    lead(folder, OLD_LAUNCHER, LAUNCHER.as_ref())
+}
+/// Makes the command lead to the program in one step.
+fn lead(folder: &Path, command: &str, program: &Path) -> Result<()> {
+    let staged = folder.join(format!(".bezvpn-{command}-{}", std::process::id()));
+    std::os::unix::fs::symlink(program, &staged)?;
+    fs::rename(&staged, folder.join(command))
+        .inspect_err(|_| drop(fs::remove_file(&staged)))
+        .map_err(|error| format!("~/.local/bin/{command}: {error}").into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Protects: after an update the new command works, the old one still does,
+    // and a program of the person under either name stays.
+    #[test]
+    fn an_older_installation_gets_the_new_command() {
+        let folder = std::env::temp_dir().join(format!("bezvpn-command-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let program = Path::new("/fixture/current/bez");
+        let leads = |name: &str| fs::read_link(folder.join(name)).ok();
+        new_name(&folder, program).unwrap();
+        assert_eq!(leads(LAUNCHER), None);
+        lead(&folder, OLD_LAUNCHER, Path::new("/their/own")).unwrap();
+        new_name(&folder, program).unwrap();
+        assert_eq!(leads(LAUNCHER), None);
+        lead(&folder, OLD_LAUNCHER, program).unwrap();
+        new_name(&folder, program).unwrap();
+        assert_eq!(leads(LAUNCHER).as_deref(), Some(program));
+        assert_eq!(leads(OLD_LAUNCHER).as_deref(), Some(Path::new(LAUNCHER)));
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     fn rendered_service(label: &str) -> String {
         String::from_utf8(

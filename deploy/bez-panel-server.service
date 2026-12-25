@@ -10,9 +10,11 @@ Environment=VPN_PANEL_DESYNC_STATUS_CACHE=/home/vpnuser/apps/vpn-panel/data/rout
 Environment=VPN_PANEL_TEST_PLAN=/home/vpnuser/apps/vpn-panel/vpn-testing/test-plan.json
 Environment=VPN_PANEL_PROBE_SCRIPT=/usr/local/lib/vpn-panel/vpn-testing/probe.sh
 Environment=VPN_PANEL_HAOS_POLICY_SCRIPT=/usr/local/lib/vpn-panel/scripts/deploy-haos-transparent-smart-edge.sh
-Environment=BEZ_GREETINGS_FILE=/etc/vpn-panel/desktop-templates/1.4.0/greetings.json
-Environment=BEZ_CATALOG_FILE=/etc/vpn-panel/desktop-templates/1.4.0/desktop.json
+Environment=VPN_PANEL_INFRA_CONFIG=/home/vpnuser/apps/vpn-panel/private/infrastructure.json
+Environment=BEZ_RELEASES_DIR=/home/vpnuser/apps/vpn-panel/release/signed
 EnvironmentFile=/etc/vpn-panel/desktop-downloads.env
+# Written by bez-release: the version that is given out now.
+EnvironmentFile=-/home/vpnuser/apps/vpn-panel/release/version.env
 EnvironmentFile=/etc/vpn-panel/panel-db.env
 EnvironmentFile=/etc/vpn-panel/runtime.env
 EnvironmentFile=/etc/vpn-panel/health.env

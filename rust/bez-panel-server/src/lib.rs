@@ -23,8 +23,9 @@ pub mod subscription_sqlx;
 pub mod subscription_token;
 pub mod subscription_v2ray;
 pub mod subscription_vless;
+pub mod transition;
 
-pub use presentation_install::InvalidInstallBaseUrl;
+pub use presentation_install::{InstallBaseUrl, InvalidInstallBaseUrl};
 
 use axum::{
     body::{Body, Bytes},
@@ -132,8 +133,7 @@ async fn read_asset(root: &FsPath, asset: GeoAsset) -> std::io::Result<Option<Ve
 }
 
 #[derive(Clone)]
-struct PanelState {
-    asset_root: PathBuf,
+struct OldPages {
     install_html: Bytes,
 }
 
@@ -152,8 +152,8 @@ pub async fn geo_asset(root: &FsPath, name: &str) -> Response {
     geo_response(reply)
 }
 
-async fn geo(State(state): State<PanelState>, Path(name): Path<String>) -> Response {
-    geo_asset(&state.asset_root, &name).await
+async fn geo(State(root): State<PathBuf>, Path(name): Path<String>) -> Response {
+    geo_asset(&root, &name).await
 }
 
 fn html_response(body: Body) -> Response {
@@ -164,25 +164,33 @@ fn html_response(body: Body) -> Response {
         .expect("static landing response headers")
 }
 
+/// The pages of the versions before 1.5.0, with commands to copy.
 async fn landing() -> Response {
     html_response(Body::from(presentation::landing_page()))
 }
 
-async fn install(State(state): State<PanelState>) -> Response {
+async fn install(State(state): State<OldPages>) -> Response {
     html_response(Body::from(state.install_html))
 }
 
+/// The lists that the engine reads.
+pub fn geo_router(asset_root: PathBuf) -> Router {
+    Router::new()
+        .route("/geo/:name", get(geo))
+        .with_state(asset_root)
+}
 /// Validate the operator-provided base URL before creating the shadow routes.
 /// Request headers are never used as public configuration.
-pub fn router(asset_root: PathBuf, public_base_url: &str) -> Result<Router, InvalidInstallBaseUrl> {
-    let base = presentation_install::InstallBaseUrl::parse(public_base_url)?;
-    let state = PanelState {
-        asset_root,
+pub fn old_pages(public_base_url: &str) -> Result<Router, InvalidInstallBaseUrl> {
+    let base = InstallBaseUrl::parse(public_base_url)?;
+    let state = OldPages {
         install_html: Bytes::from(presentation_install::install_page(base)),
     };
     Ok(Router::new()
         .route("/", get(landing))
         .route("/install", get(install))
-        .route("/geo/:name", get(geo))
         .with_state(state))
+}
+pub fn router(asset_root: PathBuf, public_base_url: &str) -> Result<Router, InvalidInstallBaseUrl> {
+    Ok(geo_router(asset_root).merge(old_pages(public_base_url)?))
 }

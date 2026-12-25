@@ -1,5 +1,6 @@
 //! Portable user-owned Xray proxy supervisor.
 use super::guard::{read_source, GuardWatch};
+use super::second::Second;
 use bez_platform::runtime_update::hash_bytes;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
@@ -120,7 +121,7 @@ impl Drop for RunningProxy {
     }
 }
 /// Replaces a private file as a whole.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path) {
         if !meta.is_file() || meta.file_type().is_symlink() {
             return Err("unsafe proxy supervisor file".into());
@@ -210,6 +211,33 @@ fn tunnel_copy(root: &Path, source: &Value, card: &str) -> Result<PathBuf, Strin
     write_private(&path, &bytes)?;
     Ok(path)
 }
+/// No window on Windows, and on Linux no life after this program's own end.
+/// Windows ends it through its job, launchd through the group of processes.
+pub(super) fn tie(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent = unsafe { libc::getpid() };
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    libc::_exit(127);
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let _ = command;
+}
 /// `past_tunnels` ties the engine to the network card: the full VPN sends
 /// everything else on this computer into the engine.
 pub(super) fn run(binary: &Path, config: &Path, past_tunnels: bool) -> Result<i32, String> {
@@ -253,34 +281,15 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
         effective = tunnel_copy(root, &runtime, &card)?;
         bound = Some(card);
     }
+    let mut second = Second::beside(binary, root, &runtime, bound.as_deref());
     let mut command = Command::new(binary);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
     command
         .args(["run", "-config"])
         .arg(&effective)
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-        let parent = unsafe { libc::getpid() };
-        unsafe {
-            command.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    libc::_exit(127);
-                }
-                Ok(())
-            });
-        }
-    }
+    tie(&mut command);
     let mut owned = RunningProxy {
         child: command.spawn().map_err(|error| error.to_string())?,
         state_path: root.join("native-xray-proxy-state.json"),
@@ -305,6 +314,7 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
             return Ok(Some(status.code().unwrap_or(1)));
         }
         if guard_checked.elapsed() >= Duration::from_secs(1) {
+            second.iter_mut().for_each(Second::tick);
             guard.tick(binary, config, Some(&runtime), owned.child.id())?;
             guard_checked = Instant::now();
             // From Wi-Fi to a cable the engine has to follow; without any

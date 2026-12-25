@@ -87,8 +87,11 @@ pub fn page(state: InviteState, installers: &[&str]) -> String {
         .replacen("__READY__", &installers.join(" "), 1)
 }
 
-pub fn linux_script(link: &str) -> String {
-    SCRIPT.replacen("__LINK__", link, 1)
+/// Without a link the person signs in later, on the page of the client.
+pub fn linux_script(link: Option<&str>, packages: &str) -> String {
+    SCRIPT
+        .replacen("__LINK__", link.unwrap_or_default(), 1)
+        .replacen("__PACKAGES__", packages, 1)
 }
 /// `curl -f | sh` shows nothing of a refusal, so the answer itself says it.
 pub fn linux_refusal(state: InviteState) -> String {
@@ -165,13 +168,10 @@ mod tests {
         let page = page(InviteState::Fresh, &["windows-x64", "linux-x64"]);
         assert!(page.contains(r#"data-state="fresh" data-ready="windows-x64 linux-x64""#));
         let link = "https://panel.example/join/ZZZZ-ZZZZ-ZZZZ-ZZZZ";
-        assert!(linux_script(link).contains(&format!("link='{link}'")));
-        for text in [
-            page,
-            linux_script(link),
-            section("self", false),
-            section("7", true),
-        ] {
+        let script = linux_script(Some(link), &format!("{link}/download"));
+        assert!(script.contains(&format!("link='{link}'\npackages='{link}/download'")));
+        assert!(linux_script(None, "https://panel.example/install").contains("link=''\n"));
+        for text in [page, script, section("self", false), section("7", true)] {
             assert!(!text.contains("__"), "{text}");
         }
         assert!(!section("\"><img>", true).contains("<img>"));

@@ -15,7 +15,7 @@ fn main() {
     let result = if args == ["validate-health"] {
         validate_health()
     } else if args == ["--help"] {
-        println!("bez-native-dns validate-health | <check|on|off|service-on|service-off|sync-hosts|health|health-config|hosts-*|vpn-on|vpn-off|tailscale-smart-*> --owner-uid <uid>");
+        println!("bez-native-dns validate-health | <check|on|off|service-on|service-off|sync-hosts|health|health-config|hosts-*|proxy-*|vpn-on|vpn-off|tailscale-smart-*> --owner-uid <uid>");
         Ok(0)
     } else {
         #[cfg(target_os = "macos")]
@@ -34,7 +34,7 @@ fn main() {
     match result {
         Ok(code) => std::process::exit(code),
         Err(error) => {
-            eprintln!("bez: native network: {error}");
+            eprintln!("BezVPN: native network: {error}");
             std::process::exit(if error.starts_with("BEZ_CONFIRM_HOSTS_UNVERIFIED:") {
                 75
             } else {

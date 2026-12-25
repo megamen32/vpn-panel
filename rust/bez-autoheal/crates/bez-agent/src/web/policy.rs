@@ -100,15 +100,14 @@ fn saved_group(current: Option<&Value>, mut input: Value, id: &str) -> Value {
     input
 }
 pub(super) async fn apply(path: &str, payload: &Value) -> WebResponse {
-    let _guard =
-        match NATIVE_ACTION_LOCK.try_lock() {
-            Ok(guard) => guard,
-            Err(_) => return WebResponse::new(
-                StatusCode::Conflict,
-                ContentType::Json,
-                "{\"error\":\"Другая операция Bez ещё выполняется\",\"code\":\"operation_busy\"}",
-            ),
-        };
+    let _guard = match NATIVE_ACTION_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => return WebResponse::new(
+            StatusCode::Conflict,
+            ContentType::Json,
+            "{\"error\":\"Другая операция BezVPN ещё выполняется\",\"code\":\"operation_busy\"}",
+        ),
+    };
     if path == "/api/policy" {
         let expected = match crate::native_cli::state_dir() {
             Ok(root) => {

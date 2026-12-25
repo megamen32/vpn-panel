@@ -1,4 +1,4 @@
-//! The decisions of Bez: data in, data out.
+//! The decisions of BezVPN: data in, data out.
 //!
 //! Nothing here reads a file, a clock, the network or the environment, and
 //! nothing here starts a process. The caller observes, asks, and carries out

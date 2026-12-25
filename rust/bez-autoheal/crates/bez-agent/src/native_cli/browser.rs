@@ -34,7 +34,7 @@ fn readiness(
         let config_bytes = read_file(&config_path, MAX_FILE, false)?;
         let config: Value = serde_json::from_slice(&config_bytes)?;
         browser_proxy_descriptor(&config, desktop.http_port).filter(|_| {
-            // A connectable port alone is not evidence that it belongs to Bez.
+            // A connectable port alone is not evidence that it belongs to BezVPN.
             // This readback pins the native generation and exact listening child.
             traffic::verified_browser_proxy_listener(root, desktop.http_port)
                 && read_file(&config_path, MAX_FILE, false)
@@ -336,7 +336,7 @@ pub(super) fn registration(args: &[String]) -> Result<String> {
         {
             operation.as_str()
         }
-        _ => return Err("usage: bez browser install|remove|status|reveal".into()),
+        _ => return Err("usage: bezvpn browser install|remove|status|reveal".into()),
     };
     let path = manifest_path()?;
     let previous = existing_manifest(&path)?;

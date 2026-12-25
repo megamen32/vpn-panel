@@ -262,6 +262,7 @@
     .connection-tabs { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); margin-top: 12px; gap: 8px; }
     .connection-tabs .mode-tab { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; min-height: 100px; padding: 13px 11px; background: var(--field); border: 1px solid var(--line); border-radius: 10px; text-align: left; box-shadow: none; }
     .connection-tabs .mode-tab:hover:not(:disabled) { background: var(--surface); border-color: #646d88; }
+    .connection-tabs .mode-tab.unavailable:disabled { opacity: .85; border-style: dashed; }
     .connection-tabs .mode-tab.active { background: var(--selected); border-color: var(--violet); box-shadow: inset 0 0 0 1px var(--violet); }
     .mode-name { color: var(--text); font-size: 14px; font-weight: 680; padding-right: 9px; }
     .mode-description { color: var(--muted); font-weight: 450; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
@@ -559,7 +560,7 @@
 <div class="shell">
   <aside>
     <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BezVPN</div></a><div class="local">На этом компьютере</div></div>
-    <nav class="primary-nav" aria-label="Разделы Bez"><a id="dashboard-link" href="#dashboard" aria-current="page">Главная</a><a id="settings-link" href="#settings">Настройки</a></nav>
+    <nav class="primary-nav" aria-label="Разделы BezVPN"><a id="dashboard-link" href="#dashboard" aria-current="page">Главная</a><a id="settings-link" href="#settings">Настройки</a></nav>
   </aside>
   <main>
     <header>
@@ -604,22 +605,23 @@
 <details id="site-saved"><summary>Мои правила для сайтов</summary><div id="site-list"></div></details>
 <details id="site-portable"><summary>Перенос и восстановление правил</summary>
 <p class="hint">Только правила сайтов и группы. Без ключей подписки, истории и настроек сетевого интерфейса.</p>
-<textarea id="site-portable-json" rows="5" aria-label="Переносимые правила Bez" placeholder="JSON правил сайтов и групп"></textarea>
+<textarea id="site-portable-json" rows="5" aria-label="Переносимые правила BezVPN" placeholder="JSON правил сайтов и групп"></textarea>
 <div class="controls"><button type="button" class="secondary" id="site-portable-export">Экспорт</button><button type="button" class="secondary" id="site-portable-import">Импорт</button><button type="button" class="secondary" id="site-portable-reset">Вернуть рекомендации</button><button type="button" class="secondary" id="site-portable-sync">Обновить рекомендации</button></div>
 <p id="site-portable-status" class="notice" role="status"></p></details></section>
     <section class="panel" id="sources"><h2>Подписки</h2>
-<p class="hint">Сюда можно вставить ссылку для подключения с сайта BezVPN или подписку другого VPN: её серверы встанут рядом с вашими, и Bez сам выберет лучший.</p>
+<p class="hint">Сюда можно вставить ссылку для подключения с сайта BezVPN или подписку другого VPN: её серверы встанут рядом с вашими, и BezVPN сам выберет лучший.</p>
 <div id="source-list"></div>
+<form id="site-login-form"><label for="site-login-site">Сайт BezVPN, где у вас есть логин и пароль</label>
+<div class="controls"><input type="text" inputmode="url" id="site-login-site" required spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="vpn.example"><button class="secondary" type="submit">Войти через сайт</button></div></form>
 <label class="row" for="source-choice" id="source-choice-row" hidden><span>Откуда брать серверы</span><select id="source-choice"></select></label>
 <form id="source-form"><label for="source-input">Ссылка</label>
 <textarea id="source-input" rows="2" required spellcheck="false" autocomplete="off" placeholder="https://… или сами серверы: vless://…, по одному в строке"></textarea>
 <div class="controls"><input type="text" id="source-name" maxlength="80" placeholder="Название, если хотите" aria-label="Название подписки"><button class="secondary" type="submit">Добавить</button></div></form>
-<details id="site-login"><summary>Войти по логину и паролю</summary>
-<form id="site-login-form"><p class="hint">Если ссылки для подключения нет. Логин и пароль те же, что на сайте BezVPN.</p>
-<div class="group-fields"><label>Сайт<input type="text" id="site-login-site" required spellcheck="false" autocapitalize="off" placeholder="vpn.example"></label>
-<label>Логин<input type="text" id="site-login-name" required maxlength="128" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
-<label>Пароль<input type="password" id="site-login-password" required maxlength="1024" autocomplete="current-password"></label></div>
-<button class="secondary" type="submit">Войти</button></form></details>
+<details id="reserve"><summary>Запасной путь через другую программу (эксперимент)</summary>
+<p class="hint">Например, WhiteTransport на этом же компьютере. BezVPN пойдёт через неё, только когда не работает ни один обычный сервер. В режиме «VPN» она не участвует.</p>
+<form id="reserve-form"><div class="group-fields"><label>Адрес её прокси<input type="text" id="reserve-address" required spellcheck="false" autocapitalize="off" placeholder="socks5://127.0.0.1:1080"></label>
+<label>Название<input type="text" id="reserve-name" maxlength="80" placeholder="WhiteTransport"></label></div>
+<button class="secondary" type="submit">Добавить</button></form><p id="reserve-refusal" class="hint" hidden></p></details>
 <p id="source-notice" class="notice" role="status" aria-live="polite"></p></section>
     <section class="panel" id="exit-country-settings">
       <h2>Страна выхода</h2>
@@ -646,7 +648,7 @@
     <label class="group-enabled"><input id="group-sticky" type="checkbox"> Удерживать подходящий IP</label>
     <p class="hint">Пока пороги соблюдаются, IP сохраняется. Предпочтительная страна учитывается при первом выборе и замене маршрута.</p>
     <label class="group-enabled"><input id="group-system" type="checkbox"> Разрешить проверенный системный маршрут или внешний VPN</label>
-    <p class="hint">Bez может использовать текущий системный выход после проверки. При собственном VPN/TUN Bez этот вариант не предлагается.</p>
+    <p class="hint">BezVPN может использовать текущий системный выход после проверки. При собственном VPN/TUN BezVPN этот вариант не предлагается.</p>
     <label class="group-enabled"><input id="group-guard-enabled" type="checkbox" aria-controls="group-guard-fields"> Контролировать фактический выход</label>
     <div id="group-guard-fields" hidden>
       <div class="group-fields">
@@ -654,11 +656,11 @@
         <label>Запрещённые IP и подсети выхода<textarea id="group-guard-ips" rows="2" spellcheck="false" placeholder="203.0.113.7&#10;198.51.100.0/24&#10;2001:db8::/32"></textarea></label>
       </div>
       <p class="hint">Двухбуквенные коды стран и адреса публичного выхода, с которого отправляется запрос. Это не адрес сайта назначения. Разделяйте записи строками, пробелами или запятыми. Совпадение с любым из списков блокирует соединение; списки можно оставить пустыми, чтобы требовать только проверенный выход.</p>
-      <p class="hint">Непроверенный выход блокируется. Защита действует поверх Direct для соединений через Bez. Проверяется IPv4 TCP-выход; UDP группы блокируется. Внешний VPN может направлять отдельные домены иначе, чем проверочный запрос: такой отдельный путь этой проверкой не подтверждён.</p>
+      <p class="hint">Непроверенный выход блокируется. Защита действует поверх Direct для соединений через BezVPN. Проверяется IPv4 TCP-выход; UDP группы блокируется. Внешний VPN может направлять отдельные домены иначе, чем проверочный запрос: такой отдельный путь этой проверкой не подтверждён.</p>
     </div>
     <label>Как выбирать маршрут<select id="group-strategy"><option value="balanced">Авто: задержка и скорость</option><option value="maxspeed">По скорости загрузки</option><option value="leastping">По задержке</option></select></label>
     <label>Проверочный сервис<select id="group-check"><option value="neutral">Нейтральная проверка HTTPS</option></select></label>
-    <p class="hint">По желанию Bez дополнительно проверяет известный сервис. Список ваших сайтов не используется для фоновых запросов.</p>
+    <p class="hint">По желанию BezVPN дополнительно проверяет известный сервис. Список ваших сайтов не используется для фоновых запросов.</p>
     <div class="group-fields"><label>Максимальный отклик, мс<input id="group-latency" type="number" min="0" max="60000" step="any" placeholder="Без порога"></label>
       <label>Минимальная скорость, Мбит/с<input id="group-speed" type="number" min="0" max="100000" step="any" placeholder="Без порога"></label></div>
     <div class="smart-actions"><button type="submit" class="primary">Сохранить группу</button><button id="group-close" type="button" class="secondary">Отмена</button><button id="group-delete" type="button" class="danger" hidden>Удалить группу</button></div>
@@ -692,9 +694,9 @@
     <div id="advanced" data-page hidden>
     <div class="advanced-links" role="navigation" aria-label="Расширенные настройки"><a href="#support-settings">Поддержка</a><a href="#profiles">Подключение</a><a href="#app-updates">Обновления</a><a href="#connection-tools">Соединение</a><a href="#networks">Сетевые подключения</a><a href="#endpoints">Маршруты</a><a href="#diagnostics">История</a><a href="#smart">Правила</a><a href="#hosts">Hosts</a></div>
     <section id="support-settings"><h2>Телеметрия и удалённая помощь</h2>
-<p class="hint">Телеметрия передаёт версию Bez, систему, режим подключения, код последней ошибки и результаты сетевых проверок. История сайтов, содержимое файлов и ключи доступа не передаются.</p>
+<p class="hint">Телеметрия передаёт версию BezVPN, систему, режим подключения, код последней ошибки и результаты сетевых проверок. История сайтов, содержимое файлов и ключи доступа не передаются.</p>
 <div class="actions"><button type="button" class="secondary" id="support-telemetry">Телеметрия</button><span id="support-telemetry-state" role="status"></span></div>
-<p class="hint">На один час можно разрешить администратору проверять подключение и менять настройки VPN Bez на этом устройстве. Доступ прекращается после отключения помощи или перезапуска Bez.</p>
+<p class="hint">На один час можно разрешить администратору проверять подключение и менять настройки VPN BezVPN на этом устройстве. Доступ прекращается после отключения помощи или перезапуска BezVPN.</p>
 <div class="actions"><button type="button" class="secondary" id="support-enable">Разрешить помощь на 1 час</button><span id="support-state" role="status"></span></div>
 <div class="actions" id="support-report-row" hidden><button type="button" class="secondary" id="support-report">Собрать отчёт</button><span class="hint">Сохранит журнал в один файл. Адреса сайтов, ключи и имя пользователя из него убраны, сам он никуда не отправляется.</span></div>
 <p class="hint" id="support-last-action"></p><p class="notice" id="support-notice" role="status"></p></section>
@@ -720,16 +722,16 @@
       </div>
       <div class="recommendation" id="mode-recommendation" aria-live="polite">
         <div class="recommendation-mark" aria-hidden="true">✦</div>
-        <div class="recommendation-body"><div class="mini-label">Рекомендуем для повседневного использования</div><strong>Smart + Smart DNS</strong><p>Нужные сайты открываются через Bez без ручной настройки прокси в приложениях. Остальные соединения идут напрямую по правилам Smart.</p></div>
+        <div class="recommendation-body"><div class="mini-label">Рекомендуем для повседневного использования</div><strong>Smart + Smart DNS</strong><p>Нужные сайты открываются через BezVPN без ручной настройки прокси в приложениях. Остальные соединения идут напрямую по правилам Smart.</p></div>
         <span class="recommendation-state" id="mode-recommendation-state">Выберите оба режима ниже</span>
       </div>
-      <div class="control-heading"><span class="step-number">1</span><div><strong>Способ подключения</strong><p>Как приложения подключаются к Bez</p></div></div>
+      <div class="control-heading"><span class="step-number">1</span><div><strong>Способ подключения</strong><p>Как приложения подключаются к BezVPN</p></div></div>
       <div class="mode-tabs connection-tabs" role="tablist" aria-label="Способ подключения">
-        <button class="mode-tab" data-connection="off" role="tab" aria-selected="false"><span class="mode-name">Off</span><span class="mode-description">Без подключения Bez</span></button>
+        <button class="mode-tab" data-connection="off" role="tab" aria-selected="false"><span class="mode-name">Off</span><span class="mode-description">Без подключения BezVPN</span></button>
         <button class="mode-tab" id="mode-local" data-scope="local" data-connection="local" role="tab" aria-selected="false"><span class="mode-name">Local</span><span class="mode-description">Только приложения с настроенным HTTP/SOCKS</span></button>
         <button class="mode-tab" id="mode-global" data-scope="global" data-connection="global" role="tab" aria-selected="false"><span class="mode-name">Global</span><span class="mode-description">Системный прокси для поддерживающих его приложений</span></button>
         <button class="mode-tab" id="mode-vpn" data-connection="vpn" role="tab" aria-selected="false"><span class="mode-name">VPN</span><span class="mode-description">Сетевой туннель для приложений</span></button>
-        <button class="mode-tab recommended-mode" data-connection="smart-dns" role="tab" aria-selected="false"><span class="mode-name">Smart DNS</span><span class="mode-description">Выбранные домены через Bez, без системного прокси</span></button>
+        <button class="mode-tab recommended-mode" data-connection="smart-dns" role="tab" aria-selected="false"><span class="mode-name">Smart DNS</span><span class="mode-description">Выбранные домены через BezVPN, без системного прокси</span></button>
         <button class="mode-tab" id="mode-update" role="tab" aria-selected="false" hidden>Update</button>
       </div>
       <div class="mode-main" id="mode-main">
@@ -745,7 +747,7 @@
           </select></div>
           <button class="secondary" id="config-update">Обновить правила</button>
         </div>
-        <p class="hint profile-hint" id="routing-profile-help">Smart: проксируются только направления из правил Bez. Smart DNS не заменяет полноценный VPN-туннель.</p>
+        <p class="hint profile-hint" id="routing-profile-help">Smart: проксируются только направления из правил BezVPN. Smart DNS не заменяет полноценный VPN-туннель.</p>
       </div>
       <div class="notice" id="connection-notice" role="status"></div>
       <div class="update-panel vpn-inline" id="vpn-inline" hidden>
@@ -767,7 +769,7 @@
         <div class="notice" id="kill-switch-notice" role="status"></div>
       </div>
       <div class="update-panel" id="update-panel" hidden>
-        <strong>Обновление конфигурации Bez</strong>
+        <strong>Обновление конфигурации BezVPN</strong>
         <div class="notice" id="update-notice" role="status">Проверяем состояние обновления…</div>
         <p class="hint">Обновление сохраняет профиль и может ненадолго прервать работу прокси.</p>
         <div class="smart-actions"><button class="primary" id="update-apply">Обновить конфигурацию</button><button class="secondary" id="update-check">Проверить состояние</button><button class="secondary" id="update-back">К настройкам подключения</button></div>
@@ -781,7 +783,7 @@
     <section id="app-updates"><h2>Приложение</h2>
       <div class="update-panel cli-update-card">
         <div class="cli-update-heading">
-          <div class="cli-update-title"><strong>Bez <span class="version-tag" id="cli-version">—</span></strong></div>
+          <div class="cli-update-title"><strong>BezVPN <span class="version-tag" id="cli-version">—</span></strong></div>
           <button class="toggle-control" id="cli-auto-update" type="button" aria-pressed="false" aria-label="Автообновление">
             <span class="toggle-track" aria-hidden="true"></span><span id="cli-auto-update-label">Автообновление</span>
           </button>
@@ -826,8 +828,8 @@
   <div class="section-bar"><h2>Подключения Mac</h2><button type="button" class="secondary" id="net-refresh">Обновить</button></div>
   <form id="net-editor" hidden>
     <div class="section-bar"><h3 id="net-name"></h3><button type="button" class="secondary" id="net-close">Закрыть</button></div>
-    <div class="header-actions"><label>Прокси <select id="net-proxy"><option value="" disabled>Текущие настройки macOS</option><option value="off">Выкл.</option><option value="http">HTTP Bez</option><option value="socks">SOCKS Bez</option></select></label><button type="button" class="secondary" id="net-set-proxy">Применить прокси</button></div>
-    <div class="header-actions"><label>DNS <select id="net-dns"><option value="auto">От сети</option><option value="smart">Smart DNS Bez</option><option value="custom">Свои серверы</option><option value="restore">Вернуть DNS до Smart DNS</option></select></label>
+    <div class="header-actions"><label>Прокси <select id="net-proxy"><option value="" disabled>Текущие настройки macOS</option><option value="off">Выкл.</option><option value="http">HTTP BezVPN</option><option value="socks">SOCKS BezVPN</option></select></label><button type="button" class="secondary" id="net-set-proxy">Применить прокси</button></div>
+    <div class="header-actions"><label>DNS <select id="net-dns"><option value="auto">От сети</option><option value="smart">Smart DNS BezVPN</option><option value="custom">Свои серверы</option><option value="restore">Вернуть DNS до Smart DNS</option></select></label>
     <label id="net-address-label" hidden>IP-адреса DNS <input id="net-address" placeholder="1.1.1.1, 2606:4700:4700::1111"></label><button type="button" class="secondary" id="net-set-dns">Применить DNS</button></div>
     <button type="button" class="secondary" id="net-authorize" hidden>Разрешить настройку Smart DNS</button>
   </form><p class="notice" id="net-notice" role="status"></p>
@@ -864,7 +866,7 @@
         <input id="auto-speed-limit" type="number" min="0" max="9007199254740991" step="1" required value="0" aria-describedby="auto-speed-budget" style="width:7em">
         <button class="secondary" type="submit">Сохранить</button>
       </form>
-      <p class="hint">При паузе от 120 секунд Bez проверяет активные маршруты в середине интервала без замера скорости. При ошибке полная проверка начнётся раньше. Переключатель выше отключает обе проверки.</p>
+      <p class="hint">При паузе от 120 секунд BezVPN проверяет активные маршруты в середине интервала без замера скорости. При ошибке полная проверка начнётся раньше. Переключатель выше отключает обе проверки.</p>
       <p class="hint" id="auto-speed-budget" role="status">0 — без лимита.</p>
       <div class="notice" id="notice" role="status"></div>
     </section>
@@ -965,13 +967,13 @@
       <div class="hosts-head"><span class="host-badge" id="hosts-source">Загрузка hosts…</span><span class="host-badge" id="hosts-mode"></span></div>
       <div class="hosts-records" id="hosts-records" aria-live="polite"><div class="hint">Чтение записей /etc/hosts…</div></div>
       <details class="hosts-raw"><summary>Показать исходный файл</summary><pre class="output" id="hosts-current-output" aria-live="polite">Чтение /etc/hosts…</pre></details>
-      <p class="hosts-notes">Bez меняет только свой блок в /etc/hosts. Для изменений нужна разовая настройка системного помощника.</p>
+      <p class="hosts-notes">BezVPN меняет только свой блок в /etc/hosts. Для изменений нужна разовая настройка системного помощника.</p>
       <div class="smart-actions">
-        <button class="secondary" id="hosts-refresh">Обновить текущий блок Bez</button>
+        <button class="secondary" id="hosts-refresh">Обновить текущий блок BezVPN</button>
         <button class="secondary" id="hosts-vpn2">Выбрать vpn2</button>
         <button class="secondary" id="hosts-vusa">Выбрать vusa</button><button class="secondary" id="hosts-fin">Выбрать Финляндию</button>
         <button class="secondary" id="hosts-preview">Предпросмотр изменений</button>
-        <button class="danger" id="hosts-off">Удалить блок Bez</button>
+        <button class="danger" id="hosts-off">Удалить блок BezVPN</button>
       </div>
       <div class="notice" id="hosts-notice" role="status"></div>
       <div id="hosts-preview-panel" hidden>
@@ -1036,7 +1038,7 @@ function sectionNotice(id, message, error) {
   node.classList.toggle("error", Boolean(error));
 }
 
-const desktopContract = {"schema":"bez.desktop.contract.v1","stateSchema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.4","profiles":[{"id":"smart","label":"Smart","aliases":["smart"],"default":"direct"},{"id":"full","label":"Full","aliases":["full","all"],"default":"proxy"},{"id":"except-ru","label":"Кроме РФ","aliases":["except-ru","ru","accept-rule"],"default":"proxy"},{"id":"custom","label":"Мои правила","aliases":["custom"],"default":null}],"connections":[{"id":"off","label":"Выключено","aliases":["off"]},{"id":"local","label":"Локальный proxy","aliases":["local"]},{"id":"global","label":"Системный proxy","aliases":["global","http","socks"]},{"id":"vpn","label":"VPN","aliases":["vpn"]},{"id":"smart-dns","label":"Smart DNS","aliases":["smart-dns"]}],"transports":[{"id":"http","label":"HTTP / HTTPS"},{"id":"socks","label":"SOCKS"}],"hostsGroups":[{"id":"all","label":"Все записи"},{"id":"openai","label":"OpenAI"},{"id":"proton","label":"Proton"},{"id":"claude","label":"Claude"}],"hostActions":{"off":"Выключить hosts","sync":"Синхронизировать hosts"},"statusLabels":{"ready":"Bez: подключено","off":"Bez: выключено","degraded":"Bez: проверьте соединение","unknown":"Bez: состояние неизвестно"},"confirmationUi":{"title":"Предупреждение","cancel":"Отмена","proceed":"Продолжить всё равно"},"confirmations":{"profile-cache":{"action":"profile","values":null,"message":"VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."},"hosts-unverified":{"action":"hosts-target","values":["vpn2","vusa","fin","sync"],"message":"Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."}},"actions":{"profile":{"value":"profile"},"connection":{"value":"connection"},"endpoint":{"value":"endpoint","requiresRunning":true},"endpoint-auto-ping":{"value":"none","requiresRunning":true},"endpoint-auto-speed":{"value":"none","requiresRunning":true},"endpoint-auto-balanced":{"value":"none","requiresRunning":true},"update":{"value":"none"},"upgrade":{"value":"none"},"auto-update":{"value":"boolean"},"browser-integration":{"value":"boolean"},"browser-extension-folder":{"value":"none"},"heal":{"value":"boolean"},"check":{"value":"none","requiresRunning":true},"route-check":{"value":"hostname"},"hosts-target":{"value":"hosts-target"},"wsl-integration":{"value":"boolean"},"hosts-group":{"value":"hosts-group","enabled":true},"stop-active-tunnel":{"value":"active-tunnel"},"stop-all-bez-tunnels":{"value":"none"},"off":{"value":"none"}},"menu":[{"id":"status","kind":"status","labelPath":"statusLabel"},{"id":"release","kind":"status","labelPath":"clientVersion","labelPrefix":"Bez "},{"id":"update-state","kind":"status","labelPath":"update.label","omitEmpty":true},{"id":"network","kind":"status","labelPath":"network.label","labelPrefix":"Сеть: ","omitEmpty":true},{"id":"connection-state","kind":"status","labelPath":"connectionStatus"},{"id":"open","kind":"action","label":"Открыть Bez","local":"open"},{"id":"routing","kind":"submenu","label":"Маршрутизация","children":[{"id":"profile","kind":"repeat","registry":"profiles","capability":"profiles","action":"profile","selectedPath":"routing.mode"}]},{"id":"connection","kind":"submenu","label":"Подключение","children":[{"id":"connection-mode","kind":"repeat","registry":"connections","capability":"connections","action":"connection","selectedPath":"connection"},{"id":"connection-transport","kind":"repeat","registry":"transports","capability":"transports","action":"connection","payloadValue":"global","transportValue":true,"selectedPath":"transport","checkedConnection":"global"}]},{"id":"endpoint","kind":"submenu","label":"Выход","children":[{"id":"endpoint-status","kind":"status","labelPath":"endpoint.statusLabel","omitEmpty":true},{"id":"auto-balanced","kind":"action","label":"Авто: задержка и скорость","action":"endpoint-auto-balanced","selectedPath":"endpoint.strategy","selectedValue":"balanced"},{"id":"auto-ping","kind":"action","label":"Авто: задержка","action":"endpoint-auto-ping","selectedPath":"endpoint.strategy","selectedValue":"leastping"},{"id":"auto-speed","kind":"action","label":"Авто: скорость","action":"endpoint-auto-speed","selectedPath":"endpoint.strategy","selectedValue":"maxspeed"},{"id":"endpoint-item","kind":"repeat","sourcePath":"endpoint.candidates","action":"endpoint","selectedPath":"endpoint.selected"}]},{"id":"hosts","kind":"submenu","label":"Hosts","children":[{"id":"hosts-target","kind":"repeat","sourcePath":"hosts.targets","action":"hosts-target","itemChecked":true},{"id":"hosts-group","kind":"repeat","sourcePath":"hosts.groups","action":"hosts-group","itemChecked":true,"toggleEnabled":true}]},{"id":"active-tunnels","kind":"submenu","label":"Активные туннели","children":[{"id":"active-tunnel","kind":"repeat","sourcePath":"activeTunnels","action":"stop-active-tunnel"},{"id":"stop-all-bez-tunnels","kind":"action","label":"Остановить все туннели Bez","action":"stop-all-bez-tunnels"}]},{"id":"update","kind":"action","label":"Обновить конфигурацию","action":"update"},{"id":"upgrade","kind":"action","label":"Обновить Bez","action":"upgrade"},{"id":"auto-update","kind":"action","label":"Автообновление","action":"auto-update","togglePath":"update.automatic"},{"id":"off","kind":"action","label":"Выключить","action":"off"},{"id":"separator","kind":"separator","label":""},{"id":"quit","kind":"action","label":"Закрыть трей","local":"quit"}]};
+const desktopContract = {"schema":"bez.desktop.contract.v1","stateSchema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.4","profiles":[{"id":"smart","label":"Smart","aliases":["smart"],"default":"direct"},{"id":"full","label":"Full","aliases":["full","all"],"default":"proxy"},{"id":"except-ru","label":"Кроме РФ","aliases":["except-ru","ru","accept-rule"],"default":"proxy"},{"id":"custom","label":"Мои правила","aliases":["custom"],"default":null}],"connections":[{"id":"off","label":"Выключено","aliases":["off"]},{"id":"local","label":"Локальный proxy","aliases":["local"]},{"id":"global","label":"Системный proxy","aliases":["global","http","socks"]},{"id":"vpn","label":"VPN","aliases":["vpn"]},{"id":"smart-dns","label":"Smart DNS","aliases":["smart-dns"]}],"transports":[{"id":"http","label":"HTTP / HTTPS"},{"id":"socks","label":"SOCKS"}],"hostsGroups":[{"id":"all","label":"Все записи"},{"id":"openai","label":"OpenAI"},{"id":"proton","label":"Proton"},{"id":"claude","label":"Claude"}],"hostActions":{"off":"Выключить hosts","sync":"Синхронизировать hosts"},"statusLabels":{"ready":"BezVPN: подключено","off":"BezVPN: выключено","degraded":"BezVPN: проверьте соединение","unknown":"BezVPN: состояние неизвестно"},"confirmationUi":{"title":"Предупреждение","cancel":"Отмена","proceed":"Продолжить всё равно"},"confirmations":{"profile-cache":{"action":"profile","values":null,"message":"VPN Panel недоступна. Можно применить последнюю проверенную конфигурацию выбранного профиля."},"hosts-unverified":{"action":"hosts-target","values":["vpn2","vusa","fin","sync"],"message":"Проверка HTTPS выбранного VPS не прошла. Записи hosts пока не изменены."}},"actions":{"profile":{"value":"profile"},"connection":{"value":"connection"},"endpoint":{"value":"endpoint","requiresRunning":true},"endpoint-auto-ping":{"value":"none","requiresRunning":true},"endpoint-auto-speed":{"value":"none","requiresRunning":true},"endpoint-auto-balanced":{"value":"none","requiresRunning":true},"update":{"value":"none"},"upgrade":{"value":"none"},"auto-update":{"value":"boolean"},"browser-integration":{"value":"boolean"},"browser-extension-folder":{"value":"none"},"heal":{"value":"boolean"},"check":{"value":"none","requiresRunning":true},"route-check":{"value":"hostname"},"hosts-target":{"value":"hosts-target"},"wsl-integration":{"value":"boolean"},"hosts-group":{"value":"hosts-group","enabled":true},"stop-active-tunnel":{"value":"active-tunnel"},"stop-all-bez-tunnels":{"value":"none"},"off":{"value":"none"}},"menu":[{"id":"status","kind":"status","labelPath":"statusLabel"},{"id":"release","kind":"status","labelPath":"clientVersion","labelPrefix":"BezVPN "},{"id":"update-state","kind":"status","labelPath":"update.label","omitEmpty":true},{"id":"network","kind":"status","labelPath":"network.label","labelPrefix":"Сеть: ","omitEmpty":true},{"id":"connection-state","kind":"status","labelPath":"connectionStatus"},{"id":"open","kind":"action","label":"Открыть BezVPN","local":"open"},{"id":"routing","kind":"submenu","label":"Маршрутизация","children":[{"id":"profile","kind":"repeat","registry":"profiles","capability":"profiles","action":"profile","selectedPath":"routing.mode"}]},{"id":"connection","kind":"submenu","label":"Подключение","children":[{"id":"connection-mode","kind":"repeat","registry":"connections","capability":"connections","action":"connection","selectedPath":"connection"},{"id":"connection-transport","kind":"repeat","registry":"transports","capability":"transports","action":"connection","payloadValue":"global","transportValue":true,"selectedPath":"transport","checkedConnection":"global"}]},{"id":"endpoint","kind":"submenu","label":"Выход","children":[{"id":"endpoint-status","kind":"status","labelPath":"endpoint.statusLabel","omitEmpty":true},{"id":"auto-balanced","kind":"action","label":"Авто: задержка и скорость","action":"endpoint-auto-balanced","selectedPath":"endpoint.strategy","selectedValue":"balanced"},{"id":"auto-ping","kind":"action","label":"Авто: задержка","action":"endpoint-auto-ping","selectedPath":"endpoint.strategy","selectedValue":"leastping"},{"id":"auto-speed","kind":"action","label":"Авто: скорость","action":"endpoint-auto-speed","selectedPath":"endpoint.strategy","selectedValue":"maxspeed"},{"id":"endpoint-item","kind":"repeat","sourcePath":"endpoint.candidates","action":"endpoint","selectedPath":"endpoint.selected"}]},{"id":"hosts","kind":"submenu","label":"Hosts","children":[{"id":"hosts-target","kind":"repeat","sourcePath":"hosts.targets","action":"hosts-target","itemChecked":true},{"id":"hosts-group","kind":"repeat","sourcePath":"hosts.groups","action":"hosts-group","itemChecked":true,"toggleEnabled":true}]},{"id":"active-tunnels","kind":"submenu","label":"Активные туннели","children":[{"id":"active-tunnel","kind":"repeat","sourcePath":"activeTunnels","action":"stop-active-tunnel"},{"id":"stop-all-bez-tunnels","kind":"action","label":"Остановить все туннели BezVPN","action":"stop-all-bez-tunnels"}]},{"id":"update","kind":"action","label":"Обновить конфигурацию","action":"update"},{"id":"upgrade","kind":"action","label":"Обновить BezVPN","action":"upgrade"},{"id":"auto-update","kind":"action","label":"Автообновление","action":"auto-update","togglePath":"update.automatic"},{"id":"off","kind":"action","label":"Выключить","action":"off"},{"id":"separator","kind":"separator","label":""},{"id":"quit","kind":"action","label":"Закрыть трей","local":"quit"}]};
 function desktopActionForRequest(path, body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
   const only = (...keys) => Object.keys(body).every(key => keys.includes(key));
@@ -1128,7 +1130,15 @@ function applyDesktopCapabilities(data, busy) {
   const ready = !!bezDesktopState;
   for (const button of document.querySelectorAll(".mode-tab[data-connection]")) {
     const allowed = bezDesktopSupports("connections", button.dataset.connection);
-    button.hidden = !allowed;
+    // A mode that cannot be used says why instead of disappearing.
+    const reason = !allowed && bezDesktopState?.capabilities?.unavailable?.[button.dataset.connection];
+    const description = button.querySelector(".mode-description");
+    if (description) {
+      description.dataset.usual ??= description.textContent;
+      description.textContent = reason || description.dataset.usual;
+    }
+    button.classList.toggle("unavailable", Boolean(reason));
+    button.hidden = !allowed && !reason;
     button.disabled = !allowed || (bezDesktopBusy && button.disabled);
   }
   const visible = (id, value) => { const node = document.getElementById(id); if (node) node.hidden = !value; };
@@ -1146,7 +1156,7 @@ function applyDesktopCapabilities(data, busy) {
   if (!bezDesktopSupports("connections", "vpn")) {
     for (const id of ["vpn-inline", "vpn-on", "vpn-off", "vpn-switch"]) visible(id, false);
     const fact = document.getElementById("fact-vpn");
-    if (fact) fact.textContent = ready ? "Недоступен на этой платформе" : "Читаем возможности клиента…";
+    if (fact) fact.textContent = ready ? bezDesktopState.capabilities.unavailable?.vpn || "Недоступен на этой платформе" : "Читаем возможности клиента…";
   }
   const label = document.getElementById("client-label");
   if (label && ready) {
@@ -1178,7 +1188,7 @@ async function request(path, body) {
       const sessionResponse = await fetch("/api/v1/session", {cache: "no-store", credentials: "same-origin"});
       const session = await sessionResponse.json();
       if (!sessionResponse.ok || typeof session.csrfToken !== "string" || !session.csrfToken) {
-        throw new Error("Не удалось обновить сессию Bez. Перезагрузите страницу.");
+        throw new Error("Не удалось обновить сессию BezVPN. Перезагрузите страницу.");
       }
       csrf = session.csrfToken;
       continue;
@@ -1828,9 +1838,9 @@ function renderModeGuidance(data, profileKey, connection) {
   recommendation.classList.toggle("is-active", recommended);
   document.getElementById("mode-recommendation-state").textContent = recommended ? "Сейчас включено" : "Выберите Smart DNS и Smart";
   const profileHelp = {
-    smart: "Smart: выбранные сайты через Bez, остальные напрямую. Охват зависит от способа подключения.",
+    smart: "Smart: выбранные сайты через BezVPN, остальные напрямую. Охват зависит от способа подключения.",
     all: "Full: весь трафик, который выбранный способ подключения передаёт Xray, направляется через прокси согласно правилам Full.",
-    ru: "Except RU: российские направления идут напрямую, остальные через Bez. Охват зависит от способа подключения.",
+    ru: "Except RU: российские направления идут напрямую, остальные через BezVPN. Охват зависит от способа подключения.",
     custom: "Custom: используйте собственные правила исключений и проксирования в разделе «Правила»."
   };
   document.getElementById("routing-profile-help").textContent = profileHelp[profileKey] || "Выберите профиль маршрутизации.";
@@ -1889,7 +1899,7 @@ document.getElementById("support-report").addEventListener("click",async()=>{
 document.getElementById("support-telemetry").addEventListener("click",()=>{if(bezSupportView)setSupportSetting({telemetryEnabled:!bezSupportView.telemetryEnabled})});
 document.getElementById("support-enable").addEventListener("click",()=>{
   if(!bezSupportView)return;
-  if(!bezSupportView.supportEnabled&&!window.confirm("Разрешить администратору проверять подключение и менять настройки VPN Bez в течение одного часа?"))return;
+  if(!bezSupportView.supportEnabled&&!window.confirm("Разрешить администратору проверять подключение и менять настройки VPN BezVPN в течение одного часа?"))return;
   setSupportSetting({supportEnabled:!bezSupportView.supportEnabled});
 });
 document.getElementById("support-stop").addEventListener("click",()=>setSupportSetting({supportEnabled:false}));
@@ -1914,6 +1924,12 @@ function sourceDetails(title,items,text){
 function sourceCard(source){
   const card=document.createElement("article"),title=document.createElement("strong"),facts=document.createElement("p"),buttons=document.createElement("div");
   card.className="source-card";title.textContent=source.name;facts.className="hint";buttons.className="controls";
+  if(source.program){
+    facts.textContent="Другая программа · "+source.servers.map(server=>server.protocol+", "+server.name).join("")+" · "+(source.inUse?"ждёт, пока не откажут все серверы":"сейчас не используется");
+    buttons.append(sourceButton("Переименовать",source,"rename"),sourceButton("Удалить",source,"remove"));
+    card.append(title,facts,buttons);
+    return card;
+  }
   facts.textContent=[
     source.host||"добавлена текстом",
     "используется "+source.inUse+" из "+source.servers.length,
@@ -1938,9 +1954,12 @@ function renderSources(data){
   select.value=data.choice;
   const site=document.getElementById("site-login-site");
   if(!site.value)site.value=data.site||data.home||"";
+  document.getElementById("reserve-form").hidden=Boolean(data.reserveRefusal);
+  const refusal=document.getElementById("reserve-refusal");
+  refusal.hidden=!data.reserveRefusal;refusal.textContent=data.reserveRefusal||"";
   const notice=document.getElementById("source-notice");
   if(data.problem&&!notice.textContent)notice.textContent=data.problem;
-  if(!data.account&&!data.sources.length&&!notice.textContent)notice.textContent="Осталось добавить подписку: вставьте ссылку, которую вам прислали, или войдите по логину и паролю.";
+  if(!data.account&&!data.sources.length&&!notice.textContent)notice.textContent="Осталось добавить подписку: вставьте ссылку, которую вам прислали, или войдите через сайт.";
 }
 async function loadSources(){
   try{renderSources(await request("/api/sources"))}
@@ -1962,37 +1981,49 @@ document.getElementById("source-form").addEventListener("submit",async event=>{
   if(invitationSite(input.value)){if(await joinSite(input.value.trim()))input.value="";return}
   if(await changeSources({action:"add",input:input.value,name:name.value},"Скачиваю подписку и проверяю серверы…")){input.value="";name.value=""}
 });
+document.getElementById("reserve-form").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const address=document.getElementById("reserve-address"),name=document.getElementById("reserve-name");
+  if(await changeSources({action:"reserve",input:address.value,name:name.value},"Проверяю программу…")){address.value="";name.value=""}
+});
 function invitationSite(link){
   const found=/^https:\/\/([a-z0-9.:-]+)\/join\/[a-z0-9-]{16,40}\/*(?:[?#].*)?$/i.exec(link.trim());
   return found?found[1].toLowerCase():"";
 }
 // Any page may open this one with a link in the address, so the site is named
 // and nothing happens without an answer.
-async function joinSite(link){
+async function joinSite(link,agreed=false){
   const site=invitationSite(link),output=document.getElementById("source-notice");
   let now;
   try{now=await request("/api/sources")}catch(error){output.textContent=error.message;return false}
   const before=now.site?"\n\nСейчас здесь подписка с сайта "+now.site+", новая её заменит.":"";
-  if(!window.confirm("Подключить этот компьютер к сайту "+site+"? Его серверы увидят, какие сайты вы открываете через VPN."+before))return false;
+  if(!agreed&&!window.confirm("Подключить этот компьютер к сайту "+site+"? Его серверы увидят, какие сайты вы открываете через VPN."+before))return false;
   return changeSources({action:"join",input:link,replace:Boolean(now.site)},"Подключаюсь к сайту "+site+"…");
 }
 function invitedHere(){
   if(!location.hash.startsWith("#join="))return;
   let link="";
   try{link=decodeURIComponent(location.hash.slice(6))}catch{}
+  // This tab went to the site a moment ago and the person has said yes here.
+  const agreed=sessionStorage.getItem("signing-in-on");
+  sessionStorage.removeItem("signing-in-on");
   history.replaceState(null,"","#sources");showPage(true);
-  if(invitationSite(link))joinSite(link);
+  if(invitationSite(link))joinSite(link,invitationSite(link)===agreed);
   else document.getElementById("source-notice").textContent="Ссылка для подключения неполная. Скопируйте её ещё раз целиком и вставьте сюда.";
 }
+// The password is typed on the site and never here. The site sends the person
+// back to this page with a link for one device.
 document.getElementById("site-login-form").addEventListener("submit",async event=>{
   event.preventDefault();
-  const field=name=>document.getElementById("site-login-"+name),password=field("password").value;
-  const site=field("site").value.trim();
-  field("password").value="";
+  const output=document.getElementById("source-notice"),typed=document.getElementById("site-login-site").value.trim();
+  const found=/^(?:https:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?)(?:\/.*)?$/i.exec(typed);
+  if(!found){output.textContent="Нужен адрес сайта, например vpn.example";return}
+  const site=found[1].toLowerCase();
   let now;
-  try{now=await request("/api/sources")}catch(error){document.getElementById("source-notice").textContent=error.message;return}
+  try{now=await request("/api/sources")}catch(error){output.textContent=error.message;return}
   if(now.site&&!window.confirm("Сейчас здесь подписка с сайта "+now.site+". Заменить её подпиской с сайта "+site+"?"))return;
-  await changeSources({action:"login",site,login:field("name").value,password},"Вхожу на сайт "+site+"…");
+  sessionStorage.setItem("signing-in-on",site);
+  location.href="https://"+site+"/connect";
 });
 document.getElementById("source-choice").addEventListener("change",event=>changeSources({action:"use",choice:event.target.value},"Переключаю серверы…"));
 document.getElementById("source-list").addEventListener("click",event=>{
@@ -2000,7 +2031,7 @@ document.getElementById("source-list").addEventListener("click",event=>{
   if(!button)return;
   const {sourceId:id,sourceAction:action,sourceName:current}=button.dataset;
   if(action==="refresh")changeSources({action,id},"Обновляю подписку…");
-  if(action==="remove"&&window.confirm("Удалить подписку «"+current+"»? Её серверы перестанут использоваться."))changeSources({action,id},"Удаляю подписку…");
+  if(action==="remove"&&window.confirm("Удалить «"+current+"»? BezVPN перестанет этим пользоваться."))changeSources({action,id},"Удаляю подписку…");
   if(action==="rename"){const name=window.prompt("Новое название",current);if(name&&name.trim())changeSources({action,id,name},"Сохраняю…")}
 });
 
@@ -2092,11 +2123,11 @@ function render(data) {
   document.getElementById("mode-help").textContent = connection === "vpn"
     ? "Трафик устройства идёт через VPN, а режим маршрутизации выбирает правила внутри туннеля."
     : connection === "global"
-      ? (activeProxy === "off" ? "Системный прокси Bez выключен."
-        : activeProxy ? "Система использует прокси Bez." : "Не удалось определить состояние системного прокси.")
+      ? (activeProxy === "off" ? "Системный прокси BezVPN выключен."
+        : activeProxy ? "Система использует прокси BezVPN." : "Не удалось определить состояние системного прокси.")
       : connection === "smart-dns" ? "Выбранные домены разрешаются локальным DNS и перенаправляются через Xray. Это не полный VPN для всего трафика."
       : connection === "unknown" ? "Состояние подключения неизвестно. Обновите статус или выключите туннель."
-      : connection === "local" ? "HTTP и SOCKS доступны только приложениям, где они настроены вручную." : "Bez не проксирует трафик.";
+      : connection === "local" ? "HTTP и SOCKS доступны только приложениям, где они настроены вручную." : "BezVPN не проксирует трафик.";
   renderCustomStatus();
   applyDesktopCapabilities();
 }
@@ -2162,7 +2193,7 @@ const smartDnsHealthFields = ["mode", "timeout", "attempts", "retryDelay", "inte
 function renderSmartDnsHealth(settings) {
   for (const key of smartDnsHealthFields) document.getElementById("sdh-" + key).value = settings[key];
   document.querySelector("#smart-dns-health-form button").disabled = Boolean(settings.needsPrivileges);
-  if (settings.needsPrivileges) sectionNotice("sdh-notice", "Для обновления системной части один раз выполните bez setup-privileges.", true);
+  if (settings.needsPrivileges) sectionNotice("sdh-notice", "Для обновления системной части один раз выполните bezvpn setup-privileges.", true);
 }
 async function refreshSmartDnsHealth() {
   try { renderSmartDnsHealth(await request("/api/smart-dns-health")); }
@@ -2219,7 +2250,7 @@ function renderCliUpdate(data) {
   else if (data.state === "updating") message = "Устанавливаем " + (latest || "обновление") + "…";
   else if (data.error) message = "Ошибка обновления: " + data.error;
   else if (data.updateAvailable) message = "Доступна новая версия " + latest + " (сейчас " + installed + ").";
-  else if (data.state === "updated") message = "Bez CLI обновлён до " + installed + ".";
+  else if (data.state === "updated") message = "BezVPN обновлён до " + installed + ".";
   else if (latest) message = "Установлена последняя версия " + installed + ".";
   else message = "Установлена версия " + installed + ". Ожидаем первую проверку.";
   if (data.updateAvailable && enabled && !busy && !data.error) message += " Автоматическая проверка каждые 15 минут.";
@@ -2650,7 +2681,7 @@ function renderHostRecords(records, target, emptyText, preview = false) {
       const ip = document.createElement("span"); ip.className = "host-record-ip"; ip.textContent = record.ip;
       const state = document.createElement("span");
       state.className = "host-record-state" + (record.managed && !preview ? "" : " muted");
-      state.textContent = preview ? "в плане" : record.managed ? "в блоке Bez" : "системная";
+      state.textContent = preview ? "в плане" : record.managed ? "в блоке BezVPN" : "системная";
       row.append(domain, ip, state); plan.appendChild(row);
     });
     container.appendChild(plan);
@@ -2677,7 +2708,7 @@ async function refreshHosts() {
     document.getElementById("hosts-source").textContent = origin + (data.fetchedAt ? " · " + new Date(data.fetchedAt).toLocaleString("ru-RU") : "");
     const managed = data.records.filter(record => record.managed);
     const edge = managed.find(record => record.edge)?.edge;
-    const block = managed.length ? "Блок Bez" + (edge ? " · " + edge : "") : "Блока Bez нет";
+    const block = managed.length ? "Блок BezVPN" + (edge ? " · " + edge : "") : "Блока BezVPN нет";
     document.getElementById("hosts-mode").textContent = block + (data.syncEnabled === false ? " · автосинхронизация выключена" : "");
     document.getElementById("hosts-refresh").hidden = !managed.length || data.source === "cache";
     document.getElementById("hosts-off").hidden = !managed.length && data.syncEnabled === false;
@@ -2690,7 +2721,7 @@ async function refreshHosts() {
 }
 async function setHosts(target) {
   setBusy(true);
-  sectionNotice("hosts-notice", "Проверяю и применяю записи Bez…", false);
+  sectionNotice("hosts-notice", "Проверяю и применяю записи BezVPN…", false);
   try {
     const data = await request("/api/hosts", {target: target});
     sectionNotice("hosts-notice", data.message, false);
@@ -2703,7 +2734,7 @@ document.getElementById("hosts-vusa").addEventListener("click", function () { se
 document.getElementById("hosts-fin").addEventListener("click", function () { setHosts("fin"); });
 document.getElementById("hosts-refresh").addEventListener("click", function () { setHosts("refresh"); });
 document.getElementById("hosts-reload").addEventListener("click", refreshHosts);
-document.getElementById("hosts-preview").addEventListener("click", function () { request("/api/hosts-preview").then(function(data) { var output = document.getElementById("hosts-preview-output"); output.textContent = "Текущий блок Bez:\n" + (data.current || "(не установлен)") + "\n\nБудет записано для vpn2:\n" + data.vpn2 + "\n\nБудет записано для vusa:\n" + data.vusa + "\n\nБудет записано для fin:\n" + data.fin; renderHostPlans(data.plans); }).catch(function(error) { sectionNotice("hosts-notice", error.message, true); }); });
+document.getElementById("hosts-preview").addEventListener("click", function () { request("/api/hosts-preview").then(function(data) { var output = document.getElementById("hosts-preview-output"); output.textContent = "Текущий блок BezVPN:\n" + (data.current || "(не установлен)") + "\n\nБудет записано для vpn2:\n" + data.vpn2 + "\n\nБудет записано для vusa:\n" + data.vusa + "\n\nБудет записано для fin:\n" + data.fin; renderHostPlans(data.plans); }).catch(function(error) { sectionNotice("hosts-notice", error.message, true); }); });
 document.getElementById("hosts-off").addEventListener("click", function () { setHosts("off"); });
 document.getElementById("pac-copy").addEventListener("click", async function () { try { await navigator.clipboard.writeText(document.getElementById("pac-url").value); sectionNotice("smart-notice", "PAC URL скопирован", false); } catch (error) { sectionNotice("smart-notice", "Не удалось скопировать PAC URL", true); } });
 document.getElementById("off").addEventListener("click", function () { mutate("/api/off", {}, "Выключение Xray…"); });
@@ -2769,7 +2800,7 @@ function renderServerPolicy(data) {
         rule.conditions.map(function (condition) { return conditions[condition] || condition; }).join(", ")];
     });
     const protectedRows = (policy.protectedDirectCidrs || []).map(function (cidr) {
-      return [cidr, "Напрямую", "Все профили Bez"];
+      return [cidr, "Напрямую", "Все профили BezVPN"];
     });
     renderRuleTable(container, ["Адрес, домен или набор", "Маршрут", "Где действует"], protectedRows.concat(rows));
   } else serverGroupTitles.forEach(function (pair) {
@@ -2989,7 +3020,7 @@ function renderNetworks(data) {
     const info = document.createElement("div"), name = document.createElement("strong"), facts = document.createElement("div");
     name.textContent = row.name + " · " + (row.primary ? "Основное" : row.connected ? "Подключено" : row.enabled ? "Нет соединения" : "Служба выключена");
     const smart = row.dnsPort === 28153 && row.dns.join() === "127.0.0.1";
-    const dns = smart ? "Smart DNS Bez" : row.dns.length ? row.dns.join(", ") + (row.dnsPort !== 53 ? " (порт " + row.dnsPort + ")" : "") : "от сети" + (row.networkDns.length ? " · " + row.networkDns.join(", ") : "");
+    const dns = smart ? "Smart DNS BezVPN" : row.dns.length ? row.dns.join(", ") + (row.dnsPort !== 53 ? " (порт " + row.dnsPort + ")" : "") : "от сети" + (row.networkDns.length ? " · " + row.networkDns.join(", ") : "");
     facts.className = "hint"; facts.textContent = "Прокси: " + (row.proxies.join(", ") || "выкл.") + " · DNS: " + dns;
     info.append(name, facts); item.appendChild(info);
     if (row.canProxy || row.canDns) {
@@ -3410,7 +3441,7 @@ refresh();
 refreshCliUpdate();
 
 /* merged-ui:start */
-const pacLabels = {off: "PAC выключен", bez: "PAC Bez", external: "Сторонний PAC", unknown: "PAC неизвестен"};
+const pacLabels = {off: "PAC выключен", bez: "PAC BezVPN", external: "Сторонний PAC", unknown: "PAC неизвестен"};
 const pacText = diagnostics => (pacLabels[diagnostics.pac] || pacLabels.unknown) + " / WPAD " +
   (diagnostics.wpad === true ? "вкл." : diagnostics.wpad === false ? "выкл." : "неизвестно");
 function renderPacFacts(data) {
@@ -3456,8 +3487,8 @@ function watchTransition(on) {
   if (on && transitionTimer === null) { transitionTimer = setInterval(pollTransition, 800); pollTransition(); }
   if (!on && transitionTimer !== null) { clearInterval(transitionTimer); transitionTimer = null; }
 }
-const wslLabels = {pending_apply: "Настройка прервалась до применения. Можно завершить её или оставить прежние настройки.", configured: "Настройки сохранены", configured_elsewhere: "Наследование настроено вне Bez", off: "Наследование выключено", changed_elsewhere: "Настройки изменены вне Bez. Сохранённая копия доступна для восстановления.", snapshot_unavailable: "Не удалось прочитать сохранённые настройки", interactive_user_required: "Откройте Bez в своей сессии Windows"};
-const wslToggleText = wsl => wsl.enabled ? "Вернуть прежние настройки" : wsl.status === "pending_apply" ? "Завершить настройку" : wsl.status === "configured_elsewhere" ? "Управлять через Bez" : "Включить для WSL";
+const wslLabels = {pending_apply: "Настройка прервалась до применения. Можно завершить её или оставить прежние настройки.", configured: "Настройки сохранены", configured_elsewhere: "Наследование настроено вне BezVPN", off: "Наследование выключено", changed_elsewhere: "Настройки изменены вне BezVPN. Сохранённая копия доступна для восстановления.", snapshot_unavailable: "Не удалось прочитать сохранённые настройки", interactive_user_required: "Откройте BezVPN в своей сессии Windows"};
+const wslToggleText = wsl => wsl.enabled ? "Вернуть прежние настройки" : wsl.status === "pending_apply" ? "Завершить настройку" : wsl.status === "configured_elsewhere" ? "Управлять через BezVPN" : "Включить для WSL";
 let wslBusy = false;
 function renderWsl(state) {
   const section = document.getElementById("wsl-section");

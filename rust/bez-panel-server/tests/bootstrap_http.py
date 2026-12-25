@@ -32,6 +32,7 @@ release.mkdir()
 for name in ['macos.sh','bez','bez-windows']:
     (release/name).write_text(name+':__BEZ_PERSONAL_TOKEN__')
 (release/'mac-hosts.sh').write_text('hosts')
+(root/'mac-hosts.sh').write_text('shared hosts')
 (root/'geoip.dat').write_bytes(b'test')
 platform='macos-arm64'
 name='Bez-1.4.0-macos-arm64.pkg'
@@ -42,7 +43,7 @@ name='Bez-1.4.0-macos-arm64.pkg'
 # The client that finds an invitation in the name of its installer.
 newer=root/'1.5.0'
 newer.mkdir()
-for platform5,name5 in [('windows-x64','Bez-1.5.0-windows-x64.exe'),('linux-x64','BezVPN-1.5.0-linux-x64.tar.gz'),('linux-arm64','BezVPN-1.5.0-linux-arm64.tar.gz')]:
+for platform5,name5 in [('windows-x64','BezVPN-1.5.0-windows-x64.exe'),('linux-x64','BezVPN-1.5.0-linux-x64.tar.gz'),('linux-arm64','BezVPN-1.5.0-linux-arm64.tar.gz')]:
     text=name5.encode()
     # The last one is damaged on the disk.
     (newer/name5).write_bytes(text if platform5!='linux-arm64' else text[::-1])
@@ -78,6 +79,18 @@ with server('1.5.0') as proc:
         address=proc.stdout.readline().strip()
         make='/api/user/invite/'
         gone=dict(status=410)
+        # Earlier clients ask here for their next version.
+        for script,line in [('bez',b"CONFIG_TOKEN='demo-token'\n"),('bez-windows',b"$ConfigToken = 'demo-token'\n"),('macos.sh?token=demo-token',b"BASE_URL='https://example.org'\n")]:
+            text=call('/install/'+script,'demo-token')
+            assert line in text and b'__BEZ_' not in text,script
+        call('/install/bez','wrong',status=401)
+        assert call('/install/mac-hosts.sh')==b'shared hosts'
+        # A stranger gets a button for the file, not commands to copy.
+        for page in ['/','/install']:
+            shown=call(page).decode()
+            assert 'data-ready="windows-x64 linux-x64 linux-arm64" data-site="https://example.org"' in shown and 'bez install' not in shown
+        script=call('/install/linux').decode()
+        assert "link=''\npackages='https://example.org/install/bez-package'" in script and subprocess.run(['sh','-n'],input=script,text=True).returncode==0
         def invite():
             made=json.loads(call(make+'self',data={}))
             assert re.fullmatch(r'https://example\.org/join/[0-9A-Z]{4}(-[0-9A-Z]{4}){3}',made['link'])
@@ -100,7 +113,7 @@ with server('1.5.0') as proc:
             assert 'data-state="fresh" data-ready="windows-x64 linux-x64 linux-arm64"' in shown and 'demo-token' not in shown
         assert b'<svg' in call(path+'/qr')
         # The same file for everybody under a name of its own, and never a damaged one.
-        assert call(path.lower()+'/download/windows-x64',headers={'content-disposition':f'attachment; filename="BezVPN-{code}.exe"'})==b'Bez-1.5.0-windows-x64.exe'
+        assert call(path.lower()+'/download/windows-x64',headers={'content-disposition':f'attachment; filename="BezVPN-{code}.exe"'})==b'BezVPN-1.5.0-windows-x64.exe'
         call(path+'/download/linux-x64',headers={'content-disposition':f'attachment; filename="BezVPN-{code}.tar.gz"'})
         for missing in ['linux-arm64','macos-x64','..%2f..%2fetc']:
             call(path+'/download/'+missing,status=404)
@@ -134,7 +147,23 @@ with server('1.5.0') as proc:
         unknown='/join/0000-0000-0000-0000'
         call(unknown,status=404)
         call(unknown,data=mine,status=404)
-        # The spare way in: a login and a password on the client's own page.
+        # Signing in on the site: from the client and back to it with a link.
+        def visit(path,cookie='',form=None):
+            asked=http.client.HTTPConnection(address,timeout=8)
+            asked.request('POST' if form else 'GET',path,form,{'Cookie':cookie,'Content-Type':'application/x-www-form-urlencoded'})
+            r=asked.getresponse();text=r.read().decode();asked.close()
+            return r.status,r.getheader('Location'),r.getheader('Set-Cookie') or '',text
+        step=lambda path,cookie='':re.search(r'data-step="(\w+)"',visit(path,cookie)[3])
+        assert step('/connect')[1]=='again' and not step('/connect?here') and not step('/connect?go')
+        assert 'action="/api/user/login?connect"' in visit('/connect?here')[3]
+        wrong=visit('/api/user/login?connect',form='login=demo&password=no')
+        assert wrong[0]==401 and 'не подошли' in wrong[3] and 'login?connect' in wrong[3]
+        entered=visit('/api/user/login?connect',form='login=demo&password=fixture')
+        assert entered[:2]==(302,'/connect?go'),entered[:2]
+        cookie=entered[2].split(';')[0]
+        assert step('/connect?go',cookie)[1]=='go' and step('/connect',cookie)[1]=='ask'
+        assert visit('/api/user/login',form='login=demo&password=fixture')[1]=='/account'
+        # Clients before 1.5.0 ask for the password themselves.
         assert json.loads(call('/install/bez-activate',data=dict(login='demo',password='fixture',platform='client')))['configToken']=='demo-token'
         call('/install/bez-activate',data=dict(login='demo',password='fixture',platform='linux-x64'),status=400)
         call('/api/user/bez-installer/linux-x64/self',data={},status=404)

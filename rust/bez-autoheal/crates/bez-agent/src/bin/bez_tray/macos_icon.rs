@@ -100,7 +100,7 @@ impl Drop for NativeImage {
     }
 }
 
-/// The drawing of a sign that belongs to Bez and not to the system set.
+/// The drawing of a sign that belongs to BezVPN and not to the system set.
 fn own_drawing(symbol: &str) -> Option<&'static [u8]> {
     match symbol {
         "bez.grave" => Some(include_bytes!("../../../../../assets/icon/tray-off.png")),
@@ -125,7 +125,7 @@ unsafe fn own_image(symbol: &str, png: &'static [u8]) -> Result<NativeImage, Str
         data,
     );
     if image.is_null() {
-        return Err("AppKit не прочитал знак Bez".into());
+        return Err("AppKit не прочитал знак BezVPN".into());
     }
     let set_size: unsafe extern "C" fn(Id, Sel, Size) = transmute(objc_msgSend as *const ());
     // Drawn at double density: 36 pixels for 18 points.
@@ -156,14 +156,14 @@ unsafe fn symbol_image(requested: &str) -> Result<NativeImage, String> {
     if supports {
         let function: unsafe extern "C" fn(Id, Sel, Id, Id) -> Id =
             transmute(objc_msgSend as *const ());
-        image = function(image_class, action, string(requested), string("Bez"));
+        image = function(image_class, action, string(requested), string("BezVPN"));
         if image.is_null() {
             rendered = "questionmark.circle";
             image = function(
                 image_class,
                 action,
                 string(rendered),
-                string("Bez: неизвестный значок"),
+                string("BezVPN: неизвестный значок"),
             );
         }
     }

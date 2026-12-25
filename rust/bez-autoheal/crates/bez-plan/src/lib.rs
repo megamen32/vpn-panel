@@ -27,14 +27,6 @@ fn read_input(reader: impl Read, limit: usize) -> Result<Vec<u8>, Box<dyn Error>
     Ok(input)
 }
 
-/// Parse, validate and calculate one plan. No effects are performed here.
-pub fn plan_json(input: &[u8]) -> Result<String, Box<dyn Error>> {
-    if input.len() > MAX_INPUT_BYTES {
-        return Err(invalid("planner JSON input exceeds 256 KiB"));
-    }
-    dispatch(input, None)
-}
-
 fn dispatch(input: &[u8], required_family: Option<&str>) -> Result<String, Box<dyn Error>> {
     let value: serde_json::Value = serde_json::from_slice(input)?;
     let family = value.get("family").and_then(serde_json::Value::as_str);
@@ -169,30 +161,6 @@ mod tests {
     }
 
     #[test]
-    fn input_is_bounded_before_parsing() {
-        let exact = vec![b' '; MAX_INPUT_BYTES];
-        assert_eq!(
-            read_input(Cursor::new(exact), MAX_INPUT_BYTES)
-                .unwrap()
-                .len(),
-            MAX_INPUT_BYTES
-        );
-        let mut oversized = Cursor::new(vec![b' '; MAX_INPUT_BYTES + 100]);
-        assert!(read_input(&mut oversized, MAX_INPUT_BYTES).is_err());
-        assert_eq!(oversized.position(), (MAX_INPUT_BYTES + 1) as u64);
-        assert!(plan_json(&vec![b' '; MAX_INPUT_BYTES + 1]).is_err());
-        let mut openai_oversized = Cursor::new(vec![b' '; MAX_OPENAI_INPUT_BYTES + 10]);
-        assert!(execute(&args(&["openai-plan", "--json"]), &mut openai_oversized).is_err());
-        assert_eq!(
-            openai_oversized.position(),
-            (MAX_OPENAI_INPUT_BYTES + 1) as u64
-        );
-        let mut geo_oversized = Cursor::new(vec![b' '; MAX_GEO_INPUT_BYTES + 10]);
-        assert!(execute(&args(&["geo-plan", "--json"]), &mut geo_oversized).is_err());
-        assert_eq!(geo_oversized.position(), (MAX_GEO_INPUT_BYTES + 1) as u64);
-    }
-
-    #[test]
     fn large_history_command_cannot_expand_other_families_budget() {
         assert!(execute(
             &args(&["openai-plan", "--json"]),
@@ -211,6 +179,30 @@ mod tests {
     }
 
     #[test]
+    fn input_is_bounded_before_parsing() {
+        let exact = vec![b' '; MAX_INPUT_BYTES];
+        assert_eq!(
+            read_input(Cursor::new(exact), MAX_INPUT_BYTES)
+                .unwrap()
+                .len(),
+            MAX_INPUT_BYTES
+        );
+        let mut oversized = Cursor::new(vec![b' '; MAX_INPUT_BYTES + 100]);
+        assert!(read_input(&mut oversized, MAX_INPUT_BYTES).is_err());
+        assert_eq!(oversized.position(), (MAX_INPUT_BYTES + 1) as u64);
+        assert!(dispatch(&vec![b' '; MAX_INPUT_BYTES + 1], None).is_err());
+        let mut openai_oversized = Cursor::new(vec![b' '; MAX_OPENAI_INPUT_BYTES + 10]);
+        assert!(execute(&args(&["openai-plan", "--json"]), &mut openai_oversized).is_err());
+        assert_eq!(
+            openai_oversized.position(),
+            (MAX_OPENAI_INPUT_BYTES + 1) as u64
+        );
+        let mut geo_oversized = Cursor::new(vec![b' '; MAX_GEO_INPUT_BYTES + 10]);
+        assert!(execute(&args(&["geo-plan", "--json"]), &mut geo_oversized).is_err());
+        assert_eq!(geo_oversized.position(), (MAX_GEO_INPUT_BYTES + 1) as u64);
+    }
+
+    #[test]
     fn malformed_or_unsupported_requests_cannot_produce_a_plan() {
         for input in [
             b"null".as_slice(),
@@ -220,7 +212,7 @@ mod tests {
             br#"{"family":"not_supported","schema_version":1}"#.as_slice(),
             br#"{"family":"dual_edge","schema_version":2}"#.as_slice(),
         ] {
-            assert!(plan_json(input).is_err());
+            assert!(dispatch(input, None).is_err());
         }
     }
 }

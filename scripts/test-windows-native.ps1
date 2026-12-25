@@ -102,7 +102,7 @@ function Get-NetworkFingerprint {
   $proxy[$name]=$key.GetValue($name,$null)
  }
  $run=Get-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
- $startup=if($run){$run.GetValue('Bez',$null)}else{$null}
+ $startup=if($run){$run.GetValue('BezVPN',$null)}else{$null}
  Write-SmokePhase 'network-routes-begin'
  $routes=@(Get-NetRoute -ErrorAction Stop | Select-Object InterfaceIndex,AddressFamily,DestinationPrefix,NextHop,RouteMetric,Protocol | Sort-Object InterfaceIndex,AddressFamily,DestinationPrefix,NextHop,RouteMetric,Protocol)
  Write-SmokePhase 'network-routes-end'
@@ -134,7 +134,6 @@ $env:BEZ_HOME=$app
 $env:BEZ_RUNTIME_ROOT=Join-Path $app 'runtime'
 $env:BEZ_XRAY_CONFIG=Join-Path $app 'config.json'
 $bez=Join-Path $PayloadDir 'bez.exe'
-$powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $failures=[Collections.Generic.List[string]]::new()
 $report=[ordered]@{
  schema='bez.windows.smoke.v1';sourceCommit=$ExpectedCommit;version=$ExpectedVersion;platform=$ExpectedPlatform
@@ -177,8 +176,8 @@ try {
  Write-Json (Join-Path $app 'native-client.json') @{schema='bez.native.client.v1';baseUrl='https://fixture.invalid';configToken='fixture-token';version=$ExpectedVersion}
  $installed=(Invoke-Bounded -File $bez -Arguments @('runtime','verify')).Stdout|ConvertFrom-Json
  Assert-True ($installed.sourceCommit -ceq $ExpectedCommit -and $installed.platform -ceq $ExpectedPlatform) 'Installed runtime is not the verified native release'
- $launcher=Join-Path $app 'bin\bez.ps1'
- $launched=(Invoke-Bounded -File $powershell -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$launcher,'runtime','identity','--json')).Stdout|ConvertFrom-Json
+ $launcher=Join-Path $app 'bin\bezvpn.exe'
+ $launched=(Invoke-Bounded -File $launcher -Arguments @('runtime','identity','--json')).Stdout|ConvertFrom-Json
  Assert-True ($launched.sourceCommit -ceq $ExpectedCommit) 'Stable Windows launcher did not resolve the installed runtime'
  $report.installerPassed=$true
 

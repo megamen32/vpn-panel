@@ -80,7 +80,7 @@ impl DesktopTrayStatus {
                 .chain(self.selected_endpoint.iter())
                 .any(|value| !valid_text(value, 512))
         {
-            return Err("Некорректная сводка маршрутов Bez".into());
+            return Err("Некорректная сводка маршрутов BezVPN".into());
         }
         let mut groups = BTreeSet::new();
         for route in self.active.iter().chain(self.groups.iter()) {
@@ -101,12 +101,12 @@ impl DesktopTrayStatus {
                 || route.measurement_source != "endpoint-diagnostics"
                 || route.measurement_scope != "endpoint"
             {
-                return Err("Некорректные наблюдения маршрута Bez".into());
+                return Err("Некорректные наблюдения маршрута BezVPN".into());
             }
         }
         for route in &self.groups {
             if route.group.is_empty() || !groups.insert(&route.group) {
-                return Err("Неоднозначная группа маршрутов Bez".into());
+                return Err("Неоднозначная группа маршрутов BezVPN".into());
             }
         }
         let traffic = &self.traffic;
@@ -119,7 +119,7 @@ impl DesktopTrayStatus {
                 .is_some_and(|source| !valid_text(source, 128))
             || traffic.scope != "client-process"
         {
-            return Err("Некорректные счётчики трафика Bez".into());
+            return Err("Некорректные счётчики трафика BezVPN".into());
         }
         Ok(())
     }
@@ -349,7 +349,7 @@ fn traffic_label(
     elapsed: u64,
 ) -> String {
     let Some(traffic) = traffic else {
-        return "Трафик Bez: нет счётчиков".into();
+        return "Трафик BezVPN: нет счётчиков".into();
     };
     let timestamp_fresh = traffic.measured_at_unix_ms.is_some_and(|measured_at| {
         measured_at <= context.now_unix_ms
@@ -370,19 +370,19 @@ fn traffic_label(
             || traffic.upload_bytes_per_second.is_some());
     if measured {
         return format!(
-            "Трафик Bez: ↓ {} · ↑ {}",
+            "Трафик BezVPN: ↓ {} · ↑ {}",
             rate(traffic.download_bytes_per_second),
             rate(traffic.upload_bytes_per_second)
         );
     }
     match traffic.status {
         DesktopTrafficStatus::Warming if context.api_error.is_none() => {
-            "Трафик Bez: собираю данные…".into()
+            "Трафик BezVPN: собираю данные…".into()
         }
         DesktopTrafficStatus::Measured | DesktopTrafficStatus::Stale => {
-            "Трафик Bez: данные устарели".into()
+            "Трафик BezVPN: данные устарели".into()
         }
-        _ => "Трафик Bez: нет счётчиков".into(),
+        _ => "Трафик BezVPN: нет счётчиков".into(),
     }
 }
 
@@ -415,8 +415,8 @@ pub fn compact_mac_tray_view(
     let stage = transition_stage(snapshot);
     // Whether it works, in the words of the page. A stage has a line of its own.
     let summary = match snapshot {
-        _ if context.api_error.is_some() => "Состояние Bez недоступно".into(),
-        None => "Получаю состояние Bez…".into(),
+        _ if context.api_error.is_some() => "Состояние BezVPN недоступно".into(),
+        None => "Получаю состояние BezVPN…".into(),
         Some(_) if stage.is_some() => "Меняю подключение…".into(),
         Some(snapshot) => text(&snapshot.status_label),
     };
@@ -487,7 +487,7 @@ pub fn compact_mac_tray_view(
     let traffic = traffic_label(status.map(|status| &status.traffic), context, elapsed);
     menu.push(node("compact-traffic", "status", traffic.clone()));
     let mut traffic_tooltip = String::from(
-        "Текущий трафик процесса Xray в Bez. Это не скорость всей сети и не результат теста канала.",
+        "Текущий трафик процесса Xray в BezVPN. Это не скорость всей сети и не результат теста канала.",
     );
     if let Some(status) = status {
         if let Some(source) = &status.traffic.source {
@@ -569,7 +569,7 @@ pub fn compact_mac_tray_view(
         }
     }
     if !contains_local(&menu, "open") && !contains_local(&details, "open") {
-        menu.push(local("compact-open", "Открыть Bez", "open"));
+        menu.push(local("compact-open", "Открыть BezVPN", "open"));
     }
     if let Some(message) = context.action_message {
         details.push(node("compact-last-action", "status", "Последнее действие"));
@@ -610,7 +610,7 @@ pub fn compact_mac_tray_view(
     ));
     let accessibility_label = format!("{summary}. {}. {primary}", icon_plan.accessibility_label);
     let mode = mode.map(|mode| format!("\n{mode}")).unwrap_or_default();
-    let mut tooltip = format!("Bez\n{summary}{mode}\n{primary}\n{measurements}\n{traffic}");
+    let mut tooltip = format!("BezVPN\n{summary}{mode}\n{primary}\n{measurements}\n{traffic}");
     match &stage {
         Some(stage) => tooltip.push_str(&format!("\n{stage}")),
         None if context.busy => tooltip.push_str("\nВыполняется действие"),

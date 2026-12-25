@@ -44,6 +44,15 @@ fn object(pairs: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     )
 }
 
+/// The server as the client uses it: by the main engine, or through sing-box
+/// where the main engine cannot.
+pub fn outbound(server: &Server) -> Option<Value> {
+    xray_outbound(server).or_else(|| {
+        let mark = fingerprint(&identity(server));
+        bez_domain::second_engine::door(&tag(server), &mark, sing_box_outbound(server)?)
+    })
+}
+
 pub fn xray_outbound(server: &Server) -> Option<Value> {
     let vnext = |user: Value| {
         json!({"vnext": [{

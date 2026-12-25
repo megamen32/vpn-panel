@@ -101,25 +101,13 @@ pub(super) fn first_steps(root: &Path) -> Value {
 }
 
 pub(super) fn join(root: &Path, invitation: &Invitation, replace: bool) -> Result<String> {
-    let again = format!("bez source join '{}' --replace", invitation.address());
+    let again = format!("bezvpn source join '{}' --replace", invitation.address());
     let device = device(root)?;
     enter(root, &invitation.origin, replace, &again, || {
         ask(
             &invitation.origin,
             &invitation.address(),
             &json!({ "device": device }),
-        )
-    })
-}
-
-/// The spare way in, for who has no invitation.
-pub(super) fn login(root: &Path, origin: &str, name: &str, password: &str) -> Result<String> {
-    // The page has named the site and has asked; in a terminal it is typed.
-    enter(root, origin, true, "", || {
-        ask(
-            origin,
-            &format!("{origin}/install/bez-activate"),
-            &json!({"login": name, "password": password, "platform": "client"}),
         )
     })
 }

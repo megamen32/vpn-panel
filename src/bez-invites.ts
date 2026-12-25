@@ -138,7 +138,7 @@ export function registerInviteRoutes(app: FastifyInstance, deps: { pool: DbPool;
     closed(reply).type("text/plain; charset=utf-8");
     // `curl -f | sh` shows nothing of a refusal, so the answer itself says it.
     if (!code || state !== "fresh") return `echo 'BezVPN: ${REFUSALS[state === "fresh" ? "unknown" : state]}' >&2; exit 1\n`;
-    return script.replace("__LINK__", `${base}/join/${written(code)}`);
+    return script.replace("__LINK__", `${base}/join/${written(code)}`).replace("__PACKAGES__", `${base}/join/${written(code)}/download`);
   });
   app.post("/join/:code/phone", { bodyLimit: 1024 }, async (request, reply) => {
     if (request.headers.origin !== base) return closed(reply).code(403).send({ error: "Откройте ссылку в браузере телефона." });

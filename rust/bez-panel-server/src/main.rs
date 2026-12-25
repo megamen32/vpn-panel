@@ -1,5 +1,6 @@
 use std::{io, net::Ipv4Addr, path::PathBuf};
 use tokio::net::TcpListener;
+mod front;
 mod packages;
 #[cfg(feature = "subscription-pg-sqlx")]
 mod releases;
@@ -47,23 +48,19 @@ async fn main() -> io::Result<()> {
         return sessions::dns::export(std::env::args_os().skip(2)).await;
     }
     let (asset_root, port, public_base_url) = args()?;
-    let app = bez_panel_server::router(asset_root.clone(), &public_base_url).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid configured public base URL",
-        )
-    })?;
+    let catalog = packages::catalog(
+        std::env::var_os("BEZ_DESKTOP_INSTALLERS_DIR"),
+        std::env::var("BEZ_CLIENT_VERSION").ok(),
+    )?;
+    let app = bez_panel_server::geo_router(asset_root.clone())
+        .merge(front::router(catalog.as_ref(), &public_base_url)?)
+        .merge(catalog.map_or_else(axum::Router::new, packages::router));
     if !tokio::fs::metadata(&asset_root).await?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "asset directory is required",
         ));
     }
-    let app = packages::configure(
-        app,
-        std::env::var_os("BEZ_DESKTOP_INSTALLERS_DIR"),
-        std::env::var("BEZ_CLIENT_VERSION").ok(),
-    )?;
     #[cfg(feature = "subscription-pg-sqlx")]
     let app = match std::env::var("BEZ_PANEL_DATABASE_URL") {
         Ok(url) => sessions::configure(app, &url, asset_root, public_base_url).await?,

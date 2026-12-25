@@ -383,15 +383,14 @@ pub(super) async fn run(
     csrf_token: &str,
     consent: Option<String>,
 ) -> WebResponse {
-    let _guard =
-        match super::NATIVE_ACTION_LOCK.try_lock() {
-            Ok(value) => value,
-            Err(_) => return WebResponse::new(
-                StatusCode::Conflict,
-                ContentType::Json,
-                "{\"code\":\"operation_busy\",\"error\":\"Другая операция Bez ещё выполняется\"}",
-            ),
-        };
+    let _guard = match super::NATIVE_ACTION_LOCK.try_lock() {
+        Ok(value) => value,
+        Err(_) => return WebResponse::new(
+            StatusCode::Conflict,
+            ContentType::Json,
+            "{\"code\":\"operation_busy\",\"error\":\"Другая операция BezVPN ещё выполняется\"}",
+        ),
+    };
     let before = match live().await {
         Ok(value) => value,
         Err(response) => return response,

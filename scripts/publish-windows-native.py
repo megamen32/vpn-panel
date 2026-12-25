@@ -122,6 +122,12 @@ def pe_matches(value, platform):
             and int.from_bytes(value[offset + 4:offset + 6], "little") == {"windows-x64": 0x8664, "windows-arm64": 0xAA64}[platform])
 
 
+def installer_name(version, platform):
+    """The program was called Bez before 1.5.0."""
+    name = "BezVPN" if tuple(map(int, version.split(".")))[:2] >= (1, 5) else "Bez"
+    return f"{name}-{version}-{platform}." + ("pkg" if platform.startswith("macos") else "exe")
+
+
 def load_bundle(archive, archive_sha, release_file, release_sha, platform):
     if platform not in PLATFORMS or not all(proof.exact_hash(v, 64) for v in (archive_sha, release_sha)):
         fail("exact archive and release identities are required")
@@ -141,7 +147,7 @@ def load_bundle(archive, archive_sha, release_file, release_sha, platform):
         fail("Windows publication requires admitted canonical/public release provenance")
     inventory = release.get("artifacts", {})
     for kind in ("macos-arm64", "macos-x64", *PLATFORMS):
-        name = f"desktop-installers/{version}/Bez-{version}-{kind}." + ("pkg" if kind.startswith("macos") else "exe")
+        name = f"desktop-installers/{version}/" + installer_name(version, kind)
         for key in (name, name + ".json"):
             row = inventory.get(key, {})
             if not proof.exact_hash(row.get("sha256"), 64) or type(row.get("bytes")) is not int or row["bytes"] <= 0:
@@ -185,7 +191,7 @@ def load_bundle(archive, archive_sha, release_file, release_sha, platform):
                     or len(value) != expected["bytes"] or proof.sha(value) != expected["sha256"] or not pe_matches(value, platform)):
                 fail("CI runtime binary identity, architecture or digest differs")
             files[name + ".exe"] = value
-        installer = f"Bez-{version}-{platform}.exe"
+        installer = installer_name(version, platform)
         installer_bytes = read(f"installers/{version}/" + installer, 256 * 1024 * 1024)
         sidecar_raw = read(f"installers/{version}/" + installer + ".json", 8192)
         sidecar = json.loads(sidecar_raw)

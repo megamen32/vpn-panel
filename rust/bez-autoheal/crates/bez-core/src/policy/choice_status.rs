@@ -190,7 +190,7 @@ mod tests {
     fn a_failed_round_is_never_shown_as_waiting() {
         let shown = choice_status(&Facts {
             round: Some("error"),
-            round_detail: Some("another Bez operation owns the runtime lock"),
+            round_detail: Some("another BezVPN operation owns the runtime lock"),
             ..READY
         });
         assert_eq!(shown.tone, Tone::Trouble);

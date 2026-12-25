@@ -2,9 +2,9 @@
 //! ordinary user, so nothing is believed but the signature of BezVPN: the files
 //! are read once, checked in memory, and only these bytes are written down.
 use super::{system, Result};
-use bez_core::policy::release::{file_name, offer, Offer, LONGEST_LIST, TUNNEL, TUNNEL_PROGRAM};
-use bez_platform::release_files::{self, LIST, SIGNATURE};
-use bez_platform::runtime_update::{hash_bytes, host_platform};
+use bez_core::policy::release::{TUNNEL, TUNNEL_PROGRAM};
+use bez_platform::release_files;
+use bez_platform::runtime_update::host_platform;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -20,26 +20,10 @@ const BEFORE: &str = "before-";
 type Part = (&'static str, &'static [&'static str], Vec<u8>);
 
 fn read(folder: &Path) -> Result<Vec<Part>> {
-    let platform = host_platform()?;
-    let signature = String::from_utf8(system::read_plain(&folder.join(SIGNATURE), LONGEST_LIST)?)
-        .map_err(|_| "подпись обновления нечитаема")?;
-    let release = release_files::read(
-        &system::read_plain(&folder.join(LIST), LONGEST_LIST)?,
-        &signature,
-        &release_files::trusted(),
-        platform,
-    )?;
-    if offer(&release, VERSION, COMMIT) == Offer::Old {
-        return Err("предложена версия старше установленной".into());
-    }
-    let part = |name: &str| {
-        let wanted = &release.parts[name];
-        let bytes = system::read_plain(&folder.join(file_name(platform, name)), wanted.bytes)?;
-        if bytes.len() as u64 != wanted.bytes || hash_bytes(&bytes) != wanted.sha256 {
-            return Err(format!("файл обновления {name} не тот, что подписан"));
-        }
-        Ok(bytes)
-    };
+    let keys = release_files::trusted();
+    let here = (host_platform()?, VERSION, COMMIT);
+    let release = release_files::offered(folder, here, &keys, system::read_plain)?;
+    let part = |name: &str| release_files::offered_part(&release, name, folder, system::read_plain);
     Ok(vec![
         (
             system::PROGRAM_NAME,

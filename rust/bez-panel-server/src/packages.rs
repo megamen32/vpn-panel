@@ -20,35 +20,30 @@ pub(crate) struct Catalog {
     pub version: String,
 }
 
-pub fn configure(
-    app: Router,
-    root: Option<OsString>,
-    version: Option<String>,
-) -> io::Result<Router> {
+/// The published installers and their version, or nothing when neither is set.
+pub fn catalog(root: Option<OsString>, version: Option<String>) -> io::Result<Option<Catalog>> {
+    let numeric = |version: &str| {
+        version.split('.').count() == 3
+            && version
+                .split('.')
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    };
     match (root, version) {
-        (None, None) => Ok(app),
-        (Some(root), Some(version))
-            if !root.is_empty()
-                && version.split('.').count() == 3
-                && version
-                    .split('.')
-                    .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) =>
-        {
-            let catalog = Catalog {
-                root: PathBuf::from(root).join(&version),
-                version,
-            };
-            Ok(app.merge(
-                Router::new()
-                    .route("/install/bez-package/:platform", get(download))
-                    .with_state(catalog),
-            ))
-        }
+        (None, None) => Ok(None),
+        (Some(root), Some(version)) if !root.is_empty() && numeric(&version) => Ok(Some(Catalog {
+            root: PathBuf::from(root).join(&version),
+            version,
+        })),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "installer directory and numeric client version required together",
         )),
     }
+}
+pub fn router(catalog: Catalog) -> Router {
+    Router::new()
+        .route("/install/bez-package/:platform", get(download))
+        .with_state(catalog)
 }
 
 pub(crate) const PLATFORMS: [&str; 6] = [
@@ -59,14 +54,22 @@ pub(crate) const PLATFORMS: [&str; 6] = [
     "linux-x64",
     "linux-arm64",
 ];
+/// The file of a version for a system. The program was called Bez before 1.5.0.
 pub(crate) fn filename(version: &str, platform: &str) -> Option<String> {
     let extension = match platform {
         "macos-arm64" | "macos-x64" => "pkg",
         "windows-x64" | "windows-arm64" => "exe",
-        "linux-x64" | "linux-arm64" => return Some(format!("BezVPN-{version}-{platform}.tar.gz")),
+        "linux-x64" | "linux-arm64" => "tar.gz",
         _ => return None,
     };
-    Some(format!("Bez-{version}-{platform}.{extension}"))
+    let mut numbers = version.split('.').map(|part| part.parse().unwrap_or(0));
+    let release: (u32, u32) = (numbers.next()?, numbers.next()?);
+    let name = if release >= (1, 5) || extension == "tar.gz" {
+        "BezVPN"
+    } else {
+        "Bez"
+    };
+    Some(format!("{name}-{version}-{platform}.{extension}"))
 }
 
 fn receipt_matches(
@@ -175,4 +178,23 @@ pub(crate) async fn serve(c: &Catalog, platform: &str, name: &str) -> Option<Res
         .body(Body::from_stream(chunks))
         .expect("validated package headers");
     Some(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    // Protects: the site looks for exactly the file that a release has.
+    use super::filename;
+
+    #[test]
+    fn a_version_is_called_bezvpn_since_1_5() {
+        for (version, platform, name) in [
+            ("1.4.5", "windows-x64", "Bez-1.4.5-windows-x64.exe"),
+            ("1.5.0", "windows-x64", "BezVPN-1.5.0-windows-x64.exe"),
+            ("1.10.0", "macos-arm64", "BezVPN-1.10.0-macos-arm64.pkg"),
+            ("2.0.0", "linux-arm64", "BezVPN-2.0.0-linux-arm64.tar.gz"),
+        ] {
+            assert_eq!(filename(version, platform).as_deref(), Some(name));
+        }
+        assert_eq!(filename("1.5.0", "amiga"), None);
+    }
 }

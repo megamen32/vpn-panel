@@ -151,6 +151,7 @@ dependencies = [
  "bez-telemetry",
  "clap",
  "libc",
+ "ring",
  "serde",
  "serde_json",
  "tokio",
@@ -213,11 +214,13 @@ version = "0.1.0"
 dependencies = [
  "bez-core",
  "bez-domain",
+ "core-foundation",
  "libc",
  "ring",
  "serde",
  "serde_json",
  "socket2",
+ "system-configuration-sys",
  "windows-sys 0.61.2",
 ]
 
@@ -244,6 +247,7 @@ dependencies = [
  "bez-platform",
  "clap",
  "ring",
+ "serde",
  "serde_json",
 ]
 
@@ -355,6 +359,22 @@ name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
+
+[[package]]
+name = "core-foundation"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
+name = "core-foundation-sys"
+version = "0.8.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "dunce"
@@ -798,6 +818,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "system-configuration-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
 ]
 
 [[package]]

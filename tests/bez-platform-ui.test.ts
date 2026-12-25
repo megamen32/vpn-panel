@@ -11,6 +11,7 @@ const pages = [
   ["shared dashboard", BEZ_DASHBOARD_HTML],
 ] as const;
 
+type Button = Node & { querySelector: (selector: string) => Node; classList: { toggle: (name: string, on: boolean) => void }; marks: Set<string> };
 type Node = { hidden: boolean; disabled: boolean; textContent: string; dataset: Record<string, string> };
 function fixture(source: string, request: (path: string) => Promise<unknown> = async () => { throw Error("unexpected request"); }) {
   const start = source.indexOf("/* shared-desktop-capabilities:start */");
@@ -22,7 +23,15 @@ function fixture(source: string, request: (path: string) => Promise<unknown> = a
     return nodes.get(id)!;
   };
   const connections = ["off", "local", "global", "vpn", "smart-dns"];
-  const buttons = connections.map(value => { const node = get("mode-" + value); node.dataset.connection = value; return node; });
+  const buttons = connections.map(value => { 
+    const node = get("mode-" + value) as Button;
+    node.dataset.connection = value;
+    get(value + "-description").textContent = "usual " + value;
+    node.querySelector = () => get(value + "-description");
+    node.marks = new Set();
+    node.classList = { toggle: (name, on) => { if (on) node.marks.add(name); else node.marks.delete(name); } };
+    return node;
+  });
   const document = {
     getElementById: get,
     querySelectorAll(selector: string) {
@@ -94,3 +103,19 @@ for (const [name, source] of pages) {
     assert.equal(ui.api.supports("connections", "vpn"), false);
   });
 }
+
+// Protects: a mode that this computer cannot use now says why, and becomes an
+// ordinary one again as soon as it can be used.
+test("native Advanced explains an unavailable mode instead of hiding it", () => {
+  const ui = fixture(pages[1][1]);
+  const reason = "Полному VPN один раз нужен пароль администратора";
+  ui.api.apply({ ...windows, capabilities: { ...windows.capabilities, unavailable: { vpn: reason } } });
+  const vpn = ui.get("mode-vpn") as Button;
+  assert.deepEqual([vpn.hidden, vpn.disabled, vpn.marks.has("unavailable")], [false, true, true]);
+  assert.equal(ui.get("vpn-description").textContent, reason);
+  assert.equal(ui.get("fact-vpn").textContent, reason);
+  assert.equal(ui.get("mode-smart-dns").hidden, true, "no reason, no button");
+  ui.api.apply(full);
+  assert.deepEqual([vpn.hidden, vpn.disabled, vpn.marks.has("unavailable")], [false, false, false]);
+  assert.equal(ui.get("vpn-description").textContent, "usual vpn");
+});

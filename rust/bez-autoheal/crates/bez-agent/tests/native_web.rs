@@ -20,10 +20,6 @@ impl Server {
             .args(["serve", "--port", &port.to_string()])
             .env("BEZ_DESKTOP_STATE_DIR", &directory)
             .env("BEZ_RUNTIME_ROOT", directory.join("runtime"))
-            .env(
-                "BEZ_NATIVE_CLI",
-                "/nonexistent/native-web-must-not-use-bash",
-            )
             .env_remove("BEZ_WEB_CSRF")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -126,7 +122,7 @@ fn native_server_persists_real_settings_and_needs_no_engine_or_legacy_owner() {
     let state: Value = serde_json::from_str(&state).unwrap();
     let tray = bez_platform::ui::tray::DesktopTraySnapshot::from_value(state.clone())
         .expect("the real native API response must satisfy its actual tray consumer");
-    assert_eq!(tray.button_title(), "Bez · Off");
+    assert_eq!(tray.button_title(), "BezVPN · Off");
     let update_label = &tray
         .menu
         .iter()

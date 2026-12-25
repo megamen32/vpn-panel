@@ -145,7 +145,7 @@ pub(super) fn download_speed(socket: SocketAddr, bytes: u64) -> Result<SpeedMeas
 }
 
 pub(super) fn vpn_throughput_candidate(endpoint: &str) -> bool {
-    endpoint != "bez-system"
+    endpoint != "bez-system" && !bez_domain::reserve::is_reserve(endpoint)
 }
 
 pub(super) fn speed_sample(root: &Path, ctx: &Context, endpoint: &str) -> Option<f64> {

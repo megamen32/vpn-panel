@@ -52,13 +52,27 @@ test("a failed refresh, a plain address and pasted servers are told apart", () =
   assert.equal(show({ account: true, choice: "all", sources: [] })("source-choice-row").hidden, true);
 });
 
-const asked = async (hash: string, now: { site: string | null }, answer: boolean) => {
+test("a program for a bad day is told apart from a subscription, and a system without it says why", () => {
+  const program = { ...one, id: "source-reserve-socks-1080", name: "WhiteTransport", host: null, program: true, servers: [{ tag: "reserve-socks-1080", name: "порт 1080", protocol: "SOCKS", note: null }], skipped: [] };
+  const byId = show({ account: true, choice: "all", sources: [program], reserveRefusal: null });
+  assert.match(byId("source-list").textContent, /SOCKS, порт 1080 · ждёт, пока не откажут все серверы/);
+  assert.deepEqual(byId("source-list").all("button").map(button => button.dataset.sourceAction), ["rename", "remove"]);
+  assert.equal(byId("reserve-form").hidden, false);
+  const refused = show({ account: true, choice: "all", sources: [], reserveRefusal: "На Windows пока недоступен" });
+  assert.equal(refused("reserve-form").hidden, true);
+  assert.equal(refused("reserve-refusal").textContent, "На Windows пока недоступен");
+});
+
+const tab = (kept: Record<string, string>) => ({
+  getItem: (name: string) => kept[name] ?? null, setItem: (name: string, value: string) => { kept[name] = value; }, removeItem: (name: string) => { delete kept[name]; },
+});
+const asked = async (hash: string, now: { site: string | null }, answer: boolean, kept: Record<string, string> = {}) => {
   const nodes = new Map<string, Node>(), questions: string[] = [], sent: unknown[] = [];
   const byId = (id: string) => nodes.get(id) ?? nodes.set(id, new Node(id)).get(id)!;
   const location = { hash };
-  runInNewContext(page.slice(page.indexOf("function invitationSite("), page.indexOf('document.getElementById("site-login-form").addEventListener')) + "\ninvitedHere();", {
+  runInNewContext(page.slice(page.indexOf("function invitationSite("), page.indexOf("// The password is typed on the site")) + "\ninvitedHere();", {
     location, history: { replaceState: (_: null, __: string, next: string) => { location.hash = next; } }, showPage: () => undefined,
-    window: { confirm: (text: string) => { questions.push(text); return answer; } },
+    window: { confirm: (text: string) => { questions.push(text); return answer; } }, sessionStorage: tab(kept),
     request: async () => now, changeSources: async (body: unknown) => { sent.push({ ...body as object }); return true; },
     document: { getElementById: byId },
   });
@@ -83,4 +97,35 @@ test("a link from another page signs in only after the answer to a question that
     assert.match(refused.notice, /неполная/);
   }
   assert.equal((await asked("#sources", { site: null }, true)).hash, "#sources");
+});
+
+// Protects: the client never asks for a password, and only the tab that went to
+// the site comes back without a second question.
+test("signing in happens on the site and comes back by itself", async () => {
+  assert.doesNotMatch(page, /type="password"/);
+  const leave = async (typed: string, now: { site: string | null }, answer = true) => {
+    const nodes = new Map<string, Node>(), kept: Record<string, string> = {}, questions: string[] = [], location = { href: "" };
+    const byId = (id: string) => nodes.get(id) ?? nodes.set(id, new Node(id)).get(id)!;
+    let submit = async (_: { preventDefault(): void }): Promise<void> => undefined;
+    byId("site-login-site").value = typed;
+    Object.assign(byId("site-login-form"), { addEventListener: (_: string, listener: typeof submit) => { submit = listener; } });
+    const from = page.indexOf("// The password is typed on the site");
+    runInNewContext(page.slice(from, page.indexOf('document.getElementById("source-choice").addEventListener', from)), {
+      location, sessionStorage: tab(kept), request: async () => now, document: { getElementById: byId },
+      window: { confirm: (text: string) => { questions.push(text); return answer; } },
+    });
+    await submit({ preventDefault: () => undefined });
+    return { href: location.href, kept, questions, notice: byId("source-notice").textContent };
+  };
+  const gone = await leave(" https://VPN.example/account ", { site: null });
+  assert.equal(gone.href, "https://vpn.example/connect");
+  assert.deepEqual(gone.questions, []);
+  assert.match((await leave("vpn.example", { site: "old.example" })).questions[0], /old\.example\. Заменить/);
+  assert.equal((await leave("vpn.example", { site: "old.example" }, false)).href, "");
+  for (const bad of ["", "сайт", "a@evil.example", "http://vpn.example"]) assert.deepEqual([(await leave(bad, { site: null })).href], [""], bad);
+  const link = "https://vpn.example/join/0ABC-DEFG-HJKM-NPQR", hash = "#join=" + encodeURIComponent(link);
+  const back = await asked(hash, { site: null }, false, gone.kept);
+  assert.deepEqual([back.questions, back.sent], [[], [{ action: "join", input: link, replace: false }]]);
+  assert.deepEqual(gone.kept, {});
+  assert.equal((await asked(hash, { site: null }, false, { "signing-in-on": "other.example" })).questions.length, 1);
 });

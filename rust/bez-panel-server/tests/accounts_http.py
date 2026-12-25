@@ -53,7 +53,8 @@ fixture=secure.with_name('nodes.json')
 fixture.write_text(json.dumps(dict(nodes=[dict(id=k,enabled=k!='disabled',address='localhost',kind='vless',port=443) for k in ['smart-us-relay','de-test','disabled']],vps_list=[dict(label='Germany',host='192.0.2.2')],server_configs={'regional-relays':dict(geo_auto_enabled=True)})))
 fixture.chmod(0o600)
 infra=secure.with_name('infra.json')
-infra.write_text(json.dumps(dict(catalog=dict(retiredEndpointIds=[]),smartEdgePresets={k:dict(capabilities=dict(lanEgress=True,lanBalancerTag=k,publicDnsEdge=k=='vusa')) for k in ['vusa','lan']})))
+orders=['endpointOrder','subscriptionEndpointOrder','macosDirectEndpointOrder','macosRelayFallbackOrder']
+infra.write_text(json.dumps(dict(catalog=dict(retiredEndpointIds=[],**{k:[] for k in orders}),macosIpByHost={},routing=dict(controlDirectCidrs=['192.0.2.1/32']),smartEdgePresets={k:dict(capabilities=dict(lanEgress=True,lanBalancerTag=k,publicDnsEdge=k=='vusa')) for k in ['vusa','lan']})))
 draft=secure.with_name('service-catalog.json')
 draft.write_text(json.dumps(dict(schemaVersion=2,updatedAt='2026-01-01T00:00:00Z',description='QA',services=[dict(id='qa',label='QA',workIn='both',routeTo=dict(kind='direct'),domains=[dict(match='exact',value='qa.example.org')])])))
 subprocess.run([sys.argv[1],'render-test-plan',rendered,plan_link],env={**env,'VPN_PANEL_INFRA_CONFIG':str(infra),'VPN_PANEL_SECURE_CONFIG':str(fixture)},check=True)
@@ -67,8 +68,6 @@ assert os.environ['SWEB_ZONE']=='example.com'
 assert sys.argv[2:]==['_acme-challenge.qa','test_1']
 print(json.dumps({'ok':True,'verb':sys.argv[1]}))
 ''')
-catalog=secure.with_name('catalog.json')
-catalog.write_text(json.dumps(dict(order=[],addresses={},control='192.0.2.1/32',pinned=[],presets=[dict(id='bez-ai-us',domainSelectors=[],legacyTargets=['vusa'])],publication=dict(groups=[dict(id='bez-ai-us',domains=['example.org'],routingTag='bez-ai-us',country='us',enabled=True)]))))
 recommendations=secure.with_name('recommendations.json')
 policy_file=secure.with_name('policy.json')
 policy_alias=secure.with_name('smart-dns-policy.json')
@@ -84,10 +83,6 @@ assert subprocess.run(export,capture_output=True).returncode!=0
 policy_file.write_text(json.dumps(dict(rules=[dict(id='check',text='qa.example.org',match='exact',through=['vpn2'],conditions=['internalDns','vpn'])])))
 exported=json.loads(subprocess.check_output(export))
 assert subprocess.check_output(export+['--revision'],text=True).strip()==exported['revision']
-base=json.loads(catalog.read_text())
-base['publication'].update(schema=2,revision='2026-12-01.9',sites={})
-base['publication']['groups'][0].update(name='AI',strategy='leastping',maxLatencyMs=None,minSpeedMbps=None)
-catalog.write_text(json.dumps(base))
 secure.write_text(json.dumps(dict(defaults=dict(flow='vision',sni='example.org',fingerprint='chrome'),happ=dict(provider_code='fixture'))))
 def subscription(token,fmt,device='first',expected=200):
     c=http.client.HTTPConnection(address,timeout=15)
@@ -144,7 +139,7 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
                            'VPN_PANEL_HAOS_POLICY_SCRIPT':str(deploy),
                            'SMART_DNS_TOKEN':'test-only','SMART_DNS_URL':'http://127.0.0.1:'+str(gateway.server_port),
                            'BEZ_BOOTSTRAP_DIR':str(secure.parent),'BEZ_CLIENT_VERSION':'1.4.0','BEZ_DESKTOP_INSTALLERS_DIR':str(secure.parent),
-                           'BEZ_CATALOG_FILE':str(catalog),'VPN_PANEL_SECURE_CONFIG':str(secure),'BEZ_TEST_RESULTS_ROOT':env['PGSYSCONFDIR']}) as proc:
+                           'VPN_PANEL_SECURE_CONFIG':str(secure),'BEZ_TEST_RESULTS_ROOT':env['PGSYSCONFDIR']}) as proc:
     try:
         address=proc.stdout.readline().strip()
         users='admin/users'
@@ -527,11 +522,13 @@ exit 7
         def publish(doc):
             recommendations.write_text(json.dumps(doc))
             return desktop('client-policy?schema=2',token)[0]['bezRecommendations']
-        fresh=dict(base['publication'],revision='2026-12-01.10',sites={'example.org':'direct'})
+        embedded=policy['bezRecommendations']
+        day,number=embedded['revision'].split('.')
+        fresh=dict(embedded,revision=f'{day}.{int(number)+10}',sites={'example.org':'direct'},groups=[dict(embedded['groups'][0],country='us')])
         assert publish(fresh)==fresh
         assert desktop('macos-policy',token)[0]['bezRecommendations']['ai']['country']=='us'
-        assert publish(dict(fresh,revision='2026-12-01.8')) is None
-        assert publish(dict(fresh,revision='2026-12-01.9')) is None
+        assert publish(dict(fresh,revision=f'{day}.{int(number)-1}')) is None
+        assert publish(dict(fresh,revision=embedded['revision'])) is None
         assert publish(dict(fresh,groups=fresh['groups']*2)) is None
         guard=dict(denyCountries=['RU'],denyIps=['192.0.2.0/24'],unknown='block')
         assert publish(dict(fresh,groups=[dict(fresh['groups'][0],egressGuard=guard)]))
@@ -539,7 +536,7 @@ exit 7
         assert publish(dict(fresh,groups=[]))['groups']==[]
         assert desktop('client-xray-config?mode=smart',token)[0]['bezPolicy']['groups']==[]
         recommendations.unlink()
-        assert desktop('client-policy?schema=2',token)[0]['bezRecommendations']==base['publication']
+        assert desktop('client-policy?schema=2',token)[0]['bezRecommendations']==embedded
         call(path,method='DELETE')
         assert call(users)=={'users':[]}
         assert sql('select count(*) from accounts')=='1'

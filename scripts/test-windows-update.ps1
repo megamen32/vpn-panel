@@ -2,9 +2,10 @@
 # one. The programs trust a key made here, so nothing of this is for people.
 # Protects: only a signed list and exactly its files are installed, an older
 # version is never taken, the page and the tray come back as the new version,
-# settings stay, and an update that was cut off is finished or taken back.
+# settings stay, and an update that was cut off is finished or taken back. The
+# published 1.4.4, as people have it, becomes this version without them.
 param(
- [Parameter(Mandatory)][string]$Engine, # xray.exe, geoip.dat, geosite.dat, sing-box.exe
+ [Parameter(Mandatory)][string]$Engine, # the files of the installer: programs, engine, sing-box.exe
  [Parameter(Mandatory)][string]$Target, # the Rust target of this computer
  [Parameter(Mandatory)][ValidateSet('windows-x64','windows-arm64')][string]$Platform,
  [Parameter(Mandatory)][string]$Version, # of this source, for the report
@@ -43,7 +44,7 @@ function Build([string]$Version,[string]$Commit,[string]$Name){
 }
 function Publish([string]$Key,[string]$Version,[string]$Commit){
  $pack=Join-Path $Work ('pack-'+[Guid]::NewGuid().ToString('N'))
- Must {& $sign pack $Key $Version $Commit $Platform $NewFolder $pack|Out-Null}
+ Must {& $sign pack-for-test $Key $Version $Commit $Platform $NewFolder $pack|Out-Null}
  if(Test-Path -LiteralPath $site){Remove-Item -LiteralPath $site -Recurse -Force}
  Move-Item -LiteralPath $pack -Destination $site
 }
@@ -67,6 +68,10 @@ function Tray-Is([string]$Commit){
 function Within([int]$Seconds,[scriptblock]$Test,[string]$Otherwise){
  $end=[DateTime]::UtcNow.AddSeconds($Seconds)
  while(-not (& $Test)){if([DateTime]::UtcNow -ge $end){throw $Otherwise};Start-Sleep -Milliseconds 300}
+}
+function Point-To([string]$Folder){
+ $script:App=$Folder;$env:BEZ_DESKTOP_STATE_DIR=$Folder;$env:BEZ_HOME=$Folder
+ $env:BEZ_RUNTIME_ROOT=Join-Path $Folder 'runtime';$env:BEZ_XRAY_CONFIG=Join-Path $Folder 'config.json'
 }
 function Installed{(Client @('runtime','verify')|ConvertFrom-Json).sourceCommit}
 function Settings{
@@ -104,14 +109,13 @@ try{
  [IO.File]::WriteAllBytes($pfx,$certificate.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx,$secret))
  $store=[Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
  $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite);$store.Add($certificate)
- $ready=Join-Path $Work 'ready'
- $server=Start-Process -FilePath (Get-Command node.exe).Source -ArgumentList @((Join-Path $PSScriptRoot 'fixtures\windows-update-site.mjs'),$pfx,$secret,$site,$ready|ForEach-Object {'"'+$_+'"'}) -WindowStyle Hidden -PassThru
+ $ready=Join-Path $Work 'ready';$older=Join-Path $Work 'older'
+ $server=Start-Process -FilePath (Get-Command node.exe).Source -ArgumentList @((Join-Path $PSScriptRoot 'fixtures\windows-update-site.mjs'),$pfx,$secret,$site,$ready,$older,'a-key'|ForEach-Object {'"'+$_+'"'}) -WindowStyle Hidden -PassThru
  Within 15 {Test-Path -LiteralPath $ready} 'the site does not start'
  $origin=[IO.File]::ReadAllText($ready)
 
  Say 'The old version is installed'
- $env:BEZ_DESKTOP_STATE_DIR=$App;$env:BEZ_HOME=$App
- $env:BEZ_RUNTIME_ROOT=Join-Path $App 'runtime';$env:BEZ_XRAY_CONFIG=Join-Path $App 'config.json'
+ Point-To $App
  $bez=Join-Path $OldFolder 'bez.exe'
  [void](Client @('setup','--no-desktop'))
  foreach($pair in @(@('native-client.json',(@{schema='bez.native.client.v1';baseUrl=$origin;configToken='a-key';version='0.9.1'}|ConvertTo-Json -Compress)),@('endpoint',"auto-maxspeed`n"),@('auto-by-default',"1`n"),@('auto-update',"enabled=0`n"),@('site-routing.json','{"schema":2,"siteOverrides":{},"groupOverrides":{}}'))){
@@ -161,6 +165,52 @@ try{
  [void](Client @('runtime','start'))
  Within 15 {(Page-Is $NewCommit) -and (Tray-Is $NewCommit)} 'the page and the tray did not return'
  if((Settings) -cne $settings){throw 'the recovery changed the settings'}
+ [void](Client @('runtime','stop'))
+
+ Say '1.4.4, as it was published'
+ $given=@{'windows-x64'='365ffaabb54ece7018d4dcaaecefcf639b6295aa8f1ac0bd2ad7a8944f1f71e8';'windows-arm64'='9ca45bc21a76352bcba129dd8866d6ee612f5d7744301c7461a06bc30dd2c769'}[$Platform]
+ $installer=Join-Path $Work 'earlier.exe';$earlier=Join-Path $Work 'earlier'
+ Invoke-WebRequest -Uri ('https://github.com/megamen32/vpn-panel/releases/download/v1.4.4/Bez-1.4.4-'+$Platform+'.exe') -OutFile $installer -MaximumRetryCount 3 -RetryIntervalSec 5
+ if((Sum $installer) -cne $given){throw 'this is not the published 1.4.4'}
+ Must {7z x -y ('-o'+$earlier) $installer|Out-Null}
+ $earlier=Join-Path $earlier '$PLUGINSDIR';$OldFolder=Join-Path $earlier 'native'
+ $OldCommit=(Get-Content -LiteralPath (Join-Path $OldFolder 'runtime-manifest.json') -Raw|ConvertFrom-Json).sourceCommit
+ # What people see here is only the window; this script of the installer does the work.
+ Point-To (Join-Path $Work 'прежний\BezVPN')
+ $provision=Join-Path $Work 'provision.json'
+ [IO.File]::WriteAllText($provision,(@{schema='bez.native.provision.v1';baseUrl=$origin;configToken='a-key';version='1.4.4'}|ConvertTo-Json -Compress),$Utf8)
+ $words=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $earlier 'bez-native-install.ps1'),'-PayloadDir',$OldFolder,'-ProvisionPath',$provision,'-ExpectedCommit',$OldCommit,'-ExpectedVersion','1.4.4','-ExpectedPlatform',$Platform,'-AppDir',$App,'-NoDesktop','-SkipConfigurationDownload')
+ Must {& (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') @words|Out-Host}
+ $config='{"inbounds":[],"outbounds":[{"tag":"direct","protocol":"freedom"}],"routing":{"rules":[]}}'
+ foreach($pair in @(@('state',"mode=all`n"),@('auto-update',"enabled=1`n"),@('config.json',$config),@('config-base.json',$config),@('site-routing.json','{"schema":2,"siteOverrides":{},"groupOverrides":{}}'))){
+  [IO.File]::WriteAllText((Join-Path $App $pair[0]),$pair[1],$Utf8)
+ }
+ # Nobody has chosen the mode here, so it becomes "Авто"; the rest stays.
+ $chosen={(Settings) -replace '(?m)^endpoint .*$',''}
+ $settings=& $chosen;$bez=Join-Path $OldFolder 'bez.exe';$NewFolder=$OldFolder
+ # That version gives its services the handles of whoever starts them, so they must not be pipes.
+ $start=Start-Process -FilePath $bez -ArgumentList 'runtime','start' -RedirectStandardOutput (Join-Path $Work 'start.log') -RedirectStandardError (Join-Path $Work 'start-error.log') -WindowStyle Hidden -PassThru
+ Within 60 {$start.HasExited} '1.4.4 does not finish its start'
+ Within 30 {(Page-Is $OldCommit) -and (Tray-Is $OldCommit)} '1.4.4 does not start'
+
+ Say 'It becomes this version by itself'
+ $manifest=Get-Content -LiteralPath (Join-Path $Engine 'runtime-manifest.json') -Raw|ConvertFrom-Json
+ $NewCommit=$manifest.sourceCommit;$NewFolder=$Engine
+ $channel=Join-Path $older ($Platform+'\'+$NewCommit);[void][IO.Directory]::CreateDirectory($channel)
+ foreach($program in @('bez','bez-tray','bez-native-xray','bez-native-dns')){Copy-Item -LiteralPath (Join-Path $Engine ($program+'.exe')) -Destination $channel}
+ Copy-Item -LiteralPath (Join-Path $Engine 'runtime-manifest.json') -Destination (Join-Path $older ($Platform+'\manifest.json'))
+ # A person does nothing. Its own check comes every quarter of an hour, this mark only hurries it.
+ [IO.File]::WriteAllText((Join-Path $App 'auto-update-request'),"requested`n",$Utf8)
+ Within 180 {(Page-Is $NewCommit) -and (Tray-Is $NewCommit)} '1.4.4 did not become this version'
+ $bez=Join-Path $Engine 'bez.exe'
+ if((Installed) -cne $NewCommit){throw 'the programs are not the new ones'}
+ $after=& $chosen
+ if($after -cne $settings){throw ('the update from 1.4.4 changed the settings: '+$settings+' -> '+$after)}
+ # As at the next start of Windows: from here on it has the new names.
+ [void](Client @('runtime','start'))
+ if([IO.File]::ReadAllText((Join-Path $App 'endpoint')).Trim() -cne 'auto-balanced'){throw 'the mode that nobody has chosen is not the new one'}
+ if(-not (Test-Path -LiteralPath (Join-Path $App 'bin\bezvpn.exe')) -or (Test-Path -LiteralPath (Join-Path $App 'bin\bez.ps1'))){throw 'the command of 1.4.4 is still here'}
+ [void](Client @('runtime','stop'))
  Say 'Everything passed'
 }catch{
  $failed=$_
@@ -174,7 +224,7 @@ try{
  if($store -and $certificate){$store.Remove($certificate);$store.Dispose()}
  foreach($name in @('BEZ_TEST_RELEASE_KEY','BEZ_RELEASE_VERSION','BEZ_SOURCE_COMMIT','BEZ_DESKTOP_STATE_DIR','BEZ_HOME','BEZ_RUNTIME_ROOT','BEZ_XRAY_CONFIG')){[Environment]::SetEnvironmentVariable($name,$null,'Process')}
  Remove-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BezVPN' -Recurse -ErrorAction SilentlyContinue
- $left=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($App,[StringComparison]::OrdinalIgnoreCase)})
+ $left=@(Get-CimInstance Win32_Process|Where-Object {$_.ExecutablePath -and $_.ExecutablePath.StartsWith($Work,[StringComparison]::OrdinalIgnoreCase)})
  if($left.Count -and -not $failed){throw 'programs of the test still run'}
  Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 }

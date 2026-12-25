@@ -18,10 +18,7 @@ pub mod xray_config;
 
 pub use bez_core::probe_plan as macos_plan;
 pub use bez_core::probe_plan::ProbeSpec;
-pub use macos_plan::{
-    adaptive_speed_plan, auto_groups, auto_witness, plan_http_probes, AdaptiveSpeedPlan,
-    MacosProbeConfig, ProbePlan, ProbePlanError,
-};
+pub use macos_plan::{auto_groups, MacosProbeConfig};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProbeRequest {
@@ -371,30 +368,6 @@ fn classify_io_error(error: std::io::Error) -> ProbeError {
     }
 }
 
-/// The Codex probe must stream a bounded body in the real adapter. It must not
-/// allocate a 650 KiB body for each candidate. A successful transport-level
-/// upload followed by the expected unauthenticated HTTP response is a pass.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CodexUploadExpectation {
-    pub expected_statuses: Vec<u16>,
-    pub chunk_size: usize,
-    pub max_bytes: usize,
-}
-
-impl Default for CodexUploadExpectation {
-    fn default() -> Self {
-        Self {
-            expected_statuses: vec![401],
-            chunk_size: 16 * 1024,
-            max_bytes: 650 * 1024,
-        }
-    }
-}
-
-pub fn codex_status_is_healthy(status: u16, expectation: &CodexUploadExpectation) -> bool {
-    expectation.expected_statuses.contains(&status)
-}
-
 pub fn candidate_probe_specs(
     candidate: &CandidateId,
     network: &NetworkContext,
@@ -427,13 +400,6 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use tokio::net::TcpListener;
-
-    #[test]
-    fn codex_probe_accepts_expected_unauthenticated_status() {
-        let expectation = CodexUploadExpectation::default();
-        assert!(codex_status_is_healthy(401, &expectation));
-        assert!(!codex_status_is_healthy(500, &expectation));
-    }
 
     #[test]
     fn probe_plan_is_bounded_by_requested_kinds() {

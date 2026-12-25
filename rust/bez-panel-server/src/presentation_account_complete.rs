@@ -260,7 +260,7 @@ fn installer_card(prepared: PreparedAccountInstall<'_>) -> String {
             "BezVPN появится в версии 1.5.0, до неё подойдут конфигурации из раздела подписок.",
         )
     };
-    format!("<div class=\"card\"><div class=\"card-header\"><h3>Установка Bez</h3></div>{invite}<p>{about}</p>{macos}{windows}<p>Android и iOS: используйте ссылки подписки и подключения ниже. Linux: {linux}</p></div>")
+    format!("<div class=\"card\"><div class=\"card-header\"><h3>Установка BezVPN</h3></div>{invite}<p>{about}</p>{macos}{windows}<p>Android и iOS: используйте ссылки подписки и подключения ниже. Linux: {linux}</p></div>")
 }
 
 /// Pure completion of the authorized account page; intentionally unmounted.

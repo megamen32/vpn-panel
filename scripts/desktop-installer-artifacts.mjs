@@ -1,15 +1,21 @@
-import {open,readdir,mkdir,lstat,writeFile} from "node:fs/promises";
+import {open,readFile,readdir,mkdir,lstat,writeFile} from "node:fs/promises";
 import {constants} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
 const computers=["macos-arm64","macos-x64","windows-arm64","windows-x64"];
 const platforms=[...computers,"linux-arm64","linux-x64"];
+const since150=version=>{const [major,minor]=version.split(".").map(Number);return major>1||major===1&&minor>=5;};
 /** Everything a version has to publish. Linux joined in 1.5.0. */
-export function releasePlatforms(version){
- const [major,minor]=version.split(".").map(Number);
- return major>1||major===1&&minor>=5?platforms:computers;
+export const releasePlatforms=version=>since150(version)?platforms:computers;
+/** The file of a version for a system. The program was called Bez before 1.5.0. */
+export const packageName=(version,platform)=>(since150(version)||platform.startsWith("linux")?"BezVPN-":"Bez-")+version+"-"+platform+(platform.startsWith("linux")?".tar.gz":platform.startsWith("macos")?".pkg":".exe");
+/** Since 1.5.0 a client takes only what is signed by a key it knows, so a version
+ * without a key would be the last one that people get by themselves. */
+export async function requireUpdateKey(root,version){
+ if(!releasePlatforms(version).includes("linux-x64"))return;
+ const keys=await readFile(path.join(root,"rust/bez-autoheal/assets/release-keys.txt"),"utf8");
+ if(!keys.split("\n").some(line=>/^[0-9a-f]{64}$/.test(line.split("#")[0].trim())))throw Error("No update key in release-keys.txt: the clients of this version could never update");
 }
-const packageName=(version,platform)=>platform.startsWith("linux")?"BezVPN-"+version+"-"+platform+".tar.gz":"Bez-"+version+"-"+platform+(platform.startsWith("macos")?".pkg":".exe");
 /** The platforms named for one release; undefined means all the version has. */
 export function installerPlatforms(list){
  if(list===undefined)return undefined;
@@ -56,6 +62,7 @@ export async function verifyDesktopInstallers(source,{commit,version,publicSourc
  for(const name of receipts){
   const raw=await regular(path.join(directory,name),8192),receipt=JSON.parse(raw.toString("utf8"));
   if(!platforms.includes(receipt.platform))throw Error("Installer source receipt mismatch");
+  if(receipt.testBuild!==undefined)throw Error("An installer of a test is not for people: "+receipt.platform);
   const expected=packageName(version,receipt.platform);
   if(receipt.schema!=="bez.desktop.installer.v1"||!allowed.has(receipt.sourceCommit)||receipt.version!==version||receipt.file!==expected||name!==expected+".json"||found.has(receipt.platform))throw Error("Installer source receipt mismatch");
   const bytes=await regular(path.join(directory,expected),256*1024*1024);

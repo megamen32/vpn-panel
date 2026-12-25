@@ -1,4 +1,4 @@
-//! Reading the registry: what PowerShell would tell in twenty seconds.
+//! The registry: what PowerShell and `reg.exe` would do in seconds.
 use super::windows_native::wide;
 use std::ffi::OsStr;
 use std::ptr;
@@ -6,8 +6,9 @@ use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
-    RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegGetValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    KEY_READ, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -28,6 +29,93 @@ fn failure(what: &str, code: u32) -> String {
 /// A key of the whole computer, nothing where there is none.
 pub fn machine(path: &str) -> Result<Option<Key>> {
     open(HKEY_LOCAL_MACHINE, path)
+}
+
+/// A key of this person, nothing where there is none.
+pub fn user(path: &str) -> Result<Option<Key>> {
+    open(HKEY_CURRENT_USER, path)
+}
+
+/// A key of this person that may be written, made where there is none.
+pub fn user_to_change(path: &str) -> Result<Key> {
+    let name = wide(OsStr::new(path))?;
+    let mut key: HKEY = ptr::null_mut();
+    // SAFETY: the name ends with a zero and the key is written on success only.
+    let code = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            name.as_ptr(),
+            0,
+            ptr::null(),
+            0,
+            KEY_READ | KEY_WRITE,
+            ptr::null(),
+            &mut key,
+            ptr::null_mut(),
+        )
+    };
+    match code {
+        ERROR_SUCCESS => Ok(Key(key)),
+        code => Err(failure("the registry cannot be changed", code)),
+    }
+}
+
+/// Deletes a key of this person with everything in it.
+pub fn forget_user(path: &str) -> Result<()> {
+    let name = wide(OsStr::new(path))?;
+    // SAFETY: the name ends with a zero.
+    gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, name.as_ptr()) })
+}
+
+fn gone(code: u32) -> Result<()> {
+    match code {
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+        code => Err(failure("the registry cannot be changed", code)),
+    }
+}
+
+/// A value as it is written: variables in a text are not opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Value {
+    kind: u32,
+    bytes: Vec<u8>,
+}
+impl Value {
+    pub fn text(text: &str) -> Self {
+        Self::of_text(REG_SZ, text)
+    }
+    /// A text with variables such as `%USERPROFILE%`.
+    pub fn text_with_variables(text: &str) -> Self {
+        Self::of_text(REG_EXPAND_SZ, text)
+    }
+    pub fn number(number: u32) -> Self {
+        Self {
+            kind: REG_DWORD,
+            bytes: number.to_le_bytes().to_vec(),
+        }
+    }
+    /// The same kind of text with other words.
+    pub fn with_text(&self, text: &str) -> Self {
+        Self::of_text(self.kind, text)
+    }
+    fn of_text(kind: u32, text: &str) -> Self {
+        let units = text.encode_utf16().chain([0]);
+        Self {
+            kind,
+            bytes: units.flat_map(u16::to_le_bytes).collect(),
+        }
+    }
+    pub fn as_text(&self) -> Option<String> {
+        matches!(self.kind, REG_SZ | REG_EXPAND_SZ).then(|| {
+            let units = self
+                .bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .take_while(|unit| *unit != 0)
+                .collect::<Vec<_>>();
+            String::from_utf16_lossy(&units)
+        })
+    }
 }
 
 fn open(parent: HKEY, path: &str) -> Result<Option<Key>> {
@@ -76,6 +164,63 @@ impl Key {
             ERROR_NO_MORE_ITEMS => Ok(None),
             code => Err(failure("the registry cannot be listed", code)),
         }
+    }
+
+    pub fn value(&self, name: &str) -> Result<Option<Value>> {
+        let name = wide(OsStr::new(name))?;
+        let (mut kind, mut length) = (0u32, 0u32);
+        loop {
+            let mut bytes = vec![0u8; length as usize];
+            let place = if bytes.is_empty() {
+                ptr::null_mut()
+            } else {
+                bytes.as_mut_ptr()
+            };
+            // SAFETY: the buffer holds as many bytes as is said, or is absent.
+            let code = unsafe {
+                RegQueryValueExW(
+                    self.0,
+                    name.as_ptr(),
+                    ptr::null(),
+                    &mut kind,
+                    place,
+                    &mut length,
+                )
+            };
+            match code {
+                ERROR_SUCCESS if length as usize <= bytes.len() => {
+                    bytes.truncate(length as usize);
+                    return Ok(Some(Value { kind, bytes }));
+                }
+                // The size is known now, or grew since the last look.
+                ERROR_SUCCESS | ERROR_MORE_DATA => {}
+                ERROR_FILE_NOT_FOUND => return Ok(None),
+                code => return Err(failure("a value of the registry cannot be read", code)),
+            }
+        }
+    }
+
+    pub fn set(&self, name: &str, value: &Value) -> Result<()> {
+        let name = wide(OsStr::new(name))?;
+        let length = u32::try_from(value.bytes.len()).map_err(|error| error.to_string())?;
+        // SAFETY: the value holds as many bytes as is said.
+        let code = unsafe {
+            RegSetValueExW(
+                self.0,
+                name.as_ptr(),
+                0,
+                value.kind,
+                value.bytes.as_ptr(),
+                length,
+            )
+        };
+        gone(code)
+    }
+
+    pub fn forget(&self, name: &str) -> Result<()> {
+        let name = wide(OsStr::new(name))?;
+        // SAFETY: the name ends with a zero.
+        gone(unsafe { RegDeleteValueW(self.0, name.as_ptr()) })
     }
 
     /// A text or a list of texts, empty where the value is absent.
@@ -133,5 +278,29 @@ mod tests {
         assert!(version.children().unwrap().len() > 10);
         assert!(version.child("no such key").unwrap().is_none());
         assert!(machine(r"SOFTWARE\no such key").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_value_is_kept_as_it_was_written_and_the_key_goes_away() {
+        let path = format!(r"Software\BezVPN test {}", std::process::id());
+        let list = Value::text_with_variables(r"%USERPROFILE%\bin;C:\Тест");
+        let key = user_to_change(&path).unwrap();
+        assert_eq!(key.value("Path").unwrap(), None);
+        key.set("Path", &list).unwrap();
+        key.set("Number", &Value::number(1)).unwrap();
+        let read = user(&path).unwrap().unwrap().value("Path").unwrap();
+        assert_eq!(read.as_ref(), Some(&list));
+        assert_eq!(
+            read.unwrap().as_text().unwrap(),
+            r"%USERPROFILE%\bin;C:\Тест"
+        );
+        assert_eq!(key.value("Number").unwrap().unwrap().as_text(), None);
+        key.forget("Path").unwrap();
+        key.forget("Path").unwrap();
+        assert_eq!(key.value("Path").unwrap(), None);
+        drop(key);
+        forget_user(&path).unwrap();
+        forget_user(&path).unwrap();
+        assert!(user(&path).unwrap().is_none());
     }
 }

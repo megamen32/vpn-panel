@@ -228,10 +228,10 @@ export function bezDeviceReportsCard(accountId:string,data?:BezDeviceReports,loc
     milliseconds: "ms", megabits: "Mbps", yes: "Yes", no: "No",
     send: "Send action", supportUntil: "Remote support allowed until", supportUnavailable: "Remote support unavailable",
     lastAction: "Last action", expired: "expired, result unknown", claimed: "accepted by client", pending: "pending",
-    title: "Bez diagnostics and support",
+    title: "BezVPN diagnostics and support",
     introduction: "Results of recent local checks, not browsing history. The last report time does not indicate that a device is online.",
     noDevices: "No recent device status.", noReports: "No reports yet, or telemetry is disabled.",
-    supportTitle: "Remote support", supportConsent: "Requires local consent from the device owner. Only built-in Bez operations are allowed.",
+    supportTitle: "Remote support", supportConsent: "Requires local consent from the device owner. Only built-in BezVPN operations are allowed.",
     noSessions: "No active support sessions.",
   } : {
     noMeasurement: "нет замера", running: "Xray запущен", stopped: "Xray остановлен",
@@ -241,10 +241,10 @@ export function bezDeviceReportsCard(accountId:string,data?:BezDeviceReports,loc
     milliseconds: "мс", megabits: "Мбит/с", yes: "Да", no: "Нет",
     send: "Отправить действие", supportUntil: "Удалённая помощь разрешена до", supportUnavailable: "Удалённая помощь недоступна",
     lastAction: "Последнее действие", expired: "истекло, результат неизвестен", claimed: "принято клиентом", pending: "ожидает",
-    title: "Диагностика и помощь Bez",
+    title: "Диагностика и помощь BezVPN",
     introduction: "Данные последних локальных проверок, не история сайтов. Время последнего отчёта не является признаком онлайн.",
     noDevices: "Нет свежего статуса устройств.", noReports: "Отчётов пока нет или телеметрия выключена.",
-    supportTitle: "Удалённая помощь", supportConsent: "Только с локального согласия владельца устройства. Разрешены штатные операции Bez.",
+    supportTitle: "Удалённая помощь", supportConsent: "Только с локального согласия владельца устройства. Разрешены штатные операции BezVPN.",
     noSessions: "Нет активных сеансов помощи.",
   };
   const englishActions: Record<keyof typeof BEZ_SUPPORT,string> = {

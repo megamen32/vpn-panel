@@ -85,6 +85,33 @@ bezvpn connection vpn --unverified; opens blocked.example site || fail "the seco
 bezvpn off; opens blocked.example router || fail "off"
 at_home ip rule | diff "$work/rules-before" - || fail "rules are left"
 
+say "Another program for the time when no server works"
+# It has a way of its own to the internet, like WhiteTransport.
+person sh -c 'cat > /tmp/program.json' <<JSON
+{"log":{"loglevel":"error"},"inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks"}],
+"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"93.184.0.5","port":4450,"users":[{"id":"$id","encryption":"none"}]}]}}]}
+JSON
+engine=$(person sh -c 'find ~/.local -type f -name xray -perm -u+x | head -n 1')
+program() { person systemctl --user stop program.service 2>/dev/null || true; [[ $1 == stop ]] || person systemd-run --quiet --user --collect --unit=program "$engine" run -config /tmp/program.json; }
+reserve() { bezvpn source reserve socks5://127.0.0.1:1080 WhiteTransport; }
+bezvpn connection local --unverified
+reason=$(reserve 2>&1) && fail "a program that is not there was accepted"
+[[ $reason == *"Сначала запустите"* ]] || fail "the absent program is not explained: $reason"
+program start; within 10 reserve || fail "the program was not accepted: $(reserve 2>&1)"
+program stop; proxied blocked.example site || fail "the program is used although a server works"
+lose_server; closed_to_proxy || fail "the server is not lost"
+# This is when a person looks for another way, and nothing works to check it by.
+bezvpn source remove source-reserve-socks-1080 || fail "the program does not leave the list without a server"
+program start; within 10 reserve || fail "the program was not accepted without a server: $(reserve 2>&1)"
+bezvpn source use source-reserve-socks-1080 || fail "the program cannot be chosen"
+within 5 proxied blocked.example site || fail "the site does not open through the program"
+# Its own traffic would go round through the tunnel, so there it takes no part.
+bezvpn connection vpn --unverified; shut blocked.example || fail "the program works in the full VPN"
+find_server; bezvpn source use all; within 10 opens blocked.example site || fail "the servers do not return"
+bezvpn connection local --unverified
+program stop; opens direct.example direct && proxied blocked.example site || fail "the end of the program touched the rest"
+bezvpn source remove source-reserve-socks-1080 || fail "the program does not leave the list"
+
 say "Smart DNS: only the sites that need it"
 group='{"name":"Blocked","domains":["blocked.example"],"enabled":true,"country":"any","strategy":"leastping"}'
 [[ $(groups "\"action\":\"save\",\"group\":$group") == *'"Blocked"'* ]] || fail "the group of sites is not saved"
@@ -174,9 +201,6 @@ proxied blocked.example site || fail "the earlier connection did not return"
 at_home curl --silent --noproxy '*' --max-time 5 --cacert "$work/world.pem" --data '{"device":"somebody-else-1"}' "https://panel.example/join/AAAABBBBCCCCTTTT" > /dev/null
 reason=$(bezvpn source join "$link-TTTT" --replace 2>&1) && fail "a used link was accepted"
 [[ $reason == *"другом устройстве"* ]] || fail "a used link is not explained: $reason"
-reason=$(echo wrong | bezvpn source login panel.example me 2>&1) && fail "a wrong password was accepted"
-[[ $reason == *"не подошли"* ]] || fail "a wrong password is not explained: $reason"
-echo 'pass "\ word' | bezvpn source login panel.example me | grep -q 'уже подключён' || fail "the login and the password do not work"
 
 say "Remove"
 bezvpn connection vpn --unverified

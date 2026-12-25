@@ -107,10 +107,6 @@ pub(super) fn refusal(words: &[&str]) -> Option<&'static str> {
         _ => refusal_without_network_services(words),
     }
 }
-/// systemd starts the enabled engine itself after a login or a reboot.
-pub(super) fn resume_requested(_root: &Path) -> Result<bool> {
-    Ok(false)
-}
 pub(super) fn network_context() -> Option<Value> {
     Some(linux_network::observe())
 }

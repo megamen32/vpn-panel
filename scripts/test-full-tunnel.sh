@@ -133,6 +133,38 @@ export SSL_CERT_FILE="$work/world.pem"; engine; unset SSL_CERT_FILE; tunnel
 within 10 opens blocked.example site || fail "a site does not open through Hysteria 2"
 at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through Hysteria 2"
 stop; of_ours "$own" | xargs -r kill; sleep 0.5
+
+say "TUIC, which sing-box carries beside the engine"
+beside="$(dirname "$xray")/sing-box"
+python3 -I - "$work" "$folder/config.json" "$id" <<'PY'
+import json, pathlib, sys
+work, path, id = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+pem = str(work / "world.pem")
+(work / "tuic.json").write_text(json.dumps({
+    "log": {"level": "warn"},
+    "inbounds": [{"type": "tuic", "listen": "93.184.0.5", "listen_port": 4450,
+        "users": [{"uuid": id, "password": "secret"}],
+        "tls": {"enabled": True, "alpn": ["h3"], "certificate_path": pem, "key_path": str(work / "world.key")}}],
+    "dns": {"servers": [{"type": "udp", "tag": "names", "server": "1.1.1.1"}]},
+    "outbounds": [{"type": "direct"}], "route": {"default_domain_resolver": "names"}}))
+settings = json.load(open(work / "vless.json"))
+settings["outbounds"][0] = {
+    "tag": "server", "protocol": "vless",
+    "settings": {"vnext": [{"address": "127.0.0.1", "port": 28114, "users": [{"id": id, "encryption": "none"}]}]},
+    "bezBeyond": {"type": "tuic", "tag": "server", "server": "server.example", "server_port": 4450,
+        "uuid": id, "password": "secret", "tls": {"enabled": True, "server_name": "server.example",
+            "alpn": ["h3"], "certificate": open(pem).read().splitlines()}}}
+json.dump(settings, open(path, "w"))
+PY
+outside "$beside" run -c "$work/tuic.json" > "$work/tuic.log" 2>&1 &
+engine; tunnel
+within 15 opens blocked.example site || fail "a site does not open through TUIC"
+at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through TUIC"
+of_ours "$beside" | xargs kill -9
+within 20 opens blocked.example site || fail "the VPN did not return after sing-box was killed"
+of_ours "$own" | xargs kill -9; sleep 0.5
+[[ -z $(of_ours "$beside") ]] || fail "sing-box outlived the client"
+stop
 cat "$work/vless.json" > "$folder/config.json"; engine
 
 say "The kill switch"

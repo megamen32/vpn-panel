@@ -30,6 +30,10 @@ impl<'a> InstallBaseUrl<'a> {
         }
         Ok(Self(value))
     }
+    /// Without a slash at the end, fit for quotes of a shell and of HTML.
+    pub fn as_str(&self) -> &str {
+        self.0
+    }
 }
 
 fn valid_authority(authority: &str) -> bool {

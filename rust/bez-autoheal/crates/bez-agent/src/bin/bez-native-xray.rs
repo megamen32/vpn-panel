@@ -4,10 +4,15 @@ mod guard;
 #[cfg(target_os = "macos")]
 #[path = "native_xray/macos.rs"]
 mod macos;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[path = "native_xray/package_renewal.rs"]
+mod package_renewal;
 #[path = "native_xray/policy.rs"]
 mod policy;
 #[path = "native_xray/proxy.rs"]
 mod proxy;
+#[path = "native_xray/second.rs"]
+mod second;
 #[cfg(any(target_os = "linux", windows))]
 #[path = "native_xray/tunnel.rs"]
 mod tunnel;
@@ -15,12 +20,15 @@ mod tunnel;
 #[path = "native_xray/windows_job.rs"]
 mod windows_job;
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+type Result<T> = std::result::Result<T, String>;
+
 fn main() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments == ["plan-routes"] {
         use std::io::Read;
         let mut bytes = Vec::new();
-        let result = (|| -> Result<(), String> {
+        let result = (|| -> std::result::Result<(), String> {
             std::io::stdin()
                 .take(65537)
                 .read_to_end(&mut bytes)

@@ -368,6 +368,8 @@ async fn login(
     req: Request,
     role: Role,
 ) -> Result<Response, StatusCode> {
+    // Who came from the client goes back to it.
+    let connecting = role == Role::User && req.uri().query() == Some("connect");
     let credentials = if req
         .headers()
         .get(header::CONTENT_TYPE)
@@ -385,13 +387,19 @@ async fn login(
     };
     let kind = match role {
         Role::Admin => LoginKind::Admin,
+        Role::User if connecting => LoginKind::Connect,
         Role::User => LoginKind::User,
+    };
+    let refusal = if connecting {
+        "Логин или пароль не подошли"
+    } else {
+        "bad credentials"
     };
     Ok(
         match issue_session(&store, role, &credentials.login, &credentials.password).await? {
             SessionIssue::Denied => (
                 StatusCode::UNAUTHORIZED,
-                Html(login_page(kind, Some("bad credentials"))),
+                Html(login_page(kind, Some(refusal))),
             )
                 .into_response(),
             SessionIssue::Issued {
@@ -399,6 +407,11 @@ async fn login(
                 cookie,
                 destination,
             } => {
+                let destination = if connecting {
+                    "/connect?go"
+                } else {
+                    destination
+                };
                 let value = format!(
                     "{}={}; Path={}; Max-Age={}; HttpOnly; Secure; SameSite=Strict",
                     cookie.name,

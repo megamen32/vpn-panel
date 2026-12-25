@@ -198,12 +198,12 @@ fn target_label(action: &str, target: &str) -> String {
     }
 }
 
-/// One-line status, e.g. "Bez: Подключение — Режим: VPN".
+/// One-line status, e.g. "BezVPN: Подключение — Режим: VPN".
 pub fn status_label(transition: &Transition) -> String {
     match (&transition.stage, &transition.error) {
-        (Stage::Failed, Some(error)) => format!("Bez: ошибка смены — {error}"),
+        (Stage::Failed, Some(error)) => format!("BezVPN: ошибка смены — {error}"),
         (stage, _) => format!(
-            "Bez: {} — {}",
+            "BezVPN: {} — {}",
             stage.label(),
             target_label(&transition.action, &transition.target)
         ),
@@ -335,7 +335,7 @@ mod tests {
         let t = advance(begin("connection", "vpn", 7, 0), Stage::Connecting, 1);
         let value = view(&t, 2);
         assert_eq!(value["stage"], "connecting");
-        assert_eq!(value["statusLabel"], "Bez: Подключение — Режим: VPN");
+        assert_eq!(value["statusLabel"], "BezVPN: Подключение — Режим: VPN");
         let states = value["steps"]
             .as_array()
             .unwrap()
@@ -351,6 +351,6 @@ mod tests {
             .map(|s| s["state"].as_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(states, ["done", "failed", "pending", "pending"]);
-        assert_eq!(failed["statusLabel"], "Bez: ошибка смены — нет сети");
+        assert_eq!(failed["statusLabel"], "BezVPN: ошибка смены — нет сети");
     }
 }

@@ -19,9 +19,13 @@ export type DesktopPlatform = typeof desktopPlatforms[number];
 const platformSchema = z.enum(desktopPlatforms);
 /** Systems whose installer signs in with a file of its own. Linux has only links. */
 const activatedSchema = platformSchema.exclude(["linux-x64", "linux-arm64"]);
-export const desktopInstallerFilename = (platform: DesktopPlatform) =>
-  platform.startsWith("linux") ? "BezVPN-" + BEZ_CLIENT_VERSION + "-" + platform + ".tar.gz"
-    : "Bez-" + BEZ_CLIENT_VERSION + "-" + platform + (platform.startsWith("macos") ? ".pkg" : ".exe");
+/** The file of a version for a system. The program was called Bez before 1.5.0. */
+export function installerFilename(version: string, platform: DesktopPlatform): string {
+  const [major, minor] = version.split(".").map(Number) as [number, number];
+  const linux = platform.startsWith("linux"), named = linux || major > 1 || (major === 1 && minor >= 5);
+  return (named ? "BezVPN-" : "Bez-") + version + "-" + platform + (linux ? ".tar.gz" : platform.startsWith("macos") ? ".pkg" : ".exe");
+}
+export const desktopInstallerFilename = (platform: DesktopPlatform) => installerFilename(BEZ_CLIENT_VERSION, platform);
 
 export function desktopInstallerPath(platform: DesktopPlatform): string {
   const root = process.env.BEZ_DESKTOP_INSTALLERS_DIR;
@@ -119,7 +123,7 @@ export function registerDesktopInstallerRoutes(app: FastifyInstance, deps: {pool
       await copyFile(desktopInstallerPath(platform.data),join(dir,name));
       await writeFile(join(dir,activationName),JSON.stringify({platform:platform.data,version:BEZ_CLIENT_VERSION,grant:issue(platform.data,id,bundle.token)})+"\n",{mode:0o600});
       // ZIP preserves the signature of the generic installer; no password is embedded.
-      const archive = join(dir,"Bez-personal.zip");
+      const archive = join(dir,"personal.zip");
       await run("zip",["-q","-0","-j",archive,join(dir,name),join(dir,activationName)],{timeout:30000});
       const stream = createReadStream(archive);
       const cleanupDir = dir;
@@ -127,7 +131,7 @@ export function registerDesktopInstallerRoutes(app: FastifyInstance, deps: {pool
       reply.raw.once("close",()=>stream.destroy());
       dir = undefined;
       const login = bundle.login.replace(/[^a-zA-Z0-9_.-]/g,"_").slice(0,50);
-      return reply.type("application/zip").header("content-disposition",'attachment; filename="Bez-'+login+'-'+platform.data+'.zip"').send(stream);
+      return reply.type("application/zip").header("content-disposition",'attachment; filename="BezVPN-'+login+'-'+platform.data+'.zip"').send(stream);
     } finally {
       packaging--;
       if (dir) await rm(dir,{recursive:true,force:true});

@@ -27,10 +27,15 @@ export const nativeXrayHelperShell = String.raw`bez_native_xray_trusted() (
   [[ -x "$support/runtime/bez-native-xray" ]]
 )
 case "$1" in
-  native-check|native-fd)
+  native-check|native-fd|renewal-check|renewal-back|renewal-done|renew)
     bez_native_xray_trusted || { echo "bez: untrusted native Xray broker" >&2; exit 1; }
     if [[ "$1" == native-check ]]; then
       exec "$support/runtime/bez-native-xray" check --owner-uid __BEZ_PROXY_UID__
+    fi
+    # The package replaces itself, this helper and the rights below, but only
+    # with a version that BezVPN has signed.
+    if [[ "$1" == renew* ]]; then
+      exec "$support/runtime/bez-native-xray" "$1" --owner-uid __BEZ_PROXY_UID__
     fi
     exec "$support/runtime/bez-native-xray" lend --owner-uid __BEZ_PROXY_UID__
     ;;

@@ -197,7 +197,8 @@ async fn linux(State(c): State<Shared>, Path(code): Path<String>) -> Reply {
     let code = Code::read(&code);
     let text = match (state(&c, code.as_ref()).await?, code) {
         (InviteState::Fresh, Some(code)) => {
-            invitation::linux_script(&format!("{}/join/{}", site(&c), code.written()))
+            let link = format!("{}/join/{}", site(&c), code.written());
+            invitation::linux_script(Some(&link), &format!("{link}/download"))
         }
         (state, _) => invitation::linux_refusal(state),
     };

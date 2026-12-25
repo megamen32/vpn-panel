@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::IpAddr;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -308,24 +308,7 @@ fn phase() -> Value {
         .unwrap_or_else(|| json!({"phase":"off"}))
 }
 
-/// A regular file of an ordinary user, never a pipe that waits or a link that
-/// leads elsewhere. What is longer than `most` is not read to its end.
-pub(super) fn read_plain(path: &Path, most: u64) -> Result<Vec<u8>> {
-    let unreadable = |_| "файл обновления не читается".to_owned();
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(unreadable)?;
-    if !file.metadata().map_err(unreadable)?.is_file() {
-        return Err("файл обновления не читается".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(most + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    Ok(bytes)
-}
+pub(super) use bez_platform::release_files::read_plain;
 pub(super) fn hide(_command: &mut Command) {}
 /// Whether the full VPN was on and whether it was open.
 pub(super) struct Work {

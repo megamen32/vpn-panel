@@ -1,36 +1,25 @@
-import { chunk1 } from "./greetings/chunk1.js";
-import { chunk2 } from "./greetings/chunk2.js";
-import { chunk3 } from "./greetings/chunk3.js";
-import { chunk4 } from "./greetings/chunk4.js";
-import { chunk5 } from "./greetings/chunk5.js";
-import type { Greeting, GreetingKind } from "./greetings/types.js";
-
-export type { Greeting, GreetingKind } from "./greetings/types.js";
+import { readFileSync } from "node:fs";
 
 /**
- * Every greeting line the panel knows about, in one list.
- *
- * The lines live in per-pool files so that a thousand greetings stay
- * readable and can be extended without touching the selection logic.
+ * A greeting is one line of Russian text with the name of the account owner
+ * inlined by the selector. The kind decides which pool the line belongs to.
  */
-export const ALL_GREETINGS: Greeting[] = [...chunk1, ...chunk2, ...chunk3, ...chunk4, ...chunk5];
+export type GreetingKind =
+  | "monday" | "friday" | "weekend" | "morning" | "day" | "evening" | "night" | "general" | "oleg";
 
-function poolOf(kind: GreetingKind): string[] {
-  return ALL_GREETINGS.filter((greeting) => greeting.kind === kind).map((greeting) => greeting.text);
-}
-
-/** The greeting pools, one list per kind. */
-export const GREETING_POOLS: Record<GreetingKind, string[]> = {
-  monday: poolOf("monday"),
-  friday: poolOf("friday"),
-  weekend: poolOf("weekend"),
-  morning: poolOf("morning"),
-  day: poolOf("day"),
-  evening: poolOf("evening"),
-  night: poolOf("night"),
-  general: poolOf("general"),
-  oleg: poolOf("oleg"),
+export type Greeting = {
+  /** Russian greeting text. May contain {name} and {weekday}. */
+  text: string;
+  kind: GreetingKind;
 };
+
+/** The greeting pools, one list per kind. The Rust server reads the same file. */
+export const GREETING_POOLS: Record<GreetingKind, string[]> =
+  JSON.parse(readFileSync(new URL("../config/greetings.json", import.meta.url), "utf8"));
+
+/** Every greeting line the panel knows about, in one list. */
+export const ALL_GREETINGS: Greeting[] = (Object.entries(GREETING_POOLS) as [GreetingKind, string[]][])
+  .flatMap(([kind, lines]) => lines.map(text => ({ kind, text })));
 
 export type TimeOfDay = "night" | "morning" | "day" | "evening";
 

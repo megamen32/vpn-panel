@@ -45,5 +45,5 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 const [file, manifest] = process.argv.slice(2), bytes = readFileSync(file);
 const { sourceCommit, version, platform } = JSON.parse(readFileSync(manifest));
-writeFileSync(file + ".json", JSON.stringify({ schema: "bez.desktop.installer.v1", sourceCommit, version, platform, file: basename(file), size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }, null, 2) + "\n");
+writeFileSync(file + ".json", JSON.stringify({ schema: "bez.desktop.installer.v1", sourceCommit, version, platform, file: basename(file), size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), ...(process.env.BEZ_TEST_RELEASE_KEY ? { testBuild: true } : {}) }, null, 2) + "\n");
 NODE

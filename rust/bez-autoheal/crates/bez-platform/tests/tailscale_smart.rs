@@ -1,5 +1,5 @@
 use bez_platform::adapters::tailscale_smart::{
-    client_plan, gateway_plan, ClientConfig, ClientPlatform, GatewayConfig, Observation,
+    client_plan, ClientConfig, ClientPlatform, Observation,
 };
 use serde_json::json;
 
@@ -122,26 +122,4 @@ fn relay_home_region_is_not_reported_as_active_derp_when_direct() {
     assert_eq!(o.peers[0].connection_type(), "derp");
     o.peers[0].peer_relay = "100.64.1.2".into();
     assert_eq!(o.peers[0].connection_type(), "peer-relay");
-}
-#[test]
-fn gateway_plan_preserves_existing_advertisements_and_uses_scoped_rules() {
-    let c: GatewayConfig = serde_json::from_value(json!({
-        "gateway":"100.64.77.10",
-        "dnsTarget":"10.77.0.40:2053",
-        "tlsTarget":"10.77.0.40:2443"
-    }))
-    .unwrap();
-    let p = gateway_plan(
-        &c,
-        &["0.0.0.0/0".into(), "::/0".into(), "10.0.0.0/24".into()],
-    )
-    .unwrap();
-    assert!(p.advertise_routes.contains(&"0.0.0.0/0".into()));
-    assert!(p.advertise_routes.contains(&"10.0.0.0/24".into()));
-    assert!(p.advertise_routes.contains(&"203.0.113.1/32".into()));
-    assert!(p.nft_rules.contains("iifname \"tailscale0\""));
-    assert!(p.nft_rules.contains("10.77.0.40:2053"));
-    assert!(p.nft_rules.contains("10.77.0.40:2443"));
-    assert!(!p.nft_rules.contains("flush ruleset"));
-    assert!(!p.nft_rules.contains("masquerade"));
 }

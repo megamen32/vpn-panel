@@ -7,8 +7,8 @@ use bez_platform::runtime_update::hash_bytes;
 use bez_platform::tunnel_files as files;
 
 pub(super) const NOT_SET_UP: &str =
-    "Полному VPN один раз нужно разрешение администратора. Выполните: bez vpn setup";
-pub(super) const SETUP: &str = "bez vpn setup";
+    "Полному VPN один раз нужно разрешение администратора. Выполните: bezvpn vpn setup";
+pub(super) const SETUP: &str = "bezvpn vpn setup";
 pub(super) const ASKS_IN_A_WINDOW: bool = true;
 pub(super) const SING_BOX_NAME: &str = "sing-box.exe";
 pub(super) const PROGRAM_NAME: &str = "tunnel.exe";

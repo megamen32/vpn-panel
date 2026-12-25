@@ -14,9 +14,10 @@ cd "$source/rust/bez-autoheal"
 cargo build --locked --quiet -p bez-release --bin bez-release-sign
 sign=$out/sign; cp "$target/debug/bez-release-sign" "$sign"
 rm -f "$out"/*.key; key=$("$sign" key "$out/release.key"); "$sign" key "$out/stranger.key" > /dev/null
+export BEZ_TEST_RELEASE_KEY=$key
 build() {
   local version=$1 commit=$2 folder=$out/$3
-  BEZ_TEST_RELEASE_KEY=$key BEZ_RELEASE_VERSION=$version BEZ_SOURCE_COMMIT=$commit cargo build --locked --quiet -p bez-agent
+  BEZ_RELEASE_VERSION=$version BEZ_SOURCE_COMMIT=$commit cargo build --locked --quiet -p bez-agent
   mkdir -p "$folder"
   for name in bez bez-tray bez-native-xray bez-native-dns; do strip -o "$folder/$name" "$target/debug/$name"; done
   python3 -I - "$folder" "$version" "$commit" "$platform" <<'PY'

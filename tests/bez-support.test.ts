@@ -110,14 +110,14 @@ test("admin device reports localize every state and support action without chang
   };
   const admin=bezDeviceReportsCard("1",data,"en"),russian=bezDeviceReportsCard("1",data);
   assert.doesNotMatch(admin,/[а-яА-ЯёЁ]/);
-  assert.match(admin,/Bez diagnostics and support/);
+  assert.match(admin,/BezVPN diagnostics and support/);
   assert.match(admin,/Xray running/);assert.match(admin,/Xray stopped/);
   assert.match(admin,/Recent heartbeat/);assert.match(admin,/No recent data/);
   assert.match(admin,/10\.0 ms/);assert.match(admin,/25\.0 Mbps/);assert.match(admin,/not measured/);
   assert.match(admin,/expired, result unknown/);assert.match(admin,/accepted by client/);assert.match(admin,/pending/);
   assert.match(admin,/>Check routes<\/option>/);assert.match(admin,/>Set up automatically<\/option>/);
   for(const action of supportActionsFor("macos"))assert.ok(admin.includes('<option value="'+action+'">'),action);
-  assert.match(russian,/Диагностика и помощь Bez/);assert.match(russian,/Проверить маршруты/);assert.match(russian,/Сделать хорошо/);
+  assert.match(russian,/Диагностика и помощь BezVPN/);assert.match(russian,/Проверить маршруты/);assert.match(russian,/Сделать хорошо/);
   const empty=bezDeviceReportsCard("1",{devices:[],reports:[],support:[]},"en");
   assert.doesNotMatch(empty,/[а-яА-ЯёЁ]/);assert.match(empty,/No recent device status/);assert.match(empty,/No active support sessions/);
 });

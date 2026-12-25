@@ -11,18 +11,18 @@ pub(super) fn routes() -> axum::Router<std::sync::Arc<Context>> {
     desktop::routes()
 }
 
-#[derive(Deserialize)]
+/// Built by `server_data::catalog`.
 pub(super) struct Catalog {
-    #[serde(default)]
     pub(super) products: Vec<String>,
-    #[serde(default)]
-    inventory: Vec<Value>,
-    order: Vec<String>,
-    addresses: HashMap<String, String>,
-    control: String,
-    pinned: Vec<String>,
-    presets: Vec<Value>,
-    publication: Value,
+    pub(super) inventory: Vec<Value>,
+    pub(super) order: Vec<String>,
+    pub(super) addresses: HashMap<String, String>,
+    pub(super) control: Vec<String>,
+    /// Names of the home network and of the panel itself: never tunnelled.
+    pub(super) local: Vec<String>,
+    pub(super) pinned: Vec<String>,
+    pub(super) presets: Vec<Value>,
+    pub(super) publication: Value,
 }
 fn quality(detail: &Value, target: Option<&str>) -> (f64, f64) {
     let row = match target {
@@ -94,9 +94,11 @@ fn manual(e: &Endpoint, uuid: &str, d: &Defaults, c: &Catalog) -> Option<Value> 
 }
 fn rules(c: &Catalog, policy: &[RoutingRule]) -> Option<Vec<Value>> {
     let mut out = ru().to_vec();
-    out.push(json!({"type":"field","ruleTag":"bez-control-direct","ip":[c.control],"outboundTag":"direct"}));
+    if !c.control.is_empty() {
+        out.push(json!({"type":"field","ruleTag":"bez-control-direct","ip":c.control,"outboundTag":"direct"}));
+    }
     out.extend(direct());
-    out.push(json!({"type":"field","domain":["domain:local","domain:lan","full:localhost","domain:example.com"],"outboundTag":"direct"}));
+    out.push(json!({"type":"field","domain":c.local,"outboundTag":"direct"}));
     let preset = c.presets.iter().find(|p| p["id"] == "bez-ai-us")?;
     let group = c.publication["groups"]
         .as_array()?
@@ -193,9 +195,19 @@ fn auto(
     };
     let de = region("de");
     let de = if de.is_empty() { vec!["block"] } else { de };
-    let us = region("us");
-    let us = if us.is_empty() { &de } else { &us };
-    let balancers=[("bez-de",&de),("bez-ai-us",us),("bez-all",&all)].map(|(tag,items)|json!({"tag":tag,"selector":items,"fallbackTag":items[0],"strategy":{"type":"leastPing"}}));
+    // The country of the AI group is a default of the clients, not of this file.
+    let group = |id: &str| {
+        c.publication["groups"]
+            .as_array()?
+            .iter()
+            .find(|g| g["id"] == id)
+    };
+    let ai = match group("bez-ai-us")?["country"].as_str()? {
+        "auto" => all.clone(),
+        country => region(country),
+    };
+    let ai = if ai.is_empty() { &de } else { &ai };
+    let balancers=[("bez-de",&de),("bez-ai-us",ai),("bez-all",&all)].map(|(tag,items)|json!({"tag":tag,"selector":items,"fallbackTag":items[0],"strategy":{"type":"leastPing"}}));
     Some(
         json!({"log":{"loglevel":"warning"},"inbounds":inbounds(true),"outbounds":outputs,
         "observatory":{"subjectSelector":tags,"probeUrl":"https://www.gstatic.com/generate_204","probeInterval":"10s","enableConcurrency":true},
@@ -210,7 +222,7 @@ pub(super) async fn render(
     policy: &[RoutingRule],
     target: Option<&str>,
 ) -> Result<Vec<Value>, StatusCode> {
-    let c = ctx.catalog.as_ref().ok_or(UNAVAILABLE)?;
+    let c = &ctx.catalog;
     let d = &ctx.secure.defaults;
     let mut docs = assigned
         .iter()

@@ -95,11 +95,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BEZ_RELEASE_VERSION");
     println!("cargo:rerun-if-env-changed=BEZ_SOURCE_COMMIT");
     let version = env::var("BEZ_RELEASE_VERSION").unwrap_or_else(|_| {
-        let source = fs::read_to_string(&version_path).expect("canonical Bez version is readable");
+        let source =
+            fs::read_to_string(&version_path).expect("canonical BezVPN version is readable");
         let line = source
             .lines()
             .find(|line| line.contains("BEZ_CLIENT_VERSION"))
-            .expect("canonical Bez version exists");
+            .expect("canonical BezVPN version exists");
         let value = line.split('=').nth(1).expect("version assignment").trim();
         value
             .trim_matches(|c: char| c == ';' || c == '"' || c == '\'' || c.is_whitespace())

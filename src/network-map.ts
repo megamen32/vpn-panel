@@ -612,7 +612,7 @@ export function networkMapPage(status: NetworkMapStatus): string {
       : "";
 
   return page(
-    "Bez VPN — Карта сети",
+    "BezVPN — Карта сети",
     adminLayout(
       "/admin/network",
       `<div class="stats-row">

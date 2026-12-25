@@ -124,7 +124,7 @@ async fn read(
         .map_err(|_| UNAVAILABLE)?
         .as_millis() as i64;
     let links = slots(
-        &c.catalog.as_ref().ok_or(UNAVAILABLE)?.products,
+        &c.catalog.products,
         &order(&rows, working, now),
         &uuid,
         &c.secure.defaults,

@@ -1,4 +1,4 @@
-//! Who still runs an old Bez. Only devices whose owner agreed to send their
+//! Who still runs an old BezVPN. Only devices whose owner agreed to send their
 //! state are listed; everyone else is one number.
 
 use super::{Store, UNAVAILABLE};
@@ -81,7 +81,7 @@ async fn show(State(store): State<Store>) -> Result<Response, StatusCode> {
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Html(admin_page(
-            "Версии Bez",
+            "Версии BezVPN",
             "/admin/devices",
             &body(&latest, &devices, unknown),
         )),
@@ -165,10 +165,10 @@ fn body(latest: &str, devices: &[Device], unknown: i64) -> String {
         )
     };
     format!(
-        "<h1>Версии Bez</h1>
+        "<h1>Версии BezVPN</h1>
 <p>Сейчас раздаётся {}.</p>
 <ul><li>Отстают: {}</li><li>Обновлены: {}</li><li>Неизвестно: {unknown}</li></ul>
-<p class=\"muted\">«Неизвестно» — люди, у которых клиент за {RECENT_DAYS} дней ничего не прислал: они не разрешили отправлять состояние, пользуются телефоном или не включали Bez.</p>
+<p class=\"muted\">«Неизвестно» — люди, у которых клиент за {RECENT_DAYS} дней ничего не прислал: они не разрешили отправлять состояние, пользуются телефоном или не включали BezVPN.</p>
 {table}",
         html_text(latest),
         old.len(),

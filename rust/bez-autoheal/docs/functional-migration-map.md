@@ -36,27 +36,27 @@
 | P02 | `src/smart-dns-policy.ts`, `src/smart-dns-modes.ts` | `rust/bez-autoheal/crates/bez-core/src/policy/smart_dns.rs` | Режимы Smart DNS, exact/suffix semantics и план DNS-маршрута |
 | P03 | hosts-блоки из `src/macos-installer.ts` | `rust/bez-autoheal/crates/bez-core/src/policy/hosts.rs` | Канонический список доменов и чистый hosts-план |
 | P04 | `src/vps-registry.ts`, `src/active-tunnels.ts` | `rust/bez-autoheal/crates/bez-core/src/model/endpoints.rs` | Типизированные endpoint-ы, роли relay/exit, доступность и метаданные |
-| P05 | `src/secure-config.ts`, `src/macos-token.ts`, `src/client-token.ts` | `rust/bez-autoheal/crates/bez-core/src/model/config.rs` | Безопасная модель конфигурации, ссылки на секреты и валидация токенов |
+| P05 | `src/secure-config.ts`, `src/macos-token.ts`, `src/client-token.ts` | нет | Снято: Безопасная модель конфигурации, ссылки на секреты и валидация токенов. Файл был написан заранее, ни к чему не подключён и удалён в 1.5.0 |
 | P06 | `src/macos-route-history.ts`, `src/macos-network-services.ts` | `rust/bez-autoheal/crates/bez-core/src/model/network.rs` | Снимок сетевого состояния, сервисы, интерфейсы и route facts |
-| P07 | `src/macos-route-history.ts`, `src/macos-history-ui.ts` | `rust/bez-autoheal/crates/bez-core/src/model/history.rs` | Записи переходов, поколения, причины и результат восстановления |
+| P07 | `src/macos-route-history.ts`, `src/macos-history-ui.ts` | нет | Снято: Записи переходов, поколения, причины и результат восстановления. Файл был написан заранее, ни к чему не подключён и удалён в 1.5.0 |
 | P08 | `src/macos-connection-diagnostics.ts` | `rust/bez-autoheal/crates/bez-core/src/diagnostics/connection.rs` | Чистый diagnostic report и классификация ошибок соединения |
 | P09 | `src/macos-auto.ts`, существующий `bez-probes` | `rust/bez-autoheal/crates/bez-probes/src/macos_plan.rs` | Ограниченный детерминированный план probe-ов без выполнения сети |
 | P10 | Методы `round`, `confirm_route`, `restore_promotion`, `recover_failed_routes` из `src/macos-auto.ts` | `rust/bez-autoheal/crates/bez-domain/src/macos_reducer.rs` | Reducer переходов autoheal, stale generation, cooldown, rollback и reconnect intent |
 | P11 | `src/macos-auto.ts`, `src/macos-native-xray.ts`, `src/xray-configs.ts` | `rust/bez-autoheal/crates/bez-runtime/src/macos_selector.rs` | Чистый план выбора Xray outbound и двухфазные prepare/commit действия |
 | P12 | `src/macos-native-xray.ts` | `rust/bez-autoheal/crates/bez-platform/src/adapters/macos_xray.rs` | Адаптер Xray API, применяющий заранее подготовленный план |
-| P13 | `src/macos-network-services.ts` | `rust/bez-autoheal/crates/bez-platform/src/adapters/macos_network.rs` | Адаптер чтения и применения macOS network services |
+| P13 | `src/macos-network-services.ts` | нет | Снято: Адаптер чтения и применения macOS network services. Файл был написан заранее, ни к чему не подключён и удалён в 1.5.0 |
 | P14 | `src/macos-smart-dns.ts` | `rust/bez-autoheal/crates/bez-platform/src/adapters/macos_smart_dns.rs` | Адаптер применения Smart DNS и durable restore |
-| P15 | `src/macos-privileges.ts`, `src/macos-install-grant.ts` | `rust/bez-autoheal/crates/bez-platform/src/adapters/macos_privileges.rs` | Проверка и установка системных привилегий с идемпотентным результатом |
+| P15 | `src/macos-privileges.ts`, `src/macos-install-grant.ts` | нет | Снято: Проверка и установка системных привилегий с идемпотентным результатом. Файл был написан заранее, ни к чему не подключён и удалён в 1.5.0 |
 | P16 | `src/macos-exit-country.ts`, `src/bez-recommended-policy.ts` | `rust/bez-autoheal/crates/bez-core/src/policy/exit_country.rs` | Политика exit country и безопасный выбор разрешённых exits |
 | P17 | `src/macos-site-rules.ts` | `rust/bez-autoheal/crates/bez-core/src/policy/site_rules.rs` | Правила сайтов, доменные области и назначение режима |
-| P18 | `src/active-tunnels.ts`, `src/network-map.ts` | `rust/bez-autoheal/crates/bez-core/src/model/tunnels.rs` | Модель активных туннелей, relay path и фактического подключения |
+| P18 | `src/active-tunnels.ts`, `src/network-map.ts` | нет | Снято: Модель активных туннелей, relay path и фактического подключения. Файл был написан заранее, ни к чему не подключён и удалён в 1.5.0 |
 | P19 | `src/macos-api.ts`, связанные handlers в `src/server.ts` | `rust/bez-autoheal/crates/bez-platform/src/protocol/api.rs` | Типизированные команды, ответы, ошибки и wire protocol |
 | P20 | UI view model из `src/macos-installer.ts`, `src/macos-groups-ui.ts`, `src/macos-history-ui.ts`, `src/macos-site-rules.ts` | `rust/bez-autoheal/crates/bez-platform/src/ui/dashboard.rs` | Данные экранов, графиков, диаграмм и статусов без HTML/server I/O |
 | P21 | Embedded `macosBezWebUiPython` в `src/macos-installer.ts` | `rust/bez-autoheal/crates/bez-agent/src/web.rs` | Rust web surface, маршрутизация запросов и рендеринг через Rust view model |
 | P22 | CLI dispatch в `src/macos-installer.ts` | `rust/bez-autoheal/crates/bez-agent/src/commands.rs` | Разбор команд, преобразование в typed command и форматирование результата |
 | P23 | Tray/menu model в `src/macos-installer.ts` и установленные Swift tray sources | `rust/bez-autoheal/crates/bez-platform/src/ui/tray.rs` | Ясный статус подключения, скорость, активный path, режимы VPN/Smart DNS и действия меню |
 | P24 | Persistence/update receipts из `src/macos-installer.ts`, `src/macos-route-history.ts`, `src/macos-smart-dns.ts` | `rust/bez-autoheal/crates/bez-platform/src/persistence.rs` | Форматы состояния, journal, receipts, atomic update и восстановление после сбоя |
-| P25 | `src/windows-installer.ts` | `rust/bez-autoheal/crates/bez-platform/src/adapters/windows.rs` | Windows-specific adapter boundary с теми же typed plans и результатами |
+| P25 | `src/windows-installer.ts` | нет | Снято: Windows-specific adapter boundary с теми же typed plans и результатами. Файл был написан заранее, ни к чему не подключён и удалён в 1.5.0 |
 
 ## Что должен вернуть каждый исполнитель
 
@@ -115,10 +115,9 @@ Fastify по-прежнему использует текущий TypeScript-а�
 
 ## Интегрированный CLI и tray
 
-P22 и P23 подключены к установленному entrypoint. Пакетный `bez` сначала
-разбирает команду Rust-ом, сохраняет Rust-owned local state для прямого запуска
-и передаёт системный эффект в явный native adapter только через
-`BEZ_RUST_ADAPTER=1`. Пакетный `bez-tray` собирается из
+P22 и P23 подключены к установленному entrypoint. Команды разбирает и выполняет
+сам Rust; мостик к прежним сценариям bash (`BEZ_NATIVE_CLI`) удалён в 1.5.0.
+Пакетный `bez-tray` собирается из
 `crates/bez-agent/src/bin/bez-tray.rs` и запускает только typed Rust CLI
 команды. Swift tray source больше не является владельцем меню.
 

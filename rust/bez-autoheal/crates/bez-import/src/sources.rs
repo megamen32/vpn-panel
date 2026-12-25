@@ -3,6 +3,7 @@
 //! `mix` turns the panel's configuration and the state into the one to run.
 use crate::{render, Imported, Skipped};
 use bez_domain::is_server_protocol;
+use bez_domain::reserve::{is_reserve, Reserve};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -96,6 +97,12 @@ pub enum Change {
         at_ms: u64,
         imported: Imported,
     },
+    /// Another program on this computer for the time when no server works.
+    AddReserve {
+        name: String,
+        at_ms: u64,
+        reserve: Reserve,
+    },
     Refresh {
         id: String,
         at_ms: u64,
@@ -135,7 +142,7 @@ fn kept(imported: Imported) -> (Vec<Kept>, Vec<Skipped>) {
     let servers = imported
         .servers
         .into_iter()
-        .filter_map(|server| match render::xray_outbound(&server) {
+        .filter_map(|server| match render::outbound(&server) {
             Some(outbound) => Some(Kept {
                 tag: render::tag(&server),
                 protocol: server.login.protocol().into(),
@@ -162,6 +169,22 @@ fn source_name(name: &str) -> Result<String, String> {
     crate::clean_name(name).ok_or_else(|| "Дайте подписке название".into())
 }
 
+/// A program for the time when no server works, and not a list of servers.
+pub fn is_program(source: &Source) -> bool {
+    source.servers.iter().any(|server| is_reserve(&server.tag))
+}
+
+fn add(state: &mut Sources, source: Source) -> Result<(), String> {
+    if let Some(same) = state.sources.iter().find(|old| old.id == source.id) {
+        return Err(format!("Эта подписка уже добавлена: «{}»", same.name));
+    }
+    if state.sources.len() >= MAX_SOURCES {
+        return Err(format!("Можно добавить не больше {MAX_SOURCES} подписок"));
+    }
+    state.sources.push(source);
+    Ok(())
+}
+
 /// The next state, or a sentence for the person that says why there is none.
 pub fn change(state: &Sources, change: Change) -> Result<Sources, String> {
     let mut next = state.clone();
@@ -180,12 +203,6 @@ pub fn change(state: &Sources, change: Change) -> Result<Sources, String> {
             imported,
         } => {
             let id = source_id(url.as_deref(), &imported);
-            if let Some(same) = state.sources.iter().find(|source| source.id == id) {
-                return Err(format!("Эта подписка уже добавлена: «{}»", same.name));
-            }
-            if state.sources.len() >= MAX_SOURCES {
-                return Err(format!("Можно добавить не больше {MAX_SOURCES} подписок"));
-            }
             let (servers, skipped) = kept(imported);
             if servers.is_empty() {
                 return Err(match skipped.first() {
@@ -196,7 +213,7 @@ pub fn change(state: &Sources, change: Change) -> Result<Sources, String> {
                     None => "В подписке нет серверов".into(),
                 });
             }
-            next.sources.push(Source {
+            let source = Source {
                 id,
                 name: source_name(&name)?,
                 url,
@@ -205,7 +222,33 @@ pub fn change(state: &Sources, change: Change) -> Result<Sources, String> {
                 failure: None,
                 servers,
                 skipped,
-            });
+            };
+            add(&mut next, source)?;
+        }
+        Change::AddReserve {
+            name,
+            at_ms,
+            reserve,
+        } => {
+            let source = Source {
+                id: format!("source-{}", reserve.tag()),
+                name: source_name(&name)?,
+                url: None,
+                updated_at_ms: at_ms,
+                checked_at_ms: at_ms,
+                failure: None,
+                servers: vec![Kept {
+                    tag: reserve.tag(),
+                    name: format!("порт {}", reserve.port),
+                    protocol: reserve.protocol().into(),
+                    note: None,
+                    outbound: reserve
+                        .outbound()
+                        .ok_or("не удалось записать запасной путь")?,
+                }],
+                skipped: Vec::new(),
+            };
+            add(&mut next, source)?;
         }
         Change::Refresh {
             id,
@@ -299,7 +342,7 @@ pub fn keep_working(before: &Sources, mut after: Sources) -> Result<Sources, Str
 }
 
 /// Servers of other subscriptions that take part, without repeats, a fair
-/// share of each source first.
+/// share of each source first, and programs of this computer after them all.
 pub fn in_use(state: &Sources) -> Vec<&Kept> {
     let active = state
         .sources
@@ -315,11 +358,17 @@ pub fn in_use(state: &Sources) -> Vec<&Kept> {
         .map(|source| source.servers.len())
         .max()
         .unwrap_or(0);
+    let programs = active
+        .iter()
+        .filter(|source| is_program(source))
+        .flat_map(|source| source.servers.iter())
+        .collect::<Vec<_>>();
     let mut seen = BTreeSet::new();
     (0..longest)
         .flat_map(|row| active.iter().filter_map(move |s| s.servers.get(row)))
-        .filter(|server| seen.insert(server.tag.as_str()))
+        .filter(|server| !is_reserve(&server.tag) && seen.insert(server.tag.as_str()))
         .take(MAX_SERVERS_IN_USE)
+        .chain(programs)
         .collect()
 }
 
@@ -489,7 +538,7 @@ mod tests {
     const TROJAN: &str = "trojan://one@a.example.org:443?sni=a.example.org#A";
     const MIXED: &str = "trojan://two@b.example.org:443?sni=b.example.org#B\n\
         ss://YWVzLTI1Ni1nY206c2VjcmV0@c.example.org:8388#C\n\
-        tuic://5f6f3c43-0f38-4a16-9e8b-2ad0a6b0c001:pw@d.example.org:443#D";
+        ssr://d.example.org:443#D";
 
     fn add(state: &Sources, name: &str, url: &str, text: &str) -> Sources {
         change(
@@ -521,6 +570,47 @@ mod tests {
             ]}
         })
     }
+    fn with_program(state: &Sources) -> Sources {
+        change(
+            state,
+            Change::AddReserve {
+                name: "WhiteTransport".into(),
+                at_ms: 10,
+                reserve: Reserve::read("socks5://127.0.0.1:1080").unwrap(),
+            },
+        )
+        .unwrap()
+    }
+
+    // Protects: the program stands last in the main choice only, and never
+    // becomes the fallback while there is a server.
+    #[test]
+    fn a_program_comes_after_every_server() {
+        let state = add(
+            &with_program(&Sources::default()),
+            "Первая",
+            "https://one.example/s",
+            TROJAN,
+        );
+        assert_eq!(in_use(&state).last().unwrap().tag, "reserve-socks-1080");
+        let config = mix(&own_base("smart"), &state);
+        let main = &config["routing"]["balancers"][0];
+        assert!(main["fallbackTag"].as_str().unwrap().starts_with("import-"));
+        let config = mix(&panel(), &state);
+        let choices = &config["routing"]["balancers"];
+        assert_eq!(choices[0]["selector"][2], "reserve-socks-1080");
+        assert_eq!(choices[1]["selector"], json!(["us-own"]));
+        assert!(change(
+            &state,
+            Change::AddReserve {
+                name: "Ещё раз".into(),
+                at_ms: 11,
+                reserve: Reserve::read("socks5://127.0.0.1:1080").unwrap(),
+            }
+        )
+        .unwrap_err()
+        .contains("уже добавлена"));
+    }
     fn tags(config: &Value) -> Vec<&str> {
         config["outbounds"]
             .as_array()
@@ -536,20 +626,17 @@ mod tests {
         let state = two();
         assert_eq!(state.sources[1].servers.len(), 2);
         assert_eq!(state.sources[1].skipped[0].name, "D");
-        assert!(state.sources[1].skipped[0].reason.contains("TUIC"));
+        assert!(state.sources[1].skipped[0].reason.contains("ssr"));
         let lone = change(
             &Sources::default(),
             Change::Add {
                 name: "x".into(),
                 url: None,
                 at_ms: 1,
-                imported: crate::read(
-                    "tuic://5f6f3c43-0f38-4a16-9e8b-2ad0a6b0c001:pw@d.example.org:443#D",
-                )
-                .unwrap(),
+                imported: crate::read("ssr://d.example.org:443#D").unwrap(),
             },
         );
-        assert!(lone.unwrap_err().contains("TUIC"));
+        assert!(lone.unwrap_err().contains("ssr"));
     }
 
     /// Protects the person's own subscription: it works beside the others, is

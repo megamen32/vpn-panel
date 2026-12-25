@@ -1,10 +1,11 @@
 //! Checks the signature of a published version and the files it lists.
-use bez_core::policy::release::{file_name, Release, LONGEST_LIST};
+use crate::runtime_update::{hash_bytes, Artifact, Manifest, SCHEMA};
+use bez_core::policy::release::{file_name, offer, Offer, Release, LONGEST_LIST, PROGRAMS};
 use ring::digest::{Context, SHA256};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -12,6 +13,20 @@ pub const LIST: &str = "release.json";
 pub const SIGNATURE: &str = "release.sig";
 /// Whose versions this client takes: one key in a line, `#` starts a remark.
 const KEYS: &str = include_str!("../../../assets/release-keys.txt");
+
+/// The sing-box of this installation: beside the engine, on the Mac in the
+/// package.
+pub fn sing_box_beside(engine: &Path) -> Option<PathBuf> {
+    let beside = engine.with_file_name(if cfg!(windows) {
+        "sing-box.exe"
+    } else {
+        "sing-box"
+    });
+    let package = Path::new("/Library/Application Support/BezVPN/sing-box");
+    [beside, package.to_owned()]
+        .into_iter()
+        .find(|program| program.is_file())
+}
 
 fn bytes(hex: &str) -> Option<Vec<u8>> {
     (hex.is_ascii() && hex.len() % 2 == 0)
@@ -36,16 +51,20 @@ fn keys(text: &str) -> Vec<Vec<u8>> {
         .filter(|key| key.len() == 32)
         .collect()
 }
-/// The keys of this build. A test build adds its own one at compile time; the
-/// check before a release refuses such a build.
+/// Lies inside the programs of a test build, so that such a build is never
+/// signed for people.
+pub const TEST_BUILD: &str = "# this build trusts the key of a test";
+/// The keys that programs for people trust.
+pub fn published() -> Vec<String> {
+    keys(KEYS).iter().map(|key| hex(key)).collect()
+}
+/// The keys of this build. A test build adds its own one at compile time.
 pub fn trusted() -> Vec<Vec<u8>> {
-    [
-        KEYS,
-        option_env!("BEZ_TEST_RELEASE_KEY").unwrap_or_default(),
-    ]
-    .into_iter()
-    .flat_map(keys)
-    .collect()
+    let (test, remark) = match option_env!("BEZ_TEST_RELEASE_KEY") {
+        Some(key) => (key, TEST_BUILD),
+        None => ("", ""),
+    };
+    [KEYS, test, remark].into_iter().flat_map(keys).collect()
 }
 pub fn trusted_names() -> Vec<String> {
     trusted().iter().map(|key| hex(key)).collect()
@@ -63,6 +82,83 @@ pub fn read(list: &[u8], signature: &str, keys: &[Vec<u8>], platform: &str) -> R
         return Err("обновление не подписано BezVPN, оно не будет установлено".into());
     }
     Release::read(list, platform)
+}
+/// How a file of an ordinary user is read by the administrator's part: never a
+/// link or a pipe, and at most one byte more than allowed.
+pub type ReadPlain = fn(&Path, u64) -> Result<Vec<u8>>;
+
+/// What an ordinary user offers to the administrator's part. Nothing is
+/// believed but the signature, and an older version is never taken.
+pub fn offered(
+    folder: &Path,
+    (platform, version, commit): (&str, &str, &str),
+    keys: &[Vec<u8>],
+    read_plain: ReadPlain,
+) -> Result<Release> {
+    let signature = String::from_utf8(read_plain(&folder.join(SIGNATURE), LONGEST_LIST)?)
+        .map_err(|_| "подпись обновления нечитаема")?;
+    let list = read_plain(&folder.join(LIST), LONGEST_LIST)?;
+    let release = read(&list, &signature, keys, platform)?;
+    if offer(&release, version, commit) == Offer::Old {
+        return Err("предложена версия старше установленной".into());
+    }
+    Ok(release)
+}
+/// A file of the offer. Its bytes are read once and checked in memory, so
+/// nobody can exchange it between the check and the use.
+pub fn offered_part(
+    release: &Release,
+    part: &str,
+    folder: &Path,
+    read_plain: ReadPlain,
+) -> Result<Vec<u8>> {
+    let wanted = &release.parts[part];
+    let bytes = read_plain(
+        &folder.join(file_name(&release.platform, part)),
+        wanted.bytes,
+    )?;
+    if bytes.len() as u64 != wanted.bytes || hash_bytes(&bytes) != wanted.sha256 {
+        return Err(format!("файл обновления {part} не тот, что подписан"));
+    }
+    Ok(bytes)
+}
+/// A regular file of an ordinary user, never a pipe that waits or a link that
+/// leads elsewhere. What is longer than `most` is not read to its end.
+#[cfg(unix)]
+pub fn read_plain(path: &Path, most: u64) -> Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let unreadable = |_| "файл обновления не читается".to_owned();
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(unreadable)?;
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err("файл обновления не читается".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(most + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    Ok(bytes)
+}
+/// The programs of the version as an installed client describes them.
+pub fn manifest(release: &Release) -> Manifest {
+    let artifact = |name: &str| {
+        let part = release.parts.get(name)?;
+        let artifact = Artifact {
+            sha256: part.sha256.clone(),
+            bytes: part.bytes,
+        };
+        Some((name.to_owned(), artifact))
+    };
+    Manifest {
+        schema: SCHEMA.into(),
+        version: release.version.clone(),
+        source_commit: release.commit.clone(),
+        platform: release.platform.clone(),
+        artifacts: PROGRAMS.iter().filter_map(|name| artifact(name)).collect(),
+    }
 }
 fn small(path: &Path) -> Result<Vec<u8>> {
     let mut text = Vec::new();

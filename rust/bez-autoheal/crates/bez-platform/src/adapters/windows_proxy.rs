@@ -1,6 +1,6 @@
 //! Per-user WinINet proxy settings. Reads include automatic proxy flags so
-//! enabling Bez cannot silently leave PAC/autodetection bypassing its proxy.
-pub use super::windows::{
+//! enabling BezVPN cannot silently leave PAC/autodetection bypassing its proxy.
+pub use super::proxy_ownership::{
     restore_owned_native_proxy as restore_owned, NativeProxySettings as Settings,
 };
 use std::{ffi::c_void, ptr};

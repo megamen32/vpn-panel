@@ -91,6 +91,7 @@ pub fn tcp_listeners_owned(pid: u32, ports: &[u16]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use std::net::TcpListener;
 
     #[test]

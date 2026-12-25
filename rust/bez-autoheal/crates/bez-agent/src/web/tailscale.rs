@@ -35,17 +35,16 @@ pub(super) async fn egress() -> WebResponse {
     read_with(crate::native_cli::egress_status).await
 }
 pub(super) async fn apply(payload: &Value) -> WebResponse {
-    let _guard = match NATIVE_ACTION_LOCK.try_lock() {
-        Ok(guard) => guard,
-        Err(_) => {
-            return WebResponse::new(
+    let _guard =
+        match NATIVE_ACTION_LOCK.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => return WebResponse::new(
                 StatusCode::Conflict,
                 ContentType::Json,
-                json!({"code":"operation_busy","error":"Другая операция Bez ещё выполняется"})
+                json!({"code":"operation_busy","error":"Другая операция BezVPN ещё выполняется"})
                     .to_string(),
-            )
-        }
-    };
+            ),
+        };
     let payload = payload.clone();
     match tokio::task::spawn_blocking(move || crate::native_cli::tailscale_smart_command(&payload))
         .await

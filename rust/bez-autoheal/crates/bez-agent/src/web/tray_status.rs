@@ -379,7 +379,7 @@ mod tests {
             "measuredAtUnixMs":NOW-1000,"sampleSeconds":1.0,"source":"macos-nettop","scope":"client-process"});
         let projected = project(&state(), NOW, &traffic);
         let wire = json!({"schema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"test",
-            "connection":"local","statusLabel":"Bez: local","connectionStatus":"Local","menu":[],"trayStatus":projected});
+            "connection":"local","statusLabel":"BezVPN: local","connectionStatus":"Local","menu":[],"trayStatus":projected});
         let decoded = bez_platform::ui::tray::DesktopTraySnapshot::from_value(wire)
             .expect("backend projection follows the actual tray contract");
         let tray = decoded.tray_status.unwrap();

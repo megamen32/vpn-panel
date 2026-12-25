@@ -1,5 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! Native, read-only-on-startup desktop tray for the shared Bez API.
+//! Native, read-only-on-startup desktop tray for the shared BezVPN API.
 //! Network changes happen only after a menu click and through the API owner.
 #[path = "bez_tray/http.rs"]
 mod http;
@@ -14,9 +14,13 @@ mod registration;
 mod windows;
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = bez_platform::adapters::windows_launcher::dispatch() {
+        std::process::exit(code);
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments == ["--help"] {
-        println!("bez-tray [--snapshot | --inspect]\nNative Bez status bar. Startup only reads the local API.");
+        println!("bez-tray [--snapshot | --inspect]\nNative BezVPN status bar. Startup only reads the local API.");
         return;
     }
     let client = match http::Client::from_environment() {
@@ -596,7 +600,7 @@ mod macos {
                     {
                         state.busy = false;
                         state.action_failed = true;
-                        state.action_message = Some("Рабочий поток Bez завершился".into());
+                        state.action_message = Some("Рабочий поток BezVPN завершился".into());
                     }
                 } else {
                     state.busy = false;
@@ -651,7 +655,7 @@ mod macos {
                         .spawn()
                     {
                         state.action_failed = true;
-                        state.action_message = Some(format!("Не удалось открыть Bez: {error}"));
+                        state.action_message = Some(format!("Не удалось открыть BezVPN: {error}"));
                         state.dirty = true;
                     }
                 }
@@ -667,7 +671,7 @@ mod macos {
                         if state.sender.send(Work::Action(payload.clone())).is_err() {
                             state.busy = false;
                             state.action_failed = true;
-                            state.action_message = Some("Рабочий поток Bez завершился".into());
+                            state.action_message = Some("Рабочий поток BezVPN завершился".into());
                         }
                     }
                 }
@@ -706,12 +710,12 @@ mod macos {
         let _: bool = send_i64(app, selector("setActivationPolicy:"), 1);
         let status_bar = send0::<Id>(class("NSStatusBar"), selector("systemStatusBar"));
         let status_item = send_f64::<Id>(status_bar, selector("statusItemWithLength:"), 30.0);
-        assert!(!status_item.is_null(), "cannot create Bez status item");
+        assert!(!status_item.is_null(), "cannot create BezVPN status item");
         let _: Id = send0(status_item, selector("retain"));
         let _: () = send_bool(status_item, selector("setVisible:"), true);
         let button = send0::<Id>(status_item, selector("button"));
-        assert!(!button.is_null(), "cannot create Bez status button");
-        let _: () = send_id(button, selector("setAccessibilityLabel:"), string("Bez"));
+        assert!(!button.is_null(), "cannot create BezVPN status button");
+        let _: () = send_id(button, selector("setAccessibilityLabel:"), string("BezVPN"));
         // NSImageOnly: the two symbols occupy a fixed 30-point status item.
         let _: () = send_i64(button, selector("setImagePosition:"), 1);
         let menu = new_object("NSMenu");

@@ -6,6 +6,7 @@
 use crate::policy::exit_country as country;
 use crate::selector::SelectorObservation;
 use bez_domain::macos_reducer::{self as reducer, Strategy};
+use bez_domain::reserve::is_reserve;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -320,13 +321,18 @@ pub fn compare_samples(
     policy: &GroupPolicy,
     now: u64,
 ) -> std::cmp::Ordering {
-    preferred_sample(b, policy, now)
-        .cmp(&preferred_sample(a, policy, now))
+    is_reserve(&a.endpoint)
+        .cmp(&is_reserve(&b.endpoint))
+        .then_with(|| preferred_sample(b, policy, now).cmp(&preferred_sample(a, policy, now)))
         .then_with(|| compare_strategy_samples(a, b, policy))
         .then_with(|| a.endpoint.cmp(&b.endpoint))
 }
 
 pub fn strategy_measured(sample: &Sample, policy: &GroupPolicy) -> bool {
+    // Its speed is not measured: the way may cost somebody's allowance.
+    if is_reserve(&sample.endpoint) {
+        return sample.reachable;
+    }
     match policy.strategy {
         Strategy::LeastPing | Strategy::Balanced => {
             sample.service_latency_ms.or(sample.latency_ms).is_some()
@@ -348,6 +354,11 @@ pub fn initial_target(samples: &[Sample], policy: &GroupPolicy, now: u64) -> Opt
             row.reachable && candidate_admitted(row, policy, now) && strategy_measured(row, policy)
         })
         .collect::<Vec<_>>();
+    if samples.iter().any(|row| {
+        !is_reserve(&row.endpoint) && row.reachable && candidate_admitted(row, policy, now)
+    }) {
+        options.retain(|row| !is_reserve(&row.endpoint));
+    }
     let mut healthy = options
         .iter()
         .copied()
@@ -378,6 +389,20 @@ pub fn proposed_target(
     let current = samples.iter().find(|row| row.endpoint == active)?;
     let active_quality = quality(current, policy);
     let admitted = egress_admitted(current, policy, now);
+    if is_reserve(active) {
+        let back = samples
+            .iter()
+            .filter(|row| {
+                !is_reserve(&row.endpoint)
+                    && row.reachable
+                    && candidate_admitted(row, policy, now)
+                    && quality(row, policy) != Quality::Fail
+            })
+            .min_by(|a, b| compare_samples(a, b, policy, now));
+        if let Some(server) = back {
+            return Some(server.endpoint.clone());
+        }
+    }
     // Lack of a fresh speed sample does not justify losing an accepted IP.
     if policy.sticky && current.reachable && admitted && active_quality != Quality::Fail {
         return None;
@@ -388,7 +413,11 @@ pub fn proposed_target(
         .filter(|row| {
             row.endpoint != active && row.reachable && candidate_admitted(row, policy, now)
         })
-        .filter(|row| !current.reachable || !admitted || quality(row, policy) == Quality::Pass)
+        .filter(|row| {
+            !current.reachable
+                || !admitted
+                || (quality(row, policy) == Quality::Pass && !is_reserve(&row.endpoint))
+        })
         .collect::<Vec<_>>();
     let current_ip = fresh_egress_ip(current, now);
     options.sort_by(|a, b| {
@@ -521,6 +550,7 @@ pub fn round_input_for(
     ranked.sort_by_key(|row| {
         (
             target.as_ref() != Some(&row.endpoint),
+            is_reserve(&row.endpoint),
             row.latency_ms.unwrap_or(u32::MAX),
         )
     });

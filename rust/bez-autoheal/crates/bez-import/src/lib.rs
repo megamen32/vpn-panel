@@ -15,7 +15,7 @@ mod yaml;
 use base64::Engine as _;
 use std::collections::BTreeSet;
 
-pub use render::{sing_box_outbound, tag, xray_outbound};
+pub use render::{outbound, sing_box_outbound, tag, xray_outbound};
 
 const MAX_TEXT: usize = 4 * 1024 * 1024;
 const MAX_SERVERS: usize = 2_000;

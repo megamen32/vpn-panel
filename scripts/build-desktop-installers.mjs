@@ -5,6 +5,7 @@ import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {buildRuntime,verifyRuntimeFiles,artifactFilename,components} from "./build-native-runtime.mjs";
 import {verifyRelease} from "./bez-release-lib.mjs";
+import {packageName} from "./desktop-installer-artifacts.mjs";
 import path from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
 const run=promisify(execFile);
@@ -24,11 +25,6 @@ export function parseArgs(args){
  if(base.protocol!=="https:"||base.username||base.password||base.search||base.hash||base.pathname!=="/")throw Error("HTTPS origin required");
  out.baseUrl=base.origin;
  return out;
-}
-/** Match the exact here-doc bytes written by the installed CLI. */
-export function macosNativeComponentSource(name,source){
- if(!["network-services","smart-dns-preferences","bez-network-control"].includes(name))throw Error("Unknown macOS native component: "+name);
- return ["smart-dns-preferences","bez-network-control"].includes(name)?source.trimEnd()+"\n":source+"\n";
 }
 /** The packaged runtime must stay root-owned and readable for the desktop user.
  */
@@ -163,7 +159,7 @@ export async function buildInstaller(options){
  await mkdir(work,{recursive:true});await mkdir(path.join(out,version),{recursive:true});
  let artifact,signing="unsigned";
  if(platform.startsWith("windows")){
-  artifact=path.join(out,version,"Bez-"+version+"-"+platform+".exe");
+  artifact=path.join(out,version,packageName(version,platform));
   const {payload}=await prepareWindowsPayload({root,platform,commit,version,work,nativeRuntimeDir:options.nativeRuntimeDir,targetDir:options.targetDir});
   const includeLicense=await lstat(path.join(payload,"LICENSE.Xray.txt")).then(()=>true,()=>false);
   const icon=path.join(root,iconFolder,"app.ico");
@@ -208,13 +204,6 @@ export async function buildInstaller(options){
   const sbDir=(await readdir(sbRoot)).find(x=>x.startsWith("sing-box-"));
   await copyFile(path.join(sbRoot,sbDir,"sing-box"),path.join(runtime,"sing-box"));await chmod(path.join(runtime,"sing-box"),0o755);
   await copyFile(path.join(sbRoot,sbDir,"LICENSE"),path.join(runtime,"LICENSE.sing-box.txt"));
-  const {macNetworkTool}=await import(pathToFileURL(path.join(root,"dist/macos-network-services.js")).href);
-  const {macosSmartDnsPreferences}=await import(pathToFileURL(path.join(root,"dist/macos-smart-dns.js")).href);
-  const {macosNetworkControlSwift}=await import(pathToFileURL(path.join(root,"dist/macos-network-control.js")).href);
-  for(const [name,source] of [["network-services",macNetworkTool],["smart-dns-preferences",macosSmartDnsPreferences],["bez-network-control",macosNetworkControlSwift]]){
-   const input=path.join(runtime,name+".swift");await writeFile(input,macosNativeComponentSource(name,source));
-   await run("xcrun",["swiftc","-target",arch+"-apple-macos12.0",input,"-o",path.join(runtime,name)],{timeout:180000,maxBuffer:1024*1024});
-  }
   const app=path.join(payload,"Applications/BezVPN.app/Contents");
   await mkdir(path.join(app,"MacOS"),{recursive:true});
   // The application is the client itself: it sees where it was started from.
@@ -241,11 +230,13 @@ export async function buildInstaller(options){
   // payload with files the runtime never needs. com.apple.provenance is
   // protected, so pkgbuild still stores it as an AppleDouble file on macOS 26.
   await run("/usr/bin/xattr",["-cr",payload],{timeout:120000,maxBuffer:1024*1024});
-  artifact=path.join(out,version,"Bez-"+version+"-"+platform+".pkg");
+  artifact=path.join(out,version,packageName(version,platform));
   const bundles=path.join(work,"components.plist");await writeFile(bundles,macosComponentPlist());
   await run("pkgbuild",["--root",payload,"--component-plist",bundles,"--scripts",scripts,"--identifier","com.bezrabotnyi.bez","--version",version,"--install-location","/","--ownership","recommended",artifact],{timeout:180000,maxBuffer:1024*1024});
  }
- const bytes=await readFile(artifact),receipt={schema:"bez.desktop.installer.v1",sourceCommit:commit,version,platform,file:path.basename(artifact),size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),signing};
+ const bytes=await readFile(artifact),receipt={schema:"bez.desktop.installer.v1",sourceCommit:commit,version,platform,file:path.basename(artifact),size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),signing,
+  // Such a package trusts the key of a test and is refused before a release.
+  ...(process.env.BEZ_TEST_RELEASE_KEY?{testBuild:true}:{})};
  await writeFile(artifact+".json",JSON.stringify(receipt,null,2)+"\n");
  return receipt;
 }

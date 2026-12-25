@@ -98,12 +98,9 @@ pub fn servers(engine: &Value) -> BTreeSet<String> {
         .into_iter()
         .flatten()
         .flat_map(|outbound| {
-            let settings = &outbound["settings"];
-            ["vnext", "servers"]
-                .iter()
-                .flat_map(|list| settings[*list].as_array().into_iter().flatten())
-                .chain([settings])
-                .filter_map(|server| server["address"].as_str())
+            addresses(outbound)
+                .into_iter()
+                .chain(bez_domain::second_engine::address(outbound))
                 .map(|address| {
                     address
                         .trim_matches(|letter| matches!(letter, '[' | ']'))
@@ -112,8 +109,22 @@ pub fn servers(engine: &Value) -> BTreeSet<String> {
                 })
                 .collect::<Vec<_>>()
         })
-        .filter(|address| is_host(address))
+        .filter(|address| is_host(address) && !is_this_computer(address))
         .collect()
+}
+fn addresses(outbound: &Value) -> Vec<&str> {
+    let settings = &outbound["settings"];
+    ["vnext", "servers"]
+        .iter()
+        .flat_map(|list| settings[*list].as_array().into_iter().flatten())
+        .chain([settings])
+        .filter_map(|server| server["address"].as_str())
+        .collect()
+}
+fn is_this_computer(address: &str) -> bool {
+    address
+        .parse::<IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
 }
 
 /// Who takes the connections of the programs.
@@ -320,6 +331,10 @@ pub fn engine(source: &Value, card: &str) -> Result<Value, String> {
         if protocol == "freedom" {
             outbound["settings"]["domainStrategy"] = json!("UseIPv4");
         }
+        // A program on this computer is not behind the network card.
+        if addresses(outbound).into_iter().any(is_this_computer) {
+            continue;
+        }
         let stream = &mut outbound["streamSettings"];
         if stream["sockopt"]["dialerProxy"].is_null() {
             stream["sockopt"]["interface"] = json!(card);
@@ -505,13 +520,16 @@ mod tests {
     #[test]
     fn the_engine_leaves_through_the_card() {
         let source = json!({"outbounds":[
-            {"tag":"a","protocol":"vless","settings":{"vnext":[{"address":"VPN.example."}]},
-             "streamSettings":{"network":"tcp","sockopt":{"tcpFastOpen":true}}},
-            {"tag":"h","protocol":"hysteria","settings":{"address":"203.0.113.7","port":443}},
-            {"tag":"direct","protocol":"freedom"},
-            {"tag":"block","protocol":"blackhole"},
-            {"tag":"chained","protocol":"trojan","settings":{"servers":[{"address":"2001:db8::5"}]},
-             "streamSettings":{"sockopt":{"dialerProxy":"a"}}}]});
+        {"tag":"a","protocol":"vless","settings":{"vnext":[{"address":"VPN.example."}]},
+         "streamSettings":{"network":"tcp","sockopt":{"tcpFastOpen":true}}},
+        {"tag":"h","protocol":"hysteria","settings":{"address":"203.0.113.7","port":443}},
+        {"tag":"direct","protocol":"freedom"},
+        {"tag":"block","protocol":"blackhole"},
+        {"tag":"chained","protocol":"trojan","settings":{"servers":[{"address":"2001:db8::5"}]},
+         "streamSettings":{"sockopt":{"dialerProxy":"a"}}},
+        bez_domain::second_engine::door(
+            "tuic", "0123456789abcdef", json!({"tag":"tuic","server":"tu.example"})
+        )]});
         let config = engine(&source, "wlan0").unwrap();
         let sockopt = |index: usize| &config["outbounds"][index]["streamSettings"]["sockopt"];
         assert_eq!(sockopt(0), &json!({"tcpFastOpen":true,"interface":"wlan0"}));
@@ -523,11 +541,13 @@ mod tests {
         );
         assert_eq!(config["outbounds"][3], source["outbounds"][3]);
         assert!(sockopt(4)["interface"].is_null());
+        // sing-box listens on this computer and goes through the card itself.
+        assert!(sockopt(5)["interface"].is_null());
         assert_eq!(config["dns"]["servers"], json!(["tcp://1.1.1.1"]));
         assert!(engine(&source, "").is_err());
         assert_eq!(
             servers(&source).into_iter().collect::<Vec<_>>(),
-            ["2001:db8::5", "203.0.113.7", "vpn.example"]
+            ["2001:db8::5", "203.0.113.7", "tu.example", "vpn.example"]
         );
     }
     // Protects: the administrator's part takes nothing but servers and a port.

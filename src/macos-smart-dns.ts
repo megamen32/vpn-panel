@@ -15,102 +15,6 @@ export const macosPrimarySmartDnsPython = String.raw`def system_dns_applied():
             re.findall(r"(?m)^\s*port\s*:\s*(\d+)", primary) == ["${BEZ_DNS_RESOLVER_PORT}"])
 `;
 
-/** Configure the native DNS server address and port without disturbing Internet Sharing. */
-export const macosSmartDnsPreferences = String.raw`import Foundation
-import SystemConfiguration
-
-enum DnsError: Error, CustomStringConvertible {
-    case failed(String)
-    var description: String {
-        if case let .failed(message) = self { return message }
-        return "Could not configure DNS"
-    }
-}
-
-func configure(action: String, snapshot: URL, target: String?) throws {
-    guard let preferences = SCPreferencesCreate(nil, "Bez Smart DNS" as CFString, nil),
-          SCPreferencesLock(preferences, true) else {
-        throw DnsError.failed("Could not lock macOS network preferences")
-    }
-    defer { SCPreferencesUnlock(preferences) }
-    let restore = action == "restore"
-    let services: [SCNetworkService]
-    if restore {
-        guard let all = SCNetworkServiceCopyAll(preferences) as? [SCNetworkService] else {
-            throw DnsError.failed("Could not read all macOS network services")
-        }
-        services = all
-    } else {
-        guard let location = SCNetworkSetCopyCurrent(preferences),
-              let active = SCNetworkSetCopyServices(location) as? [SCNetworkService] else {
-            throw DnsError.failed("Could not read the active macOS network location")
-        }
-        services = active
-    }
-
-    let addressKey = kSCPropNetDNSServerAddresses as String
-    let portKey = kSCPropNetDNSServerPort as String
-    let address = ["127.0.0.1"]
-    let port = ${BEZ_DNS_RESOLVER_PORT}
-    let usesBez: ([String: Any]) -> Bool = {
-        $0[addressKey] as? [String] == address && $0[portKey] as? Int == port
-    }
-    var saved: [String: [String: Any]] = [:]
-    if FileManager.default.fileExists(atPath: snapshot.path) {
-        let data = try Data(contentsOf: snapshot)
-        guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: [String: Any]] else {
-            throw DnsError.failed("Invalid Bez DNS preference snapshot")
-        }
-        saved = values
-    }
-
-    var changes: [(SCNetworkProtocol, [String: Any])] = []
-    var found = false
-    for service in services where restore || SCNetworkServiceGetEnabled(service) {
-        guard let serviceID = SCNetworkServiceGetServiceID(service) as String?,
-              let dns = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeDNS) else { continue }
-        if let target = target, serviceID != target { continue }
-        found = true
-        var configuration = SCNetworkProtocolGetConfiguration(dns) as? [String: Any] ?? [:]
-        if restore {
-            guard let original = saved.removeValue(forKey: serviceID), usesBez(configuration) else { continue }
-            configuration[addressKey] = original[addressKey]
-            configuration[portKey] = original[portKey]
-        } else {
-            guard !usesBez(configuration) else { continue }
-            saved[serviceID] = configuration.filter { $0.key == addressKey || $0.key == portKey }
-            configuration[addressKey] = address
-            configuration[portKey] = port
-        }
-        changes.append((dns, configuration))
-    }
-
-    if target != nil && !found { throw DnsError.failed("Сетевая служба больше недоступна") }
-    func writeSnapshot() throws {
-        let data = try PropertyListSerialization.data(fromPropertyList: saved, format: .binary, options: 0)
-        try data.write(to: snapshot, options: .atomic)
-    }
-    if !restore { try writeSnapshot() }
-    for (dns, configuration) in changes {
-        guard SCNetworkProtocolSetConfiguration(dns, configuration.isEmpty ? nil : configuration as CFDictionary) else {
-            throw DnsError.failed("macOS rejected a DNS service configuration")
-        }
-    }
-    guard changes.isEmpty || (SCPreferencesCommitChanges(preferences) && SCPreferencesApplyChanges(preferences)) else {
-        throw DnsError.failed("Could not apply macOS DNS preferences")
-    }
-    if restore { try writeSnapshot() }
-}
-
-guard (3...4).contains(CommandLine.arguments.count), ["apply", "restore"].contains(CommandLine.arguments[1]) else { exit(2) }
-do {
-    try configure(action: CommandLine.arguments[1], snapshot: URL(fileURLWithPath: CommandLine.arguments[2]), target: CommandLine.arguments.count == 4 ? CommandLine.arguments[3] : nil)
-} catch {
-    FileHandle.standardError.write(Data("\(error)\n".utf8))
-    exit(1)
-}
-`;
-
 /** Legacy rollback/test fixture. New installations execute bez-native-dns directly. */
 export const macosSmartDnsController = String.raw`import fcntl
 import ipaddress
@@ -555,6 +459,10 @@ export const nativeDnsHelperShell = String.raw`bez_native_dns_trusted() (
 case "$1" in
   tailscale-smart-status|tailscale-smart-plan|tailscale-smart-apply|tailscale-smart-restore)
     bez_native_dns_trusted || { echo "bez: untrusted native Tailscale Smart controller" >&2; exit 1; }
+    exec "$support/runtime/bez-native-dns" "$1" --owner-uid __BEZ_PROXY_UID__
+    ;;
+  proxy-capabilities|proxy-on|proxy-off)
+    bez_native_dns_trusted || { echo "bez: untrusted native proxy controller" >&2; exit 1; }
     exec "$support/runtime/bez-native-dns" "$1" --owner-uid __BEZ_PROXY_UID__
     ;;
   vpn-on|vpn-off)

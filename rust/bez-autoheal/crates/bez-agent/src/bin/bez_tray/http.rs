@@ -30,7 +30,7 @@ impl Client {
                 .parse::<u16>()
                 .ok()
                 .filter(|port| *port > 0)
-                .ok_or("Некорректный локальный порт Bez")?,
+                .ok_or("Некорректный локальный порт BezVPN")?,
             Err(_) => 28110,
         };
         Ok(Self { port })
@@ -63,7 +63,7 @@ impl Client {
                     && token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
             })
             .map(str::to_owned)
-            .ok_or_else(|| "Локальная сессия Bez недоступна".into())
+            .ok_or_else(|| "Локальная сессия BezVPN недоступна".into())
     }
 
     /// Called only after an explicit menu action. A CSRF mismatch is safe to
@@ -87,7 +87,7 @@ impl Client {
             result = Some(response);
             break;
         }
-        let (status, body) = result.ok_or("Локальная сессия Bez изменилась")?;
+        let (status, body) = result.ok_or("Локальная сессия BezVPN изменилась")?;
         if status == 409
             && body.get("code").and_then(Value::as_str) == Some("confirmation_required")
         {
@@ -101,7 +101,7 @@ impl Client {
                             .bytes()
                             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
                 })
-                .ok_or("Некорректное подтверждение Bez")?
+                .ok_or("Некорректное подтверждение BezVPN")?
                 .to_owned();
             return Ok(ActionOutcome::Confirmation {
                 payload,
@@ -140,7 +140,7 @@ impl Client {
             &SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
             Duration::from_millis(750),
         )
-        .map_err(|_| "Локальный API Bez недоступен".to_owned())?;
+        .map_err(|_| "Локальный API BezVPN недоступен".to_owned())?;
         stream
             .set_write_timeout(Some(Duration::from_secs(3)))
             .map_err(|error| error.to_string())?;
@@ -159,64 +159,64 @@ impl Client {
         request.push_str(&body);
         stream
             .write_all(request.as_bytes())
-            .map_err(|_| "Не удалось передать запрос Bez".to_owned())?;
+            .map_err(|_| "Не удалось передать запрос BezVPN".to_owned())?;
         let deadline = Instant::now() + timeout;
         let mut response = Vec::new();
         let mut expected = None;
         loop {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
-                .ok_or("Локальный API Bez не ответил вовремя")?;
+                .ok_or("Локальный API BezVPN не ответил вовремя")?;
             stream
                 .set_read_timeout(Some(remaining))
                 .map_err(|error| error.to_string())?;
             let mut chunk = [0u8; 8192];
             let count = stream
                 .read(&mut chunk)
-                .map_err(|_| "Локальный API Bez не ответил вовремя".to_owned())?;
+                .map_err(|_| "Локальный API BezVPN не ответил вовремя".to_owned())?;
             if count == 0 {
                 break;
             }
             response.extend_from_slice(&chunk[..count]);
             if response.len() > MAX_RESPONSE {
-                return Err("Ответ Bez превышает допустимый размер".into());
+                return Err("Ответ BezVPN превышает допустимый размер".into());
             }
             if expected.is_none() {
                 if let Some(offset) = header_end(&response) {
                     if offset > MAX_HEADER {
-                        return Err("Заголовок ответа Bez слишком большой".into());
+                        return Err("Заголовок ответа BezVPN слишком большой".into());
                     }
                     expected =
                         content_length(&response[..offset])?.map(|length| offset + 4 + length);
                     if expected.is_some_and(|size| size > MAX_RESPONSE) {
-                        return Err("Ответ Bez превышает допустимый размер".into());
+                        return Err("Ответ BezVPN превышает допустимый размер".into());
                     }
                 } else if response.len() > MAX_HEADER {
-                    return Err("Заголовок ответа Bez слишком большой".into());
+                    return Err("Заголовок ответа BezVPN слишком большой".into());
                 }
             }
             if expected.is_some_and(|size| response.len() >= size) {
                 break;
             }
         }
-        let offset = header_end(&response).ok_or("Неполный HTTP-ответ Bez")?;
-        let headers =
-            std::str::from_utf8(&response[..offset]).map_err(|_| "Некорректный HTTP-ответ Bez")?;
+        let offset = header_end(&response).ok_or("Неполный HTTP-ответ BezVPN")?;
+        let headers = std::str::from_utf8(&response[..offset])
+            .map_err(|_| "Некорректный HTTP-ответ BezVPN")?;
         let status = headers
             .lines()
             .next()
             .and_then(|line| line.split_whitespace().nth(1))
             .and_then(|value| value.parse::<u16>().ok())
             .filter(|status| (100..600).contains(status))
-            .ok_or("Некорректный HTTP-статус Bez")?;
+            .ok_or("Некорректный HTTP-статус BezVPN")?;
         let expected = content_length(&response[..offset])?
             .map(|length| offset + 4 + length)
             .unwrap_or(response.len());
         if response.len() != expected {
-            return Err("Неполный HTTP-ответ Bez".into());
+            return Err("Неполный HTTP-ответ BezVPN".into());
         }
         let value = serde_json::from_slice(&response[offset + 4..])
-            .map_err(|_| format!("Bez вернул некорректный JSON (HTTP {status})"))?;
+            .map_err(|_| format!("BezVPN вернул некорректный JSON (HTTP {status})"))?;
         Ok((status, value))
     }
 }
@@ -271,7 +271,7 @@ fn response_error(status: u16, body: &Value) -> String {
     body.get("error")
         .and_then(Value::as_str)
         .map(display_text)
-        .unwrap_or_else(|| format!("Действие Bez завершилось с HTTP {status}"))
+        .unwrap_or_else(|| format!("Действие BezVPN завершилось с HTTP {status}"))
 }
 
 pub fn confirmed_payload(mut payload: Value, confirmation: &str) -> Value {
@@ -317,7 +317,7 @@ mod tests {
         let client = serve_once(
             json!({
                 "schema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.3.3",
-                "connection":"off","statusLabel":"Bez: выключено","connectionStatus":"Без подключения","menu":[]
+                "connection":"off","statusLabel":"BezVPN: выключено","connectionStatus":"Без подключения","menu":[]
             }),
             |request| {
                 assert!(request.starts_with("GET /api/v1/state HTTP/1.1\r\n"));
@@ -325,7 +325,7 @@ mod tests {
                 assert!(!request.contains("X-Bez-CSRF"));
             },
         );
-        assert_eq!(client.snapshot().unwrap().button_title(), "Bez · Off");
+        assert_eq!(client.snapshot().unwrap().button_title(), "BezVPN · Off");
     }
 
     #[test]

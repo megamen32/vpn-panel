@@ -113,7 +113,7 @@ test("public install page documents Windows and macOS install and update command
   const { installPage } = await import("../src/pages.js");
   const html = installPage("https://vpn.example.com/");
 
-  assert.match(html, /Bez VPN: установка и обновление/);
+  assert.match(html, /BezVPN: установка и обновление/);
   assert.match(html, /\/install\/bez-windows/);
   assert.match(html, /\/install\/bez/);
   // The installer needs a personal token, and a credential must not travel in a URL.
@@ -254,7 +254,7 @@ test("sidebar keeps endpoint navigation inside the unified test center", async (
   assert.ok(html.includes('href="/admin/tests#current-endpoints"'));
   assert.ok(html.includes('href="/install"'));
   assert.ok(!html.includes('href="/admin/xray-policy"'));
-  assert.ok(html.includes("Download Bez"));
+  assert.ok(html.includes("Download BezVPN"));
 });
 
 test("Xray policy page points clients to the unified rules editor", async () => {

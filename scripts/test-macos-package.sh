@@ -7,43 +7,9 @@
 set -euo pipefail
 export LC_ALL=en_US.UTF-8
 package=$1
-host=vpn.example.com
-code=ABCD-EFGH-JKMN-PQRS
-token=DEMO-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL
-work=$(mktemp -d)
-state="$HOME/Library/Application Support/BezVPN"
-system="/Library/Application Support/BezVPN"
-bez="$HOME/.local/bin/bez"
-[[ ! -e $state && ! -e $bez && ! -e $system ]] || { echo "BezVPN is already installed here" >&2; exit 2; }
+. "$(dirname "$0")/fixtures/mac-computer.sh"
 
-say() { printf '\n== %s\n' "$*"; }
-fail() {
-  echo "FAILED: $*" >&2
-  tail -n 40 "$HOME"/Library/Logs/BezVPN*.log 2>/dev/null >&2 || true
-  grep -a "$(date +%Y-%m-%d)" /var/log/install.log | tail -n 60 >&2 || true
-  ls -la "$state" "$system" "$system/runtime" >&2 || true
-  exit 1
-}
-trap 'fail "line $LINENO: $BASH_COMMAND"' ERR
-soon() { local end=$((SECONDS + $1)); shift; until "$@" >/dev/null 2>&1; do ((SECONDS < end)) || return 1; sleep 0.3; done; }
-page() { curl -q --silent --show-error --fail --noproxy '*' --max-time 5 "http://127.0.0.1:28110$1"; }
-through_proxy() { [[ $(curl -q --silent --max-time 10 --proxy http://127.0.0.1:10809 --output /dev/null --write-out '%{http_code}' https://www.gstatic.com/generate_204) == 204 ]]; }
-system_proxy() { scutil --proxy | grep -E 'Enable|Proxy|Port' | sort; }
-install_package() { sudo installer -verboseR -pkg "$1" -target / || fail "the package does not install"; }
-
-say "The site of the package"
-openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$host" -addext "subjectAltName=DNS:$host" \
-  -addext "extendedKeyUsage=serverAuth" -keyout "$work/site.key" -out "$work/site.pem" 2>/dev/null
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$work/site.pem"
-pkgutil --expand-full "$package" "$work/expanded"
-runtime=$(find "$work/expanded" -type d -path '*BezVPN/runtime' | head -n 1)
-[[ -f $runtime/runtime-manifest.json ]] || fail "no client in the package"
-if [[ -n $(find "$work/expanded" \( -iname '*python*' -o -name '._*' \) -print | head -n 1) ]]; then fail "something old is still in the package"; fi
-node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(Object.fromEntries(process.argv.slice(2).map(pair => pair.split("=")))))' "$work/site.json" \
-  "hostname=$host" "code=${code//-/}" "token=$token" "runtime=$runtime" "audit=$work/audit" "ready=$work/ready" "cert=$work/site.pem" "key=$work/site.key"
-echo "127.0.0.1 $host" | sudo tee -a /etc/hosts >/dev/null
-sudo "$(command -v node)" "$(dirname "$0")/fixtures/installer-site.mjs" "$work/site.json" > "$work/site.log" 2>&1 &
-soon 15 test -s "$work/ready" || { cat "$work/site.log" >&2; fail "the site does not start"; }
+start_site "$package"
 
 say "A downloaded file signs in by itself"
 before=$(system_proxy)
@@ -52,10 +18,17 @@ echo com.bezrabotnyi.bez.setup | sudo tee /Applications/Bez.app/Contents/Info.pl
 mkdir -p "$HOME/Downloads"
 downloaded="$HOME/Downloads/BezVPN-$code (1).pkg"
 cp "$package" "$downloaded"
+# What a package before 1.5.0 leaves behind.
+for old in runtime/python/bin/python3 runtime/network-services runtime/bez-network-control bez-network-control smart-dns-preferences; do
+  sudo mkdir -p "$(dirname "$system/$old")"
+  sudo touch "$system/$old"
+done
 install_package "$downloaded"
+if [[ -n $(sudo find "$system" \( -iname '*python*' -o -name '*network-services*' -o -name '*network-control*' -o -name 'smart-dns-preferences' \) -print) ]]; then fail "an old program stays"; fi
 soon 20 page / || fail "the page does not answer"
 grep -q "$token" "$state/native-client.json" || fail "the client did not sign in: $(cat "$state/invitation-problem" 2>/dev/null)"
 "$bez" status || fail "no status"
+"$HOME/.local/bin/bez" status >/dev/null || fail "the command of 1.4 does not work"
 [[ ! -e /Applications/Bez.app && -x /Applications/BezVPN.app/Contents/MacOS/BezVPN ]] || fail "the application is not where it should be"
 sudo -k -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bez check || fail "the root part is not ready"
 
@@ -78,8 +51,54 @@ soon 20 through_proxy || fail "the connection is lost"
 say "The application opens the page"
 /Applications/BezVPN.app/Contents/MacOS/BezVPN || fail "the application"
 
+say "One network can be set by hand and gets its own settings back"
+networks() { "$bez" network-services; }
+main_network() { networks | node -e 'const rows = JSON.parse(require("fs").readFileSync(0)).services; console.log(String(rows.find(row => row.primary)[process.argv[1]]))' "$1"; }
+change() { "$bez" network-services "{\"id\":\"$(main_network id)\",$1}" >/dev/null || fail "the network does not take: $1"; }
+"$bez" off || fail "off before the settings by hand"
+[[ $(main_network canProxy) == true && $(main_network canDns) == true ]] || fail "no network to change: $(networks)"
+own_dns=$(main_network dns)
+change '"action":"proxy","mode":"socks"'
+[[ $(main_network proxies) == *10808* ]] || fail "the proxy by hand is not there: $(networks)"
+change '"action":"proxy","mode":"off"'
+change '"action":"proxy","mode":"http"'
+[[ -s $state/service-proxies.plist ]] || fail "the earlier proxy of the network is not kept"
+change '"action":"dns","mode":"custom","addresses":["1.1.1.1","8.8.8.8"]'
+[[ $(main_network dns) == 1.1.1.1,8.8.8.8 ]] || fail "the DNS by hand is not there: $(networks)"
+change '"action":"dns","mode":"auto"'
+[[ -z $(main_network dns) ]] || fail "the network does not decide about DNS again: $(networks)"
+change '"action":"dns","mode":"smart"'
+[[ $(main_network dns):$(main_network dnsPort) == 127.0.0.1:28153 ]] || fail "Smart DNS is not there: $(networks)"
+change '"action":"dns","mode":"restore"'
+[[ -z $(main_network dns) ]] || fail "Smart DNS does not go away: $(networks)"
+[[ -z $own_dns ]] || change "\"action\":\"dns\",\"mode\":\"custom\",\"addresses\":[\"${own_dns//,/\",\"}\"]"
+"$bez" off || fail "off after the settings by hand"
+[[ ! -e $state/service-proxies.plist && $(system_proxy) == "$before" ]] || fail "the proxy by hand stays: $(system_proxy)"
+"$bez" connection global --unverified || fail "the system proxy after the settings by hand"
+
 say "Off gives the earlier proxy back"
 "$bez" off || fail "off"
 [[ $(system_proxy) == "$before" ]] || fail "another proxy stays: $(system_proxy)"
+
+say "A client of 1.3 becomes the new one by its own button"
+# Only its settings and its command are here, as that client has left them.
+uid=$(id -u)
+for label in bez-auto-update bez-tray bez-web bez; do launchctl bootout "gui/$uid/com.bezrabotnyi.$label" 2>/dev/null || true; done
+sudo rm -rf "$system" /Applications/BezVPN.app
+rm -rf "$state/native-client.json" "$state/runtime" "$HOME/.local/lib/bez-rust" "$bez" "$HOME/.local/bin/bez"
+printf 'mode=all\n' > "$state/state"
+version=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).version' "$runtime/runtime-manifest.json")
+sed -e "s|__BEZ_VERSION__|$version|" -e "s|__BEZ_SITE__|https://$host|" -e "s|__BEZ_PERSONAL_TOKEN__|$token|" \
+  "$(dirname "$0")/../rust/bez-panel-server/src/transition/bez.sh" > "$HOME/.local/bin/bez"
+chmod 700 "$HOME/.local/bin/bez"
+# That client holds its lock meanwhile, as here.
+/usr/bin/perl -e 'use Fcntl; $^F = 9; open(my $lock, "+>", shift) or die; flock($lock, 2) or die; $ENV{BEZ_RUNTIME_LOCK_FD} = fileno($lock); system(@ARGV) == 0 or exit 1' \
+  "$state/runtime.lock" "$HOME/.local/bin/bez" update || fail "the earlier client did not update"
+soon 20 page / || fail "the page does not answer after the earlier client"
+grep -q "$token" "$state/native-client.json" || fail "the account of the earlier client is lost"
+grep -q 'mode=all' "$state/state" || fail "the settings of the earlier client are lost"
+"$bez" connection local --unverified || fail "the updated client does not connect"
+soon 10 through_proxy || fail "no page opens through the updated client"
+"$bez" off || fail "off after the update"
 
 say "Everything passed"

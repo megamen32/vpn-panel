@@ -187,7 +187,7 @@ try{
  # Returns why the version was refused, nothing after a good update.
  function Offer([string]$Version,[switch]$Damaged){
   $pack=Join-Path $Work ('pack-'+[Guid]::NewGuid().ToString('N'))
-  & $sign pack $Key $Version ('a'*40) $platform $files $pack|Out-Null
+  & $sign pack-for-test $Key $Version ('a'*40) $platform $files $pack|Out-Null
   if($LASTEXITCODE -ne 0){throw 'the version is not signed'}
   $folder=Join-Path $Installed 'wish\update'
   if(Test-Path -LiteralPath $folder){Remove-Item -LiteralPath $folder -Recurse -Force}

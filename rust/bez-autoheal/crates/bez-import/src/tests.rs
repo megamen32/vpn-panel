@@ -1,4 +1,4 @@
-use crate::{read, sing_box_outbound, tag, xray_outbound, Login, Security, Transport};
+use crate::{outbound, read, sing_box_outbound, tag, xray_outbound, Login, Security, Transport};
 use base64::Engine as _;
 
 const ID: &str = "11111111-2222-4333-8444-555555555555";
@@ -174,10 +174,12 @@ fn a_renamed_server_keeps_its_tag_and_doubles_are_dropped() {
 #[test]
 fn each_engine_refuses_only_what_it_cannot_carry() {
     let found = read(&links()).unwrap().servers;
-    let count = |outbound: fn(&crate::Server) -> Option<serde_json::Value>| {
-        found.iter().filter_map(outbound).count()
+    let count = |carried: fn(&crate::Server) -> Option<serde_json::Value>| {
+        found.iter().filter_map(carried).count()
     };
     assert_eq!((count(xray_outbound), count(sing_box_outbound)), (5, 6));
+    // Together they carry everything.
+    assert_eq!(count(outbound), 6);
     let xhttp = read(&format!(
         "vless://{ID}@a.example.com:443?type=xhttp&security=tls&mode=packet-up"
     ))

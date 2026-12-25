@@ -11,7 +11,9 @@ on:
       - "scripts/build-desktop-installers.mjs"
       - "scripts/build-native-runtime.mjs"
       - "scripts/test-macos-*.sh"
+      - "scripts/build-macos-test-update.sh"
       - "scripts/fixtures/installer-site.mjs"
+      - "scripts/fixtures/mac-computer.sh"
       - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-macos.yml"
   workflow_dispatch:
@@ -79,12 +81,58 @@ jobs:
         timeout-minutes: 15
         run: scripts/test-macos-package.sh "$(ls "$RUNNER_TEMP"/installers/*/*.pkg)"
 
-      - name: Keep the package
+      - name: Lay the files out for a release
+        run: |
+          mkdir -p "$RUNNER_TEMP"/release/{parts,installer}
+          cp "$RUNNER_TEMP/installers/.build-${{ matrix.platform }}/payload/Library/Application Support/BezVPN/runtime"/* "$RUNNER_TEMP/release/parts/"
+          cp "$RUNNER_TEMP"/installers/*/*.pkg "$RUNNER_TEMP"/installers/*/*.pkg.json "$RUNNER_TEMP/release/installer/"
+
+      # Taken by `bez-release`: exactly what this check has just installed.
+      - name: Keep the files for a release
         uses: actions/upload-artifact@v4
         with:
-          name: bez-${{ matrix.platform }}-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/installers/*/*.pkg
-            ${{ runner.temp }}/installers/*/*.pkg.json
+          name: bezvpn-release-${{ matrix.platform }}
+          path: ${{ runner.temp }}/release
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
+
+  # A computer of its own: the check starts from a Mac without BezVPN.
+  update:
+    if: ${{ github.event.repository.private == false }}
+    name: update on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - platform: macos-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Prepare
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "${{ matrix.target }}"
+          npm ci
+          npm run build
+
+      - name: Build two versions that trust a key made here
+        run: scripts/build-macos-test-update.sh "${{ matrix.platform }}" "$RUNNER_TEMP/update"
+
+      - name: Update the installed client without a password
+        timeout-minutes: 15
+        run: scripts/test-macos-update.sh "$RUNNER_TEMP/update"

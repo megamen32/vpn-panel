@@ -1,8 +1,14 @@
 //! Decides whether a release really reached everybody.
 //!
 //! A release is out only when every place a person or an installed client takes
-//! BezVPN from gives the same version. Nothing here touches the network.
+//! BezVPN from gives the same version. Nothing in this file touches the network.
+use bez_platform::policy::release::newer;
 use std::cmp::Ordering;
+
+pub mod places;
+pub mod publish;
+pub mod signing;
+pub mod site;
 
 pub const PLATFORMS: [(&str, &str); 4] = [
     ("macos-arm64", "Mac с Apple Silicon"),
@@ -10,6 +16,12 @@ pub const PLATFORMS: [(&str, &str); 4] = [
     ("windows-x64", "Windows x64"),
     ("windows-arm64", "Windows ARM64"),
 ];
+pub const LINUX: [(&str, &str); 2] = [("linux-x64", "Linux x64"), ("linux-arm64", "Linux ARM64")];
+
+/// The version that brought Linux and the signed lists of files.
+pub fn has_signed_lists(version: &str) -> bool {
+    version == "1.5.0" || newer(version, "1.5.0")
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Found {
@@ -42,15 +54,17 @@ pub enum Verdict {
     },
 }
 
-/// Without an expected version the newest one seen anywhere is expected.
-pub fn judge(expected: Option<&str>, readings: &[Reading]) -> Verdict {
-    let newest = readings
+pub fn newest(readings: &[Reading]) -> Option<&str> {
+    readings
         .iter()
         .filter_map(|reading| match &reading.found {
             Found::Version(version) => Some(version.as_str()),
             _ => None,
         })
-        .max_by(|left, right| compare(left, right));
+        .max_by(|left, right| compare(left, right))
+}
+/// Without an expected version the newest one seen anywhere is expected.
+pub fn judge(expected: Option<&str>, readings: &[Reading]) -> Verdict {
     let unchecked = readings
         .iter()
         .filter_map(|reading| match &reading.found {
@@ -58,7 +72,7 @@ pub fn judge(expected: Option<&str>, readings: &[Reading]) -> Verdict {
             _ => None,
         })
         .collect::<Vec<_>>();
-    let Some(version) = expected.or(newest).map(str::to_owned) else {
+    let Some(version) = expected.or(newest(readings)).map(str::to_owned) else {
         return Verdict::Unchecked {
             version: None,
             places: unchecked,
@@ -201,17 +215,21 @@ pub fn released_version(headers: &str) -> Option<&str> {
     version(line.trim_end().rsplit_once("/releases/tag/")?.1)
 }
 
-pub fn installer_names(version: &str, platform: &str) -> [String; 2] {
-    ["BezVPN", "Bez"].map(|name| {
-        format!(
-            "{name}-{version}-{platform}.{}",
-            if platform.starts_with("macos") {
-                "pkg"
-            } else {
-                "exe"
-            }
-        )
-    })
+fn extension(platform: &str) -> &'static str {
+    match platform.split('-').next() {
+        Some("macos") => "pkg",
+        Some("windows") => "exe",
+        _ => "tar.gz",
+    }
+}
+/// The program was called Bez before 1.5.0.
+pub fn installer_names(version: &str, platform: &str) -> (&'static str, Vec<String>) {
+    let extension = extension(platform);
+    let names = ["BezVPN", "Bez"].map(|name| format!("{name}-{version}-{platform}.{extension}"));
+    ("установщик", names.into())
+}
+pub fn list_names(_version: &str, platform: &str) -> (&'static str, Vec<String>) {
+    ("обновления", vec![format!("{platform}.json")])
 }
 
 /// `Bez-1.4.4-macos-arm64.pkg`, also under the future BezVPN name.
@@ -220,14 +238,8 @@ pub fn installer_version<'a>(filename: &'a str, platform: &str) -> Option<&'a st
         .strip_prefix("BezVPN-")
         .or_else(|| filename.strip_prefix("Bez-"))?;
     let (found, tail) = rest.split_once('-')?;
-    let extension = if platform.starts_with("macos") {
-        ".pkg"
-    } else {
-        ".exe"
-    };
-    (tail.strip_suffix(extension)? == platform)
-        .then(|| version(found))
-        .flatten()
+    let tail = tail.strip_suffix(extension(platform))?.strip_suffix('.')?;
+    (tail == platform).then(|| version(found)).flatten()
 }
 
 /// The filename from a `Content-Disposition` header of an installer response.
@@ -373,8 +385,10 @@ mod tests {
         let moved = "HTTP/2 302\r\nLocation: https://github.com/a/b/releases/tag/v1.4.4\r\n";
         assert_eq!(released_version(moved), Some("1.4.4"));
         assert_eq!(released_version("HTTP/2 200\r\n"), None);
-        for name in installer_names("1.5.0", "macos-x64") {
-            assert_eq!(installer_version(&name, "macos-x64"), Some("1.5.0"));
+        for platform in ["macos-x64", "windows-arm64", "linux-x64"] {
+            for name in installer_names("1.5.0", platform).1 {
+                assert_eq!(installer_version(&name, platform), Some("1.5.0"));
+            }
         }
         assert_eq!(version("1.4"), None);
         assert_eq!(offered_filename("HTTP/2 404\r\n"), None);

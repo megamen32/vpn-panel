@@ -32,23 +32,17 @@ function Get-InstallerPathKey([string]$Path){
  if(-not [IO.Path]::IsPathFullyQualified($Path)){throw 'Installer registration requires an absolute path'}
  return [IO.Path]::GetFullPath($Path)
 }
-function Get-InstallerLauncherInvocation([string[]]$Tokens,[string]$ExpectedPowerShell,[string]$ExpectedLauncher,[ValidateSet('startup','shortcut')][string]$Mode){
+function Get-InstallerLauncherInvocation([string[]]$Tokens,[string]$ExpectedLauncher,[ValidateSet('startup','shortcut','removal')][string]$Mode){
  # Compare parsed arguments and literal Windows path identities. Wildcards and
  # raw substring matching mis-handle bracket characters and legal separators.
- [string[]]$tail=if($Mode -ceq 'startup'){@('runtime','start')}else{@('web')}
- if($Tokens.Count -ne (10+$tail.Count)){throw 'Installer launcher command has unexpected arguments'}
- $executable=Get-InstallerPathKey $Tokens[0]
- $launcher=Get-InstallerPathKey $Tokens[9]
- if(-not [StringComparer]::OrdinalIgnoreCase.Equals($executable,(Get-InstallerPathKey $ExpectedPowerShell))){throw "Installer $Mode registration targets a different PowerShell executable: got '$executable', expected '$(Get-InstallerPathKey $ExpectedPowerShell)'"}
+ [string[]]$tail=switch($Mode){'startup'{@('runtime','start')}'shortcut'{@('web')}'removal'{@('remove')}}
+ if($Tokens.Count -ne (1+$tail.Count)){throw 'Installer launcher command has unexpected arguments'}
+ $launcher=Get-InstallerPathKey $Tokens[0]
  if(-not [StringComparer]::OrdinalIgnoreCase.Equals($launcher,(Get-InstallerPathKey $ExpectedLauncher))){throw "Installer $Mode registration targets a different installed launcher: got '$launcher', expected '$(Get-InstallerPathKey $ExpectedLauncher)'"}
- $flags=@('-NoLogo','-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File')
- for($i=0;$i -lt $flags.Count;$i++){
-  if(-not [StringComparer]::OrdinalIgnoreCase.Equals($Tokens[$i+1],$flags[$i])){throw 'Installer launcher command has an unexpected PowerShell option'}
- }
  for($i=0;$i -lt $tail.Count;$i++){
-  if($Tokens[$i+10] -cne $tail[$i]){throw 'Installer launcher command has an unexpected native action'}
+  if($Tokens[$i+1] -cne $tail[$i]){throw 'Installer launcher command has an unexpected native action'}
  }
- return [pscustomobject]@{executable=$executable;launcher=$launcher;arguments=@($Tokens[1..($Tokens.Count-1)]);mode=$Mode}
+ return [pscustomobject]@{launcher=$launcher;arguments=$tail;mode=$Mode}
 }
 function Save-InstallerRegistryValue([string]$Path,[string]$Name) {
  $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Path)
@@ -140,16 +134,15 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
  $proxyPath='Software\Microsoft\Windows\CurrentVersion\Internet Settings'
  $proxy=@();foreach($name in @('ProxyEnable','ProxyServer','ProxyOverride','AutoConfigURL','AutoDetect')){$proxy+=Save-InstallerRegistryValue $proxyPath $name}
  foreach($name in @('DefaultConnectionSettings','SavedLegacySettings')){$proxy+=Save-InstallerRegistryValue ($proxyPath+'\Connections') $name}
- $startup=Save-InstallerRegistryValue 'Software\Microsoft\Windows\CurrentVersion\Run' 'Bez'
+ $startup=Save-InstallerRegistryValue 'Software\Microsoft\Windows\CurrentVersion\Run' 'BezVPN'
+ $startupChoice=Save-InstallerRegistryValue 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' 'BezVPN'
  $userPath=Save-InstallerRegistryValue 'Environment' 'Path'
  Write-SmokePhase 'installer-programs-folder-begin'
- $programs=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) 'Bez'
+ $programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
  Write-SmokePhase 'installer-programs-folder-end'
- $programsExisted=Test-Path -LiteralPath $programs
- if($programsExisted){Assert-True (-not ((Get-Item -LiteralPath $programs).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Start Menu directory must not be a reparse point'}
- $shortcut=Join-Path $programs 'Bez.lnk'
+ $shortcut=Join-Path $programs 'BezVPN.lnk'
  $shortcutBefore=if(Test-Path -LiteralPath $shortcut){[IO.File]::ReadAllBytes($shortcut)}else{$null}
- $result=[ordered]@{schema='bez.windows.nsis.acceptance.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;installerSha256=$installerHash;productionArtifactExecuted=$false;runtimePayloadUnchanged=$false;removalPassed=$false;invitationAccepted=$false;freshConfigurationDownloaded=$false;installedRuntimePassed=$false;installedTrayPassed=$false;desktopRegistrationPassed=$false;authenticatedHttpsPassed=$false;ownedProcessesStopped=$false;hostsRestored=$false;proxyRestored=$false;desktopRegistrationRestored=$false;temporaryTrustStore='LocalMachine\Root';temporaryTrustThumbprint=$null;temporaryTrustVerified=$false;temporaryTrustRemoved=$false;passed=$false}
+ $result=[ordered]@{schema='bez.windows.nsis.acceptance.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;installerSha256=$installerHash;productionArtifactExecuted=$false;runtimePayloadUnchanged=$false;removalPassed=$false;oldNamesReplaced=$false;earlierClientReplaced=$false;invitationAccepted=$false;freshConfigurationDownloaded=$false;installedRuntimePassed=$false;installedTrayPassed=$false;desktopRegistrationPassed=$false;authenticatedHttpsPassed=$false;ownedProcessesStopped=$false;hostsRestored=$false;proxyRestored=$false;desktopRegistrationRestored=$false;temporaryTrustStore='LocalMachine\Root';temporaryTrustThumbprint=$null;temporaryTrustVerified=$false;temporaryTrustRemoved=$false;passed=$false}
  $errors=[Collections.Generic.List[string]]::new()
  $password=$null;$code=$null;$token=$null
  $fixture=$null;$fixtureOut=$null;$fixtureError=$null;$certificate=$null;$key=$null;$store=$null;$trustAddAttempted=$false
@@ -194,7 +187,7 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   $code=-join(1..16|ForEach-Object {$letters[[Security.Cryptography.RandomNumberGenerator]::GetInt32($letters.Length)]})
   $token='bez-nsis-fixture-'+[Guid]::NewGuid().ToString('N')
   $ready=Join-Path $work 'ready.json';$audit=Join-Path $Directory 'https-requests.jsonl';$config=Join-Path $work 'fixture.json'
-  Write-Json $config @{hostname=$hostname;runtime=$PayloadDir;pfx=$pfx;password=$password;code=$code;token=$token;ready=$ready;audit=$audit}
+  Write-Json $config @{hostname=$hostname;runtime=$PayloadDir;package=$InstallerPath;pfx=$pfx;password=$password;code=$code;token=$token;ready=$ready;audit=$audit}
   $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=(Get-Command node.exe).Source;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
   $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
   [void]$info.ArgumentList.Add((Join-Path $PSScriptRoot 'fixtures/installer-site.mjs'));[void]$info.ArgumentList.Add($config)
@@ -271,11 +264,10 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   $registration=[ordered]@{schema='bez.windows.desktop.registration.v1';sourceCommit=$ExpectedCommit;platform=$ExpectedPlatform;phase='startup-observed';startupPresent=$registered.present;startupKind=[string]$registered.kind;startupArgumentCount=$null;startupCommand=$null;startupLauncher=$null;shortcutTarget=$null;shortcutArguments=$null;shortcutLauncher=$null;workingDirectory=$null;installedLauncherExecuted=$false;startupExecuted=$false}
   Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
   Assert-True ($registered.present -and $registered.kind -eq [Microsoft.Win32.RegistryValueKind]::String -and $registered.value -is [string]) 'Installer startup registration is absent or not a command string'
-  $expectedPowerShell=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
-  $expectedLauncher=Join-Path $App 'bin\bez.ps1'
+  $expectedLauncher=Join-Path $App 'bin\bezvpnw.exe'
   $startupTokens=Split-InstallerWindowsCommandLine $registered.value
   $registration.startupArgumentCount=$startupTokens.Count;$registration.phase='startup-parsed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
-  $startupInvocation=Get-InstallerLauncherInvocation $startupTokens $expectedPowerShell $expectedLauncher 'startup'
+  $startupInvocation=Get-InstallerLauncherInvocation $startupTokens $expectedLauncher 'startup'
   $registration.startupCommand=[string]$registered.value;$registration.startupLauncher=$startupInvocation.launcher;$registration.phase='startup-validated';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
   $launcherFile=Get-Item -LiteralPath $startupInvocation.launcher
   Assert-True (-not $launcherFile.PSIsContainer -and -not ($launcherFile.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Installed launcher is not a regular file'
@@ -292,7 +284,7 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   try {
    $link=$shell.NameSpace([string](Split-Path -Parent $shortcut)).ParseName((Split-Path -Leaf $shortcut)).GetLink
    $shortcutTokens=Split-InstallerWindowsCommandLine ('"'+$link.Path+'" '+$link.Arguments)
-   $shortcutInvocation=Get-InstallerLauncherInvocation $shortcutTokens $expectedPowerShell $expectedLauncher 'shortcut'
+   $shortcutInvocation=Get-InstallerLauncherInvocation $shortcutTokens $expectedLauncher 'shortcut'
    Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals((Get-InstallerPathKey $link.WorkingDirectory).TrimEnd('\'),(Get-InstallerPathKey $App).TrimEnd('\'))) 'Start Menu shortcut has another working directory'
    $iconPath='';[void]$link.GetIconLocation([ref]$iconPath)
    Assert-True ([StringComparer]::OrdinalIgnoreCase.Equals((Get-InstallerPathKey $iconPath),(Get-InstallerPathKey (Join-Path $App 'bez.ico')))) 'Start Menu shortcut has no Bez icon'
@@ -303,14 +295,45 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
    $registration.shortcutTarget=[string]$link.Path;$registration.shortcutArguments=[string]$link.Arguments;$registration.shortcutLauncher=$shortcutInvocation.launcher;$registration.workingDirectory=[string]$link.WorkingDirectory;$registration.phase='shortcut-validated'
    Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
   }finally{if($link){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link)};[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
-  $launcherIdentity=(Invoke-Bounded -File $startupInvocation.executable -Arguments (@($startupInvocation.arguments[0..8])+@('runtime','identity','--json')) -Seconds 15).Stdout|ConvertFrom-Json
+  $command=Join-Path $App 'bin\bezvpn.exe'
+  $launcherIdentity=(Invoke-Bounded -File $command -Arguments @('runtime','identity','--json') -Seconds 15).Stdout|ConvertFrom-Json
   Assert-True ($launcherIdentity.sourceCommit -ceq $ExpectedCommit -and $launcherIdentity.version -ceq $ExpectedVersion -and $launcherIdentity.platform -ceq $ExpectedPlatform) 'The registered launcher did not execute the exact installed runtime'
   $registration.installedLauncherExecuted=$true;$registration.phase='launcher-identity-executed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
-  [void](Invoke-Bounded -File $startupInvocation.executable -Arguments $startupInvocation.arguments -Seconds 20)
+  $oldCommand=(Invoke-Bounded -File (Join-Path $env:SystemRoot 'System32\cmd.exe') -Arguments @('/d','/c',(Join-Path $App 'bin\bez.cmd'),'runtime','identity','--json') -Seconds 15).Stdout|ConvertFrom-Json
+  Assert-True ($oldCommand.sourceCommit -ceq $ExpectedCommit) 'The command of 1.4 does not work any more'
+  [void](Invoke-Bounded -File $startupInvocation.launcher -Arguments $startupInvocation.arguments -Seconds 20)
   $startedState=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -NoProxy -TimeoutSec 10
   Assert-True ($startedState.sourceCommit -ceq $ExpectedCommit -and $startedState.clientVersion -ceq $ExpectedVersion -and $startedState.runtimeEngine -ceq 'rust') 'The exact registered startup command did not leave the installed API ready'
   $registration.startupExecuted=$true;$registration.phase='startup-executed';Write-Json (Join-Path $Directory 'desktop-registration.json') $registration
   $result.desktopRegistrationPassed=$true
+  # A client of 1.4 that has updated itself: its names stay until the next
+  # start, and the person had switched that start off in the settings.
+  Write-SmokePhase 'installer-old-names-begin'
+  $off=[byte[]](3,0,0,0,1,2,3,4,5,6,7,8)
+  foreach($old in @(@($startup.path,'powershell.exe -File bez.ps1 runtime start',[Microsoft.Win32.RegistryValueKind]::String),@($startupChoice.path,$off,[Microsoft.Win32.RegistryValueKind]::Binary))){
+   $registry=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($old[0])
+   try{$registry.SetValue('Bez',$old[1],$old[2]);$registry.DeleteValue('BezVPN',$false)}finally{$registry.Dispose()}
+  }
+  $oldScript=Join-Path $App 'bin\bez.ps1';$oldMenu=Join-Path $programs 'Bez';$oldShortcut=Join-Path $oldMenu 'Bez.lnk'
+  [void][IO.Directory]::CreateDirectory($oldMenu)
+  Move-Item -LiteralPath $shortcut -Destination $oldShortcut
+  [IO.File]::WriteAllText($oldScript,'exit 1',$Utf8)
+  [void](Invoke-Bounded -File $command -Arguments @('runtime','start') -Seconds 30)
+  $moved=Save-InstallerRegistryValue $startup.path $startup.name
+  [void](Get-InstallerLauncherInvocation (Split-InstallerWindowsCommandLine $moved.value) $expectedLauncher 'startup')
+  $choice=Save-InstallerRegistryValue $startupChoice.path $startupChoice.name
+  Assert-True ($choice.present -and [Convert]::ToBase64String($choice.value) -ceq [Convert]::ToBase64String($off)) 'The new name starts with Windows although the person had switched it off'
+  Assert-True (-not (Save-InstallerRegistryValue $startup.path 'Bez').present -and -not (Save-InstallerRegistryValue $startupChoice.path 'Bez').present) 'The start of 1.4 is left next to the new one'
+  Assert-True ((Test-Path -LiteralPath $shortcut) -and -not (Test-Path -LiteralPath $oldMenu) -and -not (Test-Path -LiteralPath $oldScript)) 'The files of 1.4 are left next to the new ones'
+  # Without the start with Windows: the shortcut that the person opens is enough.
+  Remove-ItemProperty -LiteralPath ('HKCU:\'+$startup.path) -Name $startup.name
+  [void][IO.Directory]::CreateDirectory($oldMenu);Move-Item -LiteralPath $shortcut -Destination $oldShortcut
+  [IO.File]::WriteAllText($oldScript,'exit 1',$Utf8)
+  [void](Invoke-Bounded -File $command -Arguments @('tray','start') -Seconds 30)
+  Assert-True ((Test-Path -LiteralPath $shortcut) -and -not (Test-Path -LiteralPath $oldMenu) -and -not (Test-Path -LiteralPath $oldScript)) 'Opening the program does not replace the old shortcut'
+  Assert-True (-not (Save-InstallerRegistryValue $startup.path $startup.name).present) 'The start with Windows came back although the person had removed it'
+  $result.oldNamesReplaced=$true
+  Write-SmokePhase 'installer-old-names-end'
   $requests=@(Get-Content -LiteralPath $audit|ForEach-Object {$_|ConvertFrom-Json})
   foreach($route in @('/join/CODE','/api/user/client-xray-config?mode=smart','/api/user/client-policy?schema=2')){
    Assert-True (@($requests|Where-Object {$_.path -ceq $route -and $_.status -eq 200 -and $_.authenticated -and $_.loopback -and $_.correctHost}).Count -gt 0) ('Actual installer omitted authenticated HTTPS request: '+$route)
@@ -324,18 +347,42 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   $entry='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BezVPN'
   $listed=Get-ItemProperty -LiteralPath $entry
   $removal=Split-InstallerWindowsCommandLine $listed.UninstallString
-  Assert-True ($listed.DisplayName -ceq 'BezVPN' -and $removal[-1] -ceq 'remove' -and [StringComparer]::OrdinalIgnoreCase.Equals($removal[-2],$expectedLauncher)) 'BezVPN is not in the list of installed programs'
-  [void](Invoke-Bounded -File $removal[0] -Arguments $removal[1..($removal.Count-1)] -Seconds 60)
+  Assert-True ($listed.DisplayName -ceq 'BezVPN') 'BezVPN is not in the list of installed programs'
+  $removal=Get-InstallerLauncherInvocation $removal $expectedLauncher 'removal'
+  [void](Invoke-Bounded -File $removal.launcher -Arguments $removal.arguments -Seconds 60)
   $runtimeStopped=$true
   $gone=@((Join-Path $App 'runtime'),(Join-Path $App 'bin'),(Join-Path $App 'bez.ico'),$shortcut,$entry)
   $deadline=[DateTime]::UtcNow.AddSeconds(30)
   do{$left=@($gone|Where-Object {Test-Path -LiteralPath $_});if($left.Count -eq 0){break};Start-Sleep -Milliseconds 500}while([DateTime]::UtcNow -lt $deadline)
   Assert-True ($left.Count -eq 0) ('The removal left '+($left -join ', '))
   Assert-True (-not (Save-InstallerRegistryValue $startup.path $startup.name).present) 'The removal left the start with Windows'
+  Assert-True (-not (Save-InstallerRegistryValue $startupChoice.path $startupChoice.name).present) 'The removal left a choice about the start with Windows'
   Assert-True (-not (([string](Save-InstallerRegistryValue $userPath.path $userPath.name).value -split ';') -contains (Join-Path $App 'bin'))) 'The removal left the folder in Path'
   Assert-True (Test-Path -LiteralPath (Join-Path $App 'native-client.json') -PathType Leaf) 'The removal took the settings away'
   $result.removalPassed=$true
   Write-SmokePhase 'installer-remove-end'
+  # The settings are still here, so this is how the script client had left them.
+  Write-SmokePhase 'installer-earlier-client-begin'
+  $runtimeStopped=$false
+  Remove-Item -LiteralPath (Join-Path $App 'native-client.json') -Force
+  [IO.File]::WriteAllText((Join-Path $App 'state'),"mode=all`n",$Utf8)
+  [void][IO.Directory]::CreateDirectory((Join-Path $App 'bin'))
+  [IO.File]::WriteAllText($oldScript,"param([string]`$Word)`nif(`$Word -ceq 'web-serve'){`$page=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,28110);`$page.Start();Start-Sleep -Seconds 600}",$Utf8)
+  $windowsPowerShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $oldPage=Start-Process -FilePath $windowsPowerShell -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"'+$oldScript+'"'),'web-serve') -WindowStyle Hidden -PassThru
+  $deadline=[DateTime]::UtcNow.AddSeconds(20)
+  while(@(Get-NetTCPConnection -LocalPort 28110 -State Listen -ErrorAction SilentlyContinue).Count -eq 0){Assert-True ([DateTime]::UtcNow -lt $deadline) 'The page of the earlier client did not start';Start-Sleep -Milliseconds 250}
+  $next=Join-Path $work 'bez-next.ps1'
+  $text=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\rust\bez-panel-server\src\transition\bez-windows.ps1'))
+  [IO.File]::WriteAllText($next,$text.Replace('__BEZ_SITE__',$origin).Replace('__BEZ_VERSION__',$ExpectedVersion).Replace('__BEZ_PERSONAL_TOKEN__',$token),$Utf8)
+  [void](Invoke-Bounded -File $windowsPowerShell -Arguments @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$next,'install') -Seconds 180)
+  $state=Invoke-RestMethod -Uri 'http://127.0.0.1:28110/api/v1/state' -NoProxy -TimeoutSec 10
+  Assert-True ($state.sourceCommit -ceq $ExpectedCommit -and $state.connection -ceq 'off') 'The earlier client did not become the new one'
+  Assert-True ($oldPage.HasExited -and -not (Test-Path -LiteralPath $oldScript)) 'The earlier client is still here'
+  $client=Get-Content -LiteralPath (Join-Path $App 'native-client.json') -Raw|ConvertFrom-Json
+  Assert-True ($client.configToken -ceq $token -and [IO.File]::ReadAllText((Join-Path $App 'state')) -cmatch 'mode=all') 'The earlier client lost its account or its settings'
+  $result.earlierClientReplaced=$true
+  Write-SmokePhase 'installer-earlier-client-end'
  }catch{$errors.Add($_.Exception.Message)}finally{
   Write-SmokePhase 'installer-cleanup-begin'
   try {
@@ -386,10 +433,10 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   try {
    if($desktopMayExist){
     Restore-InstallerRegistryValue $startup
+    Restore-InstallerRegistryValue $startupChoice
     [Environment]::SetEnvironmentVariable('Path',$(if($userPath.present){[string]$userPath.value}else{$null}),'User')
     Restore-InstallerRegistryValue $userPath
     if($null -ne $shortcutBefore){[IO.File]::WriteAllBytes($shortcut,$shortcutBefore)}elseif(Test-Path -LiteralPath $shortcut){Remove-Item -LiteralPath $shortcut -Force}
-    if(-not $programsExisted -and (Test-Path -LiteralPath $programs) -and @(Get-ChildItem -LiteralPath $programs -Force).Count -eq 0){Remove-Item -LiteralPath $programs}
     if($null -ne $shortcutBefore){Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($shortcut)) -ceq [Convert]::ToBase64String($shortcutBefore)) 'Start Menu shortcut bytes were not restored'}else{Assert-True (-not (Test-Path -LiteralPath $shortcut)) 'Owned Start Menu shortcut survived cleanup'}
    }
    $result.desktopRegistrationRestored=$true

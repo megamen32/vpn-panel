@@ -1,4 +1,4 @@
-//! Windows DNS adapter entry point for the unified native Bez client.
+//! Windows DNS adapter entry point for the unified native BezVPN client.
 use bez_platform::adapters::tailscale_smart::ClientConfig;
 type Result<T> = std::result::Result<T, String>;
 fn request(arguments: &[String], bytes: &[u8]) -> Result<(String, Option<ClientConfig>)> {

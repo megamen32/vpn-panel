@@ -1,4 +1,4 @@
-//! Pure model for the macOS network snapshot used by Bez autoheal.
+//! Pure model for the macOS network snapshot used by BezVPN autoheal.
 //!
 //! This module deliberately contains no process, filesystem, network, or
 //! macOS API calls. Adapters turn their platform observations into the typed
@@ -67,59 +67,6 @@ pub struct InterfaceSnapshot {
     pub vpn: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ProxyKind {
-    Http,
-    Https,
-    Socks,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ProxyBinding {
-    pub kind: ProxyKind,
-    pub host: Option<String>,
-    pub port: Option<u16>,
-}
-
-impl ProxyBinding {
-    /// Keep the display form emitted by the old Swift network tool.
-    pub fn display(&self) -> String {
-        let host = self.host.as_deref().unwrap_or("?");
-        let port = self.port.unwrap_or(0);
-        format!("{} {}:{}", self.kind, host, port)
-    }
-}
-
-impl std::fmt::Display for ProxyKind {
-    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        output.write_str(match self {
-            Self::Http => "HTTP",
-            Self::Https => "HTTPS",
-            Self::Socks => "SOCKS",
-        })
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct NetworkServiceInput {
-    pub id: String,
-    pub name: String,
-    pub primary: bool,
-    pub ipv4_active: bool,
-    pub ipv6_active: bool,
-    pub enabled: bool,
-    pub vpn: bool,
-    pub has_proxy_protocol: bool,
-    pub has_dns_protocol: bool,
-    pub proxies: Vec<ProxyBinding>,
-    pub proxy_auto_config: bool,
-    pub proxy_auto_discovery: bool,
-    pub dns: Vec<String>,
-    pub dns_port: u16,
-    pub network_dns: Vec<String>,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NetworkService {
     pub id: String,
@@ -138,39 +85,6 @@ pub struct NetworkService {
     pub dns_port: u16,
     #[serde(rename = "networkDns")]
     pub network_dns: Vec<String>,
-}
-
-pub fn service_snapshot(input: NetworkServiceInput) -> NetworkService {
-    let name = if input.name.is_empty() {
-        input.id.clone()
-    } else {
-        input.name.clone()
-    };
-    let mut proxies = input
-        .proxies
-        .iter()
-        .map(ProxyBinding::display)
-        .collect::<Vec<_>>();
-    if input.proxy_auto_config {
-        proxies.push("PAC".to_owned());
-    }
-    if input.proxy_auto_discovery {
-        proxies.push("WPAD".to_owned());
-    }
-    NetworkService {
-        id: input.id,
-        name,
-        primary: input.primary,
-        connected: input.ipv4_active || input.ipv6_active,
-        enabled: input.enabled,
-        vpn: input.vpn,
-        proxies,
-        can_proxy: !input.vpn && input.enabled && input.has_proxy_protocol,
-        can_dns: !input.vpn && input.enabled && input.has_dns_protocol,
-        dns: input.dns,
-        dns_port: input.dns_port,
-        network_dns: input.network_dns,
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -471,30 +385,6 @@ mod tests {
     }
 
     #[test]
-    fn service_snapshot_derives_legacy_capabilities() {
-        let service = service_snapshot(NetworkServiceInput {
-            id: "wifi".into(),
-            name: String::new(),
-            primary: true,
-            ipv4_active: true,
-            ipv6_active: false,
-            enabled: true,
-            vpn: false,
-            has_proxy_protocol: true,
-            has_dns_protocol: true,
-            proxies: vec![],
-            proxy_auto_config: true,
-            proxy_auto_discovery: false,
-            dns: vec!["127.0.0.1".into()],
-            dns_port: 28_153,
-            network_dns: vec![],
-        });
-        assert_eq!(service.name, "wifi");
-        assert!(service.connected && service.can_proxy && service.can_dns);
-        assert_eq!(service.proxies, vec!["PAC"]);
-    }
-
-    #[test]
     fn route_facts_keep_the_last_revision_for_duplicate_tags() {
         let facts = route_facts(
             Some("en0".into()),
@@ -515,49 +405,5 @@ mod tests {
         .expect("fixed route rows serialize");
         assert_eq!(facts.revisions.len(), 1);
         assert_ne!(facts.revisions["default"], "");
-    }
-}
-
-/// Produces a device-local correlation ID for a stable, pre-normalized record
-/// about the underlying network, never from a VPN exit. The caller supplies a
-/// persistent per-device random key and must not persist the raw record.
-pub fn guarded_start_network_fingerprint(
-    device_key: &[u8; 32],
-    stable_network_record: &[u8],
-) -> Option<String> {
-    if stable_network_record.is_empty() || stable_network_record.len() > 4096 {
-        return None;
-    }
-    use std::fmt::Write as _;
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, device_key);
-    let mut mac = ring::hmac::Context::with_key(&key);
-    mac.update(b"bez-guarded-start-underlying-network-v1\0");
-    mac.update(stable_network_record);
-    let tag = mac.sign();
-    let mut encoded = String::with_capacity(64);
-    for byte in tag.as_ref() {
-        write!(encoded, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    Some(encoded)
-}
-
-#[cfg(test)]
-mod guarded_start_network_tests {
-    use super::guarded_start_network_fingerprint as fingerprint;
-
-    #[test]
-    fn stable_within_one_device_but_not_across_devices_or_networks() {
-        let home = fingerprint(&[1; 32], b"private local network record").unwrap();
-        assert_eq!(home.len(), 64);
-        assert_eq!(
-            Some(home.clone()),
-            fingerprint(&[1; 32], b"private local network record")
-        );
-        assert_ne!(
-            Some(home.clone()),
-            fingerprint(&[2; 32], b"private local network record")
-        );
-        assert_ne!(Some(home), fingerprint(&[1; 32], b"other local network"));
-        assert!(fingerprint(&[1; 32], b"").is_none());
     }
 }

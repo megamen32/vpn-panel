@@ -22,7 +22,7 @@ fn input() -> Value {
     json!({
         "schema": "bez.desktop.state.v1", "contractVersion": 1,
         "clientVersion": "1.4.1", "connection": "local", "routing": {"mode": "smart"},
-        "statusLabel": "Bez: локальный прокси", "connectionStatus": "Локальный прокси",
+        "statusLabel": "BezVPN: локальный прокси", "connectionStatus": "Локальный прокси",
         "trayStatus": {
             "routingMode": "smart", "selectedEndpoint": "manually-selected",
             "observedAtUnixMs": NOW,
@@ -40,11 +40,11 @@ fn input() -> Value {
             }
         },
         "menu": [
-            {"id":"status","kind":"status","label":"Bez: локальный прокси"},
-            {"id":"release","kind":"status","label":"Bez 1.4.1"},
+            {"id":"status","kind":"status","label":"BezVPN: локальный прокси"},
+            {"id":"release","kind":"status","label":"BezVPN 1.4.1"},
             {"id":"network","kind":"status","label":"Сеть: Wi-Fi · abc123"},
             {"id":"connection-state","kind":"status","label":"Локальный прокси"},
-            {"id":"open","kind":"action","label":"Открыть Bez","enabled":true,"local":"open"},
+            {"id":"open","kind":"action","label":"Открыть BezVPN","enabled":true,"local":"open"},
             {"id":"routing","kind":"submenu","label":"Маршрутизация","enabled":true,"children":[
                 {"id":"profile:smart","kind":"action","label":"Smart","enabled":true,"checked":true,"payload":{"action":"profile","value":"smart"}},
                 {"id":"profile:full","kind":"action","label":"Full","enabled":false,"payload":{"action":"profile","value":"full"}}
@@ -128,7 +128,7 @@ fn icon_only_status_keeps_connection_and_policy_accessible() {
         let presentation = view(value);
         assert!(presentation.button_title.is_empty());
         assert!(!presentation.icon_plan.glyphs.is_empty());
-        assert!(presentation.accessibility_label.contains("Bez"));
+        assert!(presentation.accessibility_label.contains("BezVPN"));
         assert!(presentation
             .accessibility_label
             .contains("Маршрутизация: Умная"));
@@ -136,7 +136,7 @@ fn icon_only_status_keeps_connection_and_policy_accessible() {
     let presentation = view(input());
     assert_eq!(
         find(&presentation.menu, "compact-summary").label,
-        "Bez: локальный прокси"
+        "BezVPN: локальный прокси"
     );
     assert_eq!(
         find(&presentation.menu, "compact-mode").label,
@@ -236,7 +236,7 @@ fn measurements_keep_age_source_and_last_test_separate_from_live_traffic() {
     assert!(tooltip.contains("endpoint-diagnostics"));
     assert!(tooltip.contains("2026-12-13T11:55:00Z"));
     let traffic = &find(&presentation.menu, "compact-traffic").label;
-    assert_eq!(traffic, "Трафик Bez: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с");
+    assert_eq!(traffic, "Трафик BezVPN: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с");
     assert!(!traffic.contains("37.5"));
     assert!(presentation.tooltips["compact-traffic"].contains("процесса Xray"));
 }
@@ -264,7 +264,7 @@ fn missing_and_stale_observations_do_not_render_invented_zeroes_or_current_speed
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-traffic").label,
-        "Трафик Bez: нет счётчиков"
+        "Трафик BezVPN: нет счётчиков"
     );
     assert!(!find(&presentation.menu, "compact-measurements")
         .label
@@ -274,7 +274,7 @@ fn missing_and_stale_observations_do_not_render_invented_zeroes_or_current_speed
         value["trayStatus"]["traffic"][field] = Value::Null;
         assert_eq!(
             find(&view(value).menu, "compact-traffic").label,
-            "Трафик Bez: данные устарели"
+            "Трафик BezVPN: данные устарели"
         );
     }
     let state = snapshot(input());
@@ -287,7 +287,7 @@ fn missing_and_stale_observations_do_not_render_invented_zeroes_or_current_speed
     );
     assert_eq!(
         find(&presentation.menu, "compact-traffic").label,
-        "Трафик Bez: данные устарели"
+        "Трафик BezVPN: данные устарели"
     );
     assert!(find(&presentation.menu, "compact-measurements")
         .label
@@ -364,7 +364,7 @@ fn routine_cli_success_is_not_repeated_as_a_top_level_status() {
     let presentation = compact_mac_tray_view(
         Some(&state),
         DesktopTrayContext {
-            action_message: Some("bez: connection local"),
+            action_message: Some("BezVPN: connection local"),
             now_unix_ms: NOW,
             ..Default::default()
         },
@@ -372,10 +372,10 @@ fn routine_cli_success_is_not_repeated_as_a_top_level_status() {
     assert!(!presentation
         .menu
         .iter()
-        .any(|node| node.label.contains("bez: connection local")));
+        .any(|node| node.label.contains("BezVPN: connection local")));
     assert_eq!(
         presentation.tooltips["compact-last-action"],
-        "bez: connection local"
+        "BezVPN: connection local"
     );
     let failed = compact_mac_tray_view(
         Some(&state),
@@ -405,7 +405,7 @@ fn old_snapshot_is_compatible_but_cannot_claim_new_observations() {
     );
     assert_eq!(
         find(&presentation.menu, "compact-traffic").label,
-        "Трафик Bez: нет счётчиков"
+        "Трафик BezVPN: нет счётчиков"
     );
 }
 
@@ -468,7 +468,7 @@ fn compact_view_retains_independent_icons_and_metrics_during_actions() {
                     .contains("AI → us-actual"));
                 assert_eq!(
                     find(&presentation.menu, "compact-traffic").label,
-                    "Трафик Bez: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с",
+                    "Трафик BezVPN: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с",
                 );
             }
             assert_eq!(
@@ -519,11 +519,11 @@ fn compact_view_uses_typed_routing_and_invalidates_icons_on_api_failure() {
     );
     assert_eq!(
         find(&unavailable.menu, "compact-traffic").label,
-        "Трафик Bez: данные устарели"
+        "Трафик BezVPN: данные устарели"
     );
     assert_eq!(
         find(&unavailable.menu, "compact-summary").label,
-        "Состояние Bez недоступно"
+        "Состояние BezVPN недоступно"
     );
 }
 

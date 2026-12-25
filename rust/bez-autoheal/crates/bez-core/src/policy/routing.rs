@@ -407,13 +407,6 @@ pub fn migrate_legacy_smart_dns_policy_to_routing_rules(
     normalize_routing_rules(&legacy)
 }
 
-/// Compatibility alias for migration callers using the shorter old name.
-pub fn migrate_smart_dns_policy_to_routing_rules(
-    input: &LegacySmartDnsPolicy,
-) -> Result<Vec<RoutingRule>, RoutingPolicyError> {
-    migrate_legacy_smart_dns_policy_to_routing_rules(input)
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DnsRoutingRule {
     pub id: String,
@@ -468,84 +461,6 @@ pub fn compile_vpn_routing_rules(rules: &[RoutingRule]) -> Vec<VpnRoutingRule> {
                 ip,
                 through: rule.through.clone(),
             }
-        })
-        .collect()
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ClientRoutingAction {
-    Block,
-    Direct,
-    Proxy,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ClientRoutingPolicy {
-    pub default_action: ClientRoutingAction,
-    pub block: Vec<String>,
-    pub direct: Vec<String>,
-    pub proxy: Vec<String>,
-}
-
-fn normalize_client_domain(value: &str) -> Option<String> {
-    let value = value.trim();
-    let exact = value.starts_with('=');
-    let host = value
-        .trim_start_matches('=')
-        .trim_matches('.')
-        .to_ascii_lowercase();
-    (!host.is_empty()).then(|| if exact { format!("={host}") } else { host })
-}
-
-pub fn normalize_client_routing_domains(values: &[String]) -> Vec<String> {
-    let mut normalized = values
-        .iter()
-        .filter_map(|value| normalize_client_domain(value))
-        .collect::<Vec<_>>();
-    normalized.sort();
-    normalized.dedup();
-    normalized
-}
-
-/// Project VPN domain rules into the desktop client policy shape.
-pub fn client_routing_policy_from_rules(rules: &[RoutingRule]) -> ClientRoutingPolicy {
-    let direct = rules
-        .iter()
-        .filter(|rule| rule.match_kind != RoutingMatch::Set)
-        .filter(|rule| rule.through.first() == Some(&RoutingTarget::Direct))
-        .map(|rule| match rule.match_kind {
-            RoutingMatch::Exact => format!("={}", rule.text),
-            RoutingMatch::Suffix => rule.text.clone(),
-            RoutingMatch::Set => unreachable!(),
-        })
-        .collect::<Vec<_>>();
-    let proxy = rules
-        .iter()
-        .filter(|rule| rule.match_kind != RoutingMatch::Set)
-        .filter(|rule| rule.through.first() != Some(&RoutingTarget::Direct))
-        .map(|rule| match rule.match_kind {
-            RoutingMatch::Exact => format!("={}", rule.text),
-            RoutingMatch::Suffix => rule.text.clone(),
-            RoutingMatch::Set => unreachable!(),
-        })
-        .collect::<Vec<_>>();
-    ClientRoutingPolicy {
-        default_action: ClientRoutingAction::Direct,
-        block: Vec::new(),
-        direct: normalize_client_routing_domains(&direct),
-        proxy: normalize_client_routing_domains(&proxy),
-    }
-}
-
-pub fn xray_domains(domains: &[String]) -> Vec<String> {
-    domains
-        .iter()
-        .map(|domain| {
-            domain
-                .strip_prefix('=')
-                .map_or_else(|| format!("domain:{domain}"), |host| format!("full:{host}"))
         })
         .collect()
 }

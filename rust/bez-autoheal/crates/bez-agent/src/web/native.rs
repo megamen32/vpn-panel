@@ -491,7 +491,7 @@ mod tests {
     }
     fn state() -> Value {
         json!({
-            "running": true, "statusLabel":"Bez: Local", "clientVersion":"1.3.3",
+            "running": true, "statusLabel":"BezVPN: Local", "clientVersion":"1.3.3",
             "connection":"local","connectionStatus":"Local",
             "routing":{"mode":"smart"}, "endpoint":{"selected":"de-test","strategy":"leastping","candidates":[{"id":"de-test","label":"DE"}]},
             "hosts":{"targets":[],"groups":[]},"activeTunnels":[],"update":{"automatic":false},
@@ -641,7 +641,7 @@ mod tests {
         state["menu"] = menu(&contract(), &state);
         let parsed = bez_platform::ui::tray::DesktopTraySnapshot::from_value(state)
             .expect("unknown OS state must not emit null booleans in the native menu");
-        assert_eq!(parsed.button_title(), "Bez · ?");
+        assert_eq!(parsed.button_title(), "BezVPN · ?");
     }
     #[test]
     fn browser_recovery_actions_are_bounded_and_platform_gated() {

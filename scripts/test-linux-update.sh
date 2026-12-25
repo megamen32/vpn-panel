@@ -16,7 +16,7 @@ platform=$(< "$build/platform")
 # Lays a folder with the files of a version out as a public release.
 latest=$work/releases/megamen32/vpn-panel/releases/latest/download
 publish() { # KEY VERSION COMMIT FOLDER
-  rm -rf "$work/pack"; "$build/sign" pack "$build/$1.key" "$2" "$3" "$platform" "$4" "$work/pack" > /dev/null || fail "pack"
+  rm -rf "$work/pack"; "$build/sign" pack-for-test "$build/$1.key" "$2" "$3" "$platform" "$4" "$work/pack" > /dev/null || fail "pack"
   mkdir -p "$latest" "$latest/../../download/v$2"
   cp "$work/pack/$platform/release.json" "$latest/$platform.json"; cp "$work/pack/$platform/release.sig" "$latest/$platform.sig"
   cp "$work/pack/files/"* "$latest/../../download/v$2/"

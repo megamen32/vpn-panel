@@ -1,0 +1,154 @@
+#!/bin/bash
+# An installed Mac client takes a new version by itself, together with its
+# system part, and never takes a wrong one. The first of them comes over the
+# published 1.4.4, as people have it.
+# Protects: one package over 1.4.4 is enough and keeps everything, after it nobody
+# is asked for a password again, only a signed list and exactly its files are
+# installed, an older version is never taken, a version whose system part does not
+# work is taken back whole, and the account, the settings and the connection
+# survive.
+# Usage: test-macos-update.sh BUILD_DIR   (BUILD_DIR of build-macos-test-update.sh)
+# Needs sudo without a password and node.
+set -euo pipefail
+export LC_ALL=en_US.UTF-8
+build=$(cd "$1" && pwd)
+. "$(dirname "$0")/fixtures/mac-computer.sh"
+platform=$(< "$build/platform") first=$(< "$build/commit") second=$(printf '2%.0s' {1..40})
+helper=/Library/PrivilegedHelperTools/com.bezrabotnyi.bez
+# The site gives what this name leads to.
+releases=$work/releases
+
+sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
+publish() { # KEY VERSION COMMIT FOLDER
+  pack=$(mktemp -d "$work/pack.XXXXXX")
+  "$build/sign" pack-for-test "$build/$1.key" "$2" "$3" "$platform" "$4" "$pack" >/dev/null || fail "pack"
+  ln -sfn "$pack" "$releases"
+}
+installed() { "$bez" runtime identity --json | grep -o '"sourceCommit":"[0-9a-f]*"' | cut -d'"' -f4; }
+package_is() { grep -q "$1" "$system/runtime/runtime-manifest.json"; }
+page_is() { page /api/v1/state | grep -q "\"sourceCommit\":\"$1\""; }
+tidy() { [[ ! -e $system/runtime-next && ! -e $system/runtime-before && ! -e $system/renewal-unfinished && ! -e $state/administrator-update ]]; }
+settings() { (cd "$state" && shasum -a 256 state endpoint native-client.json); }
+refused() { # WHAT REASON
+  local answer
+  if answer=$("$bez" upgrade 2>&1); then fail "taken: $1"; fi
+  echo "$1: $answer"
+  [[ $answer == *"$2"* ]] || fail "$1: the reason is not told"
+  [[ $(installed) == "$first" ]] && package_is "$first" && tidy || fail "$1: something was replaced"
+  soon 10 through_proxy || fail "$1: the connection is lost"
+}
+offer() { # WHAT REASON FOLDER: past the client, straight to the system part
+  local answer
+  if answer=$(printf '%s' "$3" | sudo -k -n "$helper" renew 2>&1); then fail "the system part took: $1"; fi
+  echo "$1: $answer"
+  [[ $answer == *"$2"* ]] || fail "$1: the reason is not told"
+  package_is "$first" && tidy || fail "$1: the system part was replaced"
+}
+lay() { # FOLDER: what `publish` has just signed, as the client gives it
+  given=$(mktemp -d "$work/offer.XXXXXX")
+  cp "$releases/$platform/release.json" "$releases/$platform/release.sig" "$given/"
+  find "$1" -type f -maxdepth 1 -exec cp {} "$given/" \;
+}
+
+say "1.4.4, as it was published"
+start_site "$build/old.pkg" "$releases"
+case $platform in
+  macos-arm64) given=fb51bf42c65d988c87ebaa0a3274c708a6669bbe7ac351000473aa187da0bbae ;;
+  macos-x64) given=1f55429ec73e52d4ec6d819bdefcdd78bd6c099a53af2463d59ba99a9a2035f0 ;;
+esac
+earlier=$work/earlier.pkg
+curl -q --silent --show-error --fail --location --retry 3 --output "$earlier" "https://github.com/megamen32/vpn-panel/releases/download/v1.4.4/Bez-1.4.4-$platform.pkg"
+[[ $(sum "$earlier") == "$given" ]] || fail "this is not the published 1.4.4"
+install_package "$earlier"
+# Its window asked for the login, and the last steps after that were these.
+mkdir -p "$state/bin"; chmod 700 "$state"
+cp "$system/runtime/xray" "$state/bin/"
+from_site() { curl -q --silent --show-error --fail --header "Authorization: Bearer $token" --output "$2" "https://$host/api/user/$1"; }
+from_site client-geo/geoip.dat "$state/bin/geoip.dat"; from_site client-geo/geosite.dat "$state/bin/geosite.dat"
+printf 'mode=all\n' > "$state/state"; printf 'mode=http\n' > "$state/proxy-mode"
+printf 'auto-balanced\n' > "$state/endpoint"; printf 'socks=10808\nhttp=10809\n' > "$state/ports"
+printf 'enabled=0\n' > "$state/auto-update"
+printf '{"schema":"bez.native.client.v1","baseUrl":"https://%s","configToken":"%s","version":"1.4.4"}' "$host" "$token" > "$state/native-client.json"
+from_site 'client-xray-config?mode=all' "$state/config.json"
+cp "$state/config.json" "$state/config-base.json"; chmod 600 "$state"/*.json
+"$system/runtime/bez" runtime bootstrap "$system/runtime" || fail "1.4.4 does not set itself up"
+soon 30 page / || fail "the page of 1.4.4 does not answer"
+[[ $(page /api/v1/state) == *1ab74457f6a24ae40752fe5f4e89ea87deed71a1* ]] || fail "this page is not the one of 1.4.4"
+kept() { (cd "$state" && cat state endpoint && grep -o '"configToken":"[^"]*"' native-client.json); }
+before=$(kept)
+
+say "One package makes it this version and keeps everything"
+mkdir -p "$HOME/Downloads"
+# From the site, but not by a personal link: the account is already here.
+cp "$build/old.pkg" "$HOME/Downloads/BezVPN.pkg"
+install_package "$HOME/Downloads/BezVPN.pkg"
+soon 30 page_is "$first" || fail "the page is not the one of this version"
+[[ $(kept) == "$before" ]] || fail "the package changed the settings: $before -> $(kept)"
+[[ ! -e /Applications/Bez.app && -x /Applications/BezVPN.app/Contents/MacOS/BezVPN ]] || fail "the application of 1.4.4 stays"
+if [[ -n $(sudo find "$system" \( -iname '*python*' -o -name '*network-control*' -o -name 'smart-dns-preferences*' \) -print) ]]; then fail "a program of 1.4.4 stays"; fi
+"$bez" auto-update off || fail "auto-update off"
+"$bez" connection local --unverified || fail "the client does not connect"
+soon 10 through_proxy || fail "no page opens through the client"
+[[ $(installed) == "$first" ]] && package_is "$first" || fail "the old version is not the old one"
+before=$(settings)
+sudo grep -F "$helper renewal-check, $helper renew" /private/etc/sudoers.d/zz-bez-vpn >/dev/null || fail "no right to renew"
+
+say "Wrong versions"
+publish stranger 99.0.0 "$second" "$build/new"
+refused "a stranger's version" "не подписано BezVPN"
+lay "$build/new"; offer "a stranger's version" "не подписано BezVPN" "$given"
+publish release 99.0.0 "$second" "$build/new"
+tr '#' '%' < "$build/new/bez-setup-root" > "$releases/files/$(sum "$build/new/bez-setup-root")"
+refused "a system file that is not the signed one" "не тот, что подписан"
+lay "$build/new"; echo 'touch /tmp/taken-over' >> "$given/bez-setup-root"
+offer "a system file that is not the signed one" "не тот, что подписан" "$given"
+lay "$build/new"; ln -sf /etc/master.passwd "$given/sing-box"
+offer "a link instead of a file" "не читается" "$given"
+offer "nothing at all" "не читается" "$work/nothing"
+publish release 0.9.0 "$(printf '3%.0s' {1..40})" "$build/new"
+"$bez" upgrade || true
+[[ $(installed) == "$first" ]] && package_is "$first" || fail "an older version is taken"
+lay "$build/new"; offer "an older version" "старше установленной" "$given"
+cp -R "$build/new" "$work/lame"
+printf '#!/bin/bash\necho "nothing works" >&2\nexit 1\n' > "$work/lame/bez-setup-root"
+publish release 99.0.0 "$second" "$work/lame"
+refused "a system part that does not settle in" "прежняя возвращена"
+sudo -k -n "$helper" check || fail "the old system part does not work any more"
+
+say "A client that does not start takes the system part back"
+cp -R "$build/new" "$work/no-tray"
+printf '#!/bin/bash\nexit 1\n' > "$work/no-tray/bez-tray"
+publish release 99.0.0 "$second" "$work/no-tray"
+if "$bez" upgrade; then fail "taken: a client that does not start"; fi
+[[ $(installed) == "$first" ]] && package_is "$first" && tidy || fail "one half of the bad version is left"
+sudo -k -n "$helper" check || fail "the old system part does not work any more"
+soon 20 through_proxy || fail "the connection is lost"
+if sudo -k -n "$helper" renewal-back; then fail "a way back without an update"; fi
+
+say "The right version, by itself"
+publish release 99.0.0 "$second" "$build/new"
+# As 1.4 left it: only the old command.
+commands=$HOME/.local/bin
+ln -sfn "$(readlink "$commands/bezvpn")" "$commands/bez"; rm "$commands/bezvpn"; bez=$commands/bez
+"$bez" auto-update on || fail "auto-update on"
+soon 180 page_is "$second" || fail "the new version did not come: $("$bez" auto-update status 2>&1)"
+[[ $(installed) == "$second" ]] || fail "the programs are not the new ones"
+package_is "$second" && tidy || fail "the system part is not the new one"
+for file in "$build/new"/*; do
+  name=$(basename "$file")
+  [[ $(sum "$file") == "$(sum "$system/runtime/$name")" ]] || fail "the system part has another $name"
+done
+[[ -z $(find "$system/runtime" \( ! -user root -o -perm -020 -o -perm -002 \) -print) ]] || fail "somebody else may change the system part"
+sudo -k -n "$helper" check || fail "the new system part does not work"
+soon 20 through_proxy || fail "the connection is lost after the update"
+soon 10 "$commands/bezvpn" version || fail "an older installation has no new command"
+[[ $(settings) == "$before" ]] || fail "the settings changed"
+/Applications/BezVPN.app/Contents/MacOS/BezVPN || fail "the application does not open the new version"
+[[ $("$bez" upgrade) == *"актуальная"* ]] || fail "the same version is taken again"
+
+say "An update that was cut off is done again"
+sudo touch "$system/renewal-unfinished"
+"$bez" upgrade || fail "the system part is not repaired"
+package_is "$second" && tidy || fail "something unfinished is left"
+
+say "Everything passed"

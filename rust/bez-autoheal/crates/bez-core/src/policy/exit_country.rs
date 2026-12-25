@@ -1,4 +1,4 @@
-//! Pure exit-country policy for the macOS Bez configuration.
+//! Pure exit-country policy for the macOS BezVPN configuration.
 //!
 //! The old owner read Xray JSON and local settings from Python. This module
 //! receives the already decoded values and returns new values without I/O.
@@ -420,24 +420,6 @@ pub fn recommended_ai_defaults() -> AiCountryPreferences {
     }
 }
 
-/// Merge typed local overrides over the recommended policy and validate them.
-pub fn ai_preferences_for(
-    settings: &ExitCountrySettings,
-    defaults: AiCountryPreferences,
-) -> Result<AiCountryPreferences, ExitCountryPolicyError> {
-    validate_ai_country(AiCountryPreferences {
-        country: settings.ai.country.unwrap_or(defaults.country),
-        max_latency_ms: settings
-            .ai
-            .max_latency_ms
-            .unwrap_or(defaults.max_latency_ms),
-        min_speed_mbps: settings
-            .ai
-            .min_speed_mbps
-            .unwrap_or(defaults.min_speed_mbps),
-    })
-}
-
 /// Return a stored profile choice, preserving the legacy missing-value default.
 pub fn stored_main_country(settings: &ExitCountrySettings, profile: &str) -> ExitCountry {
     settings
@@ -445,26 +427,4 @@ pub fn stored_main_country(settings: &ExitCountrySettings, profile: &str) -> Exi
         .get(profile)
         .copied()
         .unwrap_or(ExitCountry::Auto)
-}
-
-/// Whether the dedicated AI balancer has at least one safe US exit.
-pub fn ai_country_available(input: &ExitPolicyInput) -> bool {
-    let Some(balancer) = input
-        .balancers
-        .iter()
-        .find(|balancer| balancer.tag == "bez-ai-us")
-    else {
-        return false;
-    };
-    let candidates = country_route_map(input)
-        .into_iter()
-        .filter(|route| {
-            balancer
-                .selector
-                .iter()
-                .any(|selector| route.tag.starts_with(selector))
-        })
-        .map(|route| route.tag)
-        .collect::<Vec<_>>();
-    !country_exit_tags(input, ExitCountry::Us, Some(&candidates)).is_empty()
 }

@@ -23,18 +23,10 @@ fn command(payload: &serde_json::Value) -> Option<Vec<String>> {
         // An account comes only through the question that names its site.
         "add" if Invitation::read(&text("input")?).is_some() => return None,
         "add" => vec![text("input")?, text("name").unwrap_or_default()],
+        "reserve" => vec![text("input")?, text("name").unwrap_or_default()],
         // The page has already asked the person, naming the site.
         "join" if payload["replace"] == true => vec![text("input")?, "--replace".into()],
         "join" => vec![text("input")?],
-        "login" => vec![
-            text("site")?,
-            text("login")?,
-            // A password may begin or end with a space.
-            payload["password"]
-                .as_str()
-                .filter(|password| !password.is_empty())?
-                .to_owned(),
-        ],
         "refresh" => text("id").into_iter().collect(),
         "rename" => vec![text("id")?, text("name")?],
         "remove" => vec![text("id")?],
@@ -58,7 +50,7 @@ pub(super) async fn apply(payload: &serde_json::Value) -> WebResponse {
             return WebResponse::new(
                 StatusCode::Conflict,
                 ContentType::Json,
-                "{\"error\":\"Другая операция Bez ещё выполняется\",\"code\":\"operation_busy\"}",
+                "{\"error\":\"Другая операция BezVPN ещё выполняется\",\"code\":\"operation_busy\"}",
             );
         };
         match native_command(arguments).await {
@@ -99,6 +91,10 @@ mod tests {
             command(&json!({"action":"refresh"})).unwrap(),
             ["source", "refresh"]
         );
+        assert_eq!(
+            command(&json!({"action":"reserve","input":"socks5://127.0.0.1:1080"})).unwrap(),
+            ["source", "reserve", "socks5://127.0.0.1:1080", ""]
+        );
         let link = "https://vpn.example/join/0ABC-DEFG-HJKM-NPQR";
         assert_eq!(
             command(&json!({"action":"join","input":link})).unwrap(),
@@ -108,18 +104,13 @@ mod tests {
             command(&json!({"action":"join","input":link,"replace":true})).unwrap(),
             ["source", "join", link, "--replace"]
         );
-        let login = json!({"action":"login","site":"vpn.example","login":"me","password":" p "});
-        assert_eq!(
-            command(&login).unwrap(),
-            ["source", "login", "vpn.example", "me", " p "]
-        );
         for bad in [
             json!({"action":"add","input":" "}),
             json!({"action":"remove"}),
             json!({"action":"rename","id":"source-1"}),
             json!({"action":"list"}),
             json!({"action":"add","input":format!("{link}?from=chat")}),
-            json!({"action":"login","site":"vpn.example","login":"me","password":""}),
+            json!({"action":"login","site":"vpn.example","login":"me","password":"p"}),
             json!({}),
         ] {
             assert_eq!(command(&bad), None);

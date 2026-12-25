@@ -95,7 +95,7 @@ jobs:
           tar --extract --gzip --strip-components 1 --file "$RUNNER_TEMP/sing-box.tar.gz" --directory "$RUNNER_TEMP/sing-box"
           cp "$RUNNER_TEMP/sing-box/sing-box" "$RUNNER_TEMP/xray/sing-box"
           cp "$RUNNER_TEMP/sing-box/LICENSE" "$RUNNER_TEMP/xray/LICENSE-sing-box"
-          export BEZ_XRAY="$RUNNER_TEMP/xray/xray"
+          export BEZ_XRAY="$RUNNER_TEMP/xray/xray" BEZ_SING_BOX="$RUNNER_TEMP/xray/sing-box"
           cd rust/bez-autoheal
           cargo test --locked -p bez-import --test real_engine -- --ignored
           cargo test --locked -p bez-agent --bin bez the_engine_accepts -- --ignored
@@ -148,5 +148,21 @@ jobs:
         with:
           name: bez-${{ matrix.platform }}
           path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Lay the files out for a release
+        run: |
+          mkdir -p "$RUNNER_TEMP"/release/{parts,installer}
+          cp "$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA"/* "$RUNNER_TEMP/release/parts/"
+          (cd "$RUNNER_TEMP/xray" && cp xray geoip.dat geosite.dat sing-box "$RUNNER_TEMP/release/parts/")
+          cp "$RUNNER_TEMP"/package/*.tar.gz "$RUNNER_TEMP"/package/*.tar.gz.json "$RUNNER_TEMP/release/installer/"
+
+      # Taken by `bez-release`: exactly what this check has just installed.
+      - name: Keep the files for a release
+        uses: actions/upload-artifact@v4
+        with:
+          name: bezvpn-release-${{ matrix.platform }}
+          path: ${{ runner.temp }}/release
           if-no-files-found: error
           retention-days: 14

@@ -107,7 +107,8 @@ test("root reuse accounts for every crate linked into the privileged programs", 
   const shared = (await readdir(core, {recursive: true})).filter(name => name.endsWith(".rs") && name !== "lib.rs" && !agentOnlyCore.includes(name.replace(/(_tests)?\.rs$/, "")));
   const used = new RegExp(`(crate|bez_core)::(${agentOnlyCore.join("|")})\\b`);
   for (const name of shared) assert.doesNotMatch(await readFile(path.join(core, name), "utf8"), used, name);
-  for (const name of await readdir(path.join(crates, "bez-platform/src/adapters"))) {
+  const adapters = await readdir(path.join(crates, "bez-platform/src/adapters"), {recursive: true});
+  for (const name of adapters.filter(name => name.endsWith(".rs"))) {
     assert.doesNotMatch(await readFile(path.join(crates, "bez-platform/src/adapters", name), "utf8"), used, name);
   }
 });

@@ -1,4 +1,4 @@
-//! Pure connection-diagnostics model for the macOS Bez client.
+//! Pure connection-diagnostics model for the macOS BezVPN client.
 //!
 //! The platform adapter owns curl, DNS, clocks, and concurrency. It converts
 //! those observations into [`ProbeObservation`] values. This module only

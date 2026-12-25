@@ -70,17 +70,17 @@ fn title(state: &State) -> String {
         .snapshot
         .as_ref()
         .map(|s| s.button_title().into())
-        .unwrap_or_else(|| "Bez · ?".into())
+        .unwrap_or_else(|| "BezVPN · ?".into())
 }
 fn tooltip(state: &State) -> String {
     if let Some(error) = &state.api_error {
-        format!("Bez: {}", http::display_text(error))
+        format!("BezVPN: {}", http::display_text(error))
     } else {
         state
             .snapshot
             .as_ref()
             .map(|s| format!("{} · {}", s.status_label, s.connection_status))
-            .unwrap_or_else(|| "Bez: получаю состояние…".into())
+            .unwrap_or_else(|| "BezVPN: получаю состояние…".into())
     }
 }
 fn local_node(id: &str, label: &str, action: &str) -> DesktopMenuNode {
@@ -102,7 +102,7 @@ fn nodes(state: &State) -> Vec<DesktopMenuNode> {
         .map(|s| s.menu.clone())
         .unwrap_or_else(|| {
             vec![
-                local_node("windows-open", "Открыть Bez", "open"),
+                local_node("windows-open", "Открыть BezVPN", "open"),
                 local_node("windows-refresh", "Обновить состояние", "refresh"),
                 local_node("windows-quit", "Закрыть значок", "quit"),
             ]
@@ -187,7 +187,7 @@ unsafe fn icon_data(state: &State) -> NotifyIconData {
     data.id = 1;
     data.flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.callback = ICON_EVENT;
-    // Colour means that traffic goes through Bez right now. Off and "no answer"
+    // Colour means that traffic goes through BezVPN right now. Off and "no answer"
     // are grey, and the tooltip tells which of the two it is.
     let working = state.api_error.is_none()
         && state
@@ -312,7 +312,7 @@ unsafe fn drain_events() {
         let approved = MessageBoxW(
             hwnd,
             wide(&http::display_text(&message)).as_ptr(),
-            wide("Bez").as_ptr(),
+            wide("BezVPN").as_ptr(),
             4 | 0x20 | 0x100,
         ) == 6;
         STATE.with(|slot| {
@@ -578,7 +578,7 @@ pub fn run(client: Client) -> Result<(), String> {
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            wide("Bez").as_ptr(),
+            wide("BezVPN").as_ptr(),
             0,
             0,
             0,

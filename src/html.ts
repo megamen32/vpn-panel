@@ -29,10 +29,10 @@ export function sidebarHtml(currentPath: string): string {
           <span>Servers</span>
         </a>
         <a href="/admin/devices" class="sidebar-link ${isActive('/admin/devices')}">
-          <span>Bez versions</span>
+          <span>BezVPN versions</span>
         </a>
         <a href="/install" class="sidebar-link">
-          <span>Download Bez</span>
+          <span>Download BezVPN</span>
         </a>
       </div>
       <div class="sidebar-section">

@@ -1,13 +1,23 @@
 //! Per-user Windows desktop lifecycle. Policy and update transactions stay shared.
 use super::*;
-use bez_platform::adapters::windows_native as os;
+use bez_core::policy::search_path;
+use bez_platform::adapters::windows_desktop::{self as desktop, Shortcut};
+use bez_platform::adapters::windows_registry::{self as registry, Value as Entry};
+use bez_platform::adapters::{windows_launcher, windows_native as os, windows_service};
 
 /// The name people type.
-pub(super) const LAUNCHER: &str = "bez";
+pub(super) const LAUNCHER: &str = "bezvpn";
 pub(super) const WITH_TRAY: bool = true;
 /// Where Windows keeps its list of the programs of this user.
-const PROGRAM_ENTRY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\BezVPN";
-pub(super) use super::plain_services::{capture, reload, restore, Backup};
+const PROGRAM_ENTRY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BezVPN";
+/// What starts with Windows, and what the person has switched off there.
+const STARTUP: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const STARTUP_CHOICE: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const NAME: &str = "BezVPN";
+/// The name of 1.4 in the start with Windows and in the Start menu.
+const OLD_NAME: &str = "Bez";
+pub(super) use super::plain_services::{capture, reload, restore};
 
 pub(super) fn authorize_components() -> Result<String> {
     Err("Windows requests network privileges when the selected network mode needs them".into())
@@ -95,258 +105,188 @@ pub(super) fn open_dashboard(place: &str) -> Result<()> {
         )
     } <= 32
     {
-        return Err("Windows could not open the Bez dashboard".into());
+        return Err("Windows could not open the BezVPN dashboard".into());
     }
     Ok(())
 }
-fn powershell() -> Result<PathBuf> {
-    Ok(os::system_executable("cmd.exe")?
-        .parent()
-        .ok_or("Windows system directory absent")?
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe"))
+fn bin() -> Result<PathBuf> {
+    Ok(native_cli::state_dir()?.join("bin"))
 }
-fn quote_ps(value: &Path) -> String {
-    value.to_string_lossy().replace('\'', "''")
-}
-pub(super) fn launcher() -> Result<PathBuf> {
-    Ok(native_cli::state_dir()?.join("bin").join("bez.ps1"))
-}
-fn launcher_source(root: &Path, runtime: &Path) -> Vec<u8> {
-    let body = format!(
-        r#"$ErrorActionPreference='Stop'
-$Root='{}'
-$Runtime='{}'
-$Pointer=Join-Path $Runtime 'current.json'
-if((Get-Item -LiteralPath $Pointer).Attributes -band [IO.FileAttributes]::ReparsePoint){{throw 'Invalid native runtime pointer'}}
-$Current=[IO.File]::ReadAllText($Pointer)|ConvertFrom-Json
-if($Current.schema -cne 'bez.runtime.pointer.v1' -or [string]$Current.target -cnotmatch '^releases[\\/][0-9a-f]{{40}}-windows-(x64|arm64)$'){{throw 'Invalid native runtime pointer'}}
-$Binary=Join-Path (Join-Path $Runtime $Current.target) 'bez.exe'
-$env:BEZ_DESKTOP_STATE_DIR=$Root
-$env:BEZ_XRAY_CONFIG=Join-Path $Root 'config.json'
-$env:BEZ_RUNTIME_ROOT=$Runtime
-& $Binary @args
-exit $LASTEXITCODE
-"#,
-        quote_ps(root),
-        quote_ps(runtime)
-    );
-    // Windows PowerShell 5 decodes a BOM-less script as the legacy ANSI code
-    // page. Preserve non-ASCII Windows user profiles with explicit UTF-8 BOM.
-    let mut bytes = vec![0xef, 0xbb, 0xbf];
-    bytes.extend_from_slice(body.as_bytes());
-    bytes
+/// Starts the installed version without a console window.
+fn window_command(words: &str) -> Result<String> {
+    let program = bin()?.join(windows_launcher::WITHOUT_CONSOLE);
+    Ok(format!("\"{}\" {words}", program.display()))
 }
 pub(super) fn launcher_identity() -> Result<String> {
+    let launcher = bin()?.join(windows_launcher::FOR_COMMANDS);
+    // A client of 1.4 that updates itself has no launcher of this kind yet.
+    if !launcher.is_file() {
+        put_launchers(&installed_release()?)?;
+    }
     checked(
-        &powershell()?.to_string_lossy(),
-        &[
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            &launcher()?.to_string_lossy(),
-            "runtime",
-            "identity",
-            "--json",
-        ],
+        &launcher.to_string_lossy(),
+        &["runtime", "identity", "--json"],
         None,
         10,
     )
 }
+fn installed_release() -> Result<PathBuf> {
+    Ok(runtime_update::current_directory(&runtime_root()?)?.ok_or("BezVPN is not installed")?)
+}
+fn put_launchers(release: &Path) -> Result<()> {
+    let bin = bin()?;
+    os::secure_directory(&bin)?;
+    windows_launcher::put(&bin, release)?;
+    // REMOVE_AFTER(2027-03-25): the command `bez` of 1.4; `bezvpn` replaces it.
+    let old_command = "@\"%~dp0bezvpn.exe\" %*\r\n";
+    write_private(&bin.join("bez.cmd"), old_command.as_bytes())
+}
+/// Every start, by Windows or by the person, brings the launchers to the
+/// installed version and moves a client that has updated itself from 1.4 to the
+/// new names. What the person has taken away does not come back.
+pub(super) fn keep_registered() -> Result<()> {
+    let bin = bin()?;
+    if !bin.is_dir() {
+        return Ok(());
+    }
+    put_launchers(&installed_release()?)?;
+    let old_startup = registry::user(STARTUP)?
+        .map(|startup| startup.value(OLD_NAME))
+        .transpose()?
+        .flatten();
+    if old_startup.is_some() {
+        add_to_startup()?;
+    }
+    if old_shortcut()?.exists() {
+        add_shortcut()?;
+    }
+    forget_old_names()?;
+    list_program()
+}
+fn forget_file(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
 fn register_startup() -> Result<()> {
-    let command = format!(
-        "\"{}\" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\" runtime start",
-        powershell()?.display(),
-        launcher()?.display()
-    );
-    checked(
-        &os::system_executable("reg.exe")?.to_string_lossy(),
-        &[
-            "add",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-            "/v",
-            "Bez",
-            "/t",
-            "REG_SZ",
-            "/d",
-            &command,
-            "/f",
-        ],
-        None,
-        10,
-    )?;
+    add_to_startup()?;
+    add_shortcut()?;
+    change_search_path(|list, folder| search_path::with(list, folder))?;
+    forget_old_names()?;
+    list_program()
+}
+fn add_to_startup() -> Result<()> {
+    let command = Entry::text(&window_command("runtime start")?);
+    registry::user_to_change(STARTUP)?.set(NAME, &command)?;
+    // Whoever has switched the start off in the settings of Windows keeps it off.
+    if let Some(choices) = registry::user(STARTUP_CHOICE)? {
+        if let Some(choice) = choices.value(OLD_NAME)? {
+            registry::user_to_change(STARTUP_CHOICE)?.set(NAME, &choice)?;
+        }
+    }
+    Ok(())
+}
+fn add_shortcut() -> Result<()> {
     let root = native_cli::state_dir()?;
     // The programs live in a folder that changes with every version, so the
     // shortcut takes its icon from a file with a constant place.
     let icon = root.join("bez.ico");
     write_private(&icon, include_bytes!("../../../../assets/icon/app.ico"))?;
-    let script = format!(
-        r#"$ErrorActionPreference='Stop'
-$Bin='{}'
-$Programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
-$Directory=Join-Path $Programs 'Bez'
-[void][IO.Directory]::CreateDirectory($Directory)
-# WScript.Shell keeps only letters of the system code page: a Russian account
-# name on English Windows became "????" and the shortcut opened nothing. The
-# link object of the shell is Unicode, but it opens only an existing file.
-$Draft=Join-Path $Directory 'Bez-new.lnk'
-[IO.File]::WriteAllBytes($Draft,[byte[]]@())
-$Item=(New-Object -ComObject Shell.Application).NameSpace([string]$Directory).ParseName('Bez-new.lnk')
-if(-not $Item){{throw 'The Start menu folder is unavailable'}}
-$Shortcut=$Item.GetLink
-# Absolute normalized Win32 paths, not mixed separators or a command line.
-$Shortcut.Path=[IO.Path]::GetFullPath('{}')
-$Launcher=[IO.Path]::GetFullPath('{}')
-$Shortcut.Arguments='-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{{0}}" web' -f $Launcher
-$Shortcut.WorkingDirectory=[IO.Path]::GetFullPath('{}')
-$Shortcut.ShowCommand=7
-$Shortcut.SetIconLocation([IO.Path]::GetFullPath('{}'),0)
-$Shortcut.Save()
-Move-Item -LiteralPath $Draft -Destination (Join-Path $Directory 'Bez.lnk') -Force
-$Existing=[Environment]::GetEnvironmentVariable('Path','User')
-$Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.TrimEnd('\')}})
-[Environment]::SetEnvironmentVariable('Path',(@($Bin)+$Rest -join ';'),'User')
-"#,
-        quote_ps(&root.join("bin")),
-        quote_ps(&powershell()?),
-        quote_ps(&launcher()?),
-        quote_ps(&root),
-        quote_ps(&icon)
-    );
-    run_script(&script)?;
-    list_program()
+    let shortcut = Shortcut {
+        program: &bin()?.join(windows_launcher::WITHOUT_CONSOLE),
+        arguments: "web",
+        folder: &root,
+        icon: &icon,
+    };
+    Ok(desktop::save_shortcut(&shortcut, &shortcut_place()?)?)
 }
-/// Puts BezVPN into the list of installed programs in the settings of Windows.
-/// Also a client that has updated itself gets there, at its next start.
-pub(super) fn list_program() -> Result<()> {
-    let root = native_cli::state_dir()?;
-    if !launcher()?.is_file() {
+fn old_shortcut() -> Result<PathBuf> {
+    Ok(windows_service::start_menu()?
+        .join(OLD_NAME)
+        .join("Bez.lnk"))
+}
+fn shortcut_place() -> Result<PathBuf> {
+    Ok(windows_service::start_menu()?.join(format!("{NAME}.lnk")))
+}
+fn change_search_path(change: impl Fn(&str, &str) -> String) -> Result<()> {
+    let variables = registry::user_to_change("Environment")?;
+    let old = variables.value("Path")?;
+    let list = old.as_ref().and_then(Entry::as_text).unwrap_or_default();
+    let new = change(&list, &bin()?.to_string_lossy());
+    if new == list {
         return Ok(());
     }
-    let remove = format!(
-        "\"{}\" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\" remove",
-        powershell()?.display(),
-        launcher()?.display()
+    let new = old.map_or_else(
+        || Entry::text_with_variables(&new),
+        |old| old.with_text(&new),
     );
-    let icon = root.join("bez.ico").display().to_string();
-    let folder = root.display().to_string();
-    let reg = os::system_executable("reg.exe")?;
+    variables.set("Path", &new)?;
+    desktop::variables_changed();
+    Ok(())
+}
+/// What 1.4 has left under its own name; the script goes last, the others ran it.
+fn forget_old_names() -> Result<()> {
+    forget_startup_of(OLD_NAME)?;
+    let shortcut = old_shortcut()?;
+    forget_file(&shortcut)?;
+    // Stays when it holds something else.
+    let _ = shortcut.parent().map(fs::remove_dir);
+    forget_file(&bin()?.join("bez.ps1"))
+}
+fn forget_startup_of(name: &str) -> Result<()> {
+    [STARTUP, STARTUP_CHOICE]
+        .into_iter()
+        .try_for_each(|path| match registry::user(path)? {
+            Some(_) => Ok(registry::user_to_change(path)?.forget(name)?),
+            None => Ok(()),
+        })
+}
+/// Puts BezVPN into the list of installed programs in the settings of Windows.
+fn list_program() -> Result<()> {
+    let root = native_cli::state_dir()?;
+    let entry = registry::user_to_change(PROGRAM_ENTRY)?;
     [
-        ("DisplayName", "REG_SZ", "BezVPN"),
-        ("DisplayIcon", "REG_SZ", &icon),
-        ("InstallLocation", "REG_SZ", &folder),
-        ("UninstallString", "REG_SZ", &remove),
-        ("NoModify", "REG_DWORD", "1"),
-        ("NoRepair", "REG_DWORD", "1"),
+        ("DisplayName", Entry::text(NAME)),
+        (
+            "DisplayIcon",
+            Entry::text(&root.join("bez.ico").to_string_lossy()),
+        ),
+        ("InstallLocation", Entry::text(&root.to_string_lossy())),
+        ("UninstallString", Entry::text(&window_command("remove")?)),
+        ("NoModify", Entry::number(1)),
+        ("NoRepair", Entry::number(1)),
     ]
     .iter()
-    .try_for_each(|(name, kind, value)| {
-        let words = [
-            "add",
-            PROGRAM_ENTRY,
-            "/v",
-            name,
-            "/t",
-            kind,
-            "/d",
-            value,
-            "/f",
-        ];
-        checked(&reg.to_string_lossy(), &words, None, 10).map(|_| ())
-    })
-}
-/// Runs a script of our own and waits for it.
-fn run_script(script: &str) -> Result<()> {
-    // A BOM-bearing file preserves Unicode profiles even with PowerShell 5's
-    // legacy console input codepage. No credential is embedded in this helper.
-    let registration = native_cli::state_dir()?.join(".desktop-registration.ps1");
-    let mut bytes = vec![0xef, 0xbb, 0xbf];
-    bytes.extend_from_slice(script.as_bytes());
-    write_private(&registration, &bytes)?;
-    let registered = checked(
-        &powershell()?.to_string_lossy(),
-        &[
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            &registration.to_string_lossy(),
-        ],
-        None,
-        15,
-    );
-    let _ = fs::remove_file(registration);
-    registered?;
-    Ok(())
+    .try_for_each(|(name, value)| Ok(entry.set(name, value)?))
 }
 /// Undoes `register_startup`, whatever is left of it.
 fn forget_startup() -> Result<()> {
-    run_script(&format!(
-        r#"$ErrorActionPreference='Stop'
-$Bin='{}'
-Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Bez' -ErrorAction SilentlyContinue
-$Directory=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) 'Bez'
-Remove-Item -LiteralPath (Join-Path $Directory 'Bez.lnk') -Force -ErrorAction SilentlyContinue
-if((Test-Path -LiteralPath $Directory) -and -not (Get-ChildItem -LiteralPath $Directory -Force)){{Remove-Item -LiteralPath $Directory}}
-$Existing=[Environment]::GetEnvironmentVariable('Path','User')
-$Rest=@($Existing -split ';'|Where-Object {{$_ -and $_.TrimEnd('\') -ine $Bin.TrimEnd('\')}})
-[Environment]::SetEnvironmentVariable('Path',($Rest -join ';'),'User')
-if(Test-Path -LiteralPath 'Registry::{}'){{Remove-Item -LiteralPath 'Registry::{}' -Recurse}}
-"#,
-        quote_ps(&native_cli::state_dir()?.join("bin")),
-        PROGRAM_ENTRY,
-        PROGRAM_ENTRY
-    ))
+    forget_startup_of(NAME)?;
+    forget_file(&shortcut_place()?)?;
+    forget_old_names()?;
+    change_search_path(|list, folder| search_path::without(list, folder))?;
+    Ok(registry::forget_user(PROGRAM_ENTRY)?)
 }
-/// A program that works cannot delete its own file, so a script outside waits
-/// for its end and does it.
-fn delete_after_us(paths: &[PathBuf]) -> Result<()> {
+/// A program that works cannot delete its own file, so the console of Windows
+/// repeats it from outside until the folders are gone.
+fn delete_after_us(folders: &[PathBuf]) -> Result<()> {
     use std::os::windows::process::CommandExt;
-    let list = paths
-        .iter()
-        .map(|path| format!("'{}'", quote_ps(path)))
-        .collect::<Vec<_>>()
-        .join(",");
-    let own = std::process::id();
-    let script = format!(
-        r#"$ErrorActionPreference='SilentlyContinue'
-Wait-Process -Id {own} -Timeout 60
-foreach($Path in @({list})){{
- foreach($Try in 1..40){{
-  if(-not (Test-Path -LiteralPath $Path)){{break}}
-  Remove-Item -LiteralPath $Path -Recurse -Force
-  Start-Sleep -Milliseconds 250
- }}
-}}
-Remove-Item -LiteralPath $PSCommandPath -Force
-"#
-    );
-    let file = std::env::temp_dir().join(format!("bezvpn-remove-{own}.ps1"));
-    fs::write(&file, [&[0xef, 0xbb, 0xbf], script.as_bytes()].concat())?;
-    // Without a window, and it outlives the console it was started from.
-    std::process::Command::new(powershell()?)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&file)
-        .current_dir(std::env::temp_dir())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(0x0800_0000 | 0x0000_0200)
-        .spawn()?;
-    Ok(())
+    // The folder comes through a variable: its name is never read as a command.
+    const PATIENT: &str = r#"/d /v:on /s /c "for /l %i in (1,1,150) do @if exist "!BEZ_GONE!" (rmdir /s /q "!BEZ_GONE!" & "%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1)""#;
+    folders.iter().try_for_each(|folder| {
+        // Without a window, and it outlives the console it was started from.
+        std::process::Command::new(os::system_executable("cmd.exe")?)
+            .raw_arg(PATIENT)
+            .env("BEZ_GONE", folder)
+            .current_dir(std::env::temp_dir())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0800_0000 | 0x0000_0200)
+            .spawn()?;
+        Ok(())
+    })
 }
 /// Gives the network back and takes the client away. The administrator is asked
 /// only when they have installed the part of the full VPN.
@@ -367,7 +307,8 @@ pub(super) fn remove(settings_too: bool) -> Result<String> {
         return Ok("BezVPN удалён вместе с настройками.\n".into());
     }
     let left = root.display().to_string();
-    delete_after_us(&[programs, root.join("bin"), root.join("bez.ico")])?;
+    forget_file(&root.join("bez.ico"))?;
+    delete_after_us(&[programs, root.join("bin")])?;
     Ok(format!(
         "BezVPN удалён. Настройки и подписки остались в {left}\n"
     ))
@@ -381,15 +322,8 @@ pub(super) fn bootstrap(directory: &Path, start_desktop: bool) -> Result<String>
     os::secure_directory(&root)?;
     let runtime = runtime_root()?;
     let previous = runtime_update::current_manifest(&runtime)?;
-    let launcher = launcher()?;
-    os::secure_directory(launcher.parent().ok_or("launcher directory absent")?)?;
-    let old = if launcher.exists() {
-        Some(read_small(&launcher, 64 * 1024)?)
-    } else {
-        None
-    };
-    let bytes = launcher_source(&root, &runtime);
-    write_private(&launcher, &bytes)?;
+    let old_launchers = Launchers::now()?;
+    put_launchers(directory)?;
     let result = install_with_start(
         directory,
         previous.as_ref().map(|m| m.source_commit.as_str()),
@@ -397,23 +331,44 @@ pub(super) fn bootstrap(directory: &Path, start_desktop: bool) -> Result<String>
         &[],
     );
     if let Err(error) = result {
-        if fs::read(&launcher).ok().as_deref() != Some(bytes.as_slice()) {
-            return Err(format!("{error}; concurrently changed launcher preserved").into());
-        }
-        if let Some(old) = old {
-            write_private(&launcher, &old)?;
-        } else {
-            fs::remove_file(&launcher)?;
-        }
+        old_launchers.put_back()?;
         return Err(error);
     }
-    let command = r#"@"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0bez.ps1" %*
-"#;
-    write_private(&root.join("bin/bez.cmd"), command.as_bytes())?;
     if start_desktop {
         register_startup()?;
     }
     result
+}
+/// What was in `bin` before an installation that may not succeed.
+struct Launchers(Vec<(PathBuf, Option<Vec<u8>>)>);
+impl Launchers {
+    fn now() -> Result<Self> {
+        let bin = bin()?;
+        [
+            windows_launcher::FOR_COMMANDS,
+            windows_launcher::WITHOUT_CONSOLE,
+            "bez.cmd",
+        ]
+        .into_iter()
+        .map(|name| {
+            let place = bin.join(name);
+            let bytes = place
+                .is_file()
+                .then(|| read_small(&place, 128 * 1024 * 1024))
+                .transpose()?;
+            Ok((place, bytes))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Self)
+    }
+    fn put_back(self) -> Result<()> {
+        self.0
+            .into_iter()
+            .try_for_each(|(place, bytes)| match bytes {
+                Some(bytes) => Ok(windows_launcher::put_bytes(&place, &bytes)?),
+                None => forget_file(&place),
+            })
+    }
 }
 pub(super) fn watch_updates() -> Result<String> {
     let mut next = Instant::now();
@@ -441,24 +396,5 @@ pub(super) fn watch_updates() -> Result<String> {
             next = Instant::now() + Duration::from_secs(900);
         }
         std::thread::sleep(Duration::from_secs(1));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn launcher_keeps_unicode_profiles_and_quotes_literal_paths() {
-        let bytes = launcher_source(
-            Path::new(r"C:\Users\Тест\O'Brien\BezVPN"),
-            Path::new(r"C:\Users\Тест\runtime"),
-        );
-        assert_eq!(&bytes[..3], &[0xef, 0xbb, 0xbf]);
-        let body = std::str::from_utf8(&bytes[3..]).unwrap();
-        assert!(body.contains("Тест"));
-        assert!(body.contains("O''Brien"));
-        assert!(body.contains("current.json"));
-        assert!(body.contains("& $Binary @args"));
-        assert!(!body.contains("configToken"));
     }
 }

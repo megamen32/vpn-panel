@@ -3,8 +3,9 @@
 //! means is decided in `bez_import::sources`; this file only does it.
 use super::configuration::{materialize, validate_config, SavedFiles};
 use super::*;
+use bez_domain::reserve::{self, Kind, Reserve};
 use bez_import::sources::{self, Change, Choice, Kept, Sources};
-use bez_platform::policy::join_link::{self, Invitation};
+use bez_platform::policy::join_link::Invitation;
 
 const FILE: &str = "sources.json";
 const REFRESH_AFTER_MS: u64 = 12 * 60 * 60 * 1000;
@@ -24,7 +25,7 @@ pub(super) fn load(root: &Path) -> Result<Sources> {
     }
     let state: Sources = serde_json::from_slice(&read_file(&path, MAX_FILE, true)?)?;
     if state.schema != sources::SCHEMA {
-        return Err("список подписок записан другой версией Bez".into());
+        return Err("список подписок записан другой версией BezVPN".into());
     }
     Ok(state)
 }
@@ -179,6 +180,72 @@ fn add(root: &Path, input: &str, name: Option<&str>) -> Result<String> {
     ))
 }
 
+/// Whether the program is there and its proxy speaks as the address says. The
+/// way behind it is measured later, like the way to any server.
+fn answers(reserve: Reserve) -> bool {
+    use std::io::{Read, Write};
+    let wait = Duration::from_secs(3);
+    let talk = || -> std::io::Result<bool> {
+        let mut socket =
+            std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], reserve.port).into(), wait)?;
+        socket.set_read_timeout(Some(wait))?;
+        socket.set_write_timeout(Some(wait))?;
+        match reserve.kind {
+            Kind::Socks => {
+                let mut answer = [0; 2];
+                socket.write_all(&[5, 1, 0])?;
+                socket.read_exact(&mut answer)?;
+                Ok(answer == [5, 0])
+            }
+            Kind::Http => {
+                socket
+                    .write_all(b"CONNECT 192.0.2.1:443 HTTP/1.1\r\nHost: 192.0.2.1:443\r\n\r\n")?;
+                let mut line = [0; 12];
+                // Silence means that the program is trying to connect.
+                Ok(match socket.read_exact(&mut line) {
+                    Ok(()) => reserve::lets_in(&line),
+                    Err(error) => matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ),
+                })
+            }
+        }
+    };
+    talk().unwrap_or(false)
+}
+
+/// Another program on this computer, for the time when no server works.
+fn add_reserve(root: &Path, address: &str, name: Option<&str>) -> Result<String> {
+    let reserve = Reserve::read(address)?;
+    let state = load(root)?;
+    let desktop = DesktopSnapshot::read(root)?;
+    if [desktop.socks_port, desktop.http_port].contains(&reserve.port) {
+        return Err("Это порт самого BezVPN. Нужен порт другой программы".into());
+    }
+    if !answers(reserve) {
+        return Err(format!(
+            "На порту {} нет прокси {}. Сначала запустите ту программу, потом добавьте её сюда",
+            reserve.port,
+            reserve.protocol()
+        )
+        .into());
+    }
+    let next = sources::change(
+        &state,
+        Change::AddReserve {
+            name: name
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or("Запасной путь")
+                .into(),
+            at_ms: now_ms(),
+            reserve,
+        },
+    )?;
+    save(root, &state, next)?;
+    Ok("Запасной путь добавлен. BezVPN пойдёт через него, только когда не работает ни один сервер\n".into())
+}
+
 fn refresh(root: &Path, wanted: impl Fn(&sources::Source) -> bool) -> Result<String> {
     let state = load(root)?;
     let due = state
@@ -278,7 +345,7 @@ fn save(root: &Path, state: &Sources, next: Sources) -> Result<Sources> {
         // The last subscription of a client without an account leaves.
         if desktop.socks_listening {
             return Err(
-                "Это единственная подписка. Сначала выключите Bez, потом удалите её".into(),
+                "Это единственная подписка. Сначала выключите BezVPN, потом удалите её".into(),
             );
         }
         atomic_write(&root.join(FILE), &bytes)?;
@@ -292,6 +359,9 @@ fn save(root: &Path, state: &Sources, next: Sources) -> Result<Sources> {
     // place before the configuration is built. A failure puts the old one back.
     let saved = SavedFiles::take(root, &[FILE, "config-base.json", "config.json", "endpoint"])?;
     let running = saved.is_running();
+    // Only a way that worked is worth going back to. When no server works, a new
+    // subscription or a reserve is exactly what may help.
+    let worked = running && check_traffic(root).is_ok();
     let action = (|| -> Result<String> {
         atomic_write(&root.join(FILE), &bytes)?;
         atomic_write(&root.join("config-base.json"), &serde_json::to_vec(&base)?)?;
@@ -302,7 +372,9 @@ fn save(root: &Path, state: &Sources, next: Sources) -> Result<Sources> {
         atomic_write(&root.join("endpoint"), format!("{endpoint}\n").as_bytes())?;
         if running {
             restart_daemon(root)?;
-            check_traffic(root)?;
+            if worked {
+                check_traffic(root)?;
+            }
         }
         Ok(String::new())
     })();
@@ -332,9 +404,11 @@ fn view(state: &Sources, account: bool, site: Option<String>, first: &Value) -> 
         "home": first["home"],
         "problem": first["problem"],
         "choice": state.choice,
+        "reserveRefusal": system::refusal(&["source", "reserve"]),
         "sources": state.sources.iter().map(|source| json!({
             "id": source.id,
             "name": source.name,
+            "program": sources::is_program(source),
             "host": source.url.as_deref().map(host),
             "encrypted": source.url.as_deref().is_none_or(|url| url.starts_with("https://")),
             "updatedAtMs": source.updated_at_ms,
@@ -361,7 +435,7 @@ pub(super) fn execute(root: &Path, parts: &[&str]) -> Result<String> {
         [] | ["list"] => {
             let state = load(root)?;
             if state.sources.is_empty() {
-                return done("Чужих подписок нет. Добавить: bez source add <ссылка>");
+                return done("Чужих подписок нет. Добавить: bezvpn source add <ссылка>");
             }
             Ok(state
                 .sources
@@ -385,17 +459,13 @@ pub(super) fn execute(root: &Path, parts: &[&str]) -> Result<String> {
         }
         ["add", input] => add(root, input, None),
         ["add", input, name] => add(root, input, Some(name)),
+        ["reserve", address] => add_reserve(root, address, None),
+        ["reserve", address, name] => add_reserve(root, address, Some(name)),
         ["join", link] | ["join", link, "--replace"] => {
             let invitation = Invitation::read(link)
                 .ok_or("Это не ссылка для подключения, она выглядит так: https://сайт/join/код")?;
             invitation::join(root, &invitation, parts.len() == 3)
         }
-        ["login", site, name] => {
-            let mut password = String::new();
-            std::io::stdin().read_line(&mut password)?;
-            login(root, site, name, password.trim_end_matches(['\r', '\n']))
-        }
-        ["login", site, name, password] => login(root, site, name, password),
         ["refresh"] => refresh(root, |_| true),
         ["refresh-due"] => refresh_due(root),
         ["refresh", id] => refresh(root, |source| source.id == *id),
@@ -414,13 +484,8 @@ pub(super) fn execute(root: &Path, parts: &[&str]) -> Result<String> {
             apply(Change::Choose(Choice::from((*choice).to_owned())))?;
             done("Выбор сохранён")
         }
-        _ => Err("bez source list|add <ссылка> [название]|join <ссылка> [--replace]|login <сайт> <логин>|refresh [id]|rename <id> <название>|remove <id>|use all|own|<id>".into()),
+        _ => Err("bezvpn source list|add <ссылка> [название]|reserve <адрес прокси> [название]|join <ссылка> [--replace]|refresh [id]|rename <id> <название>|remove <id>|use all|own|<id>".into()),
     }
-}
-
-fn login(root: &Path, site: &str, name: &str, password: &str) -> Result<String> {
-    let site = join_link::site(site).ok_or("Нужен адрес сайта, например vpn.example")?;
-    invitation::login(root, &site, name, password)
 }
 
 /// Whether this client is signed in to the panel at all.
@@ -537,6 +602,32 @@ mod tests {
             host("https://user:pass@sub.example:8443/x"),
             "sub.example:8443"
         );
+    }
+
+    // Protects: a mistyped port is noticed at once and not on the day when the
+    // reserve is needed.
+    #[test]
+    fn a_reserve_is_added_only_while_its_program_answers() {
+        use std::io::{Read, Write};
+        let root = fixture("reserve");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let program = std::thread::spawn(move || {
+            for reply in [[5_u8, 0xff], [5, 0]] {
+                let mut socket = listener.accept().unwrap().0;
+                socket.read_exact(&mut [0; 3]).unwrap();
+                socket.write_all(&reply).unwrap();
+            }
+        });
+        let reserve = Reserve::read(&format!("socks5://127.0.0.1:{port}")).unwrap();
+        // The first answer refuses to talk without a password.
+        assert!(!answers(reserve));
+        assert!(answers(reserve));
+        program.join().unwrap();
+        assert!(!answers(reserve));
+        let own = add_reserve(&root, "socks5://127.0.0.1:28108", None).unwrap_err();
+        assert!(own.to_string().contains("самого BezVPN"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

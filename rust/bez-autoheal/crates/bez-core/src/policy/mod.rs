@@ -13,9 +13,11 @@ pub mod full_tunnel;
 pub mod hosts;
 pub mod join_link;
 pub mod log_limits;
+pub mod mac_proxy;
 pub mod main_status;
 pub mod release;
 pub mod routing;
+pub mod search_path;
 pub mod server_name;
 pub mod site_rules;
 pub mod smart_dns;
@@ -25,7 +27,7 @@ pub mod system_route;
 pub use exit_country::{AiCountry, ExitCountry, ExitCountrySettings};
 pub use hosts::{HostsEdge as PolicyHostsEdge, HostsInput, HostsPlan as PolicyHostsPlan};
 pub use routing::{RoutingCondition, RoutingMatch, RoutingRule, RoutingTarget};
-pub use site_rules::{SiteAction, SiteMode, SitePolicy, SiteRoute};
+pub use site_rules::{SiteMode, SitePolicy, SiteRoute};
 pub use smart_dns::{
     DefaultRoute, DnsScope, ResolvedRoute, RuleMatch, SmartDnsMode, SmartDnsPolicy,
     SmartDnsRoutePlan,

@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { z } from "zod";
-import { bezDefaultGroups } from "./bez-group-presets.js";
+import { bezDefaultGroups, bezGroupsRevision } from "./bez-group-presets.js";
 
 /** Portable server recommendations. All service groups use the same schema. */
 export const bezRecommendedPolicy = {
-  revision: "2026-12-09.3",
+  revision: bezGroupsRevision,
   sites: {},
   groups: bezDefaultGroups,
   probeProfiles: {

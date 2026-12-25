@@ -142,7 +142,7 @@ fn render(cfg: &Value, status: Value) -> String {
         r#"<div id="network-view"></div><script type="application/json" id="network-data">{data}</script><script>{}</script>"#,
         include_str!("presentation_assets/network.js")
     );
-    bez_panel_server::presentation::admin_page("Bez VPN — Карта сети", "/admin/network", &html)
+    bez_panel_server::presentation::admin_page("BezVPN — Карта сети", "/admin/network", &html)
 }
 pub(in crate::sessions) async fn page(State(s): State<Store>) -> Result<Response, StatusCode> {
     let file = std::env::var_os("VPN_PANEL_INFRA_CONFIG")

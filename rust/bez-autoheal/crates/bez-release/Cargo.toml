@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
+name = "bez-release"
+path = "src/release.rs"
+
+[[bin]]
 name = "bez-release-check"
 path = "src/main.rs"
 
@@ -17,4 +21,5 @@ path = "src/sign.rs"
 bez-platform = { path = "../bez-platform" }
 ring = "=0.17.14"
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true

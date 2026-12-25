@@ -24,6 +24,21 @@ export async function startInstallerFixture(config) {
     routing: {domainStrategy: 'AsIs', balancers: [], rules: [{type: 'field', inboundTag: ['bez-api'], outboundTag: 'bez-api'}]},
   };
   const handler = (request, response) => {
+    // Published versions are for everybody. The folder is what
+    // `bez-release-sign pack` made, and it may change while the site works.
+    const published = '/install/bezvpn/';
+    if (config.releases && request.url.startsWith(published)) {
+      const name = path.normalize(request.url.slice(published.length));
+      const file = path.join(config.releases, name);
+      if (name.startsWith('..') || !fs.existsSync(file)) response.writeHead(404).end();
+      else response.end(fs.readFileSync(file));
+      return;
+    }
+    // Anybody may download the installer; an earlier client takes it from here.
+    if (config.package && request.url === `/install/bez-package/${manifest.platform}`) {
+      response.end(fs.readFileSync(config.package));
+      return;
+    }
     const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
     const correctHost = [hostname, `${hostname}:443`].includes(request.headers.host);
     // The code of the invitation is the key here, and it is good for one device.

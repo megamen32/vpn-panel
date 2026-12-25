@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { projectRoot } from "./build.mjs";
-import { copyDesktopInstallers, installerPlatforms } from "./desktop-installer-artifacts.mjs";
+import { copyDesktopInstallers, installerPlatforms, requireUpdateKey } from "./desktop-installer-artifacts.mjs";
 import {
   collectArtifacts, compiledVersion, EXTERNAL_RUNTIME_PATHS, MANIFEST_NAME,
   preflightModules, RELEASE_SCHEMA, SOURCE_REPOSITORY, verifyRelease,
@@ -56,6 +56,7 @@ export async function stageRelease({ commit, out, root = projectRoot, envFile, i
     });
     const version = await compiledVersion(stage);
     preflightModules(stage, { envFile });
+    if (installers) await requireUpdateKey(stage,version);
     if (installers) await copyDesktopInstallers(installers,stage,{commit,version,publicSource,platforms:selectedPlatforms});
     const manifest = {
       schema: RELEASE_SCHEMA,

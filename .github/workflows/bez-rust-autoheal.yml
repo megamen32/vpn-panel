@@ -6,7 +6,7 @@ on:
     paths:
       - "rust/bez-autoheal/**"
       - "rust/bez-panel-server/**"
-      - "src/migrations.ts"
+      - "src/**"
       - "browser/bez-recovery/**"
       - "config/**"
       - "scripts/**"
@@ -16,7 +16,7 @@ on:
     paths:
       - "rust/bez-autoheal/**"
       - "rust/bez-panel-server/**"
-      - "src/migrations.ts"
+      - "src/**"
       - "browser/bez-recovery/**"
       - "config/**"
       - "scripts/**"
@@ -73,6 +73,10 @@ jobs:
       - name: Run Rust tests
         run: rustup run "$RUST_TOOLCHAIN" cargo test --locked --workspace
 
+      # GitHub and the site are played by files, so nothing is really released.
+      - name: Release a version with one command
+        run: rustup run "$RUST_TOOLCHAIN" ../../scripts/test-bez-release.sh
+
       - name: Save dependency downloads from main
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -117,3 +121,18 @@ jobs:
           for test in accounts session runtime bootstrap; do
             pg_virtualenv python3 "tests/${test}_http.py" target/release/bez-panel-server
           done
+
+      - name: Install Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+
+      - name: Give the same subscriptions as the older server
+        working-directory: .
+        run: |
+          set -o pipefail
+          npm ci --ignore-scripts
+          BEZ_TEST_POSTGRES_BIN="$(dirname "$(ls -d /usr/lib/postgresql/*/bin/initdb | tail -1)")" \
+          BEZ_PANEL_BINARY=rust/bez-panel-server/target/release/bez-panel-server \
+            npx tsx --test tests/panel-parity.test.ts | tee parity.txt
+          grep -qx '# skipped 0' parity.txt

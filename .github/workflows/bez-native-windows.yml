@@ -299,7 +299,9 @@ jobs:
           $manifest=Get-Content -LiteralPath (Join-Path $runtime 'runtime-manifest.json') -Raw | ConvertFrom-Json
           $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
           $report=Join-Path $env:BEZ_CI_OUT 'smoke'
-          $installer=Join-Path $env:BEZ_CI_OUT ('installers/'+$manifest.version+'/Bez-'+$manifest.version+'-'+$env:BEZ_PLATFORM+'.exe')
+          $installers=@(Get-ChildItem -LiteralPath (Join-Path $env:BEZ_CI_OUT ('installers/'+$manifest.version)) -Filter '*.exe' -File)
+          if($installers.Count -ne 1){throw "Expected one installer, found $($installers.Count)"}
+          $installer=$installers[0].FullName
           & ./scripts/test-windows-native.ps1 -PayloadDir $payload -InstallerPath $installer -ExpectedCommit $env:GITHUB_SHA -ExpectedVersion $manifest.version -ExpectedPlatform $env:BEZ_PLATFORM -ReportDir $report -RequireTrayRegistration:($env:REQUIRE_TRAY -eq 'true')
       - name: Update an installed client to a signed version
         timeout-minutes: 25
@@ -350,6 +352,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           compression-level: 0
+
+      - name: Lay the files out for a release
+        run: |
+          $ErrorActionPreference='Stop'
+          $release=Join-Path $env:RUNNER_TEMP 'release'
+          foreach($folder in 'parts','installer'){[void][IO.Directory]::CreateDirectory((Join-Path $release $folder))}
+          Copy-Item -Path (Join-Path $env:BEZ_CI_OUT ('installers/.build-'+$env:BEZ_PLATFORM+'/native/*')) -Destination (Join-Path $release 'parts')
+          Copy-Item -Path (Join-Path $env:BEZ_CI_OUT 'installers/*/*.exe'),(Join-Path $env:BEZ_CI_OUT 'installers/*/*.exe.json') -Destination (Join-Path $release 'installer')
+      # Taken by `bez-release`: exactly what this check has just installed.
+      - name: Keep the files for a release
+        uses: actions/upload-artifact@v4
+        with:
+          name: bezvpn-release-${{ matrix.platform }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Preserve native ARM readiness evidence separately
         if: always() && matrix.platform == 'windows-arm64'

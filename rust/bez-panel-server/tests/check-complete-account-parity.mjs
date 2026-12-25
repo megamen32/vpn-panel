@@ -66,7 +66,7 @@ const fixtures = [
     "availability:macos-arm64","availability:macos-x64","availability:windows-x64","availability:windows-arm64",
   ] : []);
   assert.equal(title,"VPN Account");
-  if (input.desktop) assert.ok(body.indexOf("Установка Bez") < body.indexOf("Subscription URL"));
+  if (input.desktop) assert.ok(body.indexOf("Установка BezVPN") < body.indexOf("Subscription URL"));
   if (input.dns.state !== "absent") assert.ok(body.indexOf("Smart DNS</h3>") < body.indexOf("Individual links</h3>"));
   assert.equal(body.includes(">QR Code</button>"), Boolean(input.qr));
   assert.ok(body.endsWith(modal()));

@@ -538,4 +538,42 @@ mod strategy_tests {
             Some("de-b".into())
         );
     }
+
+    const PROGRAM: &str = "reserve-socks-1080";
+
+    // Protects: another program carries the traffic only while no ordinary
+    // server works, however fast it is.
+    #[test]
+    fn the_reserve_is_taken_only_when_nothing_else_works() {
+        for mode in ["auto", "auto-maxspeed", "auto-balanced"] {
+            let policy = group_policy(&json!({}), "bez-de", mode).unwrap();
+            let mut samples = vec![route("de-a", 900, Some(1.0)), route(PROGRAM, 5, None)];
+            assert_eq!(initial_target(&samples, &policy, NOW), Some("de-a".into()));
+            assert_eq!(proposed_target("de-a", &samples, &policy, NOW), None);
+            // The speed is still unknown, but the server answers.
+            samples[0].speed_mbps = None;
+            assert_ne!(initial_target(&samples, &policy, NOW), Some(PROGRAM.into()));
+            samples[0].reachable = false;
+            assert_eq!(initial_target(&samples, &policy, NOW), Some(PROGRAM.into()));
+            assert_eq!(
+                proposed_target("de-a", &samples, &policy, NOW),
+                Some(PROGRAM.into())
+            );
+        }
+    }
+
+    // Protects: the traffic returns as soon as a server works again, and does
+    // not wander while none does.
+    #[test]
+    fn the_reserve_gives_way_to_the_first_working_server() {
+        let policy = group_policy(&json!({}), "bez-de", "auto-balanced").unwrap();
+        let mut samples = vec![route(PROGRAM, 5, None), route("de-a", 2_000, None)];
+        assert_eq!(
+            proposed_target(PROGRAM, &samples, &policy, NOW),
+            Some("de-a".into())
+        );
+        samples[1].reachable = false;
+        assert_eq!(proposed_target(PROGRAM, &samples, &policy, NOW), None);
+        assert_eq!(country::known_exit_country(PROGRAM), None);
+    }
 }

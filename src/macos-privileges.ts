@@ -1,8 +1,7 @@
-import { macosPackageRuntimeGuardShell, macosPrivilegedComponentGuardShell } from "./macos-package-runtime.js";
-import { macosNetworkControlSwift } from "./macos-network-control.js";
+import { macosPackageRuntimeGuardShell } from "./macos-package-runtime.js";
 import { nativeXrayHelperShell, nativeXrayPolicy } from "./macos-native-xray.js";
 import { BEZ_CONTROL_DIRECT_CIDRS } from "./routing-rules.js";
-import { nativeDnsHelperShell, nativeHostsPolicy, macosSmartDnsPreferences } from "./macos-smart-dns.js";
+import { nativeDnsHelperShell, nativeHostsPolicy } from "./macos-smart-dns.js";
 
 /** Ownership repair that only the package installer may run.
  *
@@ -55,20 +54,11 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
 support="/Library/Application Support/BezVPN"
 [[ $# -eq 1 && "$(id -u)" -eq 0 ]] || exit 2
-__BEZ_PRIVILEGED_COMPONENT_GUARD__
-case "$1" in
-  proxy-capabilities|proxy-on|proxy-off)
-    bez_privileged_component_trusted "$support/bez-network-control" ||
-      { echo "bez: untrusted privileged proxy component" >&2; exit 1; }
-    exec "$support/bez-network-control" "$1" --owner-uid __BEZ_PROXY_UID__
-    ;;
-esac
 __BEZ_NATIVE_XRAY_HELPER__
 __BEZ_NATIVE_DNS_HELPER__
 case "$1" in
   check)
-    bez_native_xray_trusted && bez_native_dns_trusted &&
-      bez_privileged_component_trusted "$support/bez-network-control" ||
+    bez_native_xray_trusted && bez_native_dns_trusted ||
       { echo "bez: native privileged components are unavailable" >&2; exit 1; }
     exec "$support/runtime/bez-native-dns" check --owner-uid __BEZ_PROXY_UID__
     ;;
@@ -90,32 +80,10 @@ BEZ_NATIVE_HOSTS_POLICY
 sed "s/__BEZ_NATIVE_UID__/$proxy_uid/" "$stage/native-hosts-policy.in" > "$stage/native-hosts-policy.json"
 [[ -x "$support/runtime/bez-native-xray" ]] || { echo "bez: требуется пакет с native Rust Xray broker" >&2; exit 1; }
 [[ -x "$support/runtime/bez-native-dns" ]] || { echo "bez: требуется пакет с native Rust DNS controller" >&2; exit 1; }
-cat > "$stage/smart-dns.swift" <<'BEZ_SMART_DNS_SWIFT'
-__SMART_DNS_PREFERENCES__
-BEZ_SMART_DNS_SWIFT
 __BEZ_PACKAGE_OWNERSHIP_REPAIR__
 __BEZ_PACKAGE_RUNTIME_GUARD__
 if [[ -e "$support/runtime" || -L "$support/runtime" ]]; then
   bez_package_runtime_trusted "$support/runtime" || { bez_package_runtime_diagnose "$support/runtime"; echo "bez: untrusted packaged runtime" >&2; exit 1; }
-  [[ -x "$support/runtime/smart-dns-preferences" ]] || exit 1
-  cmp -s "$stage/smart-dns.swift" "$support/runtime/smart-dns-preferences.swift" ||
-    { echo "bez: требуется актуальный пакет Bez" >&2; exit 1; }
-  install -m 755 "$support/runtime/smart-dns-preferences" "$stage/smart-dns-preferences"
-else
-  /usr/bin/swiftc -module-cache-path "$stage/swift-cache" "$stage/smart-dns.swift" -o "$stage/smart-dns-preferences"
-fi
-
-cat > "$stage/bez-network-control.swift" <<'BEZ_NETWORK_CONTROL_SWIFT'
-__BEZ_NETWORK_CONTROL_SWIFT__
-BEZ_NETWORK_CONTROL_SWIFT
-if [[ -e "$support/runtime" || -L "$support/runtime" ]]; then
-  bez_package_runtime_trusted "$support/runtime" || exit 1
-  [[ -x "$support/runtime/bez-network-control" ]] || exit 1
-  cmp -s "$stage/bez-network-control.swift" "$support/runtime/bez-network-control.swift" ||
-    { echo "bez: требуется актуальный пакет Bez с восстановлением прокси" >&2; exit 1; }
-  install -m 755 "$support/runtime/bez-network-control" "$stage/bez-network-control"
-else
-  /usr/bin/swiftc -module-cache-path "$stage/swift-cache" "$stage/bez-network-control.swift" -o "$stage/bez-network-control"
 fi
 
 cat > "$stage/hosts" <<'BEZ_MANAGED_HOSTS'
@@ -136,7 +104,7 @@ BEZ_TUN_CONFIG
 printf '%s ALL=(root) NOPASSWD: %s vpn-on, %s vpn-off, %s hosts-vpn2, %s hosts-vusa, %s hosts-fin, %s hosts-off, %s check\n' \
   "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" > "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s hosts-confirm-vpn2, %s hosts-confirm-vusa, %s hosts-confirm-fin\n' "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"
-printf '%s ALL=(root) NOPASSWD: %s native-check, %s native-fd\n' "$login" "$helper" "$helper" >> "$stage/sudoers"
+printf '%s ALL=(root) NOPASSWD: %s native-check, %s native-fd, %s renewal-check, %s renew, %s renewal-back, %s renewal-done\n' "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s dns-port-check, %s dns-guard-check, %s dns-on, %s dns-off\n' "$login" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s dns-service-on, %s dns-service-off, %s dns-sync-hosts, %s dns-health-config\n' "$login" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s proxy-capabilities, %s proxy-on, %s proxy-off\n' "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"
@@ -206,10 +174,13 @@ install_root 0700 "$stage/hosts" "$support/hosts"
 install_root 0644 "$stage/tun-template.json" "$support/tun-template.json"
 install_root 0644 "$stage/native-xray-policy.json" "$support/native-xray-policy.json"
 install_root 0644 "$stage/native-hosts-policy.json" "$support/native-hosts-policy.json"
-install_root 0755 "$stage/smart-dns-preferences" "$support/smart-dns-preferences"
-install_root 0755 "$stage/bez-network-control" "$support/bez-network-control"
 install_root 0755 "$stage/helper" "$helper"
 install_root 0440 "$stage/sudoers" "$policy"
+# REMOVE_AFTER(2027-12-31): the programs in Swift and the Python that packages
+# before 1.5.0 left here; the installer of macOS does not take them away.
+rm -f "$support/smart-dns-preferences" "$support/bez-network-control" \
+  "$support/runtime/smart-dns-preferences" "$support/runtime/bez-network-control" "$support/runtime/network-services"
+rm -rf "$support/runtime/python"
 "$helper" proxy-capabilities >/dev/null
 BEZ_PRIVILEGE_SETUP
   # -k with -n ignores cached authentication: this must succeed solely via
@@ -221,11 +192,8 @@ BEZ_PRIVILEGE_SETUP
 }
 `;
   return setup.replaceAll("__BEZ_PACKAGE_RUNTIME_GUARD__", () => macosPackageRuntimeGuardShell)
-    .replaceAll("__BEZ_PRIVILEGED_COMPONENT_GUARD__", () => macosPrivilegedComponentGuardShell)
     .replaceAll("__BEZ_PACKAGE_OWNERSHIP_REPAIR__", () => ownershipRepair)
-    .replace("__BEZ_NETWORK_CONTROL_SWIFT__", () => macosNetworkControlSwift.trimEnd())
     .replace("__HOSTS_SCRIPT__", () => hostsScript.trimEnd())
-    .replace("__SMART_DNS_PREFERENCES__", () => macosSmartDnsPreferences.trimEnd())
     .replace("__BEZ_NATIVE_XRAY_HELPER__", () => nativeXrayHelperShell.trimEnd())
     .replace("__BEZ_NATIVE_DNS_HELPER__", () => nativeDnsHelperShell.trimEnd())
     .replace("__NATIVE_XRAY_POLICY__", () => nativeXrayPolicy(directAddresses))

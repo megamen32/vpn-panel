@@ -51,6 +51,12 @@ const PROGRAM_DATA: Guid = Guid(
     0x4dc3,
     [0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97],
 );
+const START_MENU: Guid = Guid(
+    0xa77f_5d77,
+    0x2e2b,
+    0x44c3,
+    [0xa6, 0xa2, 0xab, 0xa6, 0x01, 0x05, 0x4a, 0x51],
+);
 
 #[link(name = "Advapi32")]
 unsafe extern "system" {
@@ -92,6 +98,10 @@ pub fn program_files() -> Result<PathBuf> {
 /// Data of all users of this computer.
 pub fn program_data() -> Result<PathBuf> {
     known_folder(&PROGRAM_DATA)
+}
+/// The programs of this person in the Start menu.
+pub fn start_menu() -> Result<PathBuf> {
+    known_folder(&START_MENU)
 }
 fn known_folder(id: &Guid) -> Result<PathBuf> {
     let mut text = ptr::null_mut();

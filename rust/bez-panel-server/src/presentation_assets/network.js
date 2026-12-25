@@ -283,7 +283,7 @@ function networkMapPage(status) {
         : status.router.dns.policyDomainTotal !== null
             ? `<p style="margin-top:12px;font-size:12px;color:var(--text-muted)">Политика панели: ${status.router.dns.policyDomainTotal} доменов — на роутере развёрнуты все.</p>`
             : "";
-    return page("Bez VPN — Карта сети", adminLayout("/admin/network", `<div class="stats-row">
+    return page("BezVPN — Карта сети", adminLayout("/admin/network", `<div class="stats-row">
         <div class="stat-card">
           <div class="stat-label">Роутер</div>
           <div class="stat-value ${status.router.reachable ? "green" : "red"}">${status.router.reachable ? "онлайн" : "не в сети"}</div>

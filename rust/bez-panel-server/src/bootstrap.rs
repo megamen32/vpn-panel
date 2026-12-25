@@ -13,6 +13,7 @@ use axum::{
     Form, Json, Router,
 };
 use bez_panel_server::session_admission::{read_session, Role, SessionIssuer};
+use bez_panel_server::transition::{self, TOKEN};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::json;
@@ -25,6 +26,8 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
+#[path = "connect.rs"]
+mod connect;
 #[path = "device_report.rs"]
 mod device_report;
 #[path = "invites.rs"]
@@ -47,7 +50,6 @@ type Reply = Result<Response, StatusCode>;
 const TTL: u64 = 72 * 3600;
 const DENIED: &str =
     "The installer needs your personal token. Take the install command from your account page.";
-const MARKER: &str = "__BEZ_PERSONAL_TOKEN__";
 
 pub(super) fn routes(store: Store, geo: PathBuf, base: String) -> std::io::Result<Router> {
     let Some(dir) = std::env::var_os("BEZ_BOOTSTRAP_DIR") else {
@@ -109,6 +111,7 @@ pub(super) fn routes(store: Store, geo: PathBuf, base: String) -> std::io::Resul
         .route("/install/macos.sh", get(install))
         .route("/install/masha-macos.sh", get(install))
         .route("/install/mac-hosts.sh", get(install))
+        .merge(connect::routes())
         .merge(invites::routes())
         .with_state(cfg)
         .layer(axum::middleware::map_response(no_store)))
@@ -317,13 +320,23 @@ async fn install(State(c): State<Shared>, Query(q): Query<Options>, req: Request
         "/install/bez-windows" => "bez-windows",
         _ => "macos.sh",
     };
-    let script = tokio::fs::read_to_string(c.templates.join(name))
-        .await
-        .map_err(|_| UNAVAILABLE)?;
-    if name != "mac-hosts.sh" && (!script.contains(MARKER) || !safe_token(&token)) {
+    let script = match transition::script(name, &c.packages.version, &c.base) {
+        Some(script) => script,
+        // Since 1.5.0 only the addresses for `hosts` still lie in the folder.
+        None if transition::script("bez", &c.packages.version, "").is_some() => {
+            let shared = c.templates.with_file_name(name);
+            tokio::fs::read_to_string(shared)
+                .await
+                .map_err(|_| UNAVAILABLE)?
+        }
+        None => tokio::fs::read_to_string(c.templates.join(name))
+            .await
+            .map_err(|_| UNAVAILABLE)?,
+    };
+    if name != "mac-hosts.sh" && (!script.contains(TOKEN) || !safe_token(&token)) {
         return Err(UNAVAILABLE);
     }
-    Ok(script.replace(MARKER, &token).into_response())
+    Ok(script.replace(TOKEN, &token).into_response())
 }
 /// What an installed client needs of an account.
 fn provision(c: &Config, token: &str) -> serde_json::Value {
@@ -501,7 +514,7 @@ async fn personal(
             }
         })
         .collect();
-    let disposition = format!("attachment; filename=\"Bez-{label}-{platform}.zip\"");
+    let disposition = format!("attachment; filename=\"BezVPN-{label}-{platform}.zip\"");
     Ok(private((
         [
             (header::CONTENT_TYPE, "application/zip"),

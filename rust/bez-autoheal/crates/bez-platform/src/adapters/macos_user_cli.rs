@@ -23,7 +23,7 @@ impl fmt::Display for UserCliError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             out,
-            "invalid Bez CLI user state {}: {}",
+            "invalid BezVPN user state {}: {}",
             self.path.display(),
             self.message
         )
@@ -111,9 +111,9 @@ pub fn telemetry(dir: &Path, action: TelemetryAction) -> Result<String, UserCliE
             let enabled = action == TelemetryAction::On;
             write_atomic(&path, if enabled { b"on\n" } else { b"off\n" })?;
             Ok(if enabled {
-                "bez: телеметрия endpoint-проверок включена"
+                "BezVPN: телеметрия endpoint-проверок включена"
             } else {
-                "bez: телеметрия endpoint-проверок выключена"
+                "BezVPN: телеметрия endpoint-проверок выключена"
             }
             .into())
         }

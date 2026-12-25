@@ -101,7 +101,7 @@ export function loginPage(kind: "admin" | "user", error = ""): string {
 /** Public product entry point; administration stays under /admin. */
 export function landingPage(baseUrl: string): string {
   const safeBaseUrl = escapeHtml(baseUrl.replace(/\/+$/, ""));
-  return page("Bez VPN — простой VPN без лишнего", `<style>
+  return page("BezVPN — простой VPN без лишнего", `<style>
     .bez-landing{max-width:1160px;margin:0 auto;padding:22px 24px 72px}.bez-landing a{text-decoration:none}
     .bez-top{display:flex;align-items:center;justify-content:space-between;gap:16px}.bez-logo{font-size:21px;font-weight:800;letter-spacing:-.06em;color:var(--text)}.bez-logo i{font-style:normal;color:#8b9cff}.bez-topnav{display:flex;align-items:center;gap:18px;font-size:14px;color:var(--text-secondary)}
     .bez-hero{padding:90px 0 60px;display:grid;grid-template-columns:1.1fr .9fr;gap:48px;align-items:center}.bez-kicker{color:#9ba8ff;text-transform:uppercase;letter-spacing:.13em;font-size:11px;font-weight:700}.bez-hero h1{font-size:clamp(42px,6vw,72px);line-height:.98;letter-spacing:-.065em;margin:16px 0 20px;max-width:650px}.bez-hero p{font-size:18px;color:var(--text-secondary);max-width:570px}.bez-actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:30px}.bez-action{padding:12px 17px;border-radius:11px;font-weight:650;font-size:14px}.bez-primary{background:#7c86ff;color:#080a12}.bez-secondary{border:1px solid var(--border);color:var(--text);background:var(--bg-surface)}
@@ -110,7 +110,7 @@ export function landingPage(baseUrl: string): string {
     @media(max-width:760px){.bez-landing{padding:18px 18px 48px}.bez-hero{grid-template-columns:1fr;padding:62px 0 40px;gap:28px}.bez-hero h1{font-size:46px}.bez-steps{grid-template-columns:1fr}.bez-topnav a:first-child{display:none}}
   </style><main class="bez-landing">
     <header class="bez-top"><a class="bez-logo" href="/">be<i>z</i></a><nav class="bez-topnav"><a href="/install">Установка</a><a class="bez-action bez-secondary" href="/admin">Управление</a></nav></header>
-    <section class="bez-hero"><div><div class="bez-kicker">VPN без лишнего</div><h1>Интернет работает как обычно. VPN — только там, где нужен.</h1><p>Один клиент для Windows и macOS. В Smart-режиме всё идёт напрямую, а выбранные сервисы — через надёжный маршрут.</p><div class="bez-actions"><a class="bez-action bez-primary" href="/install">Установить Bez VPN</a><a class="bez-action bez-secondary" href="#how">Как это работает</a></div></div>
+    <section class="bez-hero"><div><div class="bez-kicker">VPN без лишнего</div><h1>Интернет работает как обычно. VPN — только там, где нужен.</h1><p>Один клиент для Windows и macOS. В Smart-режиме всё идёт напрямую, а выбранные сервисы — через надёжный маршрут.</p><div class="bez-actions"><a class="bez-action bez-primary" href="/install">Установить BezVPN</a><a class="bez-action bez-secondary" href="#how">Как это работает</a></div></div>
       <aside class="bez-routing" aria-label="Smart-маршрутизация"><h2>Smart-маршрутизация</h2><div class="bez-route bez-block"><span>Нежелательные сайты</span><b>Block</b></div><div class="bez-route bez-direct"><span>Обычный интернет</span><b>Direct</b></div><div class="bez-route bez-proxy"><span>Telegram · WhatsApp · OpenAI</span><b>Proxy</b></div></aside>
     </section>
     <section id="how" class="bez-section"><h2>Три шага, без ручной возни</h2><p>Клиент управляет локальным Xray, сохраняет ваш режим и показывает состояние соединения.</p><div class="bez-steps"><article class="bez-step"><small>01</small><h3>Установить</h3><p>Выберите Windows или macOS и скопируйте одну команду.</p></article><article class="bez-step"><small>02</small><h3>Включить Smart</h3><p>Обычные сайты останутся прямыми; нужные правила получат VPN.</p></article><article class="bez-step"><small>03</small><h3>Проверить</h3><p>Откройте локальную панель или выполните проверку в терминале.</p></article></div><div class="bez-command"><code>bez update &nbsp;&nbsp;# обновить конфигурацию<br>bez check &nbsp;&nbsp;&nbsp;# проверить маршрут</code></div></section>
@@ -135,8 +135,8 @@ export function installPage(baseUrl: string): string {
     <div><button class="btn btn-secondary btn-sm" type="button" onclick="copyInstallCommand('bez-install-command-${index}')">Скопировать команду</button></div>
     <p style="margin:0;color:var(--text-muted);font-size:13px">${escapeHtml(hint)}</p>
   </article>`).join("");
-  return page("Bez VPN — установка", `<main style="max-width:900px;margin:48px auto;padding:0 20px">
-    <h1>Bez VPN: установка и обновление</h1>
+  return page("BezVPN — установка", `<main style="max-width:900px;margin:48px auto;padding:0 20px">
+    <h1>BezVPN: установка и обновление</h1>
     <p style="max-width:720px;color:var(--text-muted)">Один клиент для Windows и macOS: локальный Xray, Smart/Full и проверка соединения. Никаких прав администратора для установки клиента не требуется.</p>
     <div style="display:grid;gap:14px;margin-top:26px">${cards}</div>
     <section style="margin-top:30px;padding:18px;border-left:3px solid var(--primary);background:var(--bg-secondary)">
@@ -2715,7 +2715,7 @@ export function smartDnsPage(input: {
 }
 
 /** Desktop/Xray view of the shared routing policy. It edits only fields which
- * are actually projected into Bez and the generated macOS Xray profile. */
+ * are actually projected into BezVPN and the generated macOS Xray profile. */
 export function xrayPolicyPage(input: { policy: SmartDnsPolicy }): string {
   const policy = input.policy;
   return page(

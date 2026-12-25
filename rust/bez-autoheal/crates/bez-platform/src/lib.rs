@@ -2,7 +2,6 @@ pub mod adapters;
 pub mod line_state;
 pub mod log_files;
 pub mod persistence;
-pub mod protocol;
 pub mod release_files;
 pub mod runtime_update;
 #[cfg(windows)]
@@ -11,9 +10,8 @@ pub mod ui;
 
 pub use bez_core::{diagnostics, model, policy};
 pub use diagnostics::connection;
-pub use model::{config, endpoints, history, network, tunnels};
+pub use model::{endpoints, network};
 pub use policy::{exit_country, hosts as policy_hosts, routing, site_rules, smart_dns};
-pub use protocol::api;
 pub use ui::{dashboard, tray};
 
 use serde::{Deserialize, Serialize};
@@ -99,35 +97,6 @@ pub fn hosts_plan(edge: Edge, address: &str) -> HostsPlan {
             })
             .collect(),
     }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "camelCase")]
-pub enum MatchKind {
-    Exact,
-    Suffix,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SmartRule {
-    pub domain: String,
-    pub match_kind: MatchKind,
-    pub through: String,
-}
-
-pub fn smart_rules() -> Vec<SmartRule> {
-    let mut rules = BTreeSet::new();
-    rules.insert(("cdn.auth0.com", MatchKind::Exact));
-    rules.insert(("openai.com", MatchKind::Suffix));
-    rules.insert(("chatgpt.com", MatchKind::Suffix));
-    rules
-        .into_iter()
-        .map(|(domain, match_kind)| SmartRule {
-            domain: domain.to_owned(),
-            match_kind,
-            through: "vpn2".to_owned(),
-        })
-        .collect()
 }
 
 pub fn smart_route_for(host: &str) -> Option<&'static str> {
