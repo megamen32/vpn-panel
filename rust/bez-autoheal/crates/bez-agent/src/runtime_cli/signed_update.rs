@@ -47,7 +47,7 @@ impl Found {
     /// The administrator's part takes this version too. The client already has
     /// all the files of it.
     #[cfg(any(target_os = "linux", windows))]
-    pub(super) fn give_to_administrator(&self) -> Result<()> {
+    fn give_to_administrator(&self) -> Result<()> {
         native_cli::full_tunnel::renew(&self.release, |folder| {
             self.lay_list(folder)?;
             for part in [TUNNEL_PROGRAM, TUNNEL] {
@@ -62,7 +62,7 @@ impl Found {
     /// 1.5.0 cannot do it, there the person installs the new package. Says
     /// whether the package has changed.
     #[cfg(not(any(target_os = "linux", windows)))]
-    pub(super) fn give_to_administrator(&self) -> Result<bool> {
+    fn give_to_administrator(&self) -> Result<bool> {
         if self.package_has_it() || !macos::package_renews_itself() {
             return Ok(false);
         }

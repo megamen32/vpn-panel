@@ -4,7 +4,7 @@
 # Protects: nothing goes out from another commit, without the checks, without
 # words for people or without a yes; a release that broke halfway goes on; at
 # the end every place gives the same version.
-# Usage: test-bez-release.sh   (Linux, needs cargo, node and sha256sum)
+# Usage: test-bez-release.sh   (Linux, needs cargo, node, zip, unzip and sha256sum)
 set -euo pipefail
 export LC_ALL=C.UTF-8
 source=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,6 +37,10 @@ done
 export PATH=$work/bin:$PATH
 sum() { sha256sum "$1" | cut -d' ' -f1; }
 size() { stat -c %s "$1"; }
+keep() { # PLATFORM: as GitHub keeps it
+  local folder=$RELEASE_WORLD/artifacts/bezvpn-release-$1
+  rm -f "$folder.zip"; (cd "$folder" && zip -q -r "$folder.zip" .)
+}
 for platform in linux-x64 linux-arm64 macos-x64 macos-arm64 windows-x64 windows-arm64; do
   folder=$RELEASE_WORLD/artifacts/bezvpn-release-$platform ending='' kind=tar.gz; mkdir -p "$folder"/{parts,installer}
   case $platform in windows-*) ending=.exe kind=exe ;; macos-*) kind=pkg ;; esac
@@ -50,6 +54,7 @@ for platform in linux-x64 linux-arm64 macos-x64 macos-arm64 windows-x64 windows-
   echo "{\"schema\":\"bez.runtime.v1\",$same,\"artifacts\":{$list}}" > "$folder/parts/runtime-manifest.json"
   name=BezVPN-$version-$platform.$kind; echo "installer $platform" > "$folder/installer/$name"
   echo "{\"schema\":\"bez.desktop.installer.v1\",$same,\"file\":\"$name\",\"size\":$(size "$folder/installer/$name"),\"sha256\":\"$(sum "$folder/installer/$name")\"}" > "$folder/installer/$name.json"
+  keep "$platform"
 done
 echo "export const BEZ_CLIENT_VERSION = \"$version\";" > "$RELEASE_WORLD/source/src/bez-version.ts"
 changelog() { printf '# Изменения\n\n## %s%s\n\n### Для пользователя\n- Работает на Linux\n\n### Панель\n- Другое\n' "$version" "$1" > "$RELEASE_WORLD/source/CHANGELOG.md"; }
@@ -81,8 +86,20 @@ refused() { # WHAT REASON [ANSWER]
 
 say "Signed on the computer with the key"
 changelog ' — 10 января 2027'; runs success
-config=$work/signer.json release --prepare || fail "nothing was signed"
+# That computer has no `gh`: the builds are carried to it from the other one.
+mkdir "$work/carried"; cp "$RELEASE_WORLD"/artifacts/*.zip "$work/carried/"
+mv "$work/bin/gh" "$work/no-gh"
+carried() { config=$work/signer.json release --prepare --zips "$work/carried"; }
+echo more >> "$work/carried/bezvpn-release-macos-x64.zip"
+if carried; then fail "signed a build that was changed on the way"; fi
+grep -qF "не тот, что собрал GitHub" "$work/answer" || fail "a changed build is not named"
+cp "$RELEASE_WORLD/artifacts/bezvpn-release-macos-x64.zip" "$work/carried/"
+runs failure
+if carried; then fail "signed a build with a failed check"; fi
+runs success
+carried || fail "nothing was signed"
 tail -n 2 "$work/answer"
+mv "$work/no-gh" "$work/bin/gh"
 if config=$work/signer.json release --yes; then fail "released from a computer without the site"; fi
 if release --yes; then fail "released without the key and without signatures"; fi
 grep -qF "здесь нет ключа" "$work/answer" || fail "the lack of the key is not told"
@@ -95,9 +112,9 @@ refused "a version without a date" "нет даты выхода"
 changelog ' — 10 января 2027'
 refused "no yes" "Ничего не выпущено" "нет"
 part=$RELEASE_WORLD/artifacts/bezvpn-release-windows-x64/parts/bezvpn.exe
-cp "$part" "$work/kept"; echo changed >> "$part"; rm -rf "$work/releases"
+cp "$part" "$work/kept"; echo changed >> "$part"; keep windows-x64; rm -rf "$work/releases"
 refused "a program that is not the listed one" "программы не от версии"
-cp "$work/kept" "$part"; rm -rf "$work/releases"
+cp "$work/kept" "$part"; keep windows-x64; rm -rf "$work/releases"
 sed 's/"commit": "1/"commit": "2/' "$signed" > "$work/other.json"
 made=$work/other.json refused "signatures of another build" "из сборки 2"
 sed -E 's/("linux-x64": ")(.)/\1\2\2/; s/("linux-x64": "..)(.*).(",?)$/\1\2\3/' "$signed" > "$work/other.json"

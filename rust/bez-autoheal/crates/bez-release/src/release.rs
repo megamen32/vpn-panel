@@ -5,7 +5,9 @@
 use bez_platform::policy::release::{file_name, newer, parts, PLATFORMS};
 use bez_platform::release_files::{hash, LIST, SIGNATURE};
 use bez_release::places::Places;
-use bez_release::publish::{artifact, assets, builder, changes, next, source_version, Build, Next};
+use bez_release::publish::{
+    archive, artifact, assets, builder, changes, next, source_version, Build, Next,
+};
 use bez_release::signing::{all_for_people, pack, Result, Seal, Signatures};
 use bez_release::site::{give, given, lay_out, Folders, Ready};
 use bez_release::{judge, settled, version, Verdict};
@@ -41,6 +43,10 @@ struct Arguments {
     /// computer without it
     #[arg(long)]
     signatures: Option<PathBuf>,
+    /// Builds that another computer has downloaded (its folder `zips`), for a
+    /// computer without `gh`. Taken only when GitHub itself names the same sums
+    #[arg(long)]
+    zips: Option<PathBuf>,
 }
 /// No secrets in here, only where they lie.
 #[derive(Deserialize)]
@@ -70,30 +76,46 @@ const PAUSE: Duration = Duration::from_secs(30);
 fn say(text: &str) {
     println!("{text}");
 }
-struct GitHub<'a>(&'a str);
+fn output(program: &str, words: &[&str]) -> Result<Vec<u8>> {
+    let output = Command::new(program)
+        .args(words)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("не запускается {program}: {error}"))?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        Err(format!("{program} {}: {}", words[0], reason.trim()).into())
+    }
+}
+struct GitHub<'a> {
+    repository: &'a str,
+    /// Asks like any visitor, without `gh` and without an account.
+    visitor: bool,
+}
 impl GitHub<'_> {
-    fn run(&self, words: &[&str]) -> Result<Vec<u8>> {
-        let output = Command::new("gh")
-            .args(words)
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|error| format!("не запускается gh: {error}"))?;
-        if output.status.success() {
-            Ok(output.stdout)
-        } else {
-            let reason = String::from_utf8_lossy(&output.stderr);
-            Err(format!("gh {}: {}", words[0], reason.trim()).into())
+    fn read(&self, path: &str, kind: &str) -> Result<Vec<u8>> {
+        let address = format!("repos/{}/{path}", self.repository);
+        let kind = format!("Accept: {kind}");
+        if !self.visitor {
+            return output("gh", &["api", "-H", &kind, &address]);
         }
+        let address = format!("https://api.github.com/{address}");
+        let words = "-q --proto =https --fail --silent --show-error --max-time 60 --header";
+        let words = words.split(' ').chain([kind.as_str(), &address]);
+        output("curl", &words.collect::<Vec<_>>())
     }
     fn ask(&self, path: &str) -> Result<Value> {
-        let address = format!("repos/{}/{path}", self.0);
-        Ok(serde_json::from_slice(&self.run(&["api", &address])?)?)
+        Ok(serde_json::from_slice(
+            &self.read(path, "application/vnd.github+json")?,
+        )?)
     }
     fn file(&self, commit: &str, path: &str) -> Result<String> {
-        let address = format!("repos/{}/contents/{path}?ref={commit}", self.0);
-        let raw = "Accept: application/vnd.github.raw+json";
-        Ok(String::from_utf8(self.run(&["api", "-H", raw, &address])?)?)
+        let path = format!("contents/{path}?ref={commit}");
+        let raw = "application/vnd.github.raw+json";
+        Ok(String::from_utf8(self.read(&path, raw)?)?)
     }
     fn commit(&self, name: &str) -> Result<String> {
         let answer = self.ask(&format!("commits/{name}"))?;
@@ -101,12 +123,11 @@ impl GitHub<'_> {
     }
     /// `None` when there is no release at all, or none with a number.
     fn latest(&self) -> Option<String> {
-        let release = self.on(&["release", "view", "--json", "tagName"]).ok()?;
-        let release = serde_json::from_slice::<Value>(&release).ok()?;
-        version(release["tagName"].as_str()?).map(str::to_owned)
+        let release = self.ask("releases/latest").ok()?;
+        version(release["tag_name"].as_str()?).map(str::to_owned)
     }
     fn on(&self, words: &[&str]) -> Result<Vec<u8>> {
-        self.run(&[words, &["--repo", self.0]].concat())
+        output("gh", &[words, &["--repo", self.repository]].concat())
     }
 }
 
@@ -120,6 +141,11 @@ fn checked(github: &GitHub, commit: &str, newest: bool) -> Result<Vec<u64>> {
             Next::Build(runs) => return Ok(runs),
             Next::Stop(failed) => {
                 return Err(format!("проверки не прошли:\n- {}", failed.join("\n- ")).into())
+            }
+            // Without an account nothing can be started, and few questions are
+            // answered in an hour.
+            Next::Start(files) | Next::Wait(files) if github.visitor => {
+                return Err(format!("проверки ещё не закончились: {}", files.join(", ")).into())
             }
             // A run is not listed at once after its start.
             Next::Start(files) if files.iter().any(|file| !started.contains(file)) => {
@@ -149,14 +175,34 @@ fn checked(github: &GitHub, commit: &str, newest: bool) -> Result<Vec<u64>> {
         waited += PAUSE;
     }
 }
+/// The very file that GitHub kept: from `zips` when it lies there already.
+fn kept(github: &GitHub, run: u64, name: &str, zips: &Path) -> Result<PathBuf> {
+    let list = github.ask(&format!("actions/runs/{run}/artifacts?per_page=100"))?;
+    let (id, sum) =
+        archive(&list, name).ok_or_else(|| format!("на GitHub нет сборки {name} или её суммы"))?;
+    let zip = zips.join(format!("{name}.zip"));
+    if !zip.is_file() {
+        if github.visitor {
+            return Err(format!("нет файла {}", zip.display()).into());
+        }
+        let half = zips.join(format!(".{name}.zip"));
+        let path = format!("actions/artifacts/{id}/zip");
+        fs::write(&half, github.read(&path, "application/vnd.github+json")?)?;
+        fs::rename(half, &zip)?;
+    }
+    if hash(&zip)?.1 != sum {
+        return Err(format!("{} не тот, что собрал GitHub", zip.display()).into());
+    }
+    Ok(zip)
+}
 /// What GitHub kept of every system, each in a folder of its own.
-fn download(github: &GitHub, runs: &[u64], built: &Path) -> Result<()> {
+fn download(github: &GitHub, runs: &[u64], zips: &Path, built: &Path) -> Result<()> {
     for platform in PLATFORMS {
         let to = built.join(platform);
         if to.is_dir() {
             continue;
         }
-        say(&format!("Скачиваю сборку {platform}"));
+        say(&format!("Беру сборку {platform}"));
         let at = bez_release::publish::CHECKS
             .iter()
             .position(|file| *file == builder(platform))
@@ -165,16 +211,10 @@ fn download(github: &GitHub, runs: &[u64], built: &Path) -> Result<()> {
         if half.exists() {
             fs::remove_dir_all(&half)?;
         }
+        let zip = kept(github, runs[at], &artifact(platform), zips)?;
         let folder = half.to_str().ok_or("непонятное имя папки")?;
-        github.on(&[
-            "run",
-            "download",
-            &runs[at].to_string(),
-            "--name",
-            &artifact(platform),
-            "--dir",
-            folder,
-        ])?;
+        let zip = zip.to_str().ok_or("непонятное имя файла")?;
+        output("unzip", &["-q", zip, "-d", folder])?;
         fs::rename(half, to)?;
     }
     Ok(())
@@ -349,7 +389,13 @@ fn run(arguments: &Arguments) -> Result<ExitCode> {
         .as_ref()
         .map(|file| Ok::<_, Box<dyn std::error::Error>>(serde_json::from_slice(&fs::read(file)?)?))
         .transpose()?;
-    let github = GitHub(&config.github);
+    if arguments.zips.is_some() && !arguments.prepare {
+        return Err("--zips только вместе с --prepare".into());
+    }
+    let github = GitHub {
+        repository: &config.github,
+        visitor: arguments.zips.is_some(),
+    };
     // A client never goes back, so an older version would reach only new people.
     let here = config.site.as_ref().and_then(|site| given(&site.folders));
     for known in [here, github.latest()].into_iter().flatten() {
@@ -377,13 +423,21 @@ fn run(arguments: &Arguments) -> Result<ExitCode> {
         version: number,
         commit: &commit,
     };
-    let seal = seal(config.key.as_deref(), made, &build)?;
     let runs = checked(&github, &commit, commit == main)?;
     let work = config.work.join(format!("{number}-{commit}"));
     let (built, notes) = (work.join("built"), work.join("notes.md"));
     fs::create_dir_all(&built)?;
     fs::write(&notes, format!("{text}\n"))?;
-    download(&github, &runs, &built)?;
+    let own = work.join("zips");
+    fs::create_dir_all(&own)?;
+    download(
+        &github,
+        &runs,
+        arguments.zips.as_ref().unwrap_or(&own),
+        &built,
+    )?;
+    // After the download: a computer without the key brings the builds to it.
+    let seal = seal(config.key.as_deref(), made, &build)?;
     let (files, signatures) = sign(&build, &seal, &work)?;
     let list = work.join("signatures.json");
     fs::write(&list, serde_json::to_vec_pretty(&signatures)?)?;

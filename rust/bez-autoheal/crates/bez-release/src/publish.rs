@@ -26,6 +26,17 @@ pub fn artifact(platform: &str) -> String {
     format!("bezvpn-release-{platform}")
 }
 
+/// The number and the sum of a kept file, from GitHub's list of them. The sum is
+/// public, so a computer without an account can check a file that came from
+/// anywhere.
+pub fn archive<'a>(list: &'a Value, name: &str) -> Option<(u64, &'a str)> {
+    let found = list["artifacts"]
+        .as_array()?
+        .iter()
+        .find(|file| file["name"] == name && file["expired"] != true)?;
+    let sum = found["digest"].as_str()?.strip_prefix("sha256:")?;
+    Some((found["id"].as_u64()?, sum))
+}
 /// What a person will read about this version. Without it nothing goes out.
 pub fn changes(changelog: &str, version: &str) -> Result<String, String> {
     let mut lines = changelog
@@ -273,6 +284,26 @@ mod tests {
             _ => passed(file),
         };
         assert_eq!(next(&runs(going)), Next::Wait(vec!["ci.yml"]));
+    }
+
+    #[test]
+    fn a_kept_file_is_known_by_its_sum() {
+        let file = |change: Value| {
+            let mut file = json!({"id": 7, "name": "a", "expired": false, "digest": "sha256:ab"});
+            let fields = change.as_object().unwrap().clone();
+            file.as_object_mut().unwrap().extend(fields);
+            json!({"artifacts": [{"id": 1, "name": "b", "digest": "sha256:cd"}, file]})
+        };
+        assert_eq!(archive(&file(json!({})), "a"), Some((7, "ab")));
+        for wrong in [
+            json!({"expired": true}),
+            json!({"digest": null}),
+            json!({"digest": "md5:ab"}),
+            json!({"name": "c"}),
+        ] {
+            assert_eq!(archive(&file(wrong), "a"), None);
+        }
+        assert_eq!(archive(&json!({}), "a"), None);
     }
 
     #[test]

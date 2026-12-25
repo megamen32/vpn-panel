@@ -245,7 +245,8 @@ pub(super) fn upgrade() -> Result<String> {
             return Ok("BezVPN: установлена актуальная версия\n".into());
         };
         if !needed {
-            found.give_to_administrator()?;
+            // The client is this version already, only the system part may not be.
+            found.settle(|| Ok(String::new()))?;
             save_update("checked", Some(manifest), None)?;
             return Ok("BezVPN: установлена актуальная версия\n".into());
         }
