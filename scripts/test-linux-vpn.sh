@@ -178,6 +178,24 @@ END
   if grep 'query\[' "$work/home-names.log" | grep -vE '(server\.example|nas\.lan) '; then fail "the home network heard the name of a site"; fi
   bezvpn off; inside resolvectl flush-caches
   asks blocked.example router || fail "the earlier DNS did not return"
+  # The resolver never learns of the tunnel: Smart DNS must not say that it works.
+  inside sh -c 'cat > /run/slow' <<'END'
+#!/bin/sh
+case "$*" in "dns bezvpn0") ;; *" bezvpn0 "*) exit 0;; esac
+exec /run/resolvectl "$@"
+END
+  reason=$(bezvpn connection smart-dns 2>&1) && fail "Smart DNS says that it works while names go past it"
+  [[ $reason == *"имена сайтов"* ]] || fail "the reason is not named: $reason"
+  says_smart_dns && fail "the page says that Smart DNS is on"
+  inside resolvectl flush-caches; asks blocked.example router || fail "the ordinary internet is not back after the refusal"
+  # The full VPN lets no question out by itself, with the kill switch as well.
+  for switch in off on; do
+    bezvpn vpn kill-switch $switch; bezvpn connection vpn --unverified; inside resolvectl flush-caches; : > "$work/home-names.log"
+    inside curl --silent --max-time 4 --noproxy '*' --output /dev/null http://blocked.example/ || true
+    if grep 'query\[' "$work/home-names.log" | grep -vE '(server\.example|nas\.lan) '; then fail "the home network heard the name of a site, kill switch $switch"; fi
+    bezvpn off
+  done
+  bezvpn vpn kill-switch off
   inside systemctl stop systemd-resolved
   inside sh -c "rm /etc/resolv.conf; echo 'nameserver 10.50.0.1' > /etc/resolv.conf"
 fi

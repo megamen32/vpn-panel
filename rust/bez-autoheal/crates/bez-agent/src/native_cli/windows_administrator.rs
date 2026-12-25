@@ -52,7 +52,8 @@ pub(super) fn on(request: &[u8]) -> Result<()> {
         return Err(format!("полный VPN не включился: {reason}. Интернет закрыт, потому что включён kill switch, BezVPN продолжает пробовать").into());
     }
     off()?;
-    Err(format!("полный VPN не включился: {reason}").into())
+    let mode = asked.names.as_ref().map_or("полный VPN", |_| "Smart DNS");
+    Err(format!("{mode} не включился: {reason}").into())
 }
 /// A service that finds no wish opens whatever the kill switch had closed and
 /// ends. It is asked every time: a crash may have left the doors shut.

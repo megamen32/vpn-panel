@@ -67,6 +67,29 @@ fn sing_box(path: &str) -> Result<Vec<u8>> {
     Ok(engine)
 }
 
+/// Where the names of sites go once the tunnel's card is up.
+#[cfg_attr(windows, allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Names {
+    GoThrough,
+    GoPast,
+    /// Nobody here can tell, and nobody has to learn of the card.
+    Unwatched,
+}
+/// Smart DNS that does not get the questions would only look as if it worked.
+fn names_go_through(deadline: Instant, look: impl Fn() -> Names) -> Result<()> {
+    loop {
+        match look() {
+            Names::GoThrough => return Ok(()),
+            _ if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            Names::Unwatched => return Ok(()),
+            Names::GoPast => {
+                return Err("система не передала имена сайтов в туннель (systemd-resolved)".into())
+            }
+        }
+    }
+}
+
 /// Whom this computer asks for names. Only Smart DNS has to know them.
 fn resolvers(request: &Request) -> BTreeSet<IpAddr> {
     if request.names.is_none() {
@@ -132,10 +155,9 @@ impl Tunnel {
         if request.kill_switch {
             doors.keep_shut(request.socks_port)?;
         }
-        // A resolver that never learns of the card must not stop the tunnel.
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !system::names_ready() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(50));
+        // In the full VPN the guard closes the way to every other resolver.
+        if request.names.is_some() {
+            names_go_through(Instant::now() + Duration::from_secs(3), system::names)?;
         }
         Ok(tunnel)
     }
@@ -241,4 +263,28 @@ fn serve(stop: impl Fn(Duration) -> bool) -> Result<()> {
     }
     drop(tunnel);
     report(&asked, "off", None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    // Protects: Smart DNS never says that it works while names go past it.
+    #[test]
+    fn smart_dns_opens_only_with_the_names() {
+        let soon = || Instant::now() + Duration::from_millis(120);
+        let asked = Cell::new(0);
+        let late = || {
+            asked.set(asked.get() + 1);
+            if asked.get() < 2 {
+                Names::GoPast
+            } else {
+                Names::GoThrough
+            }
+        };
+        assert!(names_go_through(soon(), late).is_ok());
+        assert!(names_go_through(soon(), || Names::GoPast).is_err());
+        assert!(names_go_through(soon(), || Names::Unwatched).is_ok());
+    }
 }

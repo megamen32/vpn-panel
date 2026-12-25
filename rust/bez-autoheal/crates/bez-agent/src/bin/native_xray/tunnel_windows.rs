@@ -1,6 +1,6 @@
 //! Windows: a service of the system carries the tunnel. The user it was
 //! installed for may start and stop it and leave a wish in one folder.
-use super::{Result, PROTOCOL};
+use super::{Names, Result, PROTOCOL};
 use crate::windows_job::Job;
 use bez_core::policy::doors::doors;
 use bez_core::policy::full_tunnel::{Request, System, CARD, LONGEST_REQUEST};
@@ -114,8 +114,8 @@ pub(super) fn card_ready() -> bool {
     windows_network::card_exists(CARD)
 }
 /// The card comes with its name server.
-pub(super) fn names_ready() -> bool {
-    true
+pub(super) fn names() -> Names {
+    Names::GoThrough
 }
 /// The card and all its settings go away together with sing-box, only the kill
 /// switch stays until somebody opens it.

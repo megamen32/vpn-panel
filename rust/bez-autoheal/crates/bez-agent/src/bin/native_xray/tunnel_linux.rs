@@ -1,5 +1,5 @@
 //! Linux: systemd keeps the service, `ip` and `nft` hold what must not leave.
-use super::{read_request, Result, PROTOCOL};
+use super::{read_request, Names, Result, PROTOCOL};
 use bez_core::policy::full_tunnel::{self as rules, Request, System, CARD, CLOSED};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -172,18 +172,16 @@ pub(super) fn card_ready() -> bool {
 }
 /// sing-box tells systemd-resolved of its card in the background. Until then a
 /// name still goes to the home network, and a site gets the address from there.
-pub(super) fn names_ready() -> bool {
-    if !Path::new("/run/systemd/resolve").is_dir() {
-        return true;
-    }
+pub(super) fn names() -> Names {
+    let resolver = Path::new("/run/systemd/resolve").is_dir();
     match tool("resolvectl") {
-        Ok(program) => resolver_knows_card(&resolver_answer(&program).unwrap_or_default()),
+        Ok(program) if resolver => names_by(resolver_answer(&program).as_deref()),
         // sing-box needs the same program, so nothing would come later either.
-        Err(_) => true,
+        _ => Names::Unwatched,
     }
 }
-/// What the resolver says about the card. It is not waited for longer than a
-/// second: a resolver that has been stopped may never answer.
+/// What the resolver says about the card. It is not waited for longer than
+/// three seconds: a resolver that has been stopped may never answer.
 fn resolver_answer(program: &Path) -> Option<String> {
     let mut asked = Command::new(program)
         .args(["dns", CARD])
@@ -193,7 +191,7 @@ fn resolver_answer(program: &Path) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + Duration::from_secs(3);
     while matches!(asked.try_wait(), Ok(None)) {
         if Instant::now() >= deadline {
             let _ = asked.kill();
@@ -202,13 +200,15 @@ fn resolver_answer(program: &Path) -> Option<String> {
     }
     let mut answer = String::new();
     asked.stdout.take()?.read_to_string(&mut answer).ok()?;
-    Some(answer)
+    asked.wait().ok()?.success().then_some(answer)
 }
 /// Pure: `Link 6 (bezvpn0): 172.19.0.2` names a server for the card.
-fn resolver_knows_card(answer: &str) -> bool {
-    answer
-        .split_once("):")
-        .is_some_and(|(_, servers)| !servers.trim().is_empty())
+fn names_by(answer: Option<&str>) -> Names {
+    match answer.map(|text| text.split_once("):").map_or("", |(_, servers)| servers)) {
+        None => Names::Unwatched,
+        Some(servers) if servers.trim().is_empty() => Names::GoPast,
+        Some(_) => Names::GoThrough,
+    }
 }
 
 fn ip(rule: &[String]) -> Result<()> {
@@ -420,7 +420,8 @@ fn on() -> Result<()> {
         ));
     }
     off()?;
-    Err(format!("полный VPN не включился: {reason}"))
+    let mode = request.names.map_or("полный VPN", |_| "Smart DNS");
+    Err(format!("{mode} не включился: {reason}"))
 }
 fn off() -> Result<()> {
     if Path::new(UNIT).exists() {
@@ -521,12 +522,17 @@ pub fn execute(arguments: &[&str]) -> Result<()> {
 mod tests {
     use super::*;
 
-    // Protects: "connected" is not said while names still go past the tunnel.
+    // Protects: "connected" is not said while names still go past the tunnel,
+    // and a computer without this resolver is not refused.
     #[test]
-    fn a_resolver_that_does_not_know_the_card_yet_is_waited_for() {
-        assert!(!resolver_knows_card(""));
-        assert!(!resolver_knows_card("Link 6 (bezvpn0):\n"));
-        assert!(resolver_knows_card("Link 6 (bezvpn0): 172.19.0.2\n"));
+    fn the_resolver_says_whether_names_go_through() {
+        assert_eq!(names_by(Some("Link 6 (bezvpn0):\n")), Names::GoPast);
+        assert_eq!(names_by(Some("")), Names::GoPast);
+        assert_eq!(
+            names_by(Some("Link 6 (bezvpn0): 172.19.0.2\n")),
+            Names::GoThrough
+        );
+        assert_eq!(names_by(None), Names::Unwatched);
     }
 
     // Protects: the client gets no right beyond its own four commands.
