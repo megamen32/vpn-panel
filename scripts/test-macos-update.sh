@@ -14,7 +14,7 @@ export LC_ALL=en_US.UTF-8
 build=$(cd "$1" && pwd)
 . "$(dirname "$0")/fixtures/mac-computer.sh"
 platform=$(< "$build/platform") first=$(< "$build/commit") second=$(printf '2%.0s' {1..40})
-helper=/Library/PrivilegedHelperTools/com.bezrabotnyi.bez
+helper=/Library/PrivilegedHelperTools/com.bezrabotnyi.bezvpn
 # The site gives what this name leads to.
 releases=$work/releases
 
@@ -76,6 +76,16 @@ soon 30 page / || fail "the page of 1.4.4 does not answer"
 [[ $(page /api/v1/state) == *1ab74457f6a24ae40752fe5f4e89ea87deed71a1* ]] || fail "this page is not the one of 1.4.4"
 kept() { (cd "$state" && cat state endpoint && grep -o '"configToken":"[^"]*"' native-client.json); }
 before=$(kept)
+# Its own service for names, with a program that needs no settings.
+names=com.bezrabotnyi.bez-smart-dns
+sudo tee "/Library/LaunchDaemons/$names.plist" >/dev/null <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>$names</string><key>RunAtLoad</key><true/>
+<key>ProgramArguments</key><array><string>/bin/sleep</string><string>100000</string></array></dict></plist>
+END
+sudo launchctl bootstrap system "/Library/LaunchDaemons/$names.plist"
+sudo launchctl print "system/$names" >/dev/null || fail "the service of 1.4.4 does not run"
 
 say "One package makes it this version and keeps everything"
 mkdir -p "$HOME/Downloads"
@@ -85,22 +95,31 @@ install_package "$HOME/Downloads/BezVPN.pkg"
 soon 30 page_is "$first" || fail "the page is not the one of this version"
 [[ $(kept) == "$before" ]] || fail "the package changed the settings: $before -> $(kept)"
 [[ ! -e /Applications/Bez.app && -x /Applications/BezVPN.app/Contents/MacOS/BezVPN ]] || fail "the application of 1.4.4 stays"
-if [[ -n $(sudo find "$system" \( -iname '*python*' -o -name '*network-control*' -o -name 'smart-dns-preferences*' \) -print) ]]; then fail "a program of 1.4.4 stays"; fi
+if [[ -n $(sudo find "$system" \( -iname '*python*' -o -name '*network-control*' -o -name 'smart-dns-preferences*' -o -path '*/runtime/bez' -o -path '*/runtime/bez-*' \) -print) ]]; then fail "a program of 1.4.4 stays"; fi
+earlier_services() { launchctl list | grep -E 'com\.bezrabotnyi\.bez-(web|tray|auto-update)$' || ls "$HOME/Library/LaunchAgents" | grep -E '^com\.bezrabotnyi\.bez-(web|tray|auto-update)\.plist$'; }
+no_earlier_services() { ! earlier_services > /dev/null; }
+names=com.bezrabotnyi.bezvpn-smart-dns
+sudo launchctl print "system/$names" | grep -q 'state = running' || fail "the service for names stopped with its earlier name"
+if sudo ls /Library/LaunchDaemons /Library/PrivilegedHelperTools /private/etc/sudoers.d | grep -E '^(com\.bezrabotnyi\.bez([.-].*)?|zz-bez-vpn)$'; then fail "a system part of 1.4.4 stays"; fi
+sudo launchctl bootout "system/$names"; sudo rm "/Library/LaunchDaemons/$names.plist"
+soon 20 no_earlier_services || fail "a service of 1.4.4 stays: $(earlier_services)"
 "$bez" auto-update off || fail "auto-update off"
 "$bez" connection local --unverified || fail "the client does not connect"
 soon 10 through_proxy || fail "no page opens through the client"
 [[ $(installed) == "$first" ]] && package_is "$first" || fail "the old version is not the old one"
 before=$(settings)
-sudo grep -F "$helper renewal-check, $helper renew" /private/etc/sudoers.d/zz-bez-vpn >/dev/null || fail "no right to renew"
+sudo grep -F "$helper renewal-check, $helper renew" /private/etc/sudoers.d/zz-bezvpn >/dev/null || fail "no right to renew"
+
+launchctl list | grep -qE 'com\.bezrabotnyi\.bez$' && fail "the engine has the service of 1.4.4"
 
 say "Wrong versions"
 publish stranger 99.0.0 "$second" "$build/new"
 refused "a stranger's version" "не подписано BezVPN"
 lay "$build/new"; offer "a stranger's version" "не подписано BezVPN" "$given"
 publish release 99.0.0 "$second" "$build/new"
-tr '#' '%' < "$build/new/bez-setup-root" > "$releases/files/$(sum "$build/new/bez-setup-root")"
+tr '#' '%' < "$build/new/bezvpn-setup" > "$releases/files/$(sum "$build/new/bezvpn-setup")"
 refused "a system file that is not the signed one" "не тот, что подписан"
-lay "$build/new"; echo 'touch /tmp/taken-over' >> "$given/bez-setup-root"
+lay "$build/new"; echo 'touch /tmp/taken-over' >> "$given/bezvpn-setup"
 offer "a system file that is not the signed one" "не тот, что подписан" "$given"
 lay "$build/new"; ln -sf /etc/master.passwd "$given/sing-box"
 offer "a link instead of a file" "не читается" "$given"
@@ -110,14 +129,14 @@ publish release 0.9.0 "$(printf '3%.0s' {1..40})" "$build/new"
 [[ $(installed) == "$first" ]] && package_is "$first" || fail "an older version is taken"
 lay "$build/new"; offer "an older version" "старше установленной" "$given"
 cp -R "$build/new" "$work/lame"
-printf '#!/bin/bash\necho "nothing works" >&2\nexit 1\n' > "$work/lame/bez-setup-root"
+printf '#!/bin/bash\necho "nothing works" >&2\nexit 1\n' > "$work/lame/bezvpn-setup"
 publish release 99.0.0 "$second" "$work/lame"
 refused "a system part that does not settle in" "прежняя возвращена"
 sudo -k -n "$helper" check || fail "the old system part does not work any more"
 
 say "A client that does not start takes the system part back"
 cp -R "$build/new" "$work/no-tray"
-printf '#!/bin/bash\nexit 1\n' > "$work/no-tray/bez-tray"
+printf '#!/bin/bash\nexit 1\n' > "$work/no-tray/bezvpn-tray"
 publish release 99.0.0 "$second" "$work/no-tray"
 if "$bez" upgrade; then fail "taken: a client that does not start"; fi
 [[ $(installed) == "$first" ]] && package_is "$first" && tidy || fail "one half of the bad version is left"

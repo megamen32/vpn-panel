@@ -9,8 +9,8 @@ import {agentOnlyCore, artifactFilename, components, pinnedRootArtifacts, rootCo
 
 test("Windows uses the same four native components with executable filesystem names", () => {
   assert.deepEqual(components, ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"]);
-  assert.equal(artifactFilename("windows-x64", "bez"), "bez.exe");
-  assert.equal(artifactFilename("macos-arm64", "bez"), "bez");
+  assert.equal(artifactFilename("windows-x64", "bez"), "bezvpn.exe");
+  assert.equal(artifactFilename("macos-arm64", "bez"), "bezvpn");
   assert.throws(() => artifactFilename("windows-x64", "../config"));
   assert.equal(rustTarget("windows-x64"), "x86_64-pc-windows-msvc");
   assert.equal(rustTarget("windows-x64", "x86_64-pc-windows-gnu"), "x86_64-pc-windows-gnu");
@@ -23,7 +23,7 @@ test("packaging verifies all native bytes and exact release identity before embe
   const artifacts: Record<string, {sha256: string; bytes: number}> = {};
   for (const name of components) {
     const bytes = Buffer.from("native fixture " + name);
-    await writeFile(path.join(directory, name + ".exe"), bytes);
+    await writeFile(path.join(directory, artifactFilename(platform, name)), bytes);
     artifacts[name] = {sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length};
   }
   const manifest = {schema: "bez.runtime.v1", sourceCommit: commit, platform, version, artifacts};
@@ -36,7 +36,7 @@ test("packaging verifies all native bytes and exact release identity before embe
     await writeFile(metadata, JSON.stringify({...manifest, artifacts: {...artifacts, config: artifacts.bez}}));
     await assert.rejects(verifyRuntimeFiles(directory), /contract/);
     await writeFile(metadata, JSON.stringify(manifest));
-    await writeFile(path.join(directory, "bez-native-dns.exe"), "corrupt");
+    await writeFile(path.join(directory, "bezvpn-dns.exe"), "corrupt");
     await assert.rejects(verifyRuntimeFiles(directory), /artifact verification/);
   } finally { await rm(directory, {recursive: true, force: true}); }
 });
@@ -62,7 +62,7 @@ test("a release reuses the packaged root executables while their sources are unc
     const pinned = await pinnedRootArtifacts({commit, platform, from: directory, diff: unchanged});
     assert.deepEqual(Object.keys(pinned), rootComponents);
     for (const name of rootComponents) {
-      assert.equal(pinned[name].file, path.join(directory, name));
+      assert.equal(pinned[name].file, path.join(directory, artifactFilename(platform, name)));
       assert.equal(pinned[name].sha256, manifest.artifacts[name].sha256);
     }
     assert.deepEqual(asked, [[packaged, commit, ...rootInputs]]);
@@ -70,7 +70,7 @@ test("a release reuses the packaged root executables while their sources are unc
     const changed = async () => "rust/bez-autoheal/crates/bez-agent/src/bin/native_dns/macos.rs\n";
     await assert.rejects(pinnedRootArtifacts({commit, platform, from: directory, diff: changed}), /Root components changed/);
     await assert.rejects(pinnedRootArtifacts({commit, platform: "macos-x64", from: directory, diff: unchanged}), /identity/);
-    await writeFile(path.join(directory, "bez-native-xray"), "tampered");
+    await writeFile(path.join(directory, "bezvpn-engine"), "tampered");
     await assert.rejects(pinnedRootArtifacts({commit, platform, from: directory, diff: unchanged}), /artifact verification/);
   } finally { await rm(directory, {recursive: true, force: true}); }
 });

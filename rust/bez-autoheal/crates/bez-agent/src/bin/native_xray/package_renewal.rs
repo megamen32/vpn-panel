@@ -8,7 +8,7 @@
 //! returns when the client of the new version does not work: the client asks for
 //! that right after the update, later the old version is not to be had.
 use super::Result;
-use bez_core::policy::release::{parts, Release};
+use bez_core::policy::release::{disk_name, parts, Release};
 use bez_platform::release_files::{self, read_plain};
 use bez_platform::runtime_update::{self, host_platform};
 use std::ffi::CString;
@@ -167,7 +167,7 @@ fn lay(release: &Release, folder: &Path, current: &Path, next: &Path) -> Result<
     for part in parts(&release.platform) {
         let bytes = release_files::offered_part(release, part, folder, read_plain)?;
         let mode = if part.ends_with(".dat") { 0o644 } else { 0o755 };
-        write(&next.join(part), &bytes, mode)?;
+        write(&next.join(disk_name(part)), &bytes, mode)?;
     }
     let manifest = serde_json::to_vec_pretty(&release_files::manifest(release))
         .map_err(|error| error.to_string())?;
@@ -259,7 +259,7 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
             let runtime = root.join("support").join(CURRENT);
             fs::create_dir_all(&runtime).unwrap();
-            for (name, text) in [("bez", "old"), ("site", "https://site"), ("gone", "old")] {
+            for (name, text) in [("bezvpn", "old"), ("site", "https://site"), ("gone", "old")] {
                 fs::write(runtime.join(name), text).unwrap();
             }
             let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
@@ -273,7 +273,7 @@ mod tests {
             let parts = parts(platform)
                 .map(|part| {
                     let text = format!("{part} {version}");
-                    fs::write(folder.join(part), &text).unwrap();
+                    fs::write(folder.join(disk_name(part)), &text).unwrap();
                     let sha256 = runtime_update::hash_bytes(text.as_bytes());
                     let bytes = text.len() as u64;
                     let part_of = bez_core::policy::release::Part { sha256, bytes };
@@ -338,7 +338,7 @@ mod tests {
     fn a_signed_version_takes_the_place_whole() {
         let world = World::new("package");
         world.renew(&world.offer("1.5.1"), starts, fine).unwrap();
-        assert_eq!(world.holds("bez").as_deref(), Some("bez 1.5.1"));
+        assert_eq!(world.holds("bezvpn").as_deref(), Some("bez 1.5.1"));
         assert_eq!(world.holds("site").as_deref(), Some("https://site"));
         assert_eq!(world.holds("gone"), None);
         let runtime = world.root.join("support").join(CURRENT);
@@ -357,24 +357,24 @@ mod tests {
         let renewed = || world.renew(&world.offer("1.5.1"), starts, fine).unwrap();
         renewed();
         back(&support, fine).unwrap();
-        assert_eq!(world.holds("bez").as_deref(), Some("old"));
+        assert_eq!(world.holds("bezvpn").as_deref(), Some("old"));
         assert!(world.is_clean());
         assert!(back(&support, fine).unwrap_err().contains("уже нет"));
 
         renewed();
         let error = back(&support, |runtime| {
-            let inside = fs::read_to_string(runtime.join("bez")).unwrap();
+            let inside = fs::read_to_string(runtime.join("bezvpn")).unwrap();
             (inside != "old").then_some(()).ok_or("не хочу".into())
         });
         assert!(error.unwrap_err().contains("осталась новая: не хочу"));
-        assert_eq!(world.holds("bez").as_deref(), Some("bez 1.5.1"));
+        assert_eq!(world.holds("bezvpn").as_deref(), Some("bez 1.5.1"));
 
         let long_ago = SystemTime::now() - WAY_BACK - Duration::from_secs(5);
         let before = File::open(support.join(BEFORE)).unwrap();
         before.set_modified(long_ago).unwrap();
         let error = back(&support, |_| panic!("too late")).unwrap_err();
         assert!(error.contains("уже не возвращается"), "{error}");
-        assert_eq!(world.holds("bez").as_deref(), Some("bez 1.5.1"));
+        assert_eq!(world.holds("bezvpn").as_deref(), Some("bez 1.5.1"));
         assert!(world.is_clean());
     }
 
@@ -384,7 +384,7 @@ mod tests {
         let seen = RefCell::new(Vec::new());
         let error = world
             .renew(&world.offer("1.5.1"), starts, |runtime| {
-                let inside = fs::read_to_string(runtime.join("bez")).unwrap();
+                let inside = fs::read_to_string(runtime.join("bezvpn")).unwrap();
                 let new = inside != "old";
                 seen.borrow_mut().push(inside);
                 if new {
@@ -396,12 +396,12 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("прежняя возвращена: не хочу"), "{error}");
         assert_eq!(*seen.borrow(), ["bez 1.5.1", "old"]);
-        assert_eq!(world.holds("bez").as_deref(), Some("old"));
+        assert_eq!(world.holds("bezvpn").as_deref(), Some("old"));
         assert!(world.is_clean());
         let lame = |_: &Path, _: &Release| Err("сломано".into());
         let nothing = |_: &Path| -> Result<()> { panic!("nothing has changed yet") };
         assert!(world.renew(&world.offer("1.5.1"), lame, nothing).is_err());
-        assert_eq!(world.holds("bez").as_deref(), Some("old"));
+        assert_eq!(world.holds("bezvpn").as_deref(), Some("old"));
         assert!(world.is_clean());
     }
 
@@ -423,18 +423,18 @@ mod tests {
         let refused = |offer: &Path| world.renew(offer, starts, never).unwrap_err();
         assert!(refused(&world.offer("1.4.9")).contains("старше"));
         let offer = world.offer("1.5.1");
-        fs::write(offer.join("bez-tray"), "bez-tray 6.6.6").unwrap();
+        fs::write(offer.join("bezvpn-tray"), "bez-tray 6.6.6").unwrap();
         assert!(refused(&offer).contains("не тот, что подписан"));
         let offer = world.offer("1.5.1");
-        fs::remove_file(offer.join("bez")).unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", offer.join("bez")).unwrap();
+        fs::remove_file(offer.join("bezvpn")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", offer.join("bezvpn")).unwrap();
         assert!(refused(&offer).contains("не читается"));
         let offer = world.offer("1.5.1");
         let list = offer.join(release_files::LIST);
         let changed = fs::read_to_string(&list).unwrap().replace("1.5.1", "1.5.2");
         fs::write(&list, changed).unwrap();
         assert!(refused(&offer).contains("не подписано"));
-        assert_eq!(world.holds("bez").as_deref(), Some("old"));
+        assert_eq!(world.holds("bezvpn").as_deref(), Some("old"));
         assert!(world.is_clean());
     }
 }

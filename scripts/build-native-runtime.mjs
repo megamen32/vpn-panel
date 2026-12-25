@@ -8,6 +8,9 @@ import {fileURLToPath,pathToFileURL} from "node:url";
 const run=promisify(execFile);
 const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 export const components=["bez","bez-tray","bez-native-xray","bez-native-dns"];
+// The names in the manifest stay the ones that clients of 1.4 know; on the disk
+// and among the processes the programs carry the name of BezVPN.
+export const programNames={"bez":"bezvpn","bez-tray":"bezvpn-tray","bez-native-xray":"bezvpn-engine","bez-native-dns":"bezvpn-dns"};
 export const rootComponents=["bez-native-xray","bez-native-dns"];
 const workspace="rust/bez-autoheal";
 // Modules of the decision core that only the unprivileged agent uses. A change
@@ -36,7 +39,7 @@ export function parseArgs(args){
 }
 export function artifactFilename(platform, name) {
  if(!components.includes(name)||!Object.hasOwn(targets,platform))throw Error("Unknown native runtime artifact/platform");
- return name+(platform.startsWith("windows-")?".exe":"");
+ return programNames[name]+(platform.startsWith("windows-")?".exe":"");
 }
 export function rustTarget(platform, requested) {
  const expected=Object.hasOwn(targets,platform)?targets[platform]:null;
@@ -96,7 +99,7 @@ export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDi
  try{
   const artifacts={};
   for(const name of components){
-   const source=pinned[name]?.file??path.join(cargoTarget,target,"release",name+(platform.startsWith("windows")?".exe":""));
+   const source=pinned[name]?.file??path.join(cargoTarget,target,"release",artifactFilename(platform,name));
    const destination=path.join(stage,artifactFilename(platform,name));
    await copyFile(source,destination);await chmod(destination,0o755);
    const handle=await open(destination,"r+");try{await handle.sync();}finally{await handle.close();}

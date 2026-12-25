@@ -15,7 +15,7 @@ export const macosPrimarySmartDnsPython = String.raw`def system_dns_applied():
             re.findall(r"(?m)^\s*port\s*:\s*(\d+)", primary) == ["${BEZ_DNS_RESOLVER_PORT}"])
 `;
 
-/** Legacy rollback/test fixture. New installations execute bez-native-dns directly. */
+/** Legacy rollback/test fixture. New installations execute bezvpn-dns directly. */
 export const macosSmartDnsController = String.raw`import fcntl
 import ipaddress
 import json
@@ -449,7 +449,7 @@ export const nativeDnsHelperShell = String.raw`bez_native_dns_trusted() (
     [[ "$uid" == 0 && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
     (( (8#$mode & 0022) == 0 )) || return 1
   done
-  path="$support/runtime/bez-native-dns"
+  path="$support/runtime/bezvpn-dns"
   [[ -f "$path" && ! -L "$path" && -x "$path" ]] || return 1
   metadata="$(stat -f '%u:%Lp' "$path")" || return 1
   IFS=: read -r uid mode <<< "$metadata"
@@ -459,27 +459,27 @@ export const nativeDnsHelperShell = String.raw`bez_native_dns_trusted() (
 case "$1" in
   tailscale-smart-status|tailscale-smart-plan|tailscale-smart-apply|tailscale-smart-restore)
     bez_native_dns_trusted || { echo "bez: untrusted native Tailscale Smart controller" >&2; exit 1; }
-    exec "$support/runtime/bez-native-dns" "$1" --owner-uid __BEZ_PROXY_UID__
+    exec "$support/runtime/bezvpn-dns" "$1" --owner-uid __BEZ_PROXY_UID__
     ;;
   proxy-capabilities|proxy-on|proxy-off)
     bez_native_dns_trusted || { echo "bez: untrusted native proxy controller" >&2; exit 1; }
-    exec "$support/runtime/bez-native-dns" "$1" --owner-uid __BEZ_PROXY_UID__
+    exec "$support/runtime/bezvpn-dns" "$1" --owner-uid __BEZ_PROXY_UID__
     ;;
   vpn-on|vpn-off)
     bez_native_dns_trusted || { echo "bez: untrusted native VPN controller" >&2; exit 1; }
-    exec "$support/runtime/bez-native-dns" "$1" --owner-uid __BEZ_PROXY_UID__
+    exec "$support/runtime/bezvpn-dns" "$1" --owner-uid __BEZ_PROXY_UID__
     ;;
   hosts-vpn2|hosts-vusa|hosts-fin|hosts-off|hosts-confirm-vpn2|hosts-confirm-vusa|hosts-confirm-fin)
     bez_native_dns_trusted || { echo "bez: untrusted native hosts controller" >&2; exit 1; }
-    exec "$support/runtime/bez-native-dns" "$1" --owner-uid __BEZ_PROXY_UID__
+    exec "$support/runtime/bezvpn-dns" "$1" --owner-uid __BEZ_PROXY_UID__
     ;;
   dns-port-check|dns-guard-check)
     bez_native_dns_trusted || { echo "bez: untrusted native DNS controller" >&2; exit 1; }
-    exec "$support/runtime/bez-native-dns" check --owner-uid __BEZ_PROXY_UID__
+    exec "$support/runtime/bezvpn-dns" check --owner-uid __BEZ_PROXY_UID__
     ;;
   dns-on|dns-off|dns-service-on|dns-service-off|dns-sync-hosts|dns-health-config)
     bez_native_dns_trusted || { echo "bez: untrusted native DNS controller" >&2; exit 1; }
-    exec "$support/runtime/bez-native-dns" "${"$"}{1#dns-}" --owner-uid __BEZ_PROXY_UID__
+    exec "$support/runtime/bezvpn-dns" "${"$"}{1#dns-}" --owner-uid __BEZ_PROXY_UID__
     ;;
 esac
 `;

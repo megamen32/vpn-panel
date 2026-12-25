@@ -45,9 +45,9 @@ pub(crate) fn verify_privileged_runtime(manifest: &Manifest, candidate: &Path) -
     let package = Path::new(ROOT_PACKAGE);
     trusted_packaged_file(&package.join(runtime_update::MANIFEST))?;
     let installed = runtime_update::read_manifest(package)?;
-    ROOT_COMPONENTS
-        .iter()
-        .try_for_each(|name| trusted_packaged_file(&package.join(name)))?;
+    ROOT_COMPONENTS.iter().try_for_each(|name| {
+        trusted_packaged_file(&runtime_update::artifact_path(package, name))
+    })?;
     changed_root_components(manifest, &installed)
         .and_then(|changed| {
             changed.into_iter().try_for_each(|name| {
@@ -118,7 +118,10 @@ pub(super) fn same_root_program(
     if runtime_update::hash_bytes(&candidate_bytes) != recorded.sha256 {
         return Err(format!("runtime artifact verification failed: {name}").into());
     }
-    let packaged_bytes = read_small(&package.join(name), MAX_ROOT_BYTES)?;
+    let packaged_bytes = read_small(
+        &runtime_update::artifact_path(package, name),
+        MAX_ROOT_BYTES,
+    )?;
     let packaged = installed
         .artifacts
         .get(name)

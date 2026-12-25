@@ -200,7 +200,18 @@ fn sign(build: &Build, key: &Path, work: &Path) -> Result<Vec<PathBuf>> {
         let installer = verify(build, platform, &folder, &known)?;
         let key = key.to_str().ok_or("непонятное имя ключа")?;
         let files = folder.join("parts");
-        pack(key, build.version, build.commit, platform, &files, &signed)?;
+        let package = platform
+            .starts_with("macos-")
+            .then_some(installer.as_path());
+        pack(
+            key,
+            build.version,
+            build.commit,
+            platform,
+            &files,
+            &signed,
+            package,
+        )?;
         say(&format!(
             "{platform}: проверено, файлов {}",
             parts(platform).count()

@@ -618,6 +618,12 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             loop {
                 interval.tick().await;
                 let _ = tokio::task::spawn_blocking(native_cli::shorten_logs).await;
+                #[cfg(target_os = "macos")]
+                if let Ok(Err(error)) =
+                    tokio::task::spawn_blocking(runtime_cli::forget_old_updater).await
+                {
+                    eprintln!("the update service of 1.4 stays: {error}");
+                }
             }
         })
     });
@@ -625,7 +631,7 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     let watch = (port == web::DEFAULT_WEB_PORT).then(|| {
         tokio::spawn(async {
             let _ = tokio::task::spawn_blocking(native_cli::begin_connection_watch).await;
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             if let Ok(Err(error)) = tokio::task::spawn_blocking(runtime_cli::keep_command).await {
                 eprintln!("the command `bezvpn` is not there: {error}");
             }

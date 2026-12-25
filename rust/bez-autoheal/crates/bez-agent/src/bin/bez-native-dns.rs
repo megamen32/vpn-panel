@@ -15,7 +15,7 @@ fn main() {
     let result = if args == ["validate-health"] {
         validate_health()
     } else if args == ["--help"] {
-        println!("bez-native-dns validate-health | <check|on|off|service-on|service-off|sync-hosts|health|health-config|hosts-*|proxy-*|vpn-on|vpn-off|tailscale-smart-*> --owner-uid <uid>");
+        println!("bezvpn-dns validate-health | <check|on|off|service-on|service-off|sync-hosts|health|health-config|hosts-*|proxy-*|vpn-on|vpn-off|tailscale-smart-*> --owner-uid <uid>");
         Ok(0)
     } else {
         #[cfg(target_os = "macos")]

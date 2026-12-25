@@ -1,11 +1,21 @@
 //! macOS: launchd, the privileged helper, system proxy, Smart DNS and tunnels.
 //! Policy, selection and probing stay in the modules every system shares.
 use super::*;
-use bez_platform::adapters::macos_xray::NATIVE_XRAY_READY_TIMEOUT;
+use bez_platform::adapters::macos_xray::{
+    DNS_SERVICE, HELPER, NATIVE_XRAY_READY_TIMEOUT, TUNNEL_SERVICE,
+};
+use bez_platform::policy::release::is_program;
 
-const HELPER: &str = "/Library/PrivilegedHelperTools/com.bezrabotnyi.bez";
 const SUPPORT: &str = "/Library/Application Support/BezVPN";
-pub(super) const LABEL: &str = "com.bezrabotnyi.bez";
+/// How launchd calls a service of the whole computer, and where it is written.
+pub(super) fn system_target(service: &str) -> String {
+    format!("system/{service}")
+}
+pub(super) fn system_plist(service: &str) -> PathBuf {
+    Path::new("/Library/LaunchDaemons").join(format!("{service}.plist"))
+}
+mod engine_name;
+pub(super) use engine_name::{engine_label, is_engine_label, name_by_label, xray_job, LABEL};
 fn trusted_root_executable(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -61,7 +71,7 @@ pub(crate) fn ask_package(action: &str, input: Option<&[u8]>, seconds: u64) -> R
         return Ok(());
     }
     let reason = result.stderr.trim();
-    let reason = reason.strip_prefix("bez-native-xray: ").unwrap_or(reason);
+    let reason = reason.strip_prefix("bezvpn-engine: ").unwrap_or(reason);
     Err(reason.chars().take(600).collect::<String>().into())
 }
 fn root_proxy(action: &str, request: Option<&Value>) -> Result<Value> {
@@ -189,7 +199,7 @@ pub(super) fn restore_proxy(root: &Path) -> Result<()> {
     ])
 }
 pub(super) fn launch_target() -> String {
-    format!("gui/{}/{LABEL}", uid())
+    format!("gui/{}/{}", uid(), engine_label())
 }
 pub(super) fn loaded(_root: &Path) -> Result<bool> {
     Ok(run(
@@ -233,9 +243,10 @@ fn ensure_guard_supervisor(root: &Path) -> Result<()> {
     // still refresh a native TUN/proxy supervisor, even with the egress guard off.
     if !first
         && !guarded
+        && (value["Label"] == LABEL || loaded(root)?)
         && !args
             .first()
-            .is_some_and(|value| value.ends_with("/bez-native-xray"))
+            .is_some_and(|value| is_program(value, TUNNEL_PROGRAM))
     {
         return Ok(());
     }
@@ -245,6 +256,7 @@ fn ensure_guard_supervisor(root: &Path) -> Result<()> {
             .get(1)
             .is_some_and(|mode| matches!(mode.as_str(), "run" | "proxy"))
         && value["AbandonProcessGroup"] != true
+        && value["Label"] == LABEL
     {
         return Ok(());
     }
@@ -260,7 +272,12 @@ enum DaemonStart {
     Bootstrap,
     Kickstart,
 }
-fn daemon_start_action(status: i32, stdout: &str, stderr: &str) -> Result<DaemonStart> {
+fn daemon_start_action(
+    status: i32,
+    stdout: &str,
+    stderr: &str,
+    label: &str,
+) -> Result<DaemonStart> {
     if status == 0 {
         // launchctl can list a registered job whose process never started.
         // Look only at the shallowest state, not the nested Mach endpoint state.
@@ -283,7 +300,7 @@ fn daemon_start_action(status: i32, stdout: &str, stderr: &str) -> Result<Daemon
             DaemonStart::Wait
         });
     }
-    if launch_job_absence(status, stdout, stderr, LABEL) {
+    if launch_job_absence(status, stdout, stderr, label) {
         return Ok(DaemonStart::Bootstrap);
     }
     Err(format!("cannot inspect the BezVPN Xray service (launchctl exit {status})").into())
@@ -297,13 +314,16 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
     let launchctl = Path::new("/bin/launchctl");
     let target = launch_target();
     let observation = run(launchctl, &["print", &target], None, 4)?;
-    let action = daemon_start_action(observation.status, &observation.stdout, &observation.stderr)?;
+    let action = daemon_start_action(
+        observation.status,
+        &observation.stdout,
+        &observation.stderr,
+        engine_label(),
+    )?;
     check_stop()?;
     match action {
         DaemonStart::Bootstrap => {
-            let plist = home()?
-                .join("Library/LaunchAgents")
-                .join(format!("{LABEL}.plist"));
+            let plist = name_by_label()?;
             checked(
                 launchctl,
                 &[
@@ -320,8 +340,12 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
             let started = run(launchctl, &["kickstart", &target], None, 6)?;
             if started.status != 0 {
                 let current = run(launchctl, &["print", &target], None, 4)?;
-                if daemon_start_action(current.status, &current.stdout, &current.stderr)?
-                    != DaemonStart::Wait
+                if daemon_start_action(
+                    current.status,
+                    &current.stdout,
+                    &current.stderr,
+                    engine_label(),
+                )? != DaemonStart::Wait
                 {
                     return Err(format!(
                         "could not start the stopped BezVPN Xray service (launchctl exit {})",
@@ -337,17 +361,18 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
 }
 fn dns_state_present() -> bool {
     [
-        "/Library/LaunchDaemons/com.bezrabotnyi.bez-smart-dns.plist",
-        "/Library/Application Support/BezVPN/smart-dns-network.plist",
-        "/Library/Application Support/BezVPN/smart-dns-pending.json",
-        "/Library/Application Support/BezVPN/smart-dns-hosts",
-        "/Library/Application Support/BezVPN/smart-dns.json",
-        "/Library/Application Support/BezVPN/smart-dns-global",
-        "/Library/Application Support/BezVPN/smart-dns-health-start",
-        "/Library/Application Support/BezVPN/smart-dns-health-next",
+        "smart-dns-network.plist",
+        "smart-dns-pending.json",
+        "smart-dns-hosts",
+        "smart-dns.json",
+        "smart-dns-global",
+        "smart-dns-health-start",
+        "smart-dns-health-next",
     ]
     .iter()
-    .any(|path| Path::new(path).symlink_metadata().is_ok())
+    .map(|name| Path::new(SUPPORT).join(name))
+    .chain([system_plist(DNS_SERVICE)])
+    .any(|path| path.symlink_metadata().is_ok())
 }
 pub(super) fn dns_off(root: &Path) -> Result<()> {
     if dns_state_present() {
@@ -358,11 +383,6 @@ pub(super) fn dns_off(root: &Path) -> Result<()> {
     }
     remove_if_exists(&root.join("service-smart-dns"))?;
     Ok(())
-}
-pub(super) fn xray_job() -> Result<PathBuf> {
-    Ok(home()?
-        .join("Library/LaunchAgents")
-        .join(format!("{LABEL}.plist")))
 }
 /// The launchd job of the engine, or the one that a new installation starts with.
 fn xray_job_value(root: &Path) -> Result<Value> {
@@ -391,16 +411,14 @@ fn xray_job_value(root: &Path) -> Result<Value> {
         4,
     )?;
     let value: Value = serde_json::from_str(&raw)?;
-    if value["Label"] != LABEL {
+    if !is_engine_label(&value["Label"]) {
         return Err("unexpected Xray launchd label".into());
     }
     Ok(value)
 }
 pub(super) fn native_tun_arguments(args: &[String]) -> bool {
     args.iter().any(|a| a.ends_with("/native-xray.py"))
-        || (args
-            .first()
-            .is_some_and(|a| a.ends_with("/bez-native-xray"))
+        || (args.first().is_some_and(|a| is_program(a, TUNNEL_PROGRAM))
             && args.get(1).is_some_and(|mode| mode == "run"))
 }
 fn request_id() -> Result<String> {
@@ -437,6 +455,7 @@ fn xray_job_is_native() -> Result<bool> {
 }
 fn write_xray_job(root: &Path, native: bool) -> Result<()> {
     let mut value = xray_job_value(root)?;
+    value["Label"] = json!(LABEL);
     // launchd must reap the entire owned process group if the supervisor dies.
     value["AbandonProcessGroup"] = json!(false);
     value["ProgramArguments"] = if native {
@@ -587,15 +606,9 @@ pub(super) fn shutdown_verified(root: &Path) -> Result<()> {
     }
     // A nonzero launchctl status is not by itself evidence that a job is absent.
     for (target, label) in [
-        (launch_target(), LABEL),
-        (
-            "system/com.bezrabotnyi.bez-vpn".into(),
-            "com.bezrabotnyi.bez-vpn",
-        ),
-        (
-            "system/com.bezrabotnyi.bez-smart-dns".into(),
-            "com.bezrabotnyi.bez-smart-dns",
-        ),
+        (launch_target(), engine_label()),
+        (system_target(TUNNEL_SERVICE), TUNNEL_SERVICE),
+        (system_target(DNS_SERVICE), DNS_SERVICE),
     ] {
         let reply = run(Path::new("/bin/launchctl"), &["print", &target], None, 4)?;
         if !launch_job_absence(reply.status, &reply.stdout, &reply.stderr, label) {
@@ -926,7 +939,7 @@ pub(super) fn log_file(_root: &Path) -> Result<PathBuf> {
     Ok(home()?.join("Library/Logs/BezVPN.log"))
 }
 pub(crate) fn vpn_installed() -> bool {
-    Path::new("/Library/PrivilegedHelperTools/com.bezrabotnyi.bez").is_file()
+    Path::new(HELPER).is_file()
 }
 pub(super) fn vpn_setup(_root: &Path) -> Result<()> {
     Err("на Mac полный VPN разрешает команда bezvpn setup-privileges".into())

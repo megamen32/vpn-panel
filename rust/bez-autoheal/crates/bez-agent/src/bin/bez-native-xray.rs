@@ -47,7 +47,7 @@ fn main() {
             Ok(())
         })();
         if let Err(error) = result {
-            eprintln!("bez-native-xray: {error}");
+            eprintln!("bezvpn-engine: {error}");
             std::process::exit(1);
         }
         return;
@@ -68,7 +68,7 @@ fn main() {
             match proxy::run(binary, std::path::Path::new(config), past_tunnels) {
                 Ok(code) => std::process::exit(code),
                 Err(error) => {
-                    eprintln!("bez-native-xray: {error}");
+                    eprintln!("bezvpn-engine: {error}");
                     std::process::exit(1);
                 }
             }
@@ -78,13 +78,15 @@ fn main() {
     match macos::execute(&arguments) {
         Ok(code) => std::process::exit(code),
         Err(error) => {
-            eprintln!("bez-native-xray: {error}");
+            eprintln!("bezvpn-engine: {error}");
             std::process::exit(1);
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        eprintln!("Usage: bez-native-xray proxy <xray> <config> | plan-routes; TUN commands require macOS");
+        eprintln!(
+            "Usage: bezvpn-engine proxy <xray> <config> | plan-routes; TUN commands require macOS"
+        );
         std::process::exit(64);
     }
 }

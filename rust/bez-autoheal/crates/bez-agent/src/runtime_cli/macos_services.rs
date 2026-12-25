@@ -1,7 +1,9 @@
 //! Checked GUI adoption/rollback. launchd has no atomic generation CAS: direct
 //! native writers share RuntimeLock, and every effect also rechecks its owner.
 use super::macos::{plist, run_launch, service_plist};
+mod old_names;
 use super::*;
+use bez_platform::policy::release::is_program;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,6 +262,7 @@ fn read_plist(path: &Path, owner: u32) -> Result<Option<PlistFile>> {
     }))
 }
 fn owned_arguments(label: &str, args: &[String], store: &Path) -> bool {
+    let label = old_names::name_now(label);
     let (binary, tail): (&str, &[&str]) = if label == WEB_LABEL {
         ("bez", &["serve", "--port", "28110"])
     } else if label == TRAY_LABEL {
@@ -271,7 +274,10 @@ fn owned_arguments(label: &str, args: &[String], store: &Path) -> bool {
         return false;
     }
     let path = Path::new(&args[0]);
-    if path == store.join("current").join(binary) {
+    if !is_program(&args[0], binary) {
+        return false;
+    }
+    if path.parent() == Some(store.join("current").as_path()) {
         return true;
     }
     let Some(release) = path.parent() else {
@@ -283,8 +289,7 @@ fn owned_arguments(label: &str, args: &[String], store: &Path) -> bool {
     let Some((commit, platform)) = name.split_once('-') else {
         return false;
     };
-    path.file_name().and_then(|name| name.to_str()) == Some(binary)
-        && release.parent() == Some(store.join("releases").as_path())
+    release.parent() == Some(store.join("releases").as_path())
         && commit.len() == 40
         && commit
             .bytes()
@@ -407,19 +412,17 @@ impl Control for NativeControl {
     }
 }
 pub(super) fn capture() -> Result<Vec<Backup>> {
-    let mut control = NativeControl::new()?;
-    [WEB_LABEL, TRAY_LABEL]
-        .into_iter()
-        .map(|label| Ok(Backup::new(label, control.observe(label)?)))
-        .collect()
+    old_names::capture(&mut NativeControl::new()?)
 }
 pub(super) fn reload(backups: &mut [Backup], label: &'static str) -> Result<()> {
+    let mut control = NativeControl::new()?;
+    old_names::retire(&mut control, backups, label)?;
     let backup = backups
         .iter_mut()
         .find(|backup| backup.label == label)
         .ok_or("missing native GUI backup")?;
     reload_with(
-        &mut NativeControl::new()?,
+        &mut control,
         backup,
         service_plist(label)?,
         Duration::from_secs(5),
@@ -663,6 +666,40 @@ mod tests {
         assert_eq!(fixture.observe(WEB_LABEL).unwrap(), foreign);
         assert!(fixture.events.iter().all(|(label, _)| *label == TRAY_LABEL));
         fixture.assert_restored(&tray);
+    }
+    // Protects: after 1.4 there are only services with the new names, and a new
+    // version that does not work gives the services of 1.4 back.
+    #[test]
+    fn services_of_1_4_give_way_to_the_new_names_and_come_back() {
+        let old = ["com.bezrabotnyi.bez-web", "com.bezrabotnyi.bez-tray"];
+        let mut fixture = Fixture::new();
+        fixture.seed(old[0], Some(b"old web"), true, false);
+        fixture.seed(old[1], Some(b"old tray"), false, false);
+        fixture.seed(WEB_LABEL, None, false, false);
+        fixture.seed(TRAY_LABEL, None, false, false);
+        let mut backups = old_names::capture(&mut fixture).unwrap();
+        assert!(backups[0].loaded && !backups[1].loaded);
+        for (at, label) in [WEB_LABEL, TRAY_LABEL].into_iter().enumerate() {
+            old_names::retire(&mut fixture, &mut backups, label).unwrap();
+            fixture.reload(&mut backups[at]).unwrap();
+            assert!(!fixture.path(old[at]).exists() && !fixture.jobs[old[at]].loaded);
+            assert!(fixture.jobs[label].loaded);
+        }
+        let stopped = |name: &str| (name.to_owned(), "Stop".to_owned());
+        fixture.events.clear();
+        restore_with(&mut fixture, &backups).unwrap();
+        assert!(!fixture.path(WEB_LABEL).exists() && !fixture.path(TRAY_LABEL).exists());
+        assert_eq!(fs::read(fixture.path(old[0])).unwrap(), b"old web");
+        assert_eq!(fs::read(fixture.path(old[1])).unwrap(), b"old tray");
+        assert!(fixture.jobs[old[0]].loaded && !fixture.jobs[old[1]].loaded);
+        // The new page lets the port go before the old one starts.
+        let events = fixture
+            .events
+            .iter()
+            .map(|(name, effect)| (name.to_string(), effect.clone()));
+        let events = events.collect::<Vec<_>>();
+        let at = |event| events.iter().position(|seen| *seen == event).unwrap();
+        assert!(at(stopped(WEB_LABEL)) < at((old[0].to_owned(), "Start".to_owned())));
     }
     #[test]
     fn owner_is_rechecked_after_planning_and_immediately_before_effect() {

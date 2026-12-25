@@ -37,7 +37,7 @@
 
 Из терминала доступно то же самое: `bez browser install`, `bez browser status`, `bez browser reveal`, `bez browser remove`. ZIP для проверки собирает `python3 scripts/package-browser-recovery.py --output /absolute/path/bez-browser-recovery.zip`. Идентификатор расширения: `pdhmbckigbfbpjehgcakfnkglfdjplbj`.
 
-Регистрация host поддерживает macOS и Linux. Восстановление сайтов пока работает на macOS; на других системах клиент отвечает `unsupported`.
+Регистрация host и восстановление сайтов работают на macOS, Windows и Linux. На Windows Chrome узнаёт место файла регистрации из реестра этого пользователя, а сам файл лежит в папке клиента.
 
 ## Приватность и ограничения
 

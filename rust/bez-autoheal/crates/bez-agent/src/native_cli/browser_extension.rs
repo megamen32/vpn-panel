@@ -72,6 +72,7 @@ pub(super) fn lay_out(root: &Path) -> Result<()> {
 }
 /// A new client brings a new extension to those who already use it.
 pub(crate) fn refresh() -> Result<()> {
+    browser::keep_registration()?;
     let root = state_dir()?;
     if folder(&root).is_dir() {
         lay_out(&root)?;
@@ -106,11 +107,24 @@ pub(super) fn reveal(root: &Path) -> Result<()> {
         return Err("Сначала подготовьте расширение".into());
     }
     let folder = folder.to_str().ok_or("extension path is not UTF-8")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let system = bez_platform::adapters::windows_native::system_executable("cmd.exe")?;
+        let windows = system.ancestors().nth(2).ok_or("no folder of Windows")?;
+        // The Explorer answers with a failure also when it has opened the window.
+        std::process::Command::new(windows.join("explorer.exe"))
+            .raw_arg(format!("/select,\"{folder}\""))
+            .spawn()?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
     let (program, arguments): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("/usr/bin/open", &["-R", folder])
     } else {
         ("/usr/bin/xdg-open", &[folder])
     };
+    #[cfg(not(windows))]
     checked(Path::new(program), arguments, None, 5).map(|_| ())
 }
 

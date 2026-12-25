@@ -15,6 +15,7 @@ use super::model::{
     primary_dns_applied, restore_managed_hosts, split_managed_hosts, valid_service, HealthSettings,
     PendingActivation, DNS_PORT,
 };
+use bez_platform::adapters::macos_xray::{DNS_SERVICE as LABEL, DNS_WATCH_SERVICE as WATCH};
 use bez_platform::policy::smart_dns::compile_smart_dns_config;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -31,10 +32,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SUPPORT: &str = "/Library/Application Support/BezVPN";
-const LABEL: &str = "com.bezrabotnyi.bez-smart-dns";
-const WATCH: &str = "com.bezrabotnyi.bez-smart-dns.health";
 const ENGINE: &str = "/Library/Application Support/BezVPN/sing-box";
-const BINARY: &str = "/Library/Application Support/BezVPN/runtime/bez-native-dns";
+const BINARY: &str = "/Library/Application Support/BezVPN/runtime/bezvpn-dns";
 const HOSTS: &str = "/private/etc/hosts";
 const PROBE: &str = "bez-smart-dns.invalid";
 const MAX_BYTES: usize = 1024 * 1024;

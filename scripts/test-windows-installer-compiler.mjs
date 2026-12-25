@@ -14,7 +14,7 @@ export async function verifyWindowsInstallerCompiler(makensis){
  const root=await mkdtemp(path.join(tmpdir(),"bez-nsis space Ω $TEMP $$-"));
  const cases=[];
  try{
-  const names=["bez.exe","bez-tray.exe","bez-native-xray.exe","bez-native-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json","third-party-notices.txt","LICENSE.sing-box.txt","LICENSE.Xray.txt"];
+  const names=["bezvpn.exe","bezvpn-tray.exe","bezvpn-engine.exe","bezvpn-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json","third-party-notices.txt","LICENSE.sing-box.txt","LICENSE.Xray.txt"];
   const folders=["native space Ω $0 $$"];
   // Quotes are valid POSIX filename bytes, but Windows rejects them before NSIS.
   if(process.platform!=="win32")folders.push('native "quoted" Ω $0 $$');
@@ -37,11 +37,11 @@ export async function verifyWindowsInstallerCompiler(makensis){
    assert.ok(bytes.length>2,"compiler output is empty");
    assert.ok(carriesIcon(bytes,await readFile(applicationIcon)),"the installer has no application icon");
    // A missing source must fail compilation, not silently produce a partial package.
-   await rm(path.join(payload,"bez.exe"));await rm(artifact);
+   await rm(path.join(payload,"bezvpn.exe"));await rm(artifact);
    const missing=compile();
    assert.equal(missing.error,undefined,String(missing.error));
-   assert.notEqual(missing.status,0,"missing bez.exe was silently accepted");
-   assert.match(missing.stdout+missing.stderr,/bez\.exe[\s\S]*no files found/i);
+   assert.notEqual(missing.status,0,"missing bezvpn.exe was silently accepted");
+   assert.match(missing.stdout+missing.stderr,/bezvpn\.exe[\s\S]*no files found/i);
    cases.push({quotedPath:folder.includes('"'),compiled:true,exactOutputPath:true,embeddedFiles:names.length,missingSourceRejected:true});
   }
   return {schema:"bez.windows.nsis.compiler-boundary.v1",hostPlatform:process.platform,inputCharsetFallback:"CP1252",fixtureOnly:true,installerExecuted:false,cases};

@@ -104,7 +104,7 @@ jobs:
           export BEZ_XRAY="$RUNNER_TEMP/xray/xray" BEZ_SING_BOX="$RUNNER_TEMP/xray/sing-box"
           cd rust/bez-autoheal
           cargo test --locked -p bez-import --test real_engine -- --ignored
-          cargo test --locked -p bez-agent --bin bez the_engine_accepts -- --ignored
+          cargo test --locked -p bez-agent --bin bezvpn the_engine_accepts -- --ignored
         env:
           BEZ_PLATFORM: ${{ matrix.platform }}
 
@@ -138,7 +138,7 @@ jobs:
           runtime="$RUNNER_TEMP/runtime/${{ matrix.platform }}/$GITHUB_SHA"
           engine="$RUNNER_TEMP/xray"
           chmod -R a+rX "$engine"
-          sudo scripts/test-full-tunnel.sh "$runtime/bez-native-xray" "$engine/xray" "$engine/sing-box" "$USER"
+          sudo scripts/test-full-tunnel.sh "$runtime/bezvpn-engine" "$engine/xray" "$engine/sing-box" "$USER"
           sudo xray="$engine/xray" scripts/test-linux-vpn.sh "$RUNNER_TEMP"/package/BezVPN-*.tar.gz "$USER"
 
       # Two more builds that trust a key made here; they never leave this machine.

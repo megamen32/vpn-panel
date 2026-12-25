@@ -138,11 +138,15 @@ fn snapshot(job: &Job) -> Snapshot {
 fn mac_runtime_adopts_owned_proxy_and_tun_without_changing_settings() {
     let (root, store, _, new) = paths();
     for mode in ["proxy", "run"] {
-        let before = job(mode);
+        let mut before = job(mode);
+        // As 1.4 has started it.
+        before.document["Label"] = json!("com.bezrabotnyi.bez");
+        before.bytes = serde_json::to_vec(&before.document).unwrap();
         let mut saved = snapshot(&before);
         let mut control = Fake::new(before.clone());
         assert!(apply(&mut control, &mut saved, &new, &root, &store).unwrap());
         let after = control.job.as_ref().unwrap();
+        assert_eq!(after.document["Label"], LABEL);
         assert_eq!(after.document["ProgramArguments"][1], mode);
         assert_eq!(after.document["OtherSetting"], "preserved");
         assert_eq!(
@@ -224,6 +228,7 @@ fn mac_runtime_worker_accepts_public_path_argv_only_with_an_authenticated_execut
         commands.join("bez").to_str().unwrap().to_owned(),
         commands.join("bezvpn").to_str().unwrap().to_owned(),
         store.join("current/bez").to_str().unwrap().to_owned(),
+        store.join("current/bezvpn").to_str().unwrap().to_owned(),
         executable.to_str().unwrap().to_owned(),
     ] {
         assert!(updater_command(
@@ -418,12 +423,12 @@ fn mac_runtime_readback_errors_are_not_worker_exit_or_off() {
         "Bad request.\nCould not find service \"{LABEL}\" in domain for user gui: {}\n",
         uid()
     );
-    assert!(!service_present(&output(113, "", &missing)).unwrap());
+    assert!(!service_present(&output(113, "", &missing), LABEL).unwrap());
     for result in [
         output(1, "", "not authorized"),
         output(113, "", "wrong service"),
         output(127, "", "launchctl missing"),
     ] {
-        assert!(service_present(&result).is_err());
+        assert!(service_present(&result, LABEL).is_err());
     }
 }

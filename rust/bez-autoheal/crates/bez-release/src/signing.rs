@@ -1,5 +1,5 @@
 //! Keys, and the signed list of the files of a version.
-use bez_platform::policy::release::{file_name, parts, Part, Release, SCHEMA};
+use bez_platform::policy::release::{file_name, parts, Part, Release, MAC_PACKAGE, SCHEMA};
 use bez_platform::release_files::{complete, hash, published, read, LIST, SIGNATURE, TEST_BUILD};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -73,7 +73,8 @@ pub fn all_for_people(key: &str, platform: &str, from: &Path) -> Result<()> {
     })
 }
 /// Lays the files out as they are published: by their sums, so that a file that
-/// has not changed since the last version is the same file.
+/// has not changed since the last version is the same file. `package` is the
+/// installer that a Mac client before 1.5.0 opens.
 pub fn pack(
     secret: &str,
     version: &str,
@@ -81,12 +82,18 @@ pub fn pack(
     platform: &str,
     from: &Path,
     out: &Path,
+    package: Option<&Path>,
 ) -> Result<String> {
     let secret = key(secret)?;
-    let measured = parts(platform)
-        .map(|part| {
-            let (bytes, sha256) = hash(&from.join(file_name(platform, part)))?;
-            Ok((part.to_owned(), Part { sha256, bytes }))
+    let lying = parts(platform)
+        .map(|part| (part, from.join(file_name(platform, part))))
+        .chain(package.map(|package| (MAC_PACKAGE, package.to_owned())))
+        .collect::<Vec<_>>();
+    let measured = lying
+        .iter()
+        .map(|(part, file)| {
+            let (bytes, sha256) = hash(file)?;
+            Ok(((*part).to_owned(), Part { sha256, bytes }))
         })
         .collect::<std::result::Result<_, String>>()?;
     let release = Release {
@@ -105,10 +112,10 @@ pub fn pack(
     let folder = out.join(platform);
     fs::create_dir_all(&files)?;
     fs::create_dir_all(&folder)?;
-    for (name, part) in &release.parts {
-        let to = files.join(&part.sha256);
+    for (name, file) in &lying {
+        let to = files.join(&release.parts[*name].sha256);
         if !to.is_file() {
-            fs::copy(from.join(file_name(platform, name)), &to)?;
+            fs::copy(file, &to)?;
         }
     }
     fs::write(folder.join(LIST), &list)?;
@@ -137,5 +144,49 @@ mod tests {
         assert!(for_people(&program("no key"), &key).is_err());
         assert!(for_people(&program(&format!("{key} {TEST_BUILD}")), &key).is_err());
         assert!(all_for_people(&key, "linux-x64", Path::new("/nowhere")).is_err());
+    }
+
+    // Protects: a Mac client before 1.5.0 gets the very installer that we signed,
+    // and the list stays readable for clients that do not need it.
+    #[test]
+    fn the_package_of_a_mac_is_signed_with_its_version() {
+        let folder = std::env::temp_dir().join(format!("bezvpn-package-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let (from, out) = (folder.join("from"), folder.join("out"));
+        fs::create_dir_all(&from).unwrap();
+        for part in parts("macos-arm64") {
+            fs::write(from.join(file_name("macos-arm64", part)), part).unwrap();
+        }
+        let package = folder.join("BezVPN.pkg");
+        fs::write(&package, "installer").unwrap();
+        let secret = folder.join("key");
+        let secret = secret.to_str().unwrap();
+        let known = new_key(secret).unwrap();
+        let commit = "a".repeat(40);
+        let packed = |package| {
+            pack(
+                secret,
+                "1.5.0",
+                &commit,
+                "macos-arm64",
+                &from,
+                &out,
+                package,
+            )
+            .unwrap();
+            let list = fs::read(out.join("macos-arm64").join(LIST)).unwrap();
+            let signature = fs::read_to_string(out.join("macos-arm64").join(SIGNATURE)).unwrap();
+            let own = key(secret).unwrap().public_key().as_ref().to_vec();
+            assert_eq!(hex(&own), known);
+            read(&list, &signature, &[own], "macos-arm64").unwrap();
+            serde_json::from_slice::<Release>(&list).unwrap()
+        };
+        assert!(!packed(None).parts.contains_key(MAC_PACKAGE));
+        let listed = &packed(Some(package.as_path())).parts[MAC_PACKAGE].sha256;
+        assert_eq!(
+            fs::read(out.join("files").join(listed)).unwrap(),
+            b"installer"
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -9,6 +9,7 @@ pub(crate) use runtime_lock::*;
 mod process;
 use bez_platform::adapters::macos_live::DesktopSnapshot;
 use bez_platform::adapters::macos_user_cli::{self, TelemetryAction};
+use bez_platform::policy::release::{file_name, TUNNEL_PROGRAM};
 use bez_platform::ui::transition::Stage as ProgressStage;
 pub(crate) use process::*;
 use serde::Deserialize;
@@ -716,7 +717,7 @@ fn native_runner_for(executable: &Path, store: &Path) -> Result<PathBuf> {
     if let Some(directory) = bez_platform::runtime_update::current_directory(store)? {
         return Ok(bez_platform::runtime_update::artifact_path(
             &directory,
-            "bez-native-xray",
+            TUNNEL_PROGRAM,
         ));
     }
     native_runner_at(executable)
@@ -847,11 +848,10 @@ fn native_runner_at(executable: &Path) -> Result<PathBuf> {
     Ok(executable
         .parent()
         .ok_or("runtime directory is missing")?
-        .join(if cfg!(windows) {
-            "bez-native-xray.exe"
-        } else {
-            "bez-native-xray"
-        }))
+        .join(file_name(
+            bez_platform::runtime_update::host_platform()?,
+            TUNNEL_PROGRAM,
+        )))
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 // Each system reports only some of these.

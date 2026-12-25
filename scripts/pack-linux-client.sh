@@ -16,7 +16,7 @@ install -m 644 "$engine/geoip.dat" "$engine/geosite.dat" "$engine/LICENSE" "$eng
 install -m 644 "$source/rust/bez-autoheal/assets/icon/app-256.png" "$stage/$name/bezvpn.png"
 cat > "$stage/$name/setup" <<'SETUP'
 #!/bin/sh
-exec "$(dirname "$0")/client/bez" setup "$@"
+exec "$(dirname "$0")/client/bezvpn" setup "$@"
 SETUP
 chmod 755 "$stage/$name/setup"
 cat > "$stage/$name/ПРОЧТИ.txt" <<'TEXT'

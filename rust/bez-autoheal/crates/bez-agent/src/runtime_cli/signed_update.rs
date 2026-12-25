@@ -213,7 +213,7 @@ fn installed(release: &Release, part: &str) -> Option<PathBuf> {
     let name = file_name(&release.platform, part);
     if PROGRAMS.contains(&part) {
         let programs = runtime_update::current_directory(&runtime_root().ok()?).ok()??;
-        return Some(programs.join(name));
+        return Some(runtime_update::artifact_path(&programs, part));
     }
     // The rest is only in the package.
     if cfg!(target_os = "macos") && !ENGINE.contains(&part) {

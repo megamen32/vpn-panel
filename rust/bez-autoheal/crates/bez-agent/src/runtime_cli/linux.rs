@@ -3,8 +3,7 @@ use super::*;
 use crate::native_cli::linux_services::{self, PAGE, UPDATE};
 use bez_platform::adapters::linux_service::{Kind, Service};
 
-/// The name people type.
-pub(super) const LAUNCHER: &str = "bezvpn";
+pub(super) use super::command::LAUNCHER;
 /// Desktops show tray icons differently or not at all: the page is enough.
 pub(super) const WITH_TRAY: bool = false;
 pub(super) use super::plain_services::{capture, reload, restore};
@@ -100,6 +99,9 @@ pub(super) fn after_first_start() -> Result<String> {
 /// Stops everything and removes the programs. Settings stay unless asked for.
 pub(super) fn remove(settings_too: bool) -> Result<String> {
     native_cli::execute(&["off".into()])?;
+    // Chrome must not look for a program that is gone; what another copy has
+    // told Chrome stays.
+    let _ = native_cli::browser_registration(&["remove".into()]);
     native_cli::full_tunnel::uninstall()?;
     for label in [UPDATE_LABEL, WEB_LABEL] {
         stop_service(label)?;

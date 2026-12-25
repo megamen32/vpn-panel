@@ -3,6 +3,8 @@ use super::*;
 #[cfg(windows)]
 use bez_platform::adapters::windows_native;
 use bez_platform::policy::egress::{self, ObservedEgress};
+#[cfg(any(not(windows), test))]
+use bez_platform::policy::release::is_program;
 use bez_platform::runtime_update::hash_bytes;
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -561,7 +563,7 @@ fn owned_process_pair(supervisor: &str, child: &str, parent: u32, pid: u32, owne
         && parent != pid
         && supervisor.0 == parent
         && supervisor.2 == owner
-        && supervisor.3 == "bez-native-xray"
+        && is_program(&supervisor.3, TUNNEL_PROGRAM)
         && child.0 == pid
         && child.1 == parent
         && child.2 == owner

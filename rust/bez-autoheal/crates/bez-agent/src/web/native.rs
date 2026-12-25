@@ -355,11 +355,10 @@ pub(super) fn browser_recovery_state(
     registration: Option<&Value>,
     healing: Option<&Value>,
 ) -> Value {
-    let registration_supported = matches!(platform, "macos" | "linux");
-    let supported = platform == "macos";
+    let supported = matches!(platform, "macos" | "linux" | "windows");
     json!({
         "supported": supported,
-        "registrationSupported": registration_supported,
+        "registrationSupported": supported,
         "registered": registration.and_then(|value| value["registered"].as_bool()),
         "managed": registration.and_then(|value| value["managed"].as_bool()),
         "folder": registration.map(|value| &value["folder"]),
@@ -667,26 +666,14 @@ mod tests {
             );
         }
         let mut snapshot = state();
-        snapshot["browserRecovery"] = browser_recovery_state("linux", None, None);
-        capabilities(&mut snapshot, |_| true);
-        assert!(contains(
-            &snapshot["capabilities"]["actions"],
-            &json!("browser-integration")
-        ));
-        assert!(!contains(
-            &snapshot["capabilities"]["actions"],
-            &json!("heal")
-        ));
-        snapshot["browserRecovery"] = browser_recovery_state("windows", None, None);
-        capabilities(&mut snapshot, |_| true);
-        assert!(!contains(
-            &snapshot["capabilities"]["actions"],
-            &json!("browser-integration")
-        ));
-        assert!(!contains(
-            &snapshot["capabilities"]["actions"],
-            &json!("heal")
-        ));
+        for (system, there) in [("linux", true), ("windows", true), ("android", false)] {
+            snapshot["browserRecovery"] = browser_recovery_state(system, None, None);
+            capabilities(&mut snapshot, |_| true);
+            for action in ["browser-integration", "heal"] {
+                let offered = contains(&snapshot["capabilities"]["actions"], &json!(action));
+                assert_eq!(offered, there, "{system} {action}");
+            }
+        }
     }
 
     #[test]

@@ -26,7 +26,7 @@ import { macosTailscaleSmartHtml, macosTailscaleSmartCss, macosTailscaleSmartJs 
 import { macosHistoryHtml, macosHistoryCss, macosHistoryJs, macosHistoryPython } from "./macos-history-ui.js";
 import { macosNetworkIdentityPython, macosRouteHistoryPython } from "./macos-route-history.js";
 import { BEZ_CONTROL_DIRECT_CIDRS } from "./routing-rules.js";
-import { macosPrivilegeRootSetupShell, macosPrivilegeSetupShell } from "./macos-privileges.js";
+import { macosEarlierHelperRemovalShell, macosPrivilegeRootSetupShell, macosPrivilegeSetupShell } from "./macos-privileges.js";
 import { BEZ_DNS_HTTP_PORT, BEZ_DNS_LABEL, BEZ_DNS_RESOLVER_PORT, BEZ_DNS_TLS_PORT, macosPrimarySmartDnsPython } from "./macos-smart-dns.js";
 
 import { macNetworkTool, macNetworksHtml, macNetworksJs, macNetworksPython } from "./macos-network-services.js";
@@ -49,7 +49,7 @@ const MACOS_PRIVILEGE_DIRECT_ADDRESSES = [
 /**
  * With a site this is the package's own postinstall: it also sets the client up
  * for the person at the computer. Without it the same script is shipped as
- * bez-setup-root, which the client runs to repair privileges.
+ * bezvpn-setup, which the client runs to repair privileges.
  */
 export function macosPackagePostinstall(options: { site?: string } = {}): string {
   const payload = macosPrivilegeRootSetupShell(macHostsScript(), MACOS_PRIVILEGE_DIRECT_ADDRESSES);
@@ -71,11 +71,11 @@ ${options.site ? macosPackageSetupShell(options.site) : ""}`;
 }
 
 /** Tools of the set-up step; tests substitute recording fakes. */
-export type MacosSetupTools = { launchctl: string; sudo: string; client: string; applications: string };
+export type MacosSetupTools = { launchctl: string; sudo: string; client: string; applications: string; root?: string };
 const MACOS_SETUP_TOOLS: MacosSetupTools = {
   launchctl: "/bin/launchctl",
   sudo: "/usr/bin/sudo",
-  client: "/Library/Application Support/BezVPN/runtime/bez",
+  client: "/Library/Application Support/BezVPN/runtime/bezvpn",
   applications: "/Applications",
 };
 
@@ -93,7 +93,9 @@ export function macosPackageSetupShell(site: string, tools: MacosSetupTools = MA
 if [[ -d ${earlier} && ! -L ${earlier} ]] && /usr/bin/grep -Fq com.bezrabotnyi.bez.setup ${earlier}/Contents/Info.plist; then
   /bin/rm -rf ${earlier}
 fi
-${q(tools.launchctl)} asuser "$console_uid" ${q(tools.sudo)} -u "$console_user" -H ${q(tools.client)} setup --package "$1" ${q(site)} || echo "BezVPN: open BezVPN from Applications to finish"
+${q(tools.launchctl)} asuser "$console_uid" ${q(tools.sudo)} -u "$console_user" -H ${q(tools.client)} setup --package "$1" ${q(site)} &&
+  ${macosEarlierHelperRemovalShell(tools.root)} ||
+  echo "BezVPN: open BezVPN from Applications to finish"
 `;
 }
 
@@ -320,7 +322,7 @@ CONFIG_TOKEN = __BEZ_CONFIG_TOKEN__
 CLI_VERSION = __BEZ_CLI_VERSION__
 PROXY_MODE_PATH = APP_DIR / "proxy-mode"
 VPN_CONFIG_PATH = Path("/Library/Application Support/BezVPN/vpn-tun.json")
-NATIVE_RUNNER = VPN_CONFIG_PATH.parent / "runtime" / "bez-native-xray"
+NATIVE_RUNNER = VPN_CONFIG_PATH.parent / "runtime" / "bezvpn-engine"
 VPN_DAEMON_PLIST = "/Library/LaunchDaemons/com.bezrabotnyi.bez-vpn.plist"
 VPN_DAEMON_LABEL = "com.bezrabotnyi.bez-vpn"
 SERVER_POLICY_LOCK = threading.Lock()
@@ -3964,8 +3966,8 @@ WEB_UI_PATH="$APP_DIR/web-ui.py"
 TRAY_BIN="$APP_DIR/bez-tray"
 PROXY_MODE_STATE="$APP_DIR/proxy-mode"
 VPN_CONFIG_PATH="/Library/Application Support/BezVPN/vpn-tun.json"
-NATIVE_RUNNER="/Library/Application Support/BezVPN/runtime/bez-native-xray"
-PRIVILEGED_HELPER="/Library/PrivilegedHelperTools/com.bezrabotnyi.bez"
+NATIVE_RUNNER="/Library/Application Support/BezVPN/runtime/bezvpn-engine"
+PRIVILEGED_HELPER="/Library/PrivilegedHelperTools/com.bezrabotnyi.bezvpn"
 VPN_PLIST_PATH="/Library/LaunchDaemons/com.bezrabotnyi.bez-vpn.plist"
 VPN_LABEL="com.bezrabotnyi.bez-vpn"
 PLIST_PATH="$HOME/Library/LaunchAgents/com.bezrabotnyi.bez.plist"

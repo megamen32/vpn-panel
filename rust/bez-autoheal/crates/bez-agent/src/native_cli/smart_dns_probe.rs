@@ -1,4 +1,5 @@
 //! Evidence for the actual macOS Smart DNS path, not the explicit proxy check.
+use bez_platform::adapters::macos_xray::DNS_SERVICE;
 use std::net::Ipv4Addr;
 
 const HOSTS: [&str; 2] = ["www.youtube.com", "web.telegram.org"];
@@ -131,7 +132,7 @@ fn observe_mode(due: std::time::Instant) -> super::Result<ModeProof> {
     let service = output(
         due,
         "/bin/launchctl",
-        &["print", "system/com.bezrabotnyi.bez-smart-dns"],
+        &["print", &format!("system/{DNS_SERVICE}")],
     )?;
     let running = service
         .lines()

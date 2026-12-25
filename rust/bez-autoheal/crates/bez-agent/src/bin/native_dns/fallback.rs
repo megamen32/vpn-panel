@@ -4,13 +4,13 @@ use super::{
     service, support, trusted, try_run, Context, Result, ENGINE, MAX_BYTES,
 };
 use crate::model::{fallback_config, validate_fallback_config, HealthSettings};
+use bez_platform::adapters::macos_xray::TUNNEL_SERVICE as VPN;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
-const VPN: &str = "com.bezrabotnyi.bez-vpn";
 const CONFIG: &str = "/Library/Application Support/BezVPN/vpn-tun.json";
 const PENDING: &str = "native-fallback-pending.json";
 const OWNER: &str = "native-fallback-owner.json";
@@ -24,6 +24,14 @@ struct Pending {
     was_running: bool,
     before_config: Option<Value>,
     before_plist: Option<Value>,
+}
+/// REMOVE_AFTER(2027-12-31): a change that 1.4 has not finished holds the
+/// service with its earlier name; it comes back with the one it has now.
+fn named_now(mut plist: Value) -> Value {
+    if plist["Label"] == "com.bezrabotnyi.bez-vpn" {
+        plist["Label"] = json!(VPN);
+    }
+    plist
 }
 fn valid_plist(plist: &Value) -> bool {
     plist.get("Label").and_then(Value::as_str) == Some(VPN)
@@ -170,8 +178,9 @@ impl Context {
         if !exists(&support(PENDING)) {
             return Ok(());
         }
-        let pending: Pending = serde_json::from_value(read_json(&support(PENDING))?)
+        let mut pending: Pending = serde_json::from_value(read_json(&support(PENDING))?)
             .map_err(|_| "Invalid fallback VPN recovery journal")?;
+        pending.before_plist = pending.before_plist.map(named_now);
         if pending.schema != "bez.native-fallback.pending.v1"
             || pending.owner_uid != self.uid
             || pending

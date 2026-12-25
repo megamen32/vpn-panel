@@ -12,7 +12,7 @@ function runProxyHelper(scenario:string,args:string[]=["proxy-off"]){
  try{
   const library=join(root,"Library"),support=join(library,"Application Support","BezVPN"),record=join(root,"argv"),body=join(root,"body");
   mkdirSync(join(support,"runtime"),{recursive:true,mode:0o755});
-  const native=join(support,"runtime","bez-native-dns");
+  const native=join(support,"runtime","bezvpn-dns");
   const executable="#!/bin/bash\nprintf '%s\\n' \"$@\" > "+quote(record)+"\ncat > "+quote(body)+"\nprintf '%s\\n' '{\"ok\":true}'\n";
   if(scenario==="symlink"){
    const foreign=join(root,"foreign");writeFileSync(foreign,executable,{mode:0o755});symlinkSync(foreign,native);

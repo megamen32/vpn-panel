@@ -72,6 +72,7 @@ fn hex(bytes: &[u8]) -> String {
     result
 }
 pub use bez_core::digest::sha256 as hash_bytes;
+use bez_core::policy::release::disk_name;
 
 fn is_hash(value: &str, len: usize) -> bool {
     value.len() == len
@@ -79,14 +80,24 @@ fn is_hash(value: &str, len: usize) -> bool {
             .bytes()
             .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
 }
-/// Artifact keys are identical across platforms; Windows executable suffixes
-/// belong to the filesystem adapter, not to the distribution protocol.
+/// Where a program lies. Artifact keys are identical across platforms; their
+/// names on the disk belong here, not to the distribution protocol.
 pub fn artifact_path(directory: &Path, name: &str) -> PathBuf {
-    directory.join(if cfg!(windows) {
-        format!("{name}.exe")
+    let file = |name: &str| {
+        directory.join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        })
+    };
+    let path = file(disk_name(name));
+    // REMOVE_AFTER(2027-12-31): a version that a client of 1.4 has stored.
+    let stored_by_1_4 = file(name);
+    if !path.exists() && stored_by_1_4.exists() {
+        stored_by_1_4
     } else {
-        name.to_owned()
-    })
+        path
+    }
 }
 fn is_reparse_point(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]

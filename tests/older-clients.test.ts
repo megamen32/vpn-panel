@@ -40,7 +40,7 @@ if flock -n "${root}/lock" true && ${!options.hindered}; then "${client}" setup 
   if (options.account) writeFileSync(path.join(state, "native-client.json"), options.account);
   const file = path.join(root, "bez");
   writeFileSync(file, script("bez.sh")
-    .replace('CLIENT="/Library/Application Support/BezVPN/runtime/bez"', `CLIENT="${client}"`)
+    .replace('CLIENT="/Library/Application Support/BezVPN/runtime/bezvpn"', `CLIENT="${client}"`)
     .replaceAll(/\/usr\/(?:s?bin)\/(curl|sudo|osascript|installer|sysctl)/g, `${tools}/$1`));
   // The earlier client starts it with its own lock held.
   const held = `exec 9<>"${root}/lock"; flock 9; export BEZ_RUNTIME_LOCK_FD=9; bash "$@"; exit $?`;

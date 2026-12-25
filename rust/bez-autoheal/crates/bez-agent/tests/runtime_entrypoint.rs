@@ -1,7 +1,7 @@
 use std::process::Command;
 
 fn bez() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_bez"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bezvpn"));
     // A directory cannot be parsed as a JSON state file. Read-only and
     // unsupported commands must not touch the obsolete CLI state at all.
     command.env("BEZ_CLI_STATE_PATH", std::env::temp_dir());

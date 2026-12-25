@@ -81,12 +81,12 @@ test("a release can publish an explicit subset of desktop packages",async()=>{
 
 test("Windows installer embeds the complete shared native client and pinned engine without personal files", () => {
  const source=windowsInstallerSource({artifact:"out/Bez.exe",payload:"work/native",icon:"icon/app.ico",site:"https://vpn.example"});
- for(const name of ["bez.exe","bez-tray.exe","bez-native-xray.exe","bez-native-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json"]){
+ for(const name of ["bezvpn.exe","bezvpn-tray.exe","bezvpn-engine.exe","bezvpn-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json"]){
   assert.ok(source.includes("File /oname="+name+" "), "missing complete payload component "+name);
  }
  assert.ok(source.includes('Icon "icon/app.ico"'));
  assert.match(source,/RequestExecutionLevel user/);
- assert.ok(source.includes('bez.exe" setup --package "$EXEPATH" "https://vpn.example"'));
+ assert.ok(source.includes('bezvpn.exe" setup --package "$EXEPATH" "https://vpn.example"'));
  assert.doesNotMatch(source,/powershell|\.ps1/i);
  assert.doesNotMatch(source,/File \/r|File \/oname=(?:native-client|config|state|activation)\./);
 });
@@ -115,7 +115,7 @@ test("NSIS compile-time paths retain Windows separators and literal dollars",()=
  const payload=String.raw`D:\native space Ω $TEMP $$`;
  const source=windowsInstallerSource({artifact,payload,icon:"fixture/app.ico",site:"https://vpn.example"});
  assert.ok(source.includes('OutFile "'+artifact+'"'));
- assert.ok(source.includes('File /oname=bez.exe "'+path.join(payload,"bez.exe")+'"'));
+ assert.ok(source.includes('File /oname=bezvpn.exe "'+path.join(payload,"bezvpn.exe")+'"'));
 });
 
 import {verifyWindowsInstallerCompiler} from "../scripts/test-windows-installer-compiler.mjs";

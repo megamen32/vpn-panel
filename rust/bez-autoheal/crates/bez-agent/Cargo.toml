@@ -6,19 +6,19 @@ license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "bez"
+name = "bezvpn"
 path = "src/main.rs"
 
 [[bin]]
-name = "bez-tray"
+name = "bezvpn-tray"
 path = "src/bin/bez-tray.rs"
 
 [[bin]]
-name = "bez-native-xray"
+name = "bezvpn-engine"
 path = "src/bin/bez-native-xray.rs"
 
 [[bin]]
-name = "bez-native-dns"
+name = "bezvpn-dns"
 path = "src/bin/bez-native-dns.rs"
 
 [dependencies]

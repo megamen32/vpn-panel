@@ -85,6 +85,27 @@ bezvpn connection vpn --unverified; opens blocked.example site || fail "the seco
 bezvpn off; opens blocked.example router || fail "off"
 at_home ip rule | diff "$work/rules-before" - || fail "rules are left"
 
+say "Chrome tells of a site that does not open"
+# The words of the extension, given the way Chrome gives them.
+extension() { person python3 -I -c '
+import json, pathlib, struct, subprocess, sys
+place = pathlib.Path.home() / ".config/google-chrome/NativeMessagingHosts/com.bezrabotnyi.bez.recovery.json"
+host = json.loads(place.read_text())
+def ask(**words):
+    text = json.dumps({"version": 1, "id": "check", **words}).encode()
+    done = subprocess.run([host["path"], host["allowed_origins"][0]], input=struct.pack("=I", len(text)) + text, capture_output=True, check=True)
+    return json.loads(done.stdout[4:])
+state = ask(op="status")
+way = {key: state["browserProxy"][key] for key in ("port", "revision")} if "browserProxy" in state else None
+print(json.dumps(ask(op="repair", method="GET", host=sys.argv[1], browserIngress=way) if way else state, separators=(",", ":")))' "$@"; }
+bezvpn connection local --unverified; bezvpn browser install > /dev/null || fail "Chrome cannot be told about the client"
+[[ $(extension blocked.example) == *'"enabled":false'* ]] || fail "a site is touched although the person has not allowed it: $(extension blocked.example)"
+bezvpn heal on > /dev/null || fail "heal on"
+[[ $(extension blocked.example) == *'"status":"repaired"'* ]] || fail "the closed site is not led through the VPN: $(extension blocked.example)"
+[[ $(bezvpn heal list) == *blocked.example* ]] || fail "nothing is written down: $(bezvpn heal list)"
+bezvpn heal off > /dev/null || fail "heal off"
+bezvpn off
+
 say "Another program for the time when no server works"
 # It has a way of its own to the internet, like WhiteTransport.
 person sh -c 'cat > /tmp/program.json' <<JSON
@@ -206,6 +227,6 @@ say "Remove"
 bezvpn connection vpn --unverified
 bezvpn remove --settings || fail "remove"
 opens blocked.example router || fail "the tunnel stays after a removal"
-left=$(inside find /usr/local/lib/bezvpn /var/lib/bezvpn /etc/systemd/system /etc/sudoers.d "$home/.local/share/bezvpn" "$home/.config/systemd" -name '*bezvpn*' 2>/dev/null || true)
+left=$(inside find /usr/local/lib/bezvpn /var/lib/bezvpn /etc/systemd/system /etc/sudoers.d "$home/.local/share/bezvpn" "$home/.config/systemd" "$home/.config/google-chrome" \( -name '*bezvpn*' -o -name 'com.bezrabotnyi.*' \) 2>/dev/null || true)
 [[ -z $left ]] || fail "left behind: $left"
 say "Everything passed"

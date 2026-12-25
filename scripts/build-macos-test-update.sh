@@ -20,11 +20,11 @@ MACOSX_DEPLOYMENT_TARGET=12.0 BEZ_RELEASE_VERSION=99.0.0 BEZ_SOURCE_COMMIT=$next
   cargo build --locked --quiet --release -p bez-agent --target "$target" --target-dir "$work/cargo"
 runtime="$work/payload/Library/Application Support/BezVPN/runtime"
 mkdir "$out/new"
-for name in xray geoip.dat geosite.dat sing-box bez-setup-root; do
+for name in xray geoip.dat geosite.dat sing-box bezvpn-setup; do
   cp "$runtime/$name" "$out/new/"
 done
-for name in bez bez-tray bez-native-xray bez-native-dns; do cp "$work/cargo/$target/release/$name" "$out/new/"; done
+for name in bezvpn bezvpn-tray bezvpn-engine bezvpn-dns; do cp "$work/cargo/$target/release/$name" "$out/new/"; done
 # The system part of the new version is another one too.
-echo "# the next version" >> "$out/new/bez-setup-root"
+echo "# the next version" >> "$out/new/bezvpn-setup"
 printf '%s\n' "$platform" > "$out/platform"
 printf '%s\n' "$commit" > "$out/commit"

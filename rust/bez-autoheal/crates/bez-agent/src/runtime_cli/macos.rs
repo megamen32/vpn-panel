@@ -3,18 +3,18 @@ use super::*;
 
 pub(super) fn authorize_components() -> Result<String> {
     stop_latch()?;
-    let setup = Path::new("/Library/Application Support/BezVPN/runtime/bez-setup-root");
+    let setup = Path::new("/Library/Application Support/BezVPN/runtime/bezvpn-setup");
     trusted_packaged_file(setup)
         .map_err(|_| "установите актуальный пакет BezVPN для регистрации системных компонентов")?;
     // Explicit setup/repair only. This is the fixed root-owned package payload;
     // normal DNS, VPN and hosts controls stay in native Rust.
-    let script="do shell script \"/bin/bash '/Library/Application Support/BezVPN/runtime/bez-setup-root'\" with administrator privileges with prompt \"BezVPN: разрешить системные компоненты VPN и DNS\"";
+    let script="do shell script \"/bin/bash '/Library/Application Support/BezVPN/runtime/bezvpn-setup'\" with administrator privileges with prompt \"BezVPN: разрешить системные компоненты VPN и DNS\"";
     checked("/usr/bin/osascript", &["-e", script], None, 180)?;
     let value: Value = serde_json::from_str(&checked(
         "/usr/bin/sudo",
         &[
             "-n",
-            "/Library/PrivilegedHelperTools/com.bezrabotnyi.bez",
+            bez_platform::adapters::macos_xray::HELPER,
             "proxy-capabilities",
         ],
         None,
@@ -166,7 +166,7 @@ pub(super) fn opened_as_application(args: &[String]) -> bool {
 #[cfg(target_os = "macos")]
 pub(super) fn application() -> Result<String> {
     use std::os::unix::process::CommandExt;
-    let program = Path::new(ROOT_PACKAGE).join("bez");
+    let program = Path::new(ROOT_PACKAGE).join(LAUNCHER);
     let error = std::process::Command::new(&program)
         .arg("open-application")
         .exec();
@@ -216,8 +216,9 @@ pub(super) fn show_failure(line: &str) {
         eprintln!("{error}");
     }
 }
-/// The name people type.
-pub(super) const LAUNCHER: &str = "bezvpn";
+use super::command;
+#[cfg(target_os = "macos")]
+pub(super) use super::command::LAUNCHER;
 pub(super) const WITH_TRAY: bool = true;
 #[cfg(target_os = "macos")]
 pub(super) use super::macos_services::{capture, reload, restore};
@@ -226,68 +227,88 @@ pub(super) fn open_dashboard(place: &str) -> Result<()> {
     let page = format!("http://127.0.0.1:28110/{place}");
     checked("/usr/bin/open", &[&page], None, 5).map(|_| ())
 }
+// REMOVE_AFTER(2027-12-31): the update service of 1.4. It may be what installs
+// this version, so it goes only when it does nothing.
+#[cfg(target_os = "macos")]
+pub(crate) fn forget_old_updater() -> Result<()> {
+    const OLD: &str = "com.bezrabotnyi.bez-auto-update";
+    let (seen, file) = (run_launch(&["print", &job(OLD)?], 4)?, plist(OLD)?);
+    let there = seen.status == 0;
+    if !there && !file.exists() {
+        return Ok(());
+    }
+    if there && native_cli::desktop_service_process(&seen.stdout)?.is_some() {
+        return Ok(());
+    }
+    // An update installs the program without its update service.
+    replace_updater(
+        update_enabled()?,
+        || ensure_service(UPDATE_LABEL, false),
+        || {
+            if there {
+                stop_service(OLD)?;
+            }
+            match fs::remove_file(file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+                _ => Ok(()),
+            }
+        },
+    )
+}
+/// The earlier service goes only after the new one is there to update.
+fn replace_updater(
+    updates: bool,
+    register: impl FnOnce() -> Result<()>,
+    forget: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if updates {
+        register()?;
+    }
+    forget()
+}
 pub(super) fn kick_update() -> Result<()> {
     if run_launch(&["kickstart", &job(UPDATE_LABEL)?], 5)?.status != 0 {
         return Err("cannot start native updater".into());
     }
     Ok(())
 }
-// REMOVE_AFTER(2027-03-25): the command `bez` of 1.4; `bezvpn` replaces it.
-const OLD_LAUNCHER: &str = "bez";
 pub(super) fn after_first_start() -> Result<String> {
-    lead(&home()?.join(".local/bin"), OLD_LAUNCHER, LAUNCHER.as_ref())?;
+    command::keep_old_too()?;
     Ok(String::new())
-}
-/// An update replaces only the programs, so the new version gives an older
-/// installation its new command itself.
-#[cfg(target_os = "macos")]
-pub(crate) fn keep_command() -> Result<()> {
-    new_name(
-        &home()?.join(".local/bin"),
-        &runtime_root()?.join("current/bez"),
-    )
-}
-fn new_name(folder: &Path, program: &Path) -> Result<()> {
-    let taken = fs::symlink_metadata(folder.join(LAUNCHER)).is_ok();
-    let ours = fs::read_link(folder.join(OLD_LAUNCHER)).is_ok_and(|to| to == program);
-    if taken || !ours {
-        return Ok(());
-    }
-    lead(folder, LAUNCHER, program)?;
-    lead(folder, OLD_LAUNCHER, LAUNCHER.as_ref())
-}
-/// Makes the command lead to the program in one step.
-fn lead(folder: &Path, command: &str, program: &Path) -> Result<()> {
-    let staged = folder.join(format!(".bezvpn-{command}-{}", std::process::id()));
-    std::os::unix::fs::symlink(program, &staged)?;
-    fs::rename(&staged, folder.join(command))
-        .inspect_err(|_| drop(fs::remove_file(&staged)))
-        .map_err(|error| format!("~/.local/bin/{command}: {error}").into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Protects: after an update the new command works, the old one still does,
-    // and a program of the person under either name stays.
+    // Protects: a client with updates on is never left without a service that
+    // looks for them.
     #[test]
-    fn an_older_installation_gets_the_new_command() {
-        let folder = std::env::temp_dir().join(format!("bezvpn-command-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).unwrap();
-        let program = Path::new("/fixture/current/bez");
-        let leads = |name: &str| fs::read_link(folder.join(name)).ok();
-        new_name(&folder, program).unwrap();
-        assert_eq!(leads(LAUNCHER), None);
-        lead(&folder, OLD_LAUNCHER, Path::new("/their/own")).unwrap();
-        new_name(&folder, program).unwrap();
-        assert_eq!(leads(LAUNCHER), None);
-        lead(&folder, OLD_LAUNCHER, program).unwrap();
-        new_name(&folder, program).unwrap();
-        assert_eq!(leads(LAUNCHER).as_deref(), Some(program));
-        assert_eq!(leads(OLD_LAUNCHER).as_deref(), Some(Path::new(LAUNCHER)));
-        fs::remove_dir_all(folder).unwrap();
+    fn the_earlier_updater_goes_only_after_the_new_one_is_registered() {
+        for (updates, registers, expected) in [
+            (true, true, "register forget "),
+            (true, false, "register "),
+            (false, true, "forget "),
+        ] {
+            let steps = std::cell::RefCell::new(String::new());
+            let done = replace_updater(
+                updates,
+                || {
+                    steps.borrow_mut().push_str("register ");
+                    if registers {
+                        Ok(())
+                    } else {
+                        Err("not registered".into())
+                    }
+                },
+                || {
+                    steps.borrow_mut().push_str("forget ");
+                    Ok(())
+                },
+            );
+            assert_eq!(done.is_ok(), registers || !updates);
+            assert_eq!(steps.into_inner(), expected);
+        }
     }
 
     fn rendered_service(label: &str) -> String {
@@ -322,7 +343,7 @@ mod tests {
             "Interactive",
             "the tray and dashboard synchronously depend on this HTTP service; Background throttles its native OS readbacks",
         );
-        assert!(plist.contains("<key>Label</key><string>com.bezrabotnyi.bez-web</string>"));
+        assert!(plist.contains("<key>Label</key><string>com.bezrabotnyi.bezvpn-web</string>"));
         assert!(plist.contains("<key>ProgramArguments</key><array><string>/fixture/runtime/current/bez</string><string>serve</string><string>--port</string><string>28110</string></array>"));
         assert!(plist.contains("<key>KeepAlive</key><true/>"));
         assert!(plist.contains("<key>RunAtLoad</key><true/>"));

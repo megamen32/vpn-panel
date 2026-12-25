@@ -24,7 +24,7 @@ fn only_a_verified_zero_ownership_record_clears_the_proxy() {
 
 #[test]
 fn launchctl_must_identify_the_exact_absent_job() {
-    let name = "com.bezrabotnyi.bez-vpn";
+    let name = TUNNEL_SERVICE;
     let missing = format!("Bad request.\nCould not find service \"{name}\" in domain for system\n");
     assert!(launch_job_absence(113, "", &missing, name));
     assert!(!launch_job_absence(1, "", &missing, name));
@@ -32,7 +32,7 @@ fn launchctl_must_identify_the_exact_absent_job() {
         113,
         "",
         &missing,
-        "com.bezrabotnyi.bez"
+        "com.bezrabotnyi.bezvpn"
     ));
     assert!(!launch_job_absence(113, "", "Permission denied", name));
     assert!(!launch_job_absence(

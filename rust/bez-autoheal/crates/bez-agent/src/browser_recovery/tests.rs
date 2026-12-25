@@ -81,6 +81,11 @@ fn browser_recovery_only_accepts_host_only_get_and_status() {
 fn browser_recovery_origin_is_exact_for_both_invocations() {
     assert_eq!(native_origin(&[ORIGIN.into()]).unwrap(), ORIGIN);
     assert_eq!(
+        native_origin(&[ORIGIN.into(), "--parent-window=66".into()]).unwrap(),
+        ORIGIN
+    );
+    assert!(native_origin(&[ORIGIN.into(), "status".into()]).is_err());
+    assert_eq!(
         native_origin(&["browser-host".into(), ORIGIN.into()]).unwrap(),
         ORIGIN
     );

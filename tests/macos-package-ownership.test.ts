@@ -34,12 +34,12 @@ test("the trust gate accepts a root owned private directory the user cannot trav
 test("native controllers bypass the interpreter and Python rollback disables bytecode", () => {
   const postinstall = macosPackagePostinstall();
   const helper = postinstall.split("<<'BEZ_HELPER'\n")[1].split("\nBEZ_HELPER\n")[0];
-  assert.match(helper, /exec "\$support\/runtime\/bez-native-xray" lend --owner-uid/);
-  assert.match(helper, /exec "\$support\/runtime\/bez-native-dns" "\$\{1#dns-\}" --owner-uid/);
+  assert.match(helper, /exec "\$support\/runtime\/bezvpn-engine" lend --owner-uid/);
+  assert.match(helper, /exec "\$support\/runtime\/bezvpn-dns" "\$\{1#dns-\}" --owner-uid/);
   assert.doesNotMatch(helper, /python|native-xray\.py|smart-dns\.py/);
 
   const script = bezMacInstallerScript("https://vpn.example.com", CLIENT_TOKEN);
-  assert.match(script, /NATIVE_RUNNER="\/Library\/Application Support\/BezVPN\/runtime\/bez-native-xray"/);
+  assert.match(script, /NATIVE_RUNNER="\/Library\/Application Support\/BezVPN\/runtime\/bezvpn-engine"/);
   assert.match(script, /args = \[runner, "run", binary, config\]/);
   const rollbackPlist = script.slice(script.indexOf("write_web_python_rollback_plist()"), script.indexOf("\nloaded() {"));
   assert.match(rollbackPlist, /<string>\$BEZ_PYTHON<\/string><string>-B<\/string>/);

@@ -147,7 +147,7 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
  $password=$null;$code=$null;$token=$null
  $fixture=$null;$fixtureOut=$null;$fixtureError=$null;$certificate=$null;$key=$null;$store=$null;$trustAddAttempted=$false
  $hostsOwned=$null;$clientsStopped=$true;$runtimeStopped=$true;$run=$null;$launched=$false;$proxyChanged=$false;$desktopMayExist=$false
- $bez=Join-Path $PayloadDir 'bez.exe'
+ $bez=Join-Path $PayloadDir 'bezvpn.exe'
  try {
   # Reserve/check both fixture sockets and the desktop listener before starting
   # anything. No unrelated service is stopped to obtain these ports.
@@ -254,7 +254,7 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   $result.installedRuntimePassed=$true
   $tray=$null;$deadline=[DateTime]::UtcNow.AddSeconds(15)
   do {
-   $inspection=Invoke-Bounded -File (Join-Path $PayloadDir 'bez-tray.exe') -Arguments @('--inspect') -Seconds 5 -AllowFailure
+   $inspection=Invoke-Bounded -File (Join-Path $PayloadDir 'bezvpn-tray.exe') -Arguments @('--inspect') -Seconds 5 -AllowFailure
    if($inspection.Code -eq 0){$tray=$inspection.Stdout|ConvertFrom-Json;break}
    Start-Sleep -Milliseconds 250
   }while([DateTime]::UtcNow -lt $deadline)
@@ -343,6 +343,16 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   $verifiedPayload=(Invoke-Bounded -File $bez -Arguments @('runtime','verify',$PayloadDir)).Stdout|ConvertFrom-Json
   Assert-True ($verifiedPayload.sourceCommit -ceq $ExpectedCommit -and $verifiedPayload.version -ceq $ExpectedVersion -and $verifiedPayload.platform -ceq $ExpectedPlatform) 'Acceptance changed the packaged runtime payload'
   $result.runtimePayloadUnchanged=$true
+  Write-SmokePhase 'installer-browser-begin'
+  [void](Invoke-Bounded -File $command -Arguments @('browser','install') -Seconds 20)
+  $toldChrome='HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.bezrabotnyi.bez.recovery'
+  $chromeFile=[string](Get-Item -LiteralPath $toldChrome).GetValue('')
+  Assert-True ($chromeFile -ieq (Join-Path $App 'browser-host.json')) ('Chrome was told another place: '+$chromeFile)
+  $heard=(Invoke-Bounded -File (Get-Command node.exe).Source -Arguments @((Join-Path $PSScriptRoot 'fixtures\browser-host.mjs'),$chromeFile) -Seconds 25).Stdout|ConvertFrom-Json
+  Assert-True ($heard.ok -eq $true -and $heard.id -ceq 'check') 'The client does not answer to the Chrome extension'
+  $extension=(Invoke-Bounded -File $command -Arguments @('browser','status') -Seconds 20).Stdout|ConvertFrom-Json
+  Assert-True ($extension.managed -eq $true -and $extension.extension.state -ceq 'works') ('The extension is not seen: '+($extension|ConvertTo-Json -Compress -Depth 5))
+  Write-SmokePhase 'installer-browser-end'
   Write-SmokePhase 'installer-remove-begin'
   $entry='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BezVPN'
   $listed=Get-ItemProperty -LiteralPath $entry
@@ -351,7 +361,7 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
   $removal=Get-InstallerLauncherInvocation $removal $expectedLauncher 'removal'
   [void](Invoke-Bounded -File $removal.launcher -Arguments $removal.arguments -Seconds 60)
   $runtimeStopped=$true
-  $gone=@((Join-Path $App 'runtime'),(Join-Path $App 'bin'),(Join-Path $App 'bez.ico'),$shortcut,$entry)
+  $gone=@((Join-Path $App 'runtime'),(Join-Path $App 'bin'),(Join-Path $App 'bez.ico'),$shortcut,$entry,$toldChrome,$chromeFile)
   $deadline=[DateTime]::UtcNow.AddSeconds(30)
   do{$left=@($gone|Where-Object {Test-Path -LiteralPath $_});if($left.Count -eq 0){break};Start-Sleep -Milliseconds 500}while([DateTime]::UtcNow -lt $deadline)
   Assert-True ($left.Count -eq 0) ('The removal left '+($left -join ', '))

@@ -20,7 +20,7 @@ fn main() {
     }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments == ["--help"] {
-        println!("bez-tray [--snapshot | --inspect]\nNative BezVPN status bar. Startup only reads the local API.");
+        println!("bezvpn-tray [--snapshot | --inspect]\nNative BezVPN status bar. Startup only reads the local API.");
         return;
     }
     let client = match http::Client::from_environment() {
@@ -50,7 +50,7 @@ fn main() {
             return;
         }
         if !arguments.is_empty() {
-            eprintln!("bez-tray: unsupported argument; use --help");
+            eprintln!("bezvpn-tray: unsupported argument; use --help");
             std::process::exit(64);
         }
         unsafe { macos::run(client) };
@@ -62,16 +62,16 @@ fn main() {
         } else if arguments.is_empty() {
             windows::run(client)
         } else {
-            Err("bez-tray: unsupported argument; see --help".into())
+            Err("bezvpn-tray: unsupported argument; see --help".into())
         };
         if let Err(error) = result {
-            eprintln!("bez-tray: {error}");
+            eprintln!("bezvpn-tray: {error}");
             std::process::exit(1);
         }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        eprintln!("bez-tray requires macOS or Windows (read-only --snapshot is portable)");
+        eprintln!("bezvpn-tray requires macOS or Windows (read-only --snapshot is portable)");
         std::process::exit(64);
     }
 }
@@ -751,7 +751,7 @@ mod macos {
             *slot.borrow_mut() = Some(state);
         });
         thread::Builder::new()
-            .name("bez-tray-api".into())
+            .name("bezvpn-tray-api".into())
             .spawn(move || worker(client, work_receiver, event_sender))
             .expect("tray API worker");
         let timer_function: unsafe extern "C" fn(Id, Sel, f64, Id, Sel, Id, bool) -> Id =

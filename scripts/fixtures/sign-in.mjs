@@ -178,14 +178,18 @@ try {
   check(asked.includes("GET /api/user/client-xray-config"), "the servers came from the site");
   console.log("Signed in through a real browser");
 
-  // The page offers the extension only on a Mac, so here the command lays it out.
-  execFileSync(path.join(env.HOME, ".local/bin/bezvpn"), ["browser", "install"]);
+  const extension = () => ask(`${shown("#browser-recovery-section")} && document.getElementById("browser-registration-status").textContent`);
+  await open(`${client}/#browser-recovery-section`);
+  await until("the client offers its extension", 20, async () => await extension() === "Расширение не установлено" && ask(`!document.getElementById("browser-link").disabled`));
+  await ask(press("#browser-link"));
+  await until("the files alone are not called an installed extension", 20, async () => String(await extension()).startsWith("Осталось добавить"));
   const { folder } = await browserState();
-  check((await browserState()).extension.state === "not-installed", "the files alone are not called an installed extension");
   const manifest = path.join(env.HOME, ".config/google-chrome/NativeMessagingHosts/com.bezrabotnyi.bez.recovery.json");
   const { id } = await load(folder), { allowed_origins: allowed } = JSON.parse(fs.readFileSync(manifest, "utf8"));
   check(allowed.includes(`chrome-extension://${id}/`), "Chrome loads the folder as the extension that the client expects");
-  await until("the extension speaks to the client", 40, async () => (await browserState()).extension.state === "works");
+  await until("the extension has spoken to the client, and the page tells it", 40, async () => await extension() === "Расширение работает");
+  await ask(`document.getElementById("browser-recovery-section").scrollIntoView()`);
+  await picture("4-extension");
 } catch (error) {
   console.error("FAILED:", error.message);
   for (const name of ["panel", "chrome"]) console.error(`--- ${name}\n${heard(name).slice(-3000)}`);

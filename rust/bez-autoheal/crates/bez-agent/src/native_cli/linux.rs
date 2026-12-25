@@ -48,6 +48,10 @@ fn engine_identity(root: &Path) -> Result<u32> {
     )?);
     egress::owned_child_pid(root, &revision)
 }
+/// Whether this very port belongs to the engine of this client.
+pub(super) fn engine_listens(root: &Path, port: u16) -> bool {
+    engine_identity(root).is_ok_and(|pid| linux_process::tcp_listeners_owned(pid, &[port]))
+}
 fn answers(root: &Path, desktop: &DesktopSnapshot) -> bool {
     engine_identity(root).is_ok_and(|pid| {
         linux_process::tcp_listeners_owned(pid, &[desktop.http_port, desktop.socks_port, API_PORT])

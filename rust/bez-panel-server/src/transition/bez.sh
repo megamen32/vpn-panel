@@ -8,7 +8,7 @@ CLI_VERSION="__BEZ_VERSION__"
 BASE_URL='__BEZ_SITE__'
 CONFIG_TOKEN='__BEZ_PERSONAL_TOKEN__'
 STATE="$HOME/Library/Application Support/BezVPN"
-CLIENT="/Library/Application Support/BezVPN/runtime/bez"
+CLIENT="/Library/Application Support/BezVPN/runtime/bezvpn"
 COMMAND="$HOME/.local/bin/bezvpn"
 NAME="BezVPN $CLI_VERSION"
 

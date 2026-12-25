@@ -27,14 +27,21 @@ function Say([string]$Text){Write-Host "`n== $Text"}
 function Must([scriptblock]$Command){& $Command;if($LASTEXITCODE -ne 0){throw ("failed: "+$Command)}}
 function Sum([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 function Add-Byte([string]$Path){$stream=[IO.File]::Open($Path,[IO.FileMode]::Append);try{$stream.WriteByte(10)}finally{$stream.Dispose()}}
+# The lists of files keep the names that 1.4 asks for; on the disk they are others.
+$Programs=[ordered]@{'bez'='bezvpn.exe';'bez-tray'='bezvpn-tray.exe';'bez-native-xray'='bezvpn-engine.exe';'bez-native-dns'='bezvpn-dns.exe'}
+function Program([string]$Folder,[string]$Name){
+ $path=Join-Path $Folder $Programs[$Name]
+ if(Test-Path -LiteralPath $path){return $path}
+ return Join-Path $Folder ($Name+'.exe')
+}
 function Build([string]$Version,[string]$Commit,[string]$Name){
  $folder=Join-Path $Work $Name;[void][IO.Directory]::CreateDirectory($folder)
  $env:BEZ_RELEASE_VERSION=$Version;$env:BEZ_SOURCE_COMMIT=$Commit
  Must {cargo build --locked --release --quiet --target $Target --manifest-path $Cargo -p bez-agent|Out-Host}
  $artifacts=[ordered]@{}
- foreach($program in @('bez','bez-tray','bez-native-xray','bez-native-dns')){
-  $file=Join-Path $folder ($program+'.exe')
-  Copy-Item -LiteralPath (Join-Path $Built ($program+'.exe')) -Destination $file
+ foreach($program in $Programs.Keys){
+  $file=Join-Path $folder $Programs[$program]
+  Copy-Item -LiteralPath (Join-Path $Built $Programs[$program]) -Destination $file
   $artifacts[$program]=@{sha256=Sum $file;bytes=(Get-Item -LiteralPath $file).Length}
  }
  $manifest=[ordered]@{schema='bez.runtime.v1';sourceCommit=$Commit;version=$Version;platform=$Platform;artifacts=$artifacts}
@@ -60,9 +67,12 @@ function Page-Is([string]$Commit){
  return $state.sourceCommit -ceq $Commit -and $state.connection -ceq 'off'
 }
 function Tray-Is([string]$Commit){
- $job=Get-Content -LiteralPath (Join-Path $App 'runtime-jobs\com.bezrabotnyi.bez-tray.json') -Raw|ConvertFrom-Json
+ # While the service is written anew its file is not there for a moment.
+ $written=Join-Path $App 'runtime-jobs\com.bezrabotnyi.bez-tray.json'
+ if(-not (Test-Path -LiteralPath $written)){return $false}
+ try{$job=Get-Content -LiteralPath $written -Raw|ConvertFrom-Json}catch{return $false}
  if($job.executable -notmatch $Commit -or -not (Get-Process -Id $job.pid -ErrorAction SilentlyContinue)){return $false}
- $seen=& (Join-Path $NewFolder 'bez-tray.exe') --inspect 2>$null|Out-String
+ $seen=& (Program $NewFolder 'bez-tray') --inspect 2>$null|Out-String
  return $LASTEXITCODE -eq 0 -and ($seen|ConvertFrom-Json).nativeIconRegistered -eq $true
 }
 function Within([int]$Seconds,[scriptblock]$Test,[string]$Otherwise){
@@ -116,7 +126,7 @@ try{
 
  Say 'The old version is installed'
  Point-To $App
- $bez=Join-Path $OldFolder 'bez.exe'
+ $bez=Program $OldFolder 'bez'
  [void](Client @('setup','--no-desktop'))
  foreach($pair in @(@('native-client.json',(@{schema='bez.native.client.v1';baseUrl=$origin;configToken='a-key';version='0.9.1'}|ConvertTo-Json -Compress)),@('endpoint',"auto-maxspeed`n"),@('auto-by-default',"1`n"),@('auto-update',"enabled=0`n"),@('site-routing.json','{"schema":2,"siteOverrides":{},"groupOverrides":{}}'))){
   [IO.File]::WriteAllText((Join-Path $App $pair[0]),$pair[1],$Utf8)
@@ -130,7 +140,7 @@ try{
  Publish $stranger '0.9.2' $NewCommit
  Refused 'a version of a stranger' 'не подписано BezVPN'
  Publish $key '0.9.2' $NewCommit
- $file=Join-Path $site ('files\'+(Sum (Join-Path $NewFolder 'bez.exe')))
+ $file=Join-Path $site ('files\'+(Sum (Program $NewFolder 'bez')))
  $bytes=[IO.File]::ReadAllBytes($file);$bytes[0]=$bytes[0] -bxor 1;[IO.File]::WriteAllBytes($file,$bytes)
  Refused 'a file that is not the signed one' 'не тот, что подписан'
  Publish $key '0.9.0' ('3'*40)
@@ -154,7 +164,7 @@ try{
  Within 60 {-not (Test-Path -LiteralPath (Join-Path $App 'auto-update-request'))} 'the second look for an update does not end'
 
  Say 'An update that was cut off'
- $bez=Join-Path $NewFolder 'bez.exe'
+ $bez=Program $NewFolder 'bez'
  $pointer=Join-Path $App 'runtime\current.json'
  $accepted=Get-Content -LiteralPath $pointer -Raw|ConvertFrom-Json
  $before=$accepted.target -replace $NewCommit,$OldCommit
@@ -187,7 +197,7 @@ try{
  }
  # Nobody has chosen the mode here, so it becomes "Авто"; the rest stays.
  $chosen={(Settings) -replace '(?m)^endpoint .*$',''}
- $settings=& $chosen;$bez=Join-Path $OldFolder 'bez.exe';$NewFolder=$OldFolder
+ $settings=& $chosen;$bez=Program $OldFolder 'bez';$NewFolder=$OldFolder
  # That version gives its services the handles of whoever starts them, so they must not be pipes.
  $start=Start-Process -FilePath $bez -ArgumentList 'runtime','start' -RedirectStandardOutput (Join-Path $Work 'start.log') -RedirectStandardError (Join-Path $Work 'start-error.log') -WindowStyle Hidden -PassThru
  Within 60 {$start.HasExited} '1.4.4 does not finish its start'
@@ -197,12 +207,12 @@ try{
  $manifest=Get-Content -LiteralPath (Join-Path $Engine 'runtime-manifest.json') -Raw|ConvertFrom-Json
  $NewCommit=$manifest.sourceCommit;$NewFolder=$Engine
  $channel=Join-Path $older ($Platform+'\'+$NewCommit);[void][IO.Directory]::CreateDirectory($channel)
- foreach($program in @('bez','bez-tray','bez-native-xray','bez-native-dns')){Copy-Item -LiteralPath (Join-Path $Engine ($program+'.exe')) -Destination $channel}
+ foreach($program in $Programs.Keys){Copy-Item -LiteralPath (Join-Path $Engine $Programs[$program]) -Destination (Join-Path $channel ($program+'.exe'))}
  Copy-Item -LiteralPath (Join-Path $Engine 'runtime-manifest.json') -Destination (Join-Path $older ($Platform+'\manifest.json'))
  # A person does nothing. Its own check comes every quarter of an hour, this mark only hurries it.
  [IO.File]::WriteAllText((Join-Path $App 'auto-update-request'),"requested`n",$Utf8)
  Within 180 {(Page-Is $NewCommit) -and (Tray-Is $NewCommit)} '1.4.4 did not become this version'
- $bez=Join-Path $Engine 'bez.exe'
+ $bez=Program $Engine 'bez'
  if((Installed) -cne $NewCommit){throw 'the programs are not the new ones'}
  $after=& $chosen
  if($after -cne $settings){throw ('the update from 1.4.4 changed the settings: '+$settings+' -> '+$after)}

@@ -2,7 +2,7 @@
 # through the server, names included, and whatever dies gives the network back.
 # Needs an administrator and a machine that nobody works on.
 param(
- [Parameter(Mandatory)][string]$Programs, # bez.exe, bez-native-xray.exe, bez-native-dns.exe, bez-release-sign.exe
+ [Parameter(Mandatory)][string]$Programs, # bezvpn.exe, bezvpn-engine.exe, bezvpn-dns.exe, bez-release-sign.exe
  [Parameter(Mandatory)][string]$Engine,   # xray.exe, geoip.dat, geosite.dat, sing-box.exe
  [Parameter(Mandatory)][string]$Key       # signs versions that these programs trust
 )
@@ -11,7 +11,7 @@ Set-StrictMode -Version Latest
 $Utf8=[Text.UTF8Encoding]::new($false)
 $Work=Join-Path ([IO.Path]::GetTempPath()) ('bezvpn-'+[Guid]::NewGuid().ToString('N'))
 $App=Join-Path $Work 'BezVPN'
-$Bez=Join-Path ([IO.Path]::GetFullPath($Programs)) 'bez.exe'
+$Bez=Join-Path ([IO.Path]::GetFullPath($Programs)) 'bezvpn.exe'
 $Curl=Join-Path $env:SystemRoot 'System32\curl.exe'
 $Installed=Join-Path $env:ProgramFiles 'BezVPN'
 $Service='BezVPNTunnel'
@@ -130,7 +130,7 @@ try{
  Within 40 {Blocked-Opens} 'the tunnel did not return after the service was killed'
 
  Say 'The engine dies for good'
- Get-Process -Name 'bez-native-xray'|Stop-Process -Force
+ Get-Process -Name 'bezvpn-engine'|Stop-Process -Force
  Within 60 {(-not (Card)) -and (Internet-Opens)} 'the ordinary internet did not return'
  if(Blocked-Opens){throw 'the VPN still answers without its engine'}
  [void](Client @('connection','vpn'))
@@ -155,7 +155,7 @@ try{
  [void](Client @('vpn','kill-switch','on'))
  Within 20 {(Blocked-Opens) -and (Internet-Opens)} 'the VPN does not work with the kill switch'
  # The machine stands without internet for a moment, so each look is short.
- Get-Process -Name 'bez-native-xray'|Stop-Process -Force
+ Get-Process -Name 'bezvpn-engine'|Stop-Process -Force
  Start-Sleep -Seconds 2
  if(Internet-Opens){throw 'the internet opened without the engine'}
  Get-Process -Name 'tunnel','sing-box' -ErrorAction SilentlyContinue|Stop-Process -Force
@@ -178,12 +178,12 @@ try{
  $files=Join-Path $Work 'version'
  [void][IO.Directory]::CreateDirectory($files)
  foreach($name in @('xray.exe','geoip.dat','geosite.dat','sing-box.exe')){Copy-Item -LiteralPath (Join-Path $Engine $name) -Destination $files}
- foreach($name in @('bez.exe','bez-native-xray.exe','bez-native-dns.exe')){Copy-Item -LiteralPath (Join-Path $Programs $name) -Destination $files}
- Copy-Item -LiteralPath (Join-Path $Programs 'bez.exe') -Destination (Join-Path $files 'bez-tray.exe')
+ foreach($name in @('bezvpn.exe','bezvpn-engine.exe','bezvpn-dns.exe')){Copy-Item -LiteralPath (Join-Path $Programs $name) -Destination $files}
+ Copy-Item -LiteralPath (Join-Path $Programs 'bezvpn.exe') -Destination (Join-Path $files 'bezvpn-tray.exe')
  # The same program with another sum: a byte after its end does nothing.
  function Add-Byte([string]$Path){$stream=[IO.File]::Open($Path,[IO.FileMode]::Append);try{$stream.WriteByte(10)}finally{$stream.Dispose()}}
  function Sum([string]$Path){return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash}
- Add-Byte (Join-Path $files 'bez-native-xray.exe')
+ Add-Byte (Join-Path $files 'bezvpn-engine.exe')
  # Returns why the version was refused, nothing after a good update.
  function Offer([string]$Version,[switch]$Damaged){
   $pack=Join-Path $Work ('pack-'+[Guid]::NewGuid().ToString('N'))
@@ -193,8 +193,8 @@ try{
   if(Test-Path -LiteralPath $folder){Remove-Item -LiteralPath $folder -Recurse -Force}
   [void][IO.Directory]::CreateDirectory($folder)
   foreach($name in @('release.json','release.sig')){Copy-Item -LiteralPath (Join-Path $pack ($platform+'\'+$name)) -Destination $folder}
-  foreach($name in @('bez-native-xray.exe','sing-box.exe')){Copy-Item -LiteralPath (Join-Path $files $name) -Destination $folder}
-  if($Damaged){Add-Byte (Join-Path $folder 'bez-native-xray.exe')}
+  foreach($name in @('bezvpn-engine.exe','sing-box.exe')){Copy-Item -LiteralPath (Join-Path $files $name) -Destination $folder}
+  if($Damaged){Add-Byte (Join-Path $folder 'bezvpn-engine.exe')}
   & sc.exe start $Updater|Out-Null
   if($LASTEXITCODE -ne 0){throw 'the updater does not start'}
   Within 120 {(Get-Service -Name $Updater).Status -ceq 'Stopped'} 'the updater does not end'
@@ -210,7 +210,7 @@ try{
  if(-not (Blocked-Opens)){throw 'a refused version broke the VPN'}
  $reason=Offer '99.0.0'
  if($reason){throw ('the signed version is not taken: '+$reason)}
- if((Sum $tunnel) -cne (Sum (Join-Path $files 'bez-native-xray.exe'))){throw 'the program is not the new one'}
+ if((Sum $tunnel) -cne (Sum (Join-Path $files 'bezvpn-engine.exe'))){throw 'the program is not the new one'}
  Within 10 {(Blocked-Opens) -and (Internet-Opens)} 'the VPN is lost after the update'
 
  Say 'Off leaves nothing behind'
@@ -221,7 +221,7 @@ try{
  Within 15 {(Network) -ceq $before} ("the network settings changed`nbefore:`n"+$before+"`nafter:`n"+(Network))
 
  Say 'Remove'
- & (Join-Path ([IO.Path]::GetFullPath($Programs)) 'bez-native-xray.exe') tunnel uninstall
+ & (Join-Path ([IO.Path]::GetFullPath($Programs)) 'bezvpn-engine.exe') tunnel uninstall
  if($LASTEXITCODE -ne 0){throw 'the removal failed'}
  if(Get-Service -Name $Service,$Updater -ErrorAction SilentlyContinue){throw 'a service is left'}
  if(Test-Path -LiteralPath $Installed){throw 'the folder is left'}
@@ -248,6 +248,6 @@ try{
  & $Bez runtime stop 2>&1|Out-Null
  if($server -and -not $server.HasExited){Stop-Process -Id $server.Id -Force}
  Get-NetFirewallRule -DisplayName $Rule -ErrorAction SilentlyContinue|Remove-NetFirewallRule
- & (Join-Path ([IO.Path]::GetFullPath($Programs)) 'bez-native-xray.exe') tunnel uninstall 2>&1|Out-Null
+ & (Join-Path ([IO.Path]::GetFullPath($Programs)) 'bezvpn-engine.exe') tunnel uninstall 2>&1|Out-Null
  foreach($name in @($Service,$Updater)){if(Get-Service -Name $name -ErrorAction SilentlyContinue){& sc.exe stop $name|Out-Null;& sc.exe delete $name|Out-Null}}
 }

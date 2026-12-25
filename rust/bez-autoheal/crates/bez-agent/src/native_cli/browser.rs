@@ -14,7 +14,7 @@ fn readiness(
     let policy = healing::state(root)?;
     let live = snapshot_at(root)?;
     let mut state = Readiness {
-        supported: cfg!(target_os = "macos"),
+        supported: true,
         enabled: policy["enabled"] == true,
         stopped: check_stop().is_err(),
         smart: live["profile"] == "smart",
@@ -191,11 +191,6 @@ pub(super) fn request(action: &Action) -> Reply {
             |()| Reply::hello(browser_extension::carried_version()),
         );
     }
-    // Registration is portable; the existing desktop probe/ingress adapters are
-    // currently macOS-only. Do not pretend a Linux/Windows local listener is VPN.
-    if !cfg!(target_os = "macos") {
-        return Reply::new(Status::Unsupported).with_readiness(false, false);
-    }
     let result = (|| -> Result<Reply> {
         let root = state_dir()?;
         match action {
@@ -238,8 +233,61 @@ fn manifest_path() -> Result<PathBuf> {
             .join("google-chrome/NativeMessagingHosts")
             .join(format!("{HOST_NAME}.json")))
     } else {
-        Err("browser registration is supported on macOS and Linux only".into())
+        // Chrome on Windows learns the place of this file from the registry.
+        Ok(state_dir()?.join("browser-host.json"))
     }
+}
+#[cfg(windows)]
+mod told {
+    use super::*;
+    use bez_platform::adapters::windows_registry as registry;
+
+    const PLACE: &str = r"Software\Google\Chrome\NativeMessagingHosts\com.bezrabotnyi.bez.recovery";
+
+    /// The file that Chrome looks into, whoever has told it.
+    pub(super) fn place() -> Result<Option<PathBuf>> {
+        let Some(key) = registry::user(PLACE)? else {
+            return Ok(None);
+        };
+        Ok(key
+            .value("")?
+            .and_then(|value| value.as_text())
+            .map(PathBuf::from))
+    }
+    pub(super) fn tell(path: &Path) -> Result<()> {
+        let path = path.to_str().ok_or("browser manifest path is not UTF-8")?;
+        let value = registry::Value::text(path);
+        Ok(registry::user_to_change(PLACE)?.set("", &value)?)
+    }
+    pub(super) fn forget() -> Result<()> {
+        Ok(registry::forget_user(PLACE)?)
+    }
+}
+/// Elsewhere Chrome finds the file by its name.
+#[cfg(not(windows))]
+mod told {
+    use super::*;
+
+    pub(super) fn place() -> Result<Option<PathBuf>> {
+        manifest_path().map(Some)
+    }
+    pub(super) fn tell(_path: &Path) -> Result<()> {
+        Ok(())
+    }
+    pub(super) fn forget() -> Result<()> {
+        Ok(())
+    }
+}
+/// What Chrome knows about a client of this name.
+fn registered() -> Result<Option<Value>> {
+    let Some(place) = told::place()? else {
+        return Ok(None);
+    };
+    if place == manifest_path()? {
+        return existing_manifest(&place);
+    }
+    // Another copy has told Chrome about itself: its file is nobody's here.
+    Ok(Some(json!({"name": HOST_NAME, "manifest": place})))
 }
 
 fn existing_manifest(path: &Path) -> Result<Option<Value>> {
@@ -326,6 +374,29 @@ fn managed_installation(current: Option<&Value>, expected: Option<&Value>) -> bo
         .is_some_and(|(current, expected)| managed_manifest(current) && current == expected)
 }
 
+/// REMOVE_AFTER(2027-12-31): Chrome was told the way to this very client while
+/// its program was called `bez`.
+fn earlier_name(current: Option<&Value>, expected: &Value) -> bool {
+    let place = |value: &Value| Some(Path::new(value["path"].as_str()?).to_path_buf());
+    current.is_some_and(|current| {
+        let (now, then) = (place(expected), place(current));
+        let earlier = now.and_then(|now| Some(now.parent()?.join("bez")));
+        managed_manifest(current) && earlier.is_some() && earlier == then
+    })
+}
+/// Tells Chrome the new name of the program, if Chrome knows it at all.
+pub(super) fn keep_registration() -> Result<()> {
+    let path = manifest_path()?;
+    let Some(current) = registered()? else {
+        return Ok(());
+    };
+    let expected = expected_manifest(&crate::runtime_cli::browser_host_binary()?)?;
+    if earlier_name(Some(&current), &expected) {
+        atomic_write(&path, &serde_json::to_vec_pretty(&expected)?)?;
+    }
+    Ok(())
+}
+
 pub(super) fn registration(args: &[String]) -> Result<String> {
     let operation = match args {
         [operation]
@@ -338,8 +409,12 @@ pub(super) fn registration(args: &[String]) -> Result<String> {
         }
         _ => return Err("usage: bezvpn browser install|remove|status|reveal".into()),
     };
+    if matches!(operation, "install" | "remove") {
+        // Without an installed program there is nothing to compare with.
+        let _ = keep_registration();
+    }
     let path = manifest_path()?;
-    let previous = existing_manifest(&path)?;
+    let previous = registered()?;
     let root = state_dir()?;
     match operation {
         "reveal" => browser_extension::reveal(&root)?,
@@ -352,9 +427,14 @@ pub(super) fn registration(args: &[String]) -> Result<String> {
             }
             if previous.is_none() {
                 create_registration_parent(&path)?;
+                if cfg!(windows) {
+                    // Left behind by a removal that did not finish.
+                    remove_if_exists(&path)?;
+                }
                 create_manifest(&path, &serde_json::to_vec_pretty(&expected)?)?;
+                told::tell(&path)?;
             }
-            if existing_manifest(&path)?.as_ref() != Some(&expected) {
+            if registered()?.as_ref() != Some(&expected) {
                 return Err("browser registration readback failed".into());
             }
         }
@@ -366,15 +446,16 @@ pub(super) fn registration(args: &[String]) -> Result<String> {
                 if !managed_manifest(previous) || *previous != expected_manifest(&binary)? {
                     return Err("existing native messaging manifest is not this installation; it was preserved".into());
                 }
+                told::forget()?;
                 fs::remove_file(&path)?;
-                if path.exists() {
+                if registered()?.is_some() {
                     return Err("browser registration removal readback failed".into());
                 }
             }
         }
         _ => {}
     }
-    let current = existing_manifest(&path)?;
+    let current = registered()?;
     let expected = crate::runtime_cli::browser_host_binary()
         .and_then(|binary| expected_manifest(&binary))
         .ok();
@@ -479,5 +560,24 @@ mod registration_tests {
         assert!(!managed_installation(Some(&foreign), Some(&expected)));
         assert!(!managed_installation(Some(&expected), None));
         assert!(managed_installation(Some(&expected), Some(&expected)));
+    }
+    // Protects: the extension goes on working after the program got its new
+    // name, and another copy of BezVPN is still left alone.
+    #[test]
+    fn only_this_client_under_its_earlier_name_is_told_anew() {
+        let named = |path: &str| expected_manifest(Path::new(path)).unwrap();
+        let now = named("/home/a/.local/lib/bez/current/bezvpn");
+        for (path, ours) in [
+            ("/home/a/.local/lib/bez/current/bez", true),
+            ("/home/a/.local/lib/bez/current/bezvpn", false),
+            ("/home/b/.local/lib/bez/current/bez", false),
+            ("/home/a/.local/lib/bez/current/other", false),
+        ] {
+            assert_eq!(earlier_name(Some(&named(path)), &now), ours, "{path}");
+        }
+        let mut foreign = named("/home/a/.local/lib/bez/current/bez");
+        foreign["description"] = json!("somebody else");
+        assert!(!earlier_name(Some(&foreign), &now));
+        assert!(!earlier_name(None, &now));
     }
 }

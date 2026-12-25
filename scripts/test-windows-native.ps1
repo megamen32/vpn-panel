@@ -133,7 +133,7 @@ $env:BEZ_DESKTOP_STATE_DIR=$app
 $env:BEZ_HOME=$app
 $env:BEZ_RUNTIME_ROOT=Join-Path $app 'runtime'
 $env:BEZ_XRAY_CONFIG=Join-Path $app 'config.json'
-$bez=Join-Path $PayloadDir 'bez.exe'
+$bez=Join-Path $PayloadDir 'bezvpn.exe'
 $failures=[Collections.Generic.List[string]]::new()
 $report=[ordered]@{
  schema='bez.windows.smoke.v1';sourceCommit=$ExpectedCommit;version=$ExpectedVersion;platform=$ExpectedPlatform
@@ -154,13 +154,13 @@ try {
  $manifest=(Invoke-Bounded -File $bez -Arguments @('runtime','verify',$PayloadDir)).Stdout|ConvertFrom-Json
  Assert-True ($manifest.sourceCommit -ceq $ExpectedCommit -and @($manifest.artifacts.PSObject.Properties.Name).Count -eq 4) 'Runtime manifest is incomplete'
  $report.runtimeVerified=$true
- $routes=(Invoke-Bounded -File (Join-Path $PayloadDir 'bez-native-xray.exe') -Arguments @('plan-routes') -InputText '{"schema":"bez.native-xray-policy.v1","ownerUid":501,"bypassCidrs":["198.51.100.1/32"]}').Stdout|ConvertFrom-Json
+ $routes=(Invoke-Bounded -File (Join-Path $PayloadDir 'bezvpn-engine.exe') -Arguments @('plan-routes') -InputText '{"schema":"bez.native-xray-policy.v1","ownerUid":501,"bypassCidrs":["198.51.100.1/32"]}').Stdout|ConvertFrom-Json
  Assert-True (@($routes).Count -gt 0) 'Native Xray helper did not execute its shared route planner'
- $health=(Invoke-Bounded -File (Join-Path $PayloadDir 'bez-native-dns.exe') -Arguments @('validate-health') -InputText '{"mode":"off"}').Stdout|ConvertFrom-Json
+ $health=(Invoke-Bounded -File (Join-Path $PayloadDir 'bezvpn-dns.exe') -Arguments @('validate-health') -InputText '{"mode":"off"}').Stdout|ConvertFrom-Json
  Assert-True ($health.mode -ceq 'off') 'Native DNS helper did not execute its shared settings validator'
  # The read-only NRPT adapter has its own 30s command deadline. Allow it
  # to return its bounded result/error before the outer smoke process deadline.
- $smartStatus=(Invoke-Bounded -File (Join-Path $PayloadDir 'bez-native-dns.exe') -Arguments @('tailscale-smart-status') -Seconds 45).Stdout|ConvertFrom-Json
+ $smartStatus=(Invoke-Bounded -File (Join-Path $PayloadDir 'bezvpn-dns.exe') -Arguments @('tailscale-smart-status') -Seconds 45).Stdout|ConvertFrom-Json
  Assert-True ($smartStatus.platform -ceq 'windows' -and $smartStatus.privileged -eq $false -and $smartStatus.verified -eq $true) 'Read-only Tailscale Smart status did not verify the clean host without elevation'
  Assert-True ($smartStatus.configured -eq $false -and $smartStatus.active -eq $false -and $smartStatus.capability -ceq 'configuration-required') 'A clean host must report Tailscale Smart unavailable until configured'
  $report.tailscaleSmartStatusPassed=$true
@@ -199,11 +199,11 @@ try {
 
  $tampered=Join-Path $scratch 'tampered-payload'
  Copy-Item -LiteralPath $PayloadDir -Destination $tampered -Recurse
- $altered=Join-Path $tampered 'bez-tray.exe'
+ $altered=Join-Path $tampered 'bezvpn-tray.exe'
  $bytes=[IO.File]::ReadAllBytes($altered);$bytes[0]=$bytes[0] -bxor 1;[IO.File]::WriteAllBytes($altered,$bytes)
  $rejected=Invoke-Bounded -File $bez -Arguments @('runtime','verify',$tampered) -AllowFailure
  Assert-True ($rejected.Code -ne 0) 'Native verification accepted a modified executable'
- $rejected=Invoke-Bounded -File (Join-Path $tampered 'bez.exe') -Arguments $setup -Seconds 90 -AllowFailure
+ $rejected=Invoke-Bounded -File (Join-Path $tampered 'bezvpn.exe') -Arguments $setup -Seconds 90 -AllowFailure
  Assert-True ($rejected.Code -ne 0 -and ($rejected.Stderr+$rejected.Stdout) -match 'verification failed') 'A package with a changed program was installed'
  Assert-Settings $before (Get-SettingsHashes $app $preservedNames)
  $report.tamperedPayloadRejected=$true
@@ -236,14 +236,14 @@ try {
  Assert-True ($supportReport.text -cmatch 'windows (x64|arm64)' -and $supportReport.text.Contains($ExpectedVersion)) 'Support report does not name this system and version'
  Assert-True (-not $supportReport.text.Contains('fixture-token') -and -not $supportReport.text.Contains($env:USERPROFILE)) 'Support report reveals the account key or the home folder'
  $report.supportReportPassed=$true
- $snapshot=(Invoke-Bounded -File (Join-Path $PayloadDir 'bez-tray.exe') -Arguments @('--snapshot')).Stdout|ConvertFrom-Json
+ $snapshot=(Invoke-Bounded -File (Join-Path $PayloadDir 'bezvpn-tray.exe') -Arguments @('--snapshot')).Stdout|ConvertFrom-Json
  Assert-True (@($snapshot.menu).Count -gt 0) 'Native tray did not consume the shared API/menu'
  $report.traySnapshotPassed=$true
  $report.allFourExecutablesRan=$true
 
  $tray=$null;$deadline=[DateTime]::UtcNow.AddSeconds(15)
  do {
-  $inspection=Invoke-Bounded -File (Join-Path $PayloadDir 'bez-tray.exe') -Arguments @('--inspect') -Seconds 5 -AllowFailure
+  $inspection=Invoke-Bounded -File (Join-Path $PayloadDir 'bezvpn-tray.exe') -Arguments @('--inspect') -Seconds 5 -AllowFailure
   if($inspection.Code -eq 0){$tray=$inspection.Stdout|ConvertFrom-Json;break}
   Start-Sleep -Milliseconds 500
  } while([DateTime]::UtcNow -lt $deadline)

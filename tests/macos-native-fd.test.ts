@@ -11,7 +11,7 @@ const { bezMacInstallerScript } = await import("../src/macos-installer.js");
 
 test("the installed native TUN broker uses a trusted Rust executable bound to the installing user", () => {
   const installer = bezMacInstallerScript("https://vpn.example.com", "test-token");
-  assert.match(installer, /exec "\$support\/runtime\/bez-native-xray" lend --owner-uid __BEZ_PROXY_UID__/);
+  assert.match(installer, /exec "\$support\/runtime\/bezvpn-engine" lend --owner-uid __BEZ_PROXY_UID__/);
   assert.match(installer, /native-xray-policy\.json/);
   assert.match(installer, /"schema":"bez\.native-xray-policy\.v1"/);
   assert.match(installer, /"ownerUid":__BEZ_NATIVE_UID__/);
@@ -19,7 +19,7 @@ test("the installed native TUN broker uses a trusted Rust executable bound to th
   assert.ok(installer.includes(JSON.stringify(privilegedCidr)));
   assert.match(installer, /"192\.168\.0\.0\/16"/);
   const helper = installer.split("<<'BEZ_HELPER'\n", 2)[1]?.split("\nBEZ_HELPER\n", 1)[0] ?? "";
-  assert.ok(helper.includes('exec "$support/runtime/bez-native-xray" lend'));
+  assert.ok(helper.includes('exec "$support/runtime/bezvpn-engine" lend'));
   assert.doesNotMatch(helper, /python=|native-xray\.py|launchctl/);
   assert.doesNotMatch(installer, /native-fd\) exec "\$python"/);
   assert.doesNotMatch(installer, /install_root 0644 "\$stage\/native-xray\.py"/);

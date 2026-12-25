@@ -874,7 +874,7 @@ test("bez CLI ships an elevated utun tunnel with a pinned sing-box build", () =>
   assert.match(script, /vpn\) shift; vpn_tunnel "\$@"/);
   assert.match(script, /proxy-mode\) shift; proxy_mode_bez "\$@"/);
   assert.match(script, /vpn-on\|vpn-off\)\s+bez_native_dns_trusted/);
-  assert.match(script, /exec "\$support\/runtime\/bez-native-dns" "\$1" --owner-uid __BEZ_PROXY_UID__/);
+  assert.match(script, /exec "\$support\/runtime\/bezvpn-dns" "\$1" --owner-uid __BEZ_PROXY_UID__/);
 });
 
 test("Bez installs its sudo rule after the Mac user override and verifies it without a cached password", () => {
@@ -908,7 +908,7 @@ sudo_fixture() {
     assert.notEqual(denied.status, 0, check + " must be verified without cached credentials");
     assert.doesNotMatch(denied.stdout, /системные команды настроены/);
   }
-  assert.match(setup, /^policy=\/private\/etc\/sudoers\.d\/zz-bez-vpn$/m);
+  assert.match(setup, /^policy=\/private\/etc\/sudoers\.d\/zz-bezvpn$/m);
   assert.match(setup, /bez_native_xray_trusted/);
   assert.match(setup, /bez_native_dns_trusted/);
   const installedHelper=setup.split("cat > \"$stage/helper\" <<'BEZ_HELPER'\n")[1]?.split("\nBEZ_HELPER")[0] ?? "";
@@ -1230,7 +1230,7 @@ PLIST_PATH="$HOME/agent.plist"
 LABEL=com.bezrabotnyi.bez
 XRAY_BIN="$HOME/Test &, App/xray"
 CONFIG_PATH="$HOME/Test &, App/config.json"
-NATIVE_RUNNER="/Library/Application Support/BezVPN/runtime/bez-native-xray"
+NATIVE_RUNNER="/Library/Application Support/BezVPN/runtime/bezvpn-engine"
 LOG_PATH="$HOME/xray.log"
 vpn_native_configured() { grep -Fq "$NATIVE_RUNNER" "$PLIST_PATH"; }
 `;
@@ -1245,7 +1245,7 @@ vpn_native_configured() { grep -Fq "$NATIVE_RUNNER" "$PLIST_PATH"; }
       const paths = [join(directory, "Test &, App/xray"), join(directory, "Test &, App/config.json")];
       assert.deepEqual(plist.ProgramArguments, backend === "local"
         ? [paths[0], "run", "-config", paths[1]]
-        : ["/Library/Application Support/BezVPN/runtime/bez-native-xray", "run", ...paths]);
+        : ["/Library/Application Support/BezVPN/runtime/bezvpn-engine", "run", ...paths]);
     }
   } finally {
     await rm(directory, { recursive: true, force: true });

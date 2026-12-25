@@ -41,11 +41,11 @@ for platform in linux-x64 linux-arm64 macos-x64 macos-arm64 windows-x64 windows-
   folder=$RELEASE_WORLD/artifacts/bezvpn-release-$platform ending='' kind=tar.gz; mkdir -p "$folder"/{parts,installer}
   case $platform in windows-*) ending=.exe kind=exe ;; macos-*) kind=pkg ;; esac
   list=
-  for name in bez bez-tray bez-native-xray bez-native-dns; do
-    file=$folder/parts/$name$ending; printf '%s %s %s' "$name" "$platform" "$key" > "$file"
+  for pair in bez=bezvpn bez-tray=bezvpn-tray bez-native-xray=bezvpn-engine bez-native-dns=bezvpn-dns; do
+    name=${pair%=*} file=$folder/parts/${pair#*=}$ending; printf '%s %s %s' "$name" "$platform" "$key" > "$file"
     list+="${list:+,}\"$name\":{\"sha256\":\"$(sum "$file")\",\"bytes\":$(size "$file")}"
   done
-  for name in "xray$ending" "sing-box$ending" geoip.dat geosite.dat bez-setup-root; do echo "$name" > "$folder/parts/$name"; done
+  for name in "xray$ending" "sing-box$ending" geoip.dat geosite.dat bezvpn-setup; do echo "$name" > "$folder/parts/$name"; done
   same="\"sourceCommit\":\"$commit\",\"version\":\"$version\",\"platform\":\"$platform\""
   echo "{\"schema\":\"bez.runtime.v1\",$same,\"artifacts\":{$list}}" > "$folder/parts/runtime-manifest.json"
   name=BezVPN-$version-$platform.$kind; echo "installer $platform" > "$folder/installer/$name"
@@ -83,7 +83,7 @@ runs success; changelog ' — в разработке'
 refused "a version without a date" "нет даты выхода"
 changelog ' — 10 января 2027'
 refused "no yes" "Ничего не выпущено" "нет"
-part=$RELEASE_WORLD/artifacts/bezvpn-release-windows-x64/parts/bez.exe
+part=$RELEASE_WORLD/artifacts/bezvpn-release-windows-x64/parts/bezvpn.exe
 cp "$part" "$work/kept"; echo changed >> "$part"; rm -rf "$work/releases"
 refused "a program that is not the listed one" "программы не от версии"
 cp "$work/kept" "$part"; rm -rf "$work/releases"

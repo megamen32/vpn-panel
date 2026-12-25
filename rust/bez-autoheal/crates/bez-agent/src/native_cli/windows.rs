@@ -244,6 +244,10 @@ pub(super) fn network_status(brief: bool) -> Result<String> {
         format!("{value}\n")
     })
 }
+/// Whether this very port belongs to the engine of this client.
+pub(super) fn engine_listens(root: &Path, port: u16) -> bool {
+    engine_identity(root).is_ok_and(|pid| os::tcp_listeners_owned(pid, &[port]).unwrap_or(false))
+}
 pub(super) fn reading(root: &Path, desktop: &DesktopSnapshot) -> Result<SystemReading> {
     let running = engine_identity(root).ok().is_some_and(|pid| {
         os::tcp_listeners_owned(pid, &[desktop.http_port, desktop.socks_port, 28111])

@@ -54,7 +54,7 @@ listens 10808 && listens 10809 || fail "the proxy does not listen"
 say "The engine is killed, then its supervisor"
 kill -9 "$(engine)"
 soon listens 10809 || fail "the engine did not return"
-pkill -9 -u "$(id -u)" -f 'bez-native-xray proxy'
+pkill -9 -u "$(id -u)" -f 'bezvpn-engine proxy'
 sleep 1
 soon listens 10809 || fail "the supervisor did not return"
 

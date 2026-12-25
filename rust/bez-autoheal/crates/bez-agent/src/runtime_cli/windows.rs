@@ -117,14 +117,17 @@ fn window_command(words: &str) -> Result<String> {
     let program = bin()?.join(windows_launcher::WITHOUT_CONSOLE);
     Ok(format!("\"{}\" {words}", program.display()))
 }
-pub(super) fn launcher_identity() -> Result<String> {
+pub(super) fn command_launcher() -> Result<PathBuf> {
     let launcher = bin()?.join(windows_launcher::FOR_COMMANDS);
     // A client of 1.4 that updates itself has no launcher of this kind yet.
     if !launcher.is_file() {
         put_launchers(&installed_release()?)?;
     }
+    Ok(launcher)
+}
+pub(super) fn launcher_identity() -> Result<String> {
     checked(
-        &launcher.to_string_lossy(),
+        &command_launcher()?.to_string_lossy(),
         &["runtime", "identity", "--json"],
         None,
         10,
@@ -297,6 +300,9 @@ pub(super) fn remove(settings_too: bool) -> Result<String> {
         return Err(format!("в {} нет установленного BezVPN", root.display()).into());
     }
     native_cli::execute(&["off".into()])?;
+    // Chrome must not look for a program that is gone; what another copy has
+    // told Chrome stays.
+    let _ = native_cli::browser_registration(&["remove".into()]);
     native_cli::full_tunnel::uninstall()?;
     for label in [UPDATE_LABEL, TRAY_LABEL, WEB_LABEL] {
         stop_service(label)?;

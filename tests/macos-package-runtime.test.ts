@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, symlinkSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { macosPrivilegeSetupShell, macosPrivilegeRootSetupShell, macosPackageOwnershipRepairShell } from "../src/macos-privileges.js";
+import { macosEarlierDaemonsShell, macosPrivilegeSetupShell, macosPrivilegeRootSetupShell, macosPackageOwnershipRepairShell } from "../src/macos-privileges.js";
 import { bezMacInstallerScript, macosPackagePostinstall, macosPackageSetupShell } from "../src/macos-installer.js";
 import { macosPackagedSetupShell } from "../src/macos-packaged-setup.js";
 
@@ -22,7 +22,7 @@ function runHelper(scenario: string) {
   const library = join(root, "Library");
   const support = join(library, "Application Support", "BezVPN");
   const runtime = join(support, "runtime");
-  const broker = join(runtime, "bez-native-xray"), policy = join(support, "native-xray-policy.json");
+  const broker = join(runtime, "bezvpn-engine"), policy = join(support, "native-xray-policy.json");
   const marker = join(root, "executed");
   mkdirSync(runtime, { recursive: true, mode: 0o755 });
   writeFileSync(policy, JSON.stringify({ schema: "bez.native-xray-policy.v1", ownerUid: 501, bypassCidrs: [] }), { mode: 0o600 });
@@ -243,12 +243,19 @@ test("the package sets the client up as the person at the computer; the repair o
   const packaged = macosPackagePostinstall({ site }), repair = macosPackagePostinstall();
   assert.ok(packaged.endsWith(macosPackageSetupShell(site)));
   assert.doesNotMatch(repair, /setup --package/);
+  assert.match(packaged, /\/bin\/rm -f .*zz-bez-vpn/);
+  assert.doesNotMatch(repair, /zz-bez-vpn/);
   assert.equal(spawnSync("/bin/bash", ["-n"], { input: packaged, encoding: "utf8" }).status, 0);
   for (const scenario of ["first", "after Bez.app", "another Bez.app", "the client fails"]) {
     const root = mkdtempSync(join(tmpdir(), "bez-package-setup-"));
     try {
       const tools = join(root, "tools"), calls = join(root, "calls"), applications = join(root, "Applications");
       const earlier = join(applications, "Bez.app");
+      const system = ["private/etc/sudoers.d/zz-bez-vpn", "Library/PrivilegedHelperTools/com.bezrabotnyi.bez"].map(file => join(root, file));
+      for (const file of system) {
+        mkdirSync(join(file, ".."), { recursive: true });
+        writeFileSync(file, "of 1.4");
+      }
       mkdirSync(tools);
       if (scenario.endsWith("Bez.app")) {
         mkdirSync(join(earlier, "Contents"), { recursive: true });
@@ -263,15 +270,70 @@ test("the package sets the client up as the person at the computer; the repair o
         sudo: fake("sudo", 'echo "sudo $1 $2 $3" >> ' + quote(calls) + '\nexec "$' + '{@:4}"\n'),
         client: fake("it's the client", 'printf "%s\\n" "$@" >> ' + quote(calls) + "\nexit " + (scenario === "the client fails" ? 1 : 0) + "\n"),
         applications,
+        root,
       });
       const file = "/Users/one/Загрузки/BezVPN-AAAA-BBBB-CCCC-DDDD (1).pkg";
       const run = spawnSync("/bin/bash", ["-c", "set -euo pipefail\nconsole_user=one\nconsole_uid=501\n" + shell, "postinstall", file], { encoding: "utf8" });
       assert.equal(run.status, 0, scenario + ": " + run.stderr);
       assert.equal(readFileSync(calls, "utf8"), ["launchctl asuser 501", "sudo -u one -H", "setup", "--package", file, site, ""].join("\n"));
       assert.equal(existsSync(earlier), scenario === "another Bez.app");
+      // The earlier client goes on working until the new one is there.
+      for (const file of system) assert.equal(existsSync(file), scenario === "the client fails", scenario);
       assert.equal(/open BezVPN from Applications/.test(run.stdout), scenario === "the client fails");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }
+});
+
+test("the system services of 1.4 go on under their new names", () => {
+  const root = mkdtempSync(join(tmpdir(), "bez-daemons-"));
+  try {
+    const tools = join(root, "tools"), daemons = join(root, "daemons"), calls = join(root, "calls"), loaded = join(root, "loaded");
+    for (const folder of [tools, daemons, loaded]) mkdirSync(folder);
+    const fake = (name: string, body: string) => {
+      writeFileSync(join(tools, name), "#!/bin/bash\n" + body, { mode: 0o755 });
+      return join(tools, name);
+    };
+    const launchctl = fake("launchctl", `cd ${quote(loaded)}
+case $1 in
+  print) [[ -e "$(basename "$2")" ]] ;;
+  bootout) echo "stop $(basename "$2")" >> ${quote(calls)}; rm "$(basename "$2")" ;;
+  bootstrap) echo "start $(basename "$3" .plist)" >> ${quote(calls)}; touch "$(basename "$3" .plist)" ;;
+esac
+`);
+    // A description is one word in a line here: the label and then the program.
+    const plutil = fake("plutil", `case "$1 $2" in
+  "-replace Label") sed -i.bak "1s|.*|$4|" "$5" ;;
+  "-extract ProgramArguments.0") sed -n 2p "$6" ;;
+  "-replace ProgramArguments.0") sed -i.bak "2s|.*|$4|" "$5" ;;
+esac
+`);
+    const old = (name: string, program: string, runs: boolean) => {
+      writeFileSync(join(daemons, name + ".plist"), name + "\n" + program + "\n");
+      if (runs) writeFileSync(join(loaded, name), "");
+    };
+    const written = (name: string) => readFileSync(join(daemons, name + ".plist"), "utf8");
+    const run = () => {
+      rmSync(calls, { force: true });
+      const done = spawnSync("/bin/bash", ["-c", "set -euo pipefail\nsupport='/the support'\n" + macosEarlierDaemonsShell({ daemons, launchctl, plutil })], { encoding: "utf8" });
+      assert.equal(done.status, 0, done.stderr);
+      return existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [];
+    };
+    assert.deepEqual(run(), []);
+    old("com.bezrabotnyi.bez-smart-dns", "/the support/sing-box", true);
+    old("com.bezrabotnyi.bez-smart-dns.health", "/the support/runtime/bez-native-dns", true);
+    old("com.bezrabotnyi.bez-vpn", "/the support/sing-box", false);
+    assert.deepEqual(run(), [
+      "stop com.bezrabotnyi.bez-smart-dns.health", "stop com.bezrabotnyi.bez-smart-dns",
+      "start com.bezrabotnyi.bezvpn-smart-dns", "start com.bezrabotnyi.bezvpn-smart-dns.health",
+    ]);
+    assert.equal(written("com.bezrabotnyi.bezvpn-smart-dns"), "com.bezrabotnyi.bezvpn-smart-dns\n/the support/sing-box\n");
+    assert.equal(written("com.bezrabotnyi.bezvpn-smart-dns.health"), "com.bezrabotnyi.bezvpn-smart-dns.health\n/the support/runtime/bezvpn-dns\n");
+    assert.equal(written("com.bezrabotnyi.bezvpn-tunnel"), "com.bezrabotnyi.bezvpn-tunnel\n/the support/sing-box\n");
+    assert.ok(!existsSync(join(daemons, "com.bezrabotnyi.bez-smart-dns.plist")));
+    assert.deepEqual(run(), [], "nothing is left to rename");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

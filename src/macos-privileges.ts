@@ -23,6 +23,48 @@ if [[ -d "$support/runtime" && ! -L "$support/runtime" ]]; then
   /usr/bin/find "$support/runtime" -type f ! -perm -111 -exec /bin/chmod 644 {} +
 fi`;
 
+/** REMOVE_AFTER(2027-12-31): the system services before 1.5.0 had the names of Bez.
+ *
+ * Each gets its new name in its own file, and what ran goes on under it. The one
+ * that watches the others stops first and starts last. Cut off in between, a
+ * service comes back with the next start of the computer. Expects `support`.
+ */
+export function macosEarlierDaemonsShell(tools = {
+  daemons: "/Library/LaunchDaemons", launchctl: "/bin/launchctl", plutil: "/usr/bin/plutil",
+}): string {
+  return `ran=()
+for name in smart-dns.health smart-dns vpn; do
+  earlier="com.bezrabotnyi.bez-$name" now="com.bezrabotnyi.bezvpn-\${name/#vpn/tunnel}"
+  plist="${tools.daemons}/$earlier.plist"
+  [[ -f "$plist" && ! -L "$plist" ]] || continue
+  if ${tools.launchctl} print "system/$earlier" >/dev/null 2>&1; then
+    ran=("$now" \${ran[@]+"\${ran[@]}"})
+    ${tools.launchctl} bootout "system/$earlier" || true
+    for attempt in {1..50}; do
+      ${tools.launchctl} print "system/$earlier" >/dev/null 2>&1 || break
+      sleep 0.1
+    done
+  fi
+  ${tools.plutil} -replace Label -string "$now" "$plist"
+  if [[ "$(${tools.plutil} -extract ProgramArguments.0 raw -o - "$plist")" == "$support/runtime/bez-native-dns" ]]; then
+    ${tools.plutil} -replace ProgramArguments.0 -string "$support/runtime/bezvpn-dns" "$plist"
+  fi
+  mv -f "$plist" "${tools.daemons}/$now.plist"
+done
+for now in \${ran[@]+"\${ran[@]}"}; do
+  ${tools.launchctl} enable "system/$now" || true
+  ${tools.launchctl} bootstrap system "${tools.daemons}/$now.plist" || echo "bez: $now starts with the computer" >&2
+done`;
+}
+
+/** REMOVE_AFTER(2027-12-31): the helper and its rights before 1.5.0. A client that
+ * could not become the new one still asks by the earlier name, so they go last,
+ * and never with bezvpn-setup: the updater that has started it may be the earlier one.
+ */
+export function macosEarlierHelperRemovalShell(root = ""): string {
+  return `/bin/rm -f '${root}/private/etc/sudoers.d/zz-bez-vpn' '${root}/Library/PrivilegedHelperTools/com.bezrabotnyi.bez'`;
+}
+
 /** An explicit one-time install, followed by fixed, passwordless helper actions. */
 export function macosPrivilegeSetupShell(hostsScript: string, directAddresses: readonly string[], ownershipRepair = "# package ownership repair runs from the package installer only"): string {
   const setup = String.raw`setup_privileges() {
@@ -41,9 +83,9 @@ proxy_uid="$(/usr/bin/id -u "$login")"
 [[ "$proxy_uid" =~ ^[0-9]+$ && "$proxy_uid" -gt 0 ]] || exit 2
 helper_dir=/Library/PrivilegedHelperTools
 support="/Library/Application Support/BezVPN"
-helper="$helper_dir/com.bezrabotnyi.bez"
+helper="$helper_dir/com.bezrabotnyi.bezvpn"
 # sudo's last matching rule wins. Load after the local admin rule in "user".
-policy=/private/etc/sudoers.d/zz-bez-vpn
+policy=/private/etc/sudoers.d/zz-bezvpn
 stage="$(mktemp -d /private/var/tmp/bez-privileges.XXXXXXXX)"
 trap 'rm -rf "$stage"' EXIT
 
@@ -60,7 +102,7 @@ case "$1" in
   check)
     bez_native_xray_trusted && bez_native_dns_trusted ||
       { echo "bez: native privileged components are unavailable" >&2; exit 1; }
-    exec "$support/runtime/bez-native-dns" check --owner-uid __BEZ_PROXY_UID__
+    exec "$support/runtime/bezvpn-dns" check --owner-uid __BEZ_PROXY_UID__
     ;;
 esac
 exit 2
@@ -78,8 +120,8 @@ cat > "$stage/native-hosts-policy.in" <<'BEZ_NATIVE_HOSTS_POLICY'
 __NATIVE_HOSTS_POLICY__
 BEZ_NATIVE_HOSTS_POLICY
 sed "s/__BEZ_NATIVE_UID__/$proxy_uid/" "$stage/native-hosts-policy.in" > "$stage/native-hosts-policy.json"
-[[ -x "$support/runtime/bez-native-xray" ]] || { echo "bez: требуется пакет с native Rust Xray broker" >&2; exit 1; }
-[[ -x "$support/runtime/bez-native-dns" ]] || { echo "bez: требуется пакет с native Rust DNS controller" >&2; exit 1; }
+[[ -x "$support/runtime/bezvpn-engine" ]] || { echo "bez: требуется пакет с native Rust Xray broker" >&2; exit 1; }
+[[ -x "$support/runtime/bezvpn-dns" ]] || { echo "bez: требуется пакет с native Rust DNS controller" >&2; exit 1; }
 __BEZ_PACKAGE_OWNERSHIP_REPAIR__
 __BEZ_PACKAGE_RUNTIME_GUARD__
 if [[ -e "$support/runtime" || -L "$support/runtime" ]]; then
@@ -176,11 +218,19 @@ install_root 0644 "$stage/native-xray-policy.json" "$support/native-xray-policy.
 install_root 0644 "$stage/native-hosts-policy.json" "$support/native-hosts-policy.json"
 install_root 0755 "$stage/helper" "$helper"
 install_root 0440 "$stage/sudoers" "$policy"
+# REMOVE_AFTER(2027-12-31): the earlier client asks the same of the earlier name,
+# until the new one has taken its place.
+if [[ -f "$helper_dir/com.bezrabotnyi.bez" && ! -L "$helper_dir/com.bezrabotnyi.bez" ]]; then
+  install_root 0755 "$stage/helper" "$helper_dir/com.bezrabotnyi.bez"
+fi
 # REMOVE_AFTER(2027-12-31): the programs in Swift and the Python that packages
 # before 1.5.0 left here; the installer of macOS does not take them away.
 rm -f "$support/smart-dns-preferences" "$support/bez-network-control" \
   "$support/runtime/smart-dns-preferences" "$support/runtime/bez-network-control" "$support/runtime/network-services" "$support/runtime/"*.swift
 rm -rf "$support/runtime/python"
+__BEZ_EARLIER_DAEMONS__
+# REMOVE_AFTER(2027-12-31): the names of the programs before 1.5.0.
+rm -f "$support/runtime/bez" "$support/runtime/bez-tray" "$support/runtime/bez-native-xray" "$support/runtime/bez-native-dns" "$support/runtime/bez-setup-root"
 "$helper" proxy-capabilities >/dev/null
 BEZ_PRIVILEGE_SETUP
   # -k with -n ignores cached authentication: this must succeed solely via
@@ -191,7 +241,8 @@ BEZ_PRIVILEGE_SETUP
   echo "bez: системные команды настроены; повторный пароль для Smart DNS и VPN не требуется"
 }
 `;
-  return setup.replaceAll("__BEZ_PACKAGE_RUNTIME_GUARD__", () => macosPackageRuntimeGuardShell)
+  return setup.replace("__BEZ_EARLIER_DAEMONS__", () => macosEarlierDaemonsShell())
+    .replaceAll("__BEZ_PACKAGE_RUNTIME_GUARD__", () => macosPackageRuntimeGuardShell)
     .replaceAll("__BEZ_PACKAGE_OWNERSHIP_REPAIR__", () => ownershipRepair)
     .replace("__HOSTS_SCRIPT__", () => hostsScript.trimEnd())
     .replace("__BEZ_NATIVE_XRAY_HELPER__", () => nativeXrayHelperShell.trimEnd())

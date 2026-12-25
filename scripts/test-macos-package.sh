@@ -30,7 +30,7 @@ grep -q "$token" "$state/native-client.json" || fail "the client did not sign in
 "$bez" status || fail "no status"
 "$HOME/.local/bin/bez" status >/dev/null || fail "the command of 1.4 does not work"
 [[ ! -e /Applications/Bez.app && -x /Applications/BezVPN.app/Contents/MacOS/BezVPN ]] || fail "the application is not where it should be"
-sudo -k -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bez check || fail "the root part is not ready"
+sudo -k -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bezvpn check || fail "the root part is not ready"
 
 say "It connects"
 "$bez" connection local --unverified || fail "local"
@@ -83,7 +83,7 @@ say "Off gives the earlier proxy back"
 say "A client of 1.3 becomes the new one by its own button"
 # Only its settings and its command are here, as that client has left them.
 uid=$(id -u)
-for label in bez-auto-update bez-tray bez-web bez; do launchctl bootout "gui/$uid/com.bezrabotnyi.$label" 2>/dev/null || true; done
+for label in bezvpn-auto-update bezvpn-tray bezvpn-web bezvpn; do launchctl bootout "gui/$uid/com.bezrabotnyi.$label" 2>/dev/null || true; done
 sudo rm -rf "$system" /Applications/BezVPN.app
 rm -rf "$state/native-client.json" "$state/runtime" "$HOME/.local/lib/bez-rust" "$bez" "$HOME/.local/bin/bez"
 printf 'mode=all\n' > "$state/state"

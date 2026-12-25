@@ -19,11 +19,11 @@ build() {
   local version=$1 commit=$2 folder=$out/$3
   BEZ_RELEASE_VERSION=$version BEZ_SOURCE_COMMIT=$commit cargo build --locked --quiet -p bez-agent
   mkdir -p "$folder"
-  for name in bez bez-tray bez-native-xray bez-native-dns; do strip -o "$folder/$name" "$target/debug/$name"; done
+  for name in bezvpn bezvpn-tray bezvpn-engine bezvpn-dns; do strip -o "$folder/$name" "$target/debug/$name"; done
   python3 -I - "$folder" "$version" "$commit" "$platform" <<'PY'
 import hashlib, json, pathlib, sys
 folder, version, commit, platform = pathlib.Path(sys.argv[1]), *sys.argv[2:]
-files = {name: (folder / name).read_bytes() for name in ("bez", "bez-tray", "bez-native-xray", "bez-native-dns")}
+files = {name: (folder / file).read_bytes() for name, file in {"bez": "bezvpn", "bez-tray": "bezvpn-tray", "bez-native-xray": "bezvpn-engine", "bez-native-dns": "bezvpn-dns"}.items()}
 artifacts = {name: {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)} for name, data in files.items()}
 (folder / "runtime-manifest.json").write_text(json.dumps({"schema": "bez.runtime.v1", "version": version, "sourceCommit": commit, "platform": platform, "artifacts": artifacts}))
 PY

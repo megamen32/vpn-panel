@@ -54,10 +54,10 @@ refused "nothing is published" "не удалось узнать о новой �
 publish stranger 0.9.2 "$(commit 2)" "$build/new"
 refused "a stranger's version" "не подписано BezVPN"
 publish release 0.9.2 "$(commit 2)" "$build/new"
-file=$(sha256sum "$build/new/bez" | cut -d' ' -f1)
+file=$(sha256sum "$build/new/bezvpn" | cut -d' ' -f1)
 printf X | dd conv=notrunc status=none of="$latest/../../download/v0.9.2/$file"
 refused "a file that is not the signed one" "bez не скачался: он не тот, что подписан"
-cp "$build/new/bez" "$latest/../../download/v0.9.2/$file"
+cp "$build/new/bezvpn" "$latest/../../download/v0.9.2/$file"
 cp -r "$build/new" "$work/lame"
 printf '#!/bin/sh\nexit 1\n' > "$work/lame/xray"
 publish release 0.9.2 "$(commit 2)" "$work/lame"
@@ -67,21 +67,24 @@ publish release 0.9.2 "$(commit 2)" "$work/lame"
 refused "an engine that starts and does not work" ""
 
 say "The right version, by itself"
+# An early build called its program otherwise, and the command leads there.
+person sh -c 'command=$HOME/.local/bin/bezvpn; ln -sfn "$(dirname "$(readlink "$command")")/bez" "$command"'
 publish release 0.9.2 "$(commit 2)" "$build/new"
 person systemctl --user start bezvpn-update.service || fail "the update does not start"
 within 40 page_version "$(commit 2)" || fail "the new version did not come: $(bezvpn auto-update status)"
 [[ $(installed) == 0.9.2 && $(engine) == "$(sha256sum "$build/new/xray" | cut -d' ' -f1)" ]] || fail "not everything is new"
 within 10 works || fail "the connection is lost after the update"
+within 10 person sh -c '"$HOME/.local/bin/bezvpn" version' || fail "the command of an early build does not lead to the new program"
 within 10 test ! -e "$work/disk/${home#/}/up/.local/lib/bezvpn/downloads" || fail "the downloaded files are left"
 
 say "The administrator's part, without a password"
 allow=/etc/sudoers.d/password-is-entered programs=/usr/local/lib/bezvpn
 part() { inside sha256sum "$programs/$1" | cut -d' ' -f1; }
-is_from() { [[ $(part tunnel) == "$(sha256sum "$1/bez-native-xray" | cut -d' ' -f1)" && $(part sing-box) == "$(sha256sum "$build/new/sing-box" | cut -d' ' -f1)" ]]; }
+is_from() { [[ $(part tunnel) == "$(sha256sum "$1/bezvpn-engine" | cut -d' ' -f1)" && $(part sing-box) == "$(sha256sum "$build/new/sing-box" | cut -d' ' -f1)" ]]; }
 clean_part() { [[ $(inside ls "$programs" | sort | xargs) == "protocol sing-box tunnel" ]]; }
 # As if it was allowed long ago, by the old version.
 inside sh -c "echo '$user ALL=(root) NOPASSWD: ALL' > $allow"
-person sudo -n "$build/old/bez-native-xray" tunnel install "$home/.local/share/bezvpn/bin/sing-box" || fail "the installation of the part"
+person sudo -n "$build/old/bezvpn-engine" tunnel install "$home/.local/share/bezvpn/bin/sing-box" || fail "the installation of the part"
 inside rm "$allow"
 bezvpn connection vpn --unverified || fail "the full VPN does not come up"
 opens blocked.example site || fail "the blocked site does not open in the full VPN"
@@ -96,7 +99,7 @@ offer() { # WHAT REASON: gives /tmp/offer to the administrator's part
 lay() { # FOLDER: what `publish` has just signed, with the programs of FOLDER
   person sh -c 'rm -rf /tmp/offer; mkdir /tmp/offer'
   for name in release.json release.sig; do person sh -c "cat > /tmp/offer/$name" < "$work/pack/$platform/$name"; done
-  for name in bez-native-xray sing-box; do person sh -c "cat > /tmp/offer/$name" < "$1/$name"; done
+  for name in bezvpn-engine sing-box; do person sh -c "cat > /tmp/offer/$name" < "$1/$name"; done
 }
 offer "nothing at all" "не читается"
 publish stranger 0.9.2 "$(commit 2)" "$build/new"; lay "$build/new"
@@ -104,14 +107,14 @@ offer "a stranger's version" "не подписано BezVPN"
 publish release 0.9.0 "$(commit 3)" "$build/new"; lay "$build/new"
 offer "an older version" "старше установленной"
 publish release 0.9.2 "$(commit 2)" "$build/new"; lay "$build/new"
-person sh -c 'echo >> /tmp/offer/bez-native-xray'
+person sh -c 'echo >> /tmp/offer/bezvpn-engine'
 offer "a program that is not the signed one" "не тот, что подписан"
 lay "$build/new"; person sh -c 'cd /tmp/offer && mv sing-box other && ln -s other sing-box'
 offer "a link instead of a file" "не читается"
-person sh -c 'cd /tmp/offer && rm bez-native-xray && mkfifo bez-native-xray'
+person sh -c 'cd /tmp/offer && rm bezvpn-engine && mkfifo bezvpn-engine'
 offer "a pipe that never ends" "не читается"
 printf '#!/bin/sh\n[ "$1" = version ]\n' > "$work/lame/sing-box"
-cp "$build/new/bez-native-xray" "$work/lame/"
+cp "$build/new/bezvpn-engine" "$work/lame/"
 publish release 0.9.2 "$(commit 2)" "$work/lame"; lay "$work/lame"
 offer "a tunnel that starts and does not work" "прежняя возвращена"
 if person sudo -n true 2>/dev/null; then fail "the client got more rights than it needs"; fi

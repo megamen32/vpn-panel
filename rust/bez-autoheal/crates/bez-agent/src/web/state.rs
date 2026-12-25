@@ -184,20 +184,12 @@ pub(super) async fn desktop_state(
         let snapshot = tokio::task::spawn_blocking(|| {
             let mut snapshot = crate::native_cli::snapshot()?;
             operations::enrich_measurements(&mut snapshot);
-            let registration = if cfg!(any(target_os = "macos", target_os = "linux")) {
-                crate::native_cli::browser_registration(&["status".into()])
-                    .ok()
-                    .and_then(|output| serde_json::from_str::<serde_json::Value>(&output).ok())
-            } else {
-                None
-            };
-            let healing = if cfg!(target_os = "macos") {
-                crate::native_cli::execute_guarded(&["heal".into(), "status".into()], || true)
-                    .ok()
-                    .and_then(|output| serde_json::from_str::<serde_json::Value>(&output).ok())
-            } else {
-                None
-            };
+            let read = |output: String| serde_json::from_str::<serde_json::Value>(&output).ok();
+            let registration = crate::native_cli::browser_registration(&["status".into()]);
+            let registration = registration.ok().and_then(read);
+            let healing =
+                crate::native_cli::execute_guarded(&["heal".into(), "status".into()], || true);
+            let healing = healing.ok().and_then(read);
             snapshot["browserRecovery"] = native::browser_recovery_state(
                 std::env::consts::OS,
                 registration.as_ref(),

@@ -26,6 +26,7 @@ proof = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proof)
 SCHEMA = "bez.windows.channel.publication.v1"
 COMPONENTS = ("bez", "bez-tray", "bez-native-xray", "bez-native-dns")
+PROGRAMS = {"bez": "bezvpn", "bez-tray": "bezvpn-tray", "bez-native-xray": "bezvpn-engine", "bez-native-dns": "bezvpn-dns"}
 PLATFORMS = ("windows-x64", "windows-arm64")
 UNCHECKED = object()
 
@@ -185,7 +186,9 @@ def load_bundle(archive, archive_sha, release_file, release_sha, platform):
             fail("CI runtime identity differs from the admitted public release")
         files = {"runtime-manifest.json": manifest_raw}
         for name in COMPONENTS:
-            value = read(prefix + name + ".exe", 128 * 1024 * 1024)
+            # A client asks for the names of 1.4; since 1.5.0 the build has others.
+            built = prefix + PROGRAMS[name] + ".exe"
+            value = read(built if built in entries else prefix + name + ".exe", 128 * 1024 * 1024)
             expected = manifest["artifacts"][name]
             if (set(expected) != {"bytes", "sha256"} or type(expected["bytes"]) is not int
                     or len(value) != expected["bytes"] or proof.sha(value) != expected["sha256"] or not pe_matches(value, platform)):

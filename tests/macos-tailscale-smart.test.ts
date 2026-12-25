@@ -13,7 +13,7 @@ function runSmartHelper(args: string[], writable = false) {
     const library = join(root, "Library"), support = join(library, "Application Support", "BezVPN");
     const runtime = join(support, "runtime"), record = join(root, "argv"), body = join(root, "body");
     mkdirSync(runtime, { recursive: true, mode: 0o755 });
-    const native = join(runtime, "bez-native-dns");
+    const native = join(runtime, "bezvpn-dns");
     writeFileSync(native, "#!/bin/bash\nprintf '%s\\n' \"$@\" > " + quote(record) + "\ncat > " + quote(body) + "\n", { mode: 0o755 });
     if (writable) chmodSync(native, 0o777);
     const fixtures = "id(){ if [[ \"$1\" == -u ]]; then echo 0; else command id \"$@\"; fi; }\n" +

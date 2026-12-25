@@ -32,18 +32,19 @@ pub(crate) fn native_interface_with_timeout(
 }
 pub(crate) fn legacy_vpn_state_present() -> bool {
     [
-        "/Library/LaunchDaemons/com.bezrabotnyi.bez-vpn.plist",
-        "/Library/Application Support/BezVPN/vpn-tun.json",
-        "/Library/Application Support/BezVPN/native-fallback-owner.json",
-        "/Library/Application Support/BezVPN/native-fallback-pending.json",
+        "vpn-tun.json",
+        "native-fallback-owner.json",
+        "native-fallback-pending.json",
     ]
     .iter()
-    .any(|path| Path::new(path).symlink_metadata().is_ok())
+    .map(|name| Path::new(SUPPORT).join(name))
+    .chain([system_plist(TUNNEL_SERVICE)])
+    .any(|path| path.symlink_metadata().is_ok())
 }
 pub(super) fn legacy_vpn_loaded() -> Result<bool> {
     Ok(run(
         Path::new("/bin/launchctl"),
-        &["print", "system/com.bezrabotnyi.bez-vpn"],
+        &["print", &system_target(TUNNEL_SERVICE)],
         None,
         4,
     )?
@@ -56,15 +57,13 @@ pub(crate) fn vpn_status() -> Result<VpnStatus> {
     }
     let r = run(
         Path::new("/bin/launchctl"),
-        &["print", "system/com.bezrabotnyi.bez-vpn"],
+        &["print", &system_target(TUNNEL_SERVICE)],
         None,
         4,
     )?;
     if r.status == 0 && r.stdout.contains("state = running") {
         Ok(VpnStatus::SingBox)
-    } else if xray_job_is_native()?
-        || Path::new("/Library/LaunchDaemons/com.bezrabotnyi.bez-vpn.plist").exists()
-    {
+    } else if xray_job_is_native()? || system_plist(TUNNEL_SERVICE).exists() {
         Ok(VpnStatus::Configured)
     } else {
         Ok(VpnStatus::Disabled)

@@ -126,11 +126,11 @@ fn native_runner_uses_the_canonical_runtime_sibling() {
     let release = root.join("release");
     fs::create_dir(&release).unwrap();
     fs::write(release.join("bez"), b"fixture cli").unwrap();
-    fs::write(release.join("bez-native-xray"), b"fixture runner").unwrap();
+    fs::write(release.join("bezvpn-engine"), b"fixture runner").unwrap();
     let public = root.join("public-bez");
     std::os::unix::fs::symlink(release.join("bez"), &public).unwrap();
     let runner = native_runner_at(&public).unwrap();
-    assert_eq!(runner, release.join("bez-native-xray"));
+    assert_eq!(runner, release.join("bezvpn-engine"));
     assert!(runner.is_file());
     fs::remove_file(&runner).unwrap();
     assert!(!native_runner_at(&public).unwrap().is_file());

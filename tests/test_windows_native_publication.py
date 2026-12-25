@@ -34,7 +34,7 @@ class PublicationTests(unittest.TestCase):
             value[:2], value[60:64], value[64:70] = b"MZ", (64).to_bytes(4, "little"), b"PE\0\0\x64\x86"
             value = bytes(value) + component.encode()  # Header-only owned data, never executed.
             artifacts[component] = {"bytes": len(value), "sha256": publication.proof.sha(value)}
-            self.entries[f"runtime/{PLATFORM}/{PUBLIC}/{component}.exe"] = value
+            self.entries[f"runtime/{PLATFORM}/{PUBLIC}/{publication.PROGRAMS[component]}.exe"] = value
         self.manifest = {"schema": "bez.runtime.v1", "sourceCommit": PUBLIC, "version": VERSION, "platform": PLATFORM, "artifacts": artifacts}
         self.manifest_raw = publication.canonical(self.manifest)
         self.entries[f"runtime/{PLATFORM}/{PUBLIC}/runtime-manifest.json"] = self.manifest_raw
@@ -211,8 +211,17 @@ class PublicationTests(unittest.TestCase):
             self.load()
         self.assertEqual(list(self.channels.iterdir()), [])
 
+    def test_a_client_gets_its_names_from_a_build_of_either_age(self):
+        names = {"runtime-manifest.json", *(name + ".exe" for name in publication.COMPONENTS)}
+        self.assertEqual(set(self.load()["files"]), names)
+        folder = f"runtime/{PLATFORM}/{PUBLIC}/"
+        for earlier, name in publication.PROGRAMS.items():
+            self.entries[folder + earlier + ".exe"] = self.entries.pop(folder + name + ".exe")
+        self.save()
+        self.assertEqual(set(self.load()["files"]), names)
+
     def test_missing_binary_or_different_immutable_owner_is_rejected(self):
-        name = f"runtime/{PLATFORM}/{PUBLIC}/bez-native-dns.exe"
+        name = f"runtime/{PLATFORM}/{PUBLIC}/bezvpn-dns.exe"
         saved = self.entries.pop(name);self.save()
         with self.assertRaisesRegex(ValueError, "required CI artifact"):
             self.load()

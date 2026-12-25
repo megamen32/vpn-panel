@@ -282,8 +282,9 @@ mod tests {
         let (list, _, _) = signed(1, "linux-x64");
         let mut release = Release::read(&list, "linux-x64").unwrap();
         for (name, part) in &mut release.parts {
-            fs::write(folder.join(name), name).unwrap();
-            let (bytes, sha256) = hash(&folder.join(name)).unwrap();
+            let file = folder.join(file_name("linux-x64", name));
+            fs::write(&file, name).unwrap();
+            let (bytes, sha256) = hash(&file).unwrap();
             *part = Part { sha256, bytes };
         }
         assert!(complete(&release, &folder).is_ok());

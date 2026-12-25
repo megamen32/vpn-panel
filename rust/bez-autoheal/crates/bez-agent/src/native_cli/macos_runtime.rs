@@ -1,10 +1,12 @@
 //! Rebind only an already-running, owned native core. Settings and network
 //! selectors are outside this transaction; an inactive connection stays off.
 use super::macos::{
-    native_interface_with_timeout, stop_daemon, wait_native_interface, wait_ports, LABEL,
+    engine_label, is_engine_label, name_by_label, native_interface_with_timeout, stop_daemon,
+    wait_native_interface, wait_ports, xray_job, LABEL,
 };
 use super::*;
 use bez_platform::adapters::macos_xray::NATIVE_XRAY_READY_TIMEOUT;
+use bez_platform::policy::release::is_program;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Process {
@@ -29,7 +31,7 @@ pub(super) struct Snapshot {
 }
 
 fn arguments(document: &Value) -> Result<Vec<String>> {
-    if document["Label"] != LABEL {
+    if !is_engine_label(&document["Label"]) {
         return Err("native runtime job has an unexpected owner label".into());
     }
     let args: Vec<String> = serde_json::from_value(document["ProgramArguments"].clone())?;
@@ -67,7 +69,7 @@ fn owned_arguments(args: &[String], root: &Path, store: &Path) -> Result<bool> {
         .ok_or("native runtime release is missing")?;
     let name = release.file_name().and_then(|v| v.to_str()).unwrap_or("");
     let (hash, platform) = name.split_once('-').unwrap_or(("", ""));
-    if program.file_name().and_then(|v| v.to_str()) != Some("bez-native-xray")
+    if !is_program(&args[0], TUNNEL_PROGRAM)
         || release.parent() != Some(store.join("releases").as_path())
         || hash.len() != 40
         || !hash
@@ -136,6 +138,7 @@ fn apply(
         next["Program"] = json!(runner);
     }
     next["AbandonProcessGroup"] = json!(false);
+    next["Label"] = json!(LABEL);
     let bytes = control.encode(&next)?;
     control.check_stop()?;
     snapshot.written = Some(bytes.clone());
@@ -286,12 +289,12 @@ fn parse_process(output: &str) -> Result<Option<Process>> {
     }))
 }
 
-fn service_present(output: &ProcessResult) -> Result<bool> {
+fn service_present(output: &ProcessResult, label: &str) -> Result<bool> {
     if output.status == 0 {
         return Ok(true);
     }
     let missing = format!(
-        "Could not find service \"{LABEL}\" in domain for user gui: {}",
+        "Could not find service \"{label}\" in domain for user gui: {}",
         uid()
     );
     if output.status == 113
@@ -311,14 +314,12 @@ fn service_present(output: &ProcessResult) -> Result<bool> {
 struct NativeControl {
     root: PathBuf,
     store: PathBuf,
-    path: PathBuf,
 }
 impl NativeControl {
     fn new() -> Result<Self> {
         Ok(Self {
             root: state_dir()?,
             store: crate::runtime_cli::runtime_root()?,
-            path: macos::xray_job()?,
         })
     }
     fn launch(&self, args: &[&str]) -> Result<String> {
@@ -336,19 +337,20 @@ impl Control for NativeControl {
             None,
             4,
         )?;
-        let loaded = service_present(&output)?;
-        if !self.path.exists() {
+        let loaded = service_present(&output, engine_label())?;
+        let path = xray_job()?;
+        if !path.exists() {
             if loaded {
                 return Err("loaded native consumer has no owned plist".into());
             }
             return Ok(None);
         }
         use std::os::unix::fs::MetadataExt;
-        let metadata = fs::symlink_metadata(&self.path)?;
+        let metadata = fs::symlink_metadata(&path)?;
         if metadata.uid() != uid() || metadata.mode() & 0o022 != 0 {
             return Err("native consumer plist has unsafe ownership".into());
         }
-        let bytes = read_file(&self.path, 65_536, false)?;
+        let bytes = read_file(&path, 65_536, false)?;
         let raw = checked(
             Path::new("/usr/bin/plutil"),
             &[
@@ -356,13 +358,13 @@ impl Control for NativeControl {
                 "json",
                 "-o",
                 "-",
-                self.path.to_str().ok_or("invalid plist path")?,
+                path.to_str().ok_or("invalid plist path")?,
             ],
             None,
             4,
         )?;
         let document: Value = serde_json::from_str(&raw)?;
-        if read_file(&self.path, 65_536, false)? != bytes {
+        if read_file(&path, 65_536, false)? != bytes {
             return Err("native consumer changed during launchd readback".into());
         }
         let args = arguments(&document)?;
@@ -379,7 +381,7 @@ impl Control for NativeControl {
         };
         let disabled = desktop_service_disabled(
             &self.launch(&["print-disabled", &format!("gui/{}", uid())])?,
-            LABEL,
+            engine_label(),
         )?;
         Ok(Some(Job {
             bytes,
@@ -413,20 +415,21 @@ impl Control for NativeControl {
         Ok(result?.into_bytes())
     }
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        atomic_write(&self.path, bytes)
+        atomic_write(&xray_job()?, bytes)
     }
     fn stop(&mut self) -> Result<()> {
         stop_daemon(&self.root)
     }
     fn start(&mut self, disabled: bool) -> Result<()> {
         check_stop()?;
+        let path = name_by_label()?;
         if disabled {
             self.launch(&["enable", &self.target()])?;
         }
         let result = self.launch(&[
             "bootstrap",
             &format!("gui/{}", uid()),
-            self.path.to_str().ok_or("invalid plist")?,
+            path.to_str().ok_or("invalid plist")?,
         ]);
         let restore_disabled = if disabled {
             self.launch(&["disable", &self.target()]).map(|_| ())
@@ -553,6 +556,7 @@ fn updater_command(command: &str, executable: &Path, store: &Path, commands: &Pa
     [
         executable.to_string_lossy(),
         store.join("current/bez").to_string_lossy(),
+        store.join("current/bezvpn").to_string_lossy(),
         commands.join("bezvpn").to_string_lossy(),
         commands.join("bez").to_string_lossy(),
         "bezvpn".into(),
@@ -595,7 +599,7 @@ fn observe_worker(pid: u32, store: &Path, journal: &Value) -> Result<Option<Work
             .ok_or("legacy updater release is missing")?;
         let previous = journal["previous"].as_str().map(|value| store.join(value));
         let current = bez_platform::runtime_update::current_directory(store)?;
-        let owned = executable.file_name().and_then(|v| v.to_str()) == Some("bez")
+        let owned = is_program(&executable.to_string_lossy(), "bez")
             && release.parent() == Some(store.join("releases").as_path())
             && (previous.as_deref() == Some(release) || current.as_deref() == Some(release));
         if !owned || !updater_command(&command, &executable, store, &commands) {

@@ -79,6 +79,15 @@ pub fn given(folders: &Folders) -> Option<String> {
     let version = line.trim().strip_prefix("BEZ_CLIENT_VERSION=")?;
     crate::version(version).map(str::to_owned)
 }
+/// The name by which a client of 1.4 asks for a program.
+fn older_name(platform: &str, program: &str) -> String {
+    let ending = if platform.starts_with("windows-") {
+        ".exe"
+    } else {
+        ""
+    };
+    format!("{program}{ending}")
+}
 /// Everything lies on the site, nothing is given yet.
 pub fn lay_out(folders: &Folders, ready: &Ready) -> Result<()> {
     let version = folders.releases.join("versions").join(ready.version);
@@ -94,8 +103,10 @@ pub fn lay_out(folders: &Folders, ready: &Ready) -> Result<()> {
         let parts = ready.built.join(platform).join("parts");
         let to = folders.channels.join(platform).join(ready.commit);
         for program in PROGRAMS {
-            let name = file_name(platform, program);
-            put(&parts.join(&name), &to.join(&name))?;
+            put(
+                &parts.join(file_name(platform, program)),
+                &to.join(older_name(platform, program)),
+            )?;
         }
         put(&parts.join(MANIFEST), &to.join(MANIFEST))?;
     }

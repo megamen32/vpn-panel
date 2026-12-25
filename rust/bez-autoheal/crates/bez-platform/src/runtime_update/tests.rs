@@ -213,14 +213,38 @@ fn stale_revision_and_corrupt_tray_never_replace_current() {
         "a".repeat(40)
     );
 }
+// Protects: whoever comes from 1.4 has its programs under their earlier names,
+// goes on from them and gets the new names with the next version.
+#[test]
+fn a_version_stored_by_1_4_works_and_gives_way_to_the_new_names() {
+    let f = Fixture::new();
+    let root = f.0.join("runtime");
+    let ending = if cfg!(windows) { ".exe" } else { "" };
+    let (a, b) = (f.bundle('a'), f.bundle('b'));
+    let commit = |letter: &str| letter.repeat(40);
+    install_bundle(&root, &a, None, |_| Ok(())).unwrap();
+    let stored = current_directory(&root).unwrap().unwrap();
+    for name in REQUIRED_FILES {
+        let earlier = stored.join(format!("{name}{ending}"));
+        fs::rename(artifact_path(&stored, name), &earlier).unwrap();
+        assert_eq!(artifact_path(&stored, name), earlier);
+    }
+    assert_eq!(
+        current_manifest(&root).unwrap().unwrap().source_commit,
+        commit("a")
+    );
+    install_bundle(&root, &b, Some(&commit("a")), |_| Ok(())).unwrap();
+    let tray = current_program(&root, "bez-tray").unwrap();
+    assert!(tray.is_file() && tray.ends_with(format!("bezvpn-tray{ending}")));
+}
 #[test]
 #[cfg(unix)]
 fn symlink_artifact_and_escape_pointer_are_rejected() {
     let f = Fixture::new();
     let root = f.0.join("runtime");
     let a = f.bundle('a');
-    fs::remove_file(a.join("bez-tray")).unwrap();
-    std::os::unix::fs::symlink("bez", a.join("bez-tray")).unwrap();
+    fs::remove_file(a.join("bezvpn-tray")).unwrap();
+    std::os::unix::fs::symlink("bezvpn", a.join("bezvpn-tray")).unwrap();
     assert!(verify_bundle(&a).unwrap_err().contains("regular file"));
     fs::create_dir(&root).unwrap();
     std::os::unix::fs::symlink("../candidate-a", root.join("current")).unwrap();
@@ -313,7 +337,11 @@ fn pointer_requires_one_immutable_release_and_artifact_uses_native_suffix() {
     let filename = artifact_path(&f.0, "bez");
     assert_eq!(
         filename.file_name().unwrap(),
-        if cfg!(windows) { "bez.exe" } else { "bez" }
+        if cfg!(windows) {
+            "bezvpn.exe"
+        } else {
+            "bezvpn"
+        }
     );
 }
 #[test]

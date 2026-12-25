@@ -388,6 +388,8 @@ fn native_origin(args: &[String]) -> Result<&str, &'static str> {
     let origin = match args {
         [origin] => origin,
         [command, origin] if command == "browser-host" => origin,
+        // Chrome on Windows also names its window.
+        [origin, window] if window.starts_with("--parent-window=") => origin,
         _ => return Err("invalid native messaging invocation"),
     };
     if origin != ORIGIN {

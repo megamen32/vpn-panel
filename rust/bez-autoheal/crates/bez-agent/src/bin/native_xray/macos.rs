@@ -1,9 +1,9 @@
 use super::package_renewal;
 use super::policy::{Ipv4Net, Policy};
-use bez_core::policy::release::{Release, TUNNEL};
+use bez_core::policy::release::{disk_name, Release, MAC_SYSTEM, TUNNEL};
 use bez_platform::adapters::macos_xray::{
     prepare_native_tun_config, send_tun_fd, MacosXrayAdapter, MacosXrayPlan, XrayStatus,
-    NATIVE_XRAY_ROUTE_SETUP_TIMEOUT,
+    ENGINE_SERVICES, HELPER, NATIVE_XRAY_ROUTE_SETUP_TIMEOUT,
 };
 use bez_platform::release_files;
 use std::ffi::{CStr, OsString};
@@ -20,8 +20,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const SUPPORT: &str = "/Library/Application Support/BezVPN";
-const HELPER: &str = "/Library/PrivilegedHelperTools/com.bezrabotnyi.bez";
-const SERVICE: &str = "com.bezrabotnyi.bez";
 const HANDSHAKE_BUDGET: Duration = Duration::from_secs(18);
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
@@ -68,7 +66,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
         ["run", binary, config] => run(Path::new(binary), Path::new(config)),
         ["status", config] => status(Path::new(config)),
         ["--help"] => {
-            println!("bez-native-xray run <xray> <config> | status <config> | plan-routes");
+            println!("bezvpn-engine run <xray> <config> | status <config> | plan-routes");
             Ok(0)
         }
         _ => Err("unsupported native Xray arguments".into()),
@@ -102,7 +100,7 @@ fn renew(owner: u32) -> Result<()> {
     package_renewal::renew(&here, &folder, new_programs_start, settle_in)
 }
 fn new_programs_start(next: &Path, release: &Release) -> Result<()> {
-    let identity = package_renewal::answer(&next.join("bez"), &["runtime", "identity"])?;
+    let identity = package_renewal::answer(&next.join(disk_name("bez")), &["runtime", "identity"])?;
     if !identity.contains(&release.commit) {
         return Err("программа называет другую версию".into());
     }
@@ -113,7 +111,7 @@ fn new_programs_start(next: &Path, release: &Release) -> Result<()> {
 /// The package itself puts its helper, the rights and the policies in order, as
 /// after an installation.
 fn settle_in(runtime: &Path) -> Result<()> {
-    let setup = runtime.join("bez-setup-root");
+    let setup = runtime.join(disk_name(MAC_SYSTEM));
     let setup = setup.to_str().ok_or("нечитаемый путь")?;
     package_renewal::answer(Path::new("/bin/bash"), &[setup])?;
     package_renewal::answer(Path::new(HELPER), &["check"]).map(drop)
@@ -612,7 +610,7 @@ fn run(binary: &Path, config: &Path) -> Result<i32> {
         prepared,
         root.join("native-xray-state.json"),
         HELPER,
-        SERVICE,
+        ENGINE_SERVICES[0],
         uid,
         &physical,
         socks,
@@ -662,14 +660,15 @@ fn run(binary: &Path, config: &Path) -> Result<i32> {
 
 fn status(config: &Path) -> Result<i32> {
     let root = config.parent().ok_or("invalid Xray config path")?;
-    match MacosXrayAdapter
-        .status(&root.join("native-xray-state.json"), SERVICE)
-        .map_err(|error| error.to_string())?
-    {
-        XrayStatus::Running(state) => {
+    let state = root.join("native-xray-state.json");
+    for service in ENGINE_SERVICES {
+        let seen = MacosXrayAdapter
+            .status(&state, service)
+            .map_err(|error| error.to_string())?;
+        if let XrayStatus::Running(state) = seen {
             println!("{}", state.interface);
-            Ok(0)
+            return Ok(0);
         }
-        XrayStatus::NotRunning => Ok(1),
     }
+    Ok(1)
 }

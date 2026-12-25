@@ -28,10 +28,7 @@ pub(super) fn verified_browser_proxy_listener(root: &std::path::Path, http_port:
     #[cfg(target_os = "macos")]
     return live::verified_browser_proxy_listener(root, http_port).unwrap_or(false);
     #[cfg(not(target_os = "macos"))]
-    {
-        let _ = root;
-        false
-    }
+    super::system::engine_listens(root, http_port)
 }
 
 /// Bounded machine output from child-scoped `lsof -nP -a -p PID
@@ -375,8 +372,7 @@ mod live {
         }
         let parent = process(parent_pid)?;
         let child = process(child_pid)?;
-        let runner =
-            fs::canonicalize(crate::runtime_cli::runtime_root()?.join("current/bez-native-xray"))?;
+        let runner = fs::canonicalize(crate::native_cli::native_runner()?)?;
         let engine = fs::canonicalize(engine_binary(root))?;
         let expected = ExpectedProcesses {
             uid: uid(),

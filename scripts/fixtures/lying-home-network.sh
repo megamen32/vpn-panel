@@ -41,12 +41,14 @@ the_world() {
   mkdir -p /etc/netns/bvhome
   echo 'nameserver 10.50.0.1' > /etc/netns/bvhome/resolv.conf
   echo 'hosts: files dns' > /etc/netns/bvhome/nsswitch.conf
-  names() { outside dnsmasq --keep-in-foreground --no-resolv --no-hosts --bind-interfaces --pid-file= --log-queries --log-facility="$work/$1.log" --listen-address="$2" "${@:3}" & }
+  # A name with an address answers the other questions with "nothing", as real
+  # servers do. A refusal instead makes the resolver of the system ask for seconds.
+  names() { outside dnsmasq --keep-in-foreground --no-resolv --no-hosts --bind-interfaces --pid-file= --log-queries --log-facility="$work/$1.log" --listen-address="$2" "${@:3}" $(printf -- "%s\n" "${@:3}" | sed "s|^--address=\(/.*/\).*|--local=\1|") & }
   # The router answers a blocked site with its own address, as a home Smart DNS does.
   names home-names 10.50.0.1 --address=/blocked.example/10.50.0.9 --address=/direct.example/93.184.0.20 --address=/server.example/93.184.0.5 --address=/nas.lan/10.50.0.9 --address=/panel.example/93.184.0.40
   names far-names 1.1.1.1 --address=/blocked.example/93.184.0.10 --address=/direct.example/93.184.0.20 --address=/github.com/93.184.0.30 --address=/www.gstatic.com/93.184.0.50 --address=/t.me/93.184.0.50 --address=/panel.example/93.184.0.40
   echo FI > "$work/country"
-  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1,DNS:server.example,DNS:github.com,DNS:www.gstatic.com,DNS:t.me,DNS:panel.example -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1,DNS:server.example,DNS:github.com,DNS:www.gstatic.com,DNS:t.me,DNS:panel.example,DNS:blocked.example -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
   cat > "$work/world.py" <<'PY'
 import http.server, json, pathlib, socket, socketserver, ssl, sys, threading
 here = pathlib.Path(sys.argv[1])
@@ -74,6 +76,9 @@ class Check(Page):
     def do_GET(self):
         self.send_response(204 if self.path == "/generate_204" else 200); self.send_header("Content-Length", "0"); self.end_headers()
     do_HEAD = do_GET
+site = http.server.ThreadingHTTPServer(("93.184.0.10", 443), Page)
+site.socket = safe.wrap_socket(site.socket, server_side=True)
+start(site, "site")
 check = http.server.ThreadingHTTPServer(("93.184.0.50", 443), Check)
 check.socket = safe.wrap_socket(check.socket, server_side=True)
 start(check)

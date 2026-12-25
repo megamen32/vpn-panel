@@ -137,7 +137,7 @@ export function windowsInstallerSource({artifact,payload,icon,site,includeLicens
   "SetOutPath \"$PLUGINSDIR\"",
   // The client installs itself. The site put a one-time code into the name of
   // this very file, so the client needs the name. It has no window of its own.
-  "nsExec::Exec '\"$PLUGINSDIR\\native\\bez.exe\" setup --package \"$EXEPATH\" \""+site+"\"'","Pop $1",
+  "nsExec::Exec '\"$PLUGINSDIR\\native\\bezvpn.exe\" setup --package \"$EXEPATH\" \""+site+"\"'","Pop $1",
   "Banner::destroy","StrCmp $1 0 bez_done","StrCpy $3 \"\"","ClearErrors",
   "FileOpen $2 \"$PLUGINSDIR\\native\\error.txt\" r","IfErrors bez_tell","FileReadUTF16LE $2 $3","FileClose $2",
   "bez_tell:","MessageBox MB_OK|MB_ICONSTOP \"BezVPN не установился.$\\r$\\n$\\r$\\n$3\"","SetErrorLevel 1","Quit",
@@ -181,14 +181,10 @@ export async function buildInstaller(options){
    cwd:path.join(root,"rust/bez-autoheal"),timeout:900000,maxBuffer:4*1024*1024,
    env:{...process.env,MACOSX_DEPLOYMENT_TARGET:"12.0",BEZ_RELEASE_VERSION:version,BEZ_SOURCE_COMMIT:commit},
   });
-  await copyFile(path.join(targetDir,target,"release/bez"),path.join(runtime,"bez"));
-  await chmod(path.join(runtime,"bez"),0o755);
-  await copyFile(path.join(targetDir,target,"release/bez-tray"),path.join(runtime,"bez-tray"));
-  await chmod(path.join(runtime,"bez-tray"),0o755);
   const nativeArtifacts={};
-  for(const name of ["bez","bez-tray","bez-native-xray","bez-native-dns"]){
-   const destination=path.join(runtime,name);
-   if(name!=="bez"&&name!=="bez-tray")await copyFile(path.join(targetDir,target,"release",name),destination);
+  for(const name of components){
+   const file=artifactFilename(platform,name),destination=path.join(runtime,file);
+   await copyFile(path.join(targetDir,target,"release",file),destination);
    await chmod(destination,0o755);const bytes=await readFile(destination);
    nativeArtifacts[name]={sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
   }
@@ -207,7 +203,7 @@ export async function buildInstaller(options){
   const app=path.join(payload,"Applications/BezVPN.app/Contents");
   await mkdir(path.join(app,"MacOS"),{recursive:true});
   // The application is the client itself: it sees where it was started from.
-  await copyFile(path.join(runtime,"bez"),path.join(app,"MacOS/BezVPN"));await chmod(path.join(app,"MacOS/BezVPN"),0o755);
+  await copyFile(path.join(runtime,"bezvpn"),path.join(app,"MacOS/BezVPN"));await chmod(path.join(app,"MacOS/BezVPN"),0o755);
   const iconset=path.join(work,"BezVPN.iconset");
   await rm(iconset,{recursive:true,force:true});await mkdir(iconset);
   for(const [name,drawing] of Object.entries(macosIconset))await copyFile(path.join(root,iconFolder,drawing),path.join(iconset,name));
@@ -219,9 +215,9 @@ export async function buildInstaller(options){
   const {macosPackagePostinstall}=await import(pathToFileURL(path.join(root,"dist/macos-installer.js")).href);
   if(typeof macosPackagePostinstall!=="function")throw Error("Package privilege setup generator is missing");
   // The package also sets the client up for the person at the computer; the
-  // client's own privilege repair (bez-setup-root) does only the root part.
+  // client's own privilege repair (bezvpn-setup) does only the root part.
   await writeFile(path.join(scripts,"postinstall"),macosPackagePostinstall({site:baseUrl}),{mode:0o755});
-  await writeFile(path.join(runtime,"bez-setup-root"),macosPackagePostinstall(),{mode:0o755});
+  await writeFile(path.join(runtime,"bezvpn-setup"),macosPackagePostinstall(),{mode:0o755});
   // The recommended ownership maps every system domain file to root:wheel, so
   // the installed runtime stays trusted. "preserve" would archive the ownership
   // of the builder and leave the package untrusted for the desktop user.

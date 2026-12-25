@@ -1,4 +1,6 @@
 //! Native desktop lifecycle and verified complete-client updates.
+#[cfg(unix)]
+mod command;
 mod engine_files;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -17,12 +19,14 @@ mod signed_update;
 mod windows;
 use crate::native_cli::{self, Error, Result};
 use bez_platform::runtime_update::{self, Manifest};
+#[cfg(unix)]
+pub(crate) use command::keep_command;
 #[cfg(target_os = "linux")]
 use linux as system;
 #[cfg(target_os = "macos")]
 use macos as system;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::keep_command;
+pub(crate) use macos::forget_old_updater;
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -32,8 +36,19 @@ use system::{ensure_service, loaded, stop_service};
 #[cfg(windows)]
 use windows as system;
 
+#[cfg(not(windows))]
+const WEB_LABEL: &str = "com.bezrabotnyi.bezvpn-web";
+#[cfg(not(windows))]
+const TRAY_LABEL: &str = "com.bezrabotnyi.bezvpn-tray";
+#[cfg(not(windows))]
+const UPDATE_LABEL: &str = "com.bezrabotnyi.bezvpn-auto-update";
+// On Windows these only name the files of our own list of processes, and the
+// next version finds what the previous one has started by the same name.
+#[cfg(windows)]
 const WEB_LABEL: &str = "com.bezrabotnyi.bez-web";
+#[cfg(windows)]
 const TRAY_LABEL: &str = "com.bezrabotnyi.bez-tray";
+#[cfg(windows)]
 const UPDATE_LABEL: &str = "com.bezrabotnyi.bez-auto-update";
 pub fn supports(args: &[String]) -> bool {
     matches!(
@@ -218,6 +233,10 @@ pub(crate) fn browser_host_binary() -> Result<PathBuf> {
     if runtime_update::current_directory(&root)?.is_none() {
         return Err("install the stable BezVPN runtime before browser registration".into());
     }
+    // The folder of the programs changes with every version on Windows.
+    #[cfg(windows)]
+    let binary = system::command_launcher()?;
+    #[cfg(not(windows))]
     let binary = stable_binary("bez")?;
     let metadata = fs::metadata(&binary)?;
     if !metadata.is_file() {
@@ -238,15 +257,14 @@ fn stable_binary(name: &str) -> Result<PathBuf> {
     }
     let root = runtime_root()?;
     if let Some(directory) = runtime_update::current_directory(&root)? {
+        let program = runtime_update::artifact_path(&directory, name);
         #[cfg(windows)]
-        {
-            return Ok(runtime_update::artifact_path(&directory, name));
-        }
+        return Ok(program);
+        // The same file by a path that stays when the version changes.
         #[cfg(not(windows))]
-        {
-            let _ = directory;
-            return Ok(root.join("current").join(name));
-        }
+        return Ok(root
+            .join("current")
+            .join(program.file_name().ok_or("a program has no name")?));
     }
     let executable = std::env::current_exe()?;
     let directory = executable
@@ -666,7 +684,10 @@ fn bootstrap(directory: &Path) -> Result<String> {
     // This symlink is staged before the transaction. Once current changes, CLI,
     // API and tray all resolve the same immutable directory. Acceptance checks
     // the real public launcher before the transaction can be committed.
-    let target = root.join("current/bez");
+    let program = runtime_update::artifact_path(directory, "bez");
+    let target = root
+        .join("current")
+        .join(program.file_name().ok_or("a program has no name")?);
     let temporary = launcher
         .parent()
         .unwrap()

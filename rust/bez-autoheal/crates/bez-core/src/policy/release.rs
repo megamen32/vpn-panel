@@ -18,6 +18,9 @@ pub const ENGINE: [&str; 3] = ["xray", "geoip.dat", "geosite.dat"];
 pub const TUNNEL: &str = "sing-box";
 /// Sets up the administrator's part of the Mac.
 pub const MAC_SYSTEM: &str = "bez-setup-root";
+/// The whole installer of the Mac. Clients of 1.5 leave it alone; 1.4.5 opens
+/// it, because it cannot change its system part by itself.
+pub const MAC_PACKAGE: &str = "package";
 /// The program that the administrator's part is a copy of.
 pub const TUNNEL_PROGRAM: &str = "bez-native-xray";
 
@@ -88,9 +91,28 @@ fn is_plain_name(name: &str) -> bool {
             .bytes()
             .all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, b'-' | b'.' | b'_'))
 }
+/// How a part is called on the disk and in the list of processes. The names in
+/// the lists of a version are the ones that clients of 1.4 ask for.
+pub fn disk_name(part: &str) -> &str {
+    match part {
+        "bez" => "bezvpn",
+        "bez-tray" => "bezvpn-tray",
+        TUNNEL_PROGRAM => "bezvpn-engine",
+        "bez-native-dns" => "bezvpn-dns",
+        MAC_SYSTEM => "bezvpn-setup",
+        other => other,
+    }
+}
+/// Whether the path leads to this program, also as 1.4 called it.
+// REMOVE_AFTER(2027-12-31): the names of 1.4.
+pub fn is_program(path: &str, part: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name == disk_name(part) || name == part
+}
 /// The name of the file on the disk.
 pub fn file_name(platform: &str, part: &str) -> String {
     let program = !part.ends_with(".dat");
+    let part = disk_name(part);
     let ending = if program && platform.starts_with("windows-") {
         ".exe"
     } else {
@@ -288,6 +310,11 @@ mod tests {
     #[test]
     fn windows_programs_have_an_ending() {
         assert_eq!(file_name("windows-x64", "xray"), "xray.exe");
+        assert_eq!(file_name("windows-x64", "bez-tray"), "bezvpn-tray.exe");
+        assert_eq!(file_name("macos-arm64", MAC_SYSTEM), "bezvpn-setup");
+        assert!(is_program("/runtime/bezvpn-engine", TUNNEL_PROGRAM));
+        assert!(is_program("/runtime/bez-native-xray", TUNNEL_PROGRAM));
+        assert!(!is_program("/runtime/not-bezvpn-engine", TUNNEL_PROGRAM));
         assert_eq!(file_name("windows-x64", "geoip.dat"), "geoip.dat");
         assert_eq!(file_name("linux-x64", "sing-box"), "sing-box");
     }

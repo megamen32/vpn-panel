@@ -25,6 +25,16 @@ use std::process::{Command, Stdio};
 #[cfg(any(target_os = "macos", test))]
 use std::time::Instant;
 
+/// What root has installed: the helper that answers without a password, and the
+/// services that it keeps for the whole computer.
+pub const HELPER: &str = "/Library/PrivilegedHelperTools/com.bezrabotnyi.bezvpn";
+pub const DNS_SERVICE: &str = "com.bezrabotnyi.bezvpn-smart-dns";
+pub const DNS_WATCH_SERVICE: &str = "com.bezrabotnyi.bezvpn-smart-dns.health";
+pub const TUNNEL_SERVICE: &str = "com.bezrabotnyi.bezvpn-tunnel";
+/// The launchd service of the engine, now and as 1.4 has started it.
+// REMOVE_AFTER(2027-12-31): the second one.
+pub const ENGINE_SERVICES: [&str; 2] = ["com.bezrabotnyi.bezvpn", "com.bezrabotnyi.bez"];
+
 /// A complete protected IPv4 route set is installed sequentially. The live
 /// 179-route plan takes about 18 seconds on the supported Mac; this phase
 /// starts only after Xray acknowledges its listener, not while it boots.

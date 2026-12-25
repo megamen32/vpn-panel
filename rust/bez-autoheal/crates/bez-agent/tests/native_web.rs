@@ -16,7 +16,7 @@ impl Server {
         let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = reservation.local_addr().unwrap().port();
         drop(reservation);
-        let process = Command::new(env!("CARGO_BIN_EXE_bez"))
+        let process = Command::new(env!("CARGO_BIN_EXE_bezvpn"))
             .args(["serve", "--port", &port.to_string()])
             .env("BEZ_DESKTOP_STATE_DIR", &directory)
             .env("BEZ_RUNTIME_ROOT", directory.join("runtime"))
