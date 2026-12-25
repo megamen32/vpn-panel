@@ -37,13 +37,13 @@ struct Manifest {
     artifacts: BTreeMap<String, Artifact>,
 }
 
-fn hex_id(value: &str, len: usize) -> bool {
+pub(crate) fn hex_id(value: &str, len: usize) -> bool {
     value.len() == len
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn supported(platform: &str) -> bool {
+pub(crate) fn supported(platform: &str) -> bool {
     matches!(
         platform,
         "macos-arm64" | "macos-x64" | "linux-arm64" | "linux-x64" | "windows-arm64" | "windows-x64"

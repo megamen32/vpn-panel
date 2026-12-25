@@ -172,6 +172,19 @@ pub fn stop(name: &str) -> Result<()> {
     }
 }
 
+/// Waits for a service that ends by itself.
+pub fn ended(name: &str, patience: Duration) -> Result<bool> {
+    let service = open(name, 4)?.ok_or("the Windows service is not installed")?;
+    let deadline = Instant::now() + patience;
+    while state(&service)? != STOPPED {
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(true)
+}
+
 /// The wish of Windows that the service ends.
 pub struct Stop(Handle);
 impl Stop {

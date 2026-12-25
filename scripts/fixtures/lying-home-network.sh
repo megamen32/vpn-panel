@@ -3,6 +3,8 @@
 # The router answers a blocked site with its own address, as a home Smart DNS
 # does. `1.1.1.1` tells which country an exit is in, as Cloudflare does: the file
 # `$work/country` holds the answer, `$work/world.pem` is its certificate.
+# `github.com` gives the files of `$work/releases`; the home router does not know
+# its address, as if the site were closed in this network.
 # The caller sets `work` (a folder), `xray` and `fail`.
 id=7c1d3c3e-3d53-4d5b-9f0e-6d2a9a1c1f11
 six=; [[ ! -e /proc/net/if_inet6 ]] || six=yes
@@ -25,7 +27,7 @@ the_world() {
   at_home ip link set card0 up; outside ip link set home up
   at_home ip route add default via 10.50.0.1
   if [[ $six ]]; then at_home ip -6 route add default via fd50::1; fi
-  for address in 93.184.0.5 93.184.0.10 93.184.0.20 1.1.1.1; do outside ip addr add $address/32 dev lo; done
+  for address in 93.184.0.5 93.184.0.10 93.184.0.20 93.184.0.30 1.1.1.1; do outside ip addr add $address/32 dev lo; done
   if [[ $six ]]; then outside ip addr add 2a00:1450::10/128 dev lo nodad; fi
   # Most systems check the way back of every packet.
   at_home sysctl -qw net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.card0.rp_filter=2
@@ -35,9 +37,9 @@ the_world() {
   names() { outside dnsmasq --keep-in-foreground --no-resolv --no-hosts --bind-interfaces --pid-file= --log-queries --log-facility="$work/$1.log" --listen-address="$2" "${@:3}" & }
   # The router answers a blocked site with its own address, as a home Smart DNS does.
   names home-names 10.50.0.1 --address=/blocked.example/10.50.0.9 --address=/direct.example/93.184.0.20 --address=/server.example/93.184.0.5 --address=/nas.lan/10.50.0.9
-  names far-names 1.1.1.1 --address=/blocked.example/93.184.0.10 --address=/direct.example/93.184.0.20
+  names far-names 1.1.1.1 --address=/blocked.example/93.184.0.10 --address=/direct.example/93.184.0.20 --address=/github.com/93.184.0.30
   echo FI > "$work/country"
-  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1,DNS:server.example -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1,DNS:server.example,DNS:github.com -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
   cat > "$work/world.py" <<'PY'
 import http.server, pathlib, socket, socketserver, ssl, sys, threading
 here = pathlib.Path(sys.argv[1])
@@ -61,6 +63,16 @@ country = http.server.ThreadingHTTPServer(("1.1.1.1", 443), Country)
 safe = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); safe.load_cert_chain(here / "world.pem", here / "world.key")
 country.socket = safe.wrap_socket(country.socket, server_side=True)
 start(country)
+class Releases(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args): super().__init__(*args, directory=here / "releases")
+    def log_message(self, *args): pass
+    # A client that does not want the rest of a file just closes.
+    def copyfile(self, *args):
+        try: super().copyfile(*args)
+        except OSError: pass
+releases = http.server.ThreadingHTTPServer(("93.184.0.30", 443), Releases)
+releases.socket = safe.wrap_socket(releases.socket, server_side=True)
+start(releases)
 if sys.argv[2:]: start(Six(("2a00:1450::10", 80), Page), "six")
 start(socketserver.ThreadingUDPServer(("93.184.0.10", 7), Echo))
 PY

@@ -11,9 +11,13 @@ pub(super) const NOT_SET_UP: &str =
 pub(super) const SETUP: &str = "bez vpn setup";
 pub(super) const ASKS_IN_A_WINDOW: bool = true;
 pub(super) const SING_BOX_NAME: &str = "sing-box.exe";
+pub(super) const PROGRAM_NAME: &str = "tunnel.exe";
 /// The very first start also installs the driver of the network card.
 const PATIENCE: Duration = Duration::from_secs(45);
 
+pub(super) fn programs() -> Result<PathBuf> {
+    Ok(files::programs()?)
+}
 pub(super) fn protocol() -> Result<String> {
     text(&files::programs()?.join("protocol"))
 }
@@ -68,6 +72,22 @@ pub(super) fn off() -> Result<()> {
 }
 pub(super) fn uninstall() -> Result<()> {
     elevated(&["tunnel".into(), "uninstall".into()])
+}
+/// Where the files of a new version lie for the administrator's part.
+pub(super) fn renewal_folder() -> Result<PathBuf> {
+    Ok(files::renewal()?)
+}
+/// The tunnel may have to open twice: with the new version, and with the old one
+/// if the new one does not work.
+pub(super) fn renew(_folder: &Path) -> Result<()> {
+    services::start(files::UPDATER)?;
+    if !services::ended(files::UPDATER, Duration::from_secs(150))? {
+        return Err("служба обновления BezVPN не заканчивает работу".into());
+    }
+    match text(&files::renewal_result()?)? {
+        reason if reason.is_empty() => Ok(()),
+        reason => Err(reason.into()),
+    }
 }
 fn elevated(words: &[String]) -> Result<()> {
     let runner = native_runner()?;

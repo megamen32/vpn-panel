@@ -1,4 +1,5 @@
 //! Native desktop lifecycle and verified complete-client updates.
+mod engine_files;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -12,6 +13,7 @@ mod macos_services;
 #[cfg(not(target_os = "macos"))]
 mod plain_services;
 mod root_code;
+mod signed_update;
 #[cfg(windows)]
 mod windows;
 use crate::native_cli::{self, Error, Result};
@@ -83,7 +85,7 @@ pub fn execute(args: &[String]) -> Result<String> {
         ["runtime","verify",directory]=>Ok(format!("{}\n",serde_json::to_string_pretty(&runtime_update::verify_bundle(Path::new(directory))?)?)),
         ["runtime","install",directory,"--expected",expected]=>{
             stop_latch()?;
-            install(Path::new(directory),if *expected=="none"{None}else{Some(*expected)})
+            install(Path::new(directory),if *expected=="none"{None}else{Some(*expected)},&[])
         }
         ["runtime","bootstrap",directory]=>bootstrap(Path::new(directory)),
         #[cfg(windows)]
@@ -137,10 +139,10 @@ pub fn execute(args: &[String]) -> Result<String> {
         ["tray","status"]=>{
             Ok(checked(&stable_binary("bez-tray")?.to_string_lossy(),&["--inspect"],None,5)?)
         }
-        ["upgrade"]=>upgrade(false),
+        ["upgrade"]=>upgrade(),
         ["auto-update"]|["auto-update","status"]=>Ok(format!("{}\n",update_status()?)),
         ["auto-update","on"]=>{
-            stop_latch()?;native_cli::client_configuration()?;
+            stop_latch()?;
             write_private(&native_cli::state_dir()?.join("auto-update"),b"enabled=1\n")?;
             ensure_service(UPDATE_LABEL,false)?;
             Ok("bez: автообновление полного клиента включено; проверка каждые 15 минут\n".into())
@@ -165,7 +167,7 @@ pub fn execute(args: &[String]) -> Result<String> {
         ["auto-update","run"]=>{
             let request=native_cli::state_dir()?.join("auto-update-request");
             if !request.exists()&&!update_enabled()?{return Ok(String::new());}
-            let result=upgrade(true);
+            let result=upgrade();
             // Preserve a failed explicit request for a later checked retry.
             if result.is_ok()&&request.exists(){fs::remove_file(request)?;}
             result
@@ -457,6 +459,12 @@ fn reload_loaded_services() -> Result<()> {
 }
 fn recover_runtime() -> Result<bool> {
     let mut consumers = native_cli::capture_runtime_consumers()?;
+    // The programs and the engine of one version stay or go together.
+    if runtime_update::last_activation_stands(&runtime_root()?) {
+        engine_files::finish(&engine_folder()?)?;
+    } else if engine_files::undo(&engine_folder()?)? {
+        native_cli::reload_runtime_consumers(&mut consumers)?;
+    }
     Ok(runtime_update::recover_interrupted_with(
         &runtime_root()?,
         || {
@@ -630,8 +638,12 @@ fn verify_identity(directory: &Path, manifest: &Manifest) -> Result<()> {
     }
     Ok(())
 }
-fn install(directory: &Path, expected: Option<&str>) -> Result<String> {
-    install_with_start(directory, expected, false)
+/// `engine` names the files of the engine that come with this version.
+fn install(directory: &Path, expected: Option<&str>, engine: &[String]) -> Result<String> {
+    install_with_start(directory, expected, false, engine)
+}
+fn engine_folder() -> Result<PathBuf> {
+    Ok(native_cli::state_dir()?.join("bin"))
 }
 /// The current release, when it is another build of the very revision being
 /// installed and still passes every check the new build would. Installing then
@@ -671,7 +683,9 @@ fn install_with_start(
     directory: &Path,
     expected: Option<&str>,
     start_services: bool,
+    engine: &[String],
 ) -> Result<String> {
+    let new_engine = directory.join(signed_update::NEW_ENGINE);
     native_cli::check_account()?;
     let package = runtime_update::verify_bundle(directory)?;
     verify_identity(directory, &package)?;
@@ -708,6 +722,9 @@ fn install_with_start(
         (|| -> Result<()> {
             verify_identity(path, &manifest)?;
             consumers_touched = true;
+            if !engine.is_empty() {
+                engine_files::replace(&engine_folder()?, &new_engine, engine)?;
+            }
             native_cli::reload_runtime_consumers(&mut consumers)?;
             if web_was_loaded {
                 system::reload(&mut backups, WEB_LABEL)?;
@@ -753,7 +770,10 @@ fn install_with_start(
         .map_err(|e| e.to_string())
     });
     match result {
-        Ok(receipt) => Ok(format!("{}\n", serde_json::to_string(&receipt)?)),
+        Ok(receipt) => {
+            engine_files::finish(&engine_folder()?)?;
+            Ok(format!("{}\n", serde_json::to_string(&receipt)?))
+        }
         Err(error) => {
             // A rejected compare-and-swap never touched consumers. Preserve any
             // concurrently accepted release instead of replaying stale plists.
@@ -763,6 +783,9 @@ fn install_with_start(
             // Pointer rollback happens under the store's lock; reload exactly the
             // restored pair so long-lived consumers return with it.
             let mut failures = vec![error];
+            if let Err(restore) = engine_folder().and_then(|bin| engine_files::undo(&bin)) {
+                failures.push(format!("restored engine failed: {restore}"));
+            }
             if let Err(restore) = native_cli::restore_runtime_consumers(&mut consumers) {
                 failures.push(format!("restored proxy restart failed: {restore}"));
             }
@@ -838,7 +861,7 @@ fn bootstrap(directory: &Path) -> Result<String> {
         let _ = fs::remove_file(temporary);
         return Err(error.into());
     }
-    let result = install_with_start(directory, expected, true);
+    let result = install_with_start(directory, expected, true, &[]);
     if let Err(error) = result {
         if fs::read_link(&launcher).ok().as_ref() != Some(&target) {
             return Err(format!("{error}; launcher changed concurrently and was preserved").into());
@@ -1035,18 +1058,6 @@ fn refresh_update_available(status: &mut Value) {
     };
     status["updateAvailable"] = json!(available);
 }
-fn validate_update_version(offered: &str, executing: &str, installed: Option<&str>) -> Result<()> {
-    let offered = bez_platform::persistence::Version::parse(offered)?;
-    let executing = bez_platform::persistence::Version::parse(executing)?;
-    let installed = installed
-        .map(bez_platform::persistence::Version::parse)
-        .transpose()?;
-    if offered < executing || installed.is_some_and(|version| offered < version) {
-        return Err("server offered older native client version".into());
-    }
-    Ok(())
-}
-
 fn utc_timestamp(seconds: u64) -> String {
     // Gregorian civil date from Unix days; keeps update receipts portable.
     let days = (seconds / 86_400) as i64 + 719468;
@@ -1105,87 +1116,50 @@ fn consumer_completion_matches(current: &Value, observed: &Value, source: &str) 
         && current["latestSourceCommit"].as_str() == Some(source)
         && matches!(current["state"].as_str(), Some("checking" | "updating"))
 }
-fn curl_auth() -> Result<(String, Vec<u8>)> {
-    let config = native_cli::client_configuration()?;
-    // Config is private stdin; credentials never become command arguments.
-    let header = serde_json::to_string(&format!("Authorization: Bearer {}", config.config_token))?;
-    Ok((
-        config.base_url.trim_end_matches('/').to_owned(),
-        format!("header = {header}\n").into_bytes(),
-    ))
-}
-fn fetch_manifest(installed: Option<&Manifest>) -> Result<Manifest> {
-    let (base, auth) = curl_auth()?;
-    let platform = runtime_update::host_platform()?;
-    let url = format!("{base}/install/bez/runtime/{platform}/manifest.json");
-    let bytes = checked(
-        "/usr/bin/curl",
-        &[
-            "-q",
-            "--proto",
-            "=https",
-            "--config",
-            "-",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--connect-timeout",
-            "8",
-            "--max-time",
-            "20",
-            "--max-filesize",
-            "16384",
-            &url,
-        ],
-        Some(&auth),
-        25,
-    )?;
-    if bytes.len() > 16 * 1024 {
-        return Err("native release manifest exceeds bound".into());
+/// What is installed, or this very program where nothing is.
+fn installed_version(current: Option<&Manifest>) -> signed_update::Here<'_> {
+    signed_update::Here {
+        versions: [env!("BEZ_RELEASE_VERSION")]
+            .into_iter()
+            .chain(current.map(|manifest| manifest.version.as_str()))
+            .collect(),
+        commit: current.map_or(env!("BEZ_SOURCE_COMMIT"), |manifest| {
+            &manifest.source_commit
+        }),
     }
-    let root = runtime_root()?;
-    fs::create_dir_all(&root)?;
-    let tmp = root.join(format!(".manifest-check-{}", std::process::id()));
-    fs::create_dir(&tmp)?;
-    let result = (|| -> Result<Manifest> {
-        write_private(&tmp.join(runtime_update::MANIFEST), bytes.as_bytes())?;
-        Ok(runtime_update::read_manifest(&tmp)?)
-    })();
-    let _ = fs::remove_dir_all(tmp);
-    let manifest = result?;
-    validate_update_version(
-        &manifest.version,
-        env!("BEZ_RELEASE_VERSION"),
-        installed.map(|m| m.version.as_str()),
-    )?;
-    Ok(manifest)
+}
+/// The version to take, if this client does not have it yet.
+fn look_for_update(current: Option<&Manifest>) -> Result<(Option<signed_update::Found>, bool)> {
+    let here = installed_version(current);
+    let found = signed_update::find(&here)?;
+    let bin = engine_folder()?;
+    let have = found.as_ref().map_or(true, |found| {
+        found.release.commit == here.commit && signed_update::engine_is(&found.release, &bin)
+    });
+    Ok((found, !have))
 }
 fn check_update() -> Result<String> {
     recover_pending_runtime()?;
     let installed = runtime_update::current_manifest(&runtime_root()?)?;
-    let installed_commit = installed
-        .as_ref()
-        .map_or(env!("BEZ_SOURCE_COMMIT"), |m| m.source_commit.as_str());
     save_update("checking", None, None)?;
-    match fetch_manifest(installed.as_ref()) {
-        Ok(manifest) => {
-            let available = manifest.source_commit != installed_commit;
-            save_update(
-                if available { "available" } else { "checked" },
-                Some(&manifest),
-                None,
-            )?;
-            Ok(if available {
-                format!(
-                    "bez: доступен полный клиент {} ({})\n",
+    match look_for_update(installed.as_ref()) {
+        Ok((found, available)) => {
+            let manifest = found.map(|found| found.manifest());
+            let state = if available { "available" } else { "checked" };
+            save_update(state, manifest.as_ref(), None)?;
+            Ok(match manifest.filter(|_| available) {
+                Some(manifest) => format!(
+                    "bez: доступна версия {} ({})\n",
                     manifest.version,
                     &manifest.source_commit[..8]
-                )
-            } else {
-                format!(
-                    "bez: установлена актуальная native-сборка {}\n",
-                    manifest.version
-                )
+                ),
+                None => format!(
+                    "bez: установлена актуальная версия {}\n",
+                    installed_version(installed.as_ref())
+                        .versions
+                        .last()
+                        .unwrap_or(&"")
+                ),
             })
         }
         Err(error) => {
@@ -1194,7 +1168,7 @@ fn check_update() -> Result<String> {
         }
     }
 }
-fn upgrade(_background: bool) -> Result<String> {
+fn upgrade() -> Result<String> {
     stop_latch()?;
     recover_pending_runtime()?;
     let refusal = read_package_refusal();
@@ -1202,21 +1176,24 @@ fn upgrade(_background: bool) -> Result<String> {
     let mut latest = None;
     let result = (|| -> Result<String> {
         let current = runtime_update::current_manifest(&runtime_root()?)?;
-        let installed_commit = current
-            .as_ref()
-            .map_or(env!("BEZ_SOURCE_COMMIT"), |m| m.source_commit.as_str());
-        let manifest = fetch_manifest(current.as_ref())?;
-        latest = Some(manifest.clone());
-        if manifest.source_commit == installed_commit {
-            save_update("checked", Some(&manifest), None)?;
-            return Ok(format!("bez: актуальная версия {}\n", manifest.version));
+        let (found, needed) = look_for_update(current.as_ref())?;
+        latest = found.as_ref().map(|found| found.manifest());
+        let (Some(found), Some(manifest)) = (found, latest.as_ref()) else {
+            save_update("checked", None, None)?;
+            return Ok("bez: установлена актуальная версия\n".into());
+        };
+        if !needed {
+            found.give_to_administrator()?;
+            save_update("checked", Some(manifest), None)?;
+            return Ok("bez: установлена актуальная версия\n".into());
         }
-        // The small authenticated manifest already identifies both privileged
-        // helpers. Reject a known macOS package change before downloading any
-        // binaries; the final install compares the root programs themselves.
-        precheck_privileged_runtime(&manifest, &refusal)?;
+        // The signed list already identifies both privileged helpers. Reject a
+        // known macOS package change before downloading any binaries; the final
+        // install compares the root programs themselves.
+        precheck_privileged_runtime(manifest, &refusal)?;
         let expected = current.as_ref().map(|m| m.source_commit.as_str());
         let root = runtime_root()?;
+        fs::create_dir_all(&root)?;
         let stage = root.join(format!(
             ".download-{}-{}",
             std::process::id(),
@@ -1229,52 +1206,12 @@ fn upgrade(_background: bool) -> Result<String> {
             fs::set_permissions(&stage, fs::Permissions::from_mode(0o700))?;
         }
         let attempt = (|| -> Result<String> {
-            write_private(
-                &stage.join(runtime_update::MANIFEST),
-                &serde_json::to_vec(&manifest)?,
-            )?;
-            let (base, auth) = curl_auth()?;
-            for name in runtime_update::REQUIRED_FILES {
-                let url = format!(
-                    "{base}/install/bez/runtime/{}/{}/{name}",
-                    manifest.platform, manifest.source_commit
-                );
-                let path = runtime_update::artifact_path(&stage, name);
-                let output = path.to_string_lossy();
-                checked(
-                    "/usr/bin/curl",
-                    &[
-                        "-q",
-                        "--proto",
-                        "=https",
-                        "--config",
-                        "-",
-                        "--fail",
-                        "--silent",
-                        "--show-error",
-                        "--connect-timeout",
-                        "8",
-                        "--max-time",
-                        "120",
-                        "--max-filesize",
-                        "134217728",
-                        "--output",
-                        &output,
-                        &url,
-                    ],
-                    Some(&auth),
-                    125,
-                )?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-                }
-            }
-            runtime_update::verify_bundle(&stage)?;
-            save_update("updating", Some(&manifest), None)?;
-            let out = install(&stage, expected)?;
-            save_update("updated", Some(&manifest), None)?;
+            save_update("updating", Some(manifest), None)?;
+            let engine = signed_update::gather(&found, &stage)?;
+            let out = install(&stage, expected, &engine)?;
+            signed_update::forget_downloads();
+            found.give_to_administrator()?;
+            save_update("updated", Some(manifest), None)?;
             Ok(out)
         })();
         let _ = fs::remove_dir_all(stage);
@@ -1779,16 +1716,6 @@ mod tests {
     }
 
     #[test]
-    fn older_update_worker_cannot_downgrade_the_installed_runtime() {
-        let error = validate_update_version("1.4.0", "1.4.0", Some("1.4.1"))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("older native client version"), "{error}");
-        assert!(validate_update_version("1.4.0", "1.4.1", Some("1.4.0")).is_err());
-        assert!(validate_update_version("1.4.1", "1.4.0", Some("invalid")).is_err());
-    }
-
-    #[test]
     fn equal_version_source_changes_remain_update_candidates() {
         let mut status = json!({
             "currentVersion":"1.4.1", "sourceCommit":"b".repeat(40),
@@ -1796,7 +1723,6 @@ mod tests {
         });
         refresh_update_available(&mut status);
         assert_eq!(status["updateAvailable"], true);
-        assert!(validate_update_version("1.4.1", "1.4.0", Some("1.4.1")).is_ok());
         status["sourceCommit"] = json!("d".repeat(40));
         refresh_update_available(&mut status);
         assert_eq!(status["updateAvailable"], false);

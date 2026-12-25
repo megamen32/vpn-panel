@@ -12,6 +12,7 @@ pub mod full_tunnel;
 pub mod hosts;
 pub mod log_limits;
 pub mod main_status;
+pub mod release;
 pub mod routing;
 pub mod server_name;
 pub mod site_rules;

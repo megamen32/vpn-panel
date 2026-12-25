@@ -241,7 +241,9 @@ dependencies = [
 name = "bez-release"
 version = "0.1.0"
 dependencies = [
+ "bez-platform",
  "clap",
+ "ring",
  "serde_json",
 ]
 

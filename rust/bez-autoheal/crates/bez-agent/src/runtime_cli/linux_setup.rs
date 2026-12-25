@@ -77,8 +77,7 @@ pub(super) fn setup(link: Option<&str>) -> Result<String> {
     };
     let added = link.map_or(Ok(String::new()), |link| command(&["source", "add", link]))?;
     let started = for_people(&bootstrap(&programs)?);
-    // Updates come from the panel; without its account there is nobody to ask.
-    if native_cli::client_configuration().is_ok() && update_enabled()? {
+    if update_enabled()? {
         ensure_service(UPDATE_LABEL, false)?;
     }
     let everything = if native_cli::vpn_installed() {

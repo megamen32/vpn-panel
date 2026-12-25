@@ -3,6 +3,7 @@ pub mod line_state;
 pub mod log_files;
 pub mod persistence;
 pub mod protocol;
+pub mod release_files;
 pub mod runtime_update;
 #[cfg(windows)]
 pub mod tunnel_files;

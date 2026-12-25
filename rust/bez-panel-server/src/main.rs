@@ -2,6 +2,7 @@ use std::{io, net::Ipv4Addr, path::PathBuf};
 use tokio::net::TcpListener;
 mod packages;
 #[cfg(feature = "subscription-pg-sqlx")]
+mod releases;
 mod runtime;
 #[cfg(feature = "subscription-pg-sqlx")]
 mod sessions;

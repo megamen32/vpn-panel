@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::IpAddr;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 pub(super) const PLACE: System = System::Linux;
 pub(super) const SING_BOX_NAME: &str = "sing-box";
+pub(super) const PROGRAM_NAME: &str = "tunnel";
 pub(super) const SLOWEST_START: Duration = Duration::from_secs(10);
 pub(super) const NOT_OPENED: &str =
     "sing-box не открыл туннель, причина в журнале: journalctl -u bezvpn-tunnel";
@@ -307,6 +308,66 @@ fn phase() -> Value {
         .unwrap_or_else(|| json!({"phase":"off"}))
 }
 
+/// A regular file of an ordinary user, never a pipe that waits or a link that
+/// leads elsewhere. What is longer than `most` is not read to its end.
+pub(super) fn read_plain(path: &Path, most: u64) -> Result<Vec<u8>> {
+    let unreadable = |_| "файл обновления не читается".to_owned();
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(unreadable)?;
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err("файл обновления не читается".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(most + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    Ok(bytes)
+}
+pub(super) fn hide(_command: &mut Command) {}
+/// Whether the full VPN was on and whether it was open.
+pub(super) struct Work {
+    on: bool,
+    open: bool,
+}
+/// Programs that run keep their files here, so nothing has to stop yet.
+pub(super) fn pause() -> Result<Work> {
+    let on = call("systemctl", &["is-active", "--quiet", SERVICE], "").is_ok();
+    Ok(Work {
+        on,
+        open: on && phase()["phase"] == "open",
+    })
+}
+/// The kill switch holds what it has closed while the service starts again.
+pub(super) fn resume(work: &Work) -> Result<()> {
+    if !work.on {
+        return Ok(());
+    }
+    let _ = fs::remove_file(Path::new(RUN).join("status.json"));
+    call("systemctl", &["restart", SERVICE], "")?;
+    if work.open {
+        return opened();
+    }
+    Ok(())
+}
+/// Waits until the tunnel is open.
+fn opened() -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let now = phase();
+        if now["phase"] == "open" {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let reason = now["reason"].as_str().unwrap_or("ядро BezVPN не отвечает");
+            return Err(reason.into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn owner() -> u32 {
     std::env::var("SUDO_UID")
         .ok()
@@ -327,25 +388,16 @@ fn on() -> Result<()> {
     let _ = fs::remove_file(Path::new(RUN).join("status.json"));
     call("systemctl", &["enable", "--quiet", SERVICE], "")?;
     call("systemctl", &["restart", SERVICE], "")?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let now = phase();
-        if now["phase"] == "open" {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            let reason = now["reason"].as_str().unwrap_or("ядро BezVPN не отвечает");
-            if request.kill_switch {
-                return Err(format!(
-                    "полный VPN не включился: {reason}. Интернет закрыт, потому что включён kill switch, BezVPN продолжает пробовать"
-                ));
-            }
-            let reason = format!("полный VPN не включился: {reason}");
-            off()?;
-            return Err(reason);
-        }
-        thread::sleep(Duration::from_millis(100));
+    let Err(reason) = opened() else {
+        return Ok(());
+    };
+    if request.kill_switch {
+        return Err(format!(
+            "полный VPN не включился: {reason}. Интернет закрыт, потому что включён kill switch, BezVPN продолжает пробовать"
+        ));
     }
+    off()?;
+    Err(format!("полный VPN не включился: {reason}"))
 }
 fn off() -> Result<()> {
     if Path::new(UNIT).exists() {
@@ -356,7 +408,7 @@ fn off() -> Result<()> {
 }
 
 fn rights(uid: u32) -> String {
-    let commands = ["on", "off", "uninstall"]
+    let commands = ["on", "off", "update", "uninstall"]
         .map(|action| format!("{PROGRAMS}/tunnel tunnel {action}"))
         .join(", ");
     format!("# BezVPN: полный VPN без пароля при каждом включении\n#{uid} ALL=(root) NOPASSWD: {commands}\n")
@@ -371,8 +423,22 @@ fn install(sing_box: &str) -> Result<()> {
         .map_err(|error| error.to_string())?;
     let programs = Path::new(PROGRAMS);
     place(&programs.join("sing-box"), &engine, 0o755)?;
-    place(&programs.join("tunnel"), &own, 0o755)?;
-    place(&programs.join("protocol"), PROTOCOL.as_bytes(), 0o644)?;
+    place(&programs.join(PROGRAM_NAME), &own, 0o755)?;
+    arrange()
+}
+/// The folder with the new version comes as text: the right to ask names no
+/// file.
+fn update() -> Result<()> {
+    let mut folder = String::new();
+    std::io::stdin()
+        .take(4096)
+        .read_to_string(&mut folder)
+        .map_err(|error| error.to_string())?;
+    super::renewal::renew(Path::new(&folder))
+}
+/// Everything around the two programs, as this version wants it.
+fn arrange() -> Result<()> {
+    let programs = Path::new(PROGRAMS);
     place(Path::new(UNIT), UNIT_TEXT.as_bytes(), 0o644)?;
     call("systemctl", &["daemon-reload"], "")?;
     let uid = owner();
@@ -390,20 +456,20 @@ fn install(sing_box: &str) -> Result<()> {
             0o440,
         )?;
     }
-    Ok(())
+    place(&programs.join("protocol"), PROTOCOL.as_bytes(), 0o644)
 }
 fn uninstall() -> Result<()> {
     off()?;
     forget(Path::new(UNIT))?;
     call("systemctl", &["daemon-reload"], "")?;
     forget(&Path::new(RIGHTS).join(format!("zz-bezvpn-{}", owner())))?;
-    for name in ["sing-box", "tunnel", "protocol"] {
-        forget(&Path::new(PROGRAMS).join(name))?;
+    let _ = fs::remove_dir("/var/lib/bezvpn");
+    match fs::remove_dir_all(PROGRAMS) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{PROGRAMS}: {error}"))
+        }
+        _ => Ok(()),
     }
-    for folder in [Path::new(PROGRAMS), Path::new("/var/lib/bezvpn")] {
-        let _ = fs::remove_dir(folder);
-    }
-    Ok(())
 }
 
 pub fn execute(arguments: &[&str]) -> Result<()> {
@@ -420,8 +486,11 @@ pub fn execute(arguments: &[&str]) -> Result<()> {
         ["on"] => on(),
         ["off"] => off(),
         ["install", sing_box] => install(sing_box),
+        ["update"] => update(),
+        ["arrange"] => arrange(),
+        ["ready"] => Ok(()),
         ["uninstall"] => uninstall(),
-        _ => Err("Usage: tunnel on|off|serve|install SING_BOX|uninstall".into()),
+        _ => Err("Usage: tunnel on|off|serve|install SING_BOX|update|uninstall".into()),
     }
 }
 
@@ -429,12 +498,12 @@ pub fn execute(arguments: &[&str]) -> Result<()> {
 mod tests {
     use super::*;
 
-    // Protects: the client gets no right beyond its own three commands.
+    // Protects: the client gets no right beyond its own four commands.
     #[test]
     fn the_rights_name_only_our_program() {
         let text = rights(1000);
         assert!(text.ends_with(
-            "#1000 ALL=(root) NOPASSWD: /usr/local/lib/bezvpn/tunnel tunnel on, /usr/local/lib/bezvpn/tunnel tunnel off, /usr/local/lib/bezvpn/tunnel tunnel uninstall\n"
+            "#1000 ALL=(root) NOPASSWD: /usr/local/lib/bezvpn/tunnel tunnel on, /usr/local/lib/bezvpn/tunnel tunnel off, /usr/local/lib/bezvpn/tunnel tunnel update, /usr/local/lib/bezvpn/tunnel tunnel uninstall\n"
         ));
         assert!(!text.contains('*') && !text.contains("install S"));
     }

@@ -2,6 +2,8 @@
 //! once, to open or close the tunnel.
 use super::*;
 use bez_core::policy::full_tunnel::{servers, NameRule, Request, LONGEST_REQUEST};
+use bez_core::policy::release::{Release, TUNNEL, TUNNEL_PROGRAM};
+use bez_platform::release_files;
 
 #[cfg(target_os = "linux")]
 #[path = "linux_administrator.rs"]
@@ -11,7 +13,10 @@ mod administrator;
 mod administrator;
 
 /// The version of the administrator's part this client can talk to.
-const PROTOCOL: &str = "3";
+const PROTOCOL: &str = "4";
+/// The first part that can take a new version of itself. An older one has to be
+/// allowed once more, and the page offers just that.
+const RENEWS_ITSELF: u32 = 4;
 /// What this user asked for. While it is there the engine keeps out of the
 /// tunnel it carries.
 const REQUEST: &str = "full-tunnel.json";
@@ -225,6 +230,34 @@ pub(super) fn tunnel_offer(root: &Path) -> VpnOffer {
 /// Why the full VPN cannot be switched on here yet.
 pub(super) fn vpn_refusal() -> Option<&'static str> {
     (!vpn_installed()).then_some(administrator::NOT_SET_UP)
+}
+fn renews_itself(protocol: &str) -> bool {
+    protocol
+        .trim()
+        .parse::<u32>()
+        .is_ok_and(|number| number >= RENEWS_ITSELF)
+}
+/// Lets the administrator's part take the same signed version, without a
+/// password. `lay` puts the named files of the version into a folder.
+pub(crate) fn renew(release: &Release, lay: impl Fn(&Path) -> Result<()>) -> Result<()> {
+    let behind = || -> Result<bool> {
+        let programs = administrator::programs()?;
+        let same = |part, name| release_files::is_part(release, part, &programs.join(name));
+        Ok(!same(TUNNEL_PROGRAM, administrator::PROGRAM_NAME)
+            || !same(TUNNEL, administrator::SING_BOX_NAME))
+    };
+    let able = administrator::protocol().is_ok_and(|found| renews_itself(&found));
+    if !able || !behind()? {
+        return Ok(());
+    }
+    let folder = administrator::renewal_folder()?;
+    let result = lay(&folder).and_then(|()| administrator::renew(&folder));
+    let _ = fs::remove_dir_all(&folder);
+    result?;
+    if behind()? {
+        return Err("на диске осталась прежняя версия".into());
+    }
+    Ok(())
 }
 /// Takes the administrator's part away together with its rights.
 pub(crate) fn uninstall() -> Result<()> {

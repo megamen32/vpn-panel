@@ -1,5 +1,6 @@
 import { buildRouteCatalog } from "./bez-route-catalog.js";
 import { registerNativeRuntimeRoutes } from "./bez-native-runtime.js";
+import { registerReleaseRoutes } from "./bez-releases.js";
 import { loadBezPublication, legacyBezPublication } from "./bez-recommended-policy.js";
 import { BEZ_CONTROL_DIRECT_CIDRS } from "./routing-rules.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -106,6 +107,7 @@ export function registerMacosRoutes(app: FastifyInstance, dependencies: MacosRou
   };
 
   registerNativeRuntimeRoutes(app, { authorize: isClientToken });
+  registerReleaseRoutes(app);
 
   const clientConfig = async (request: FastifyRequest, reply: FastifyReply) => {
     const rawMode = (request.query as { mode?: unknown }).mode;

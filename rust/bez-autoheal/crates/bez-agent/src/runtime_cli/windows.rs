@@ -380,6 +380,7 @@ pub(super) fn bootstrap(directory: &Path, start_desktop: bool) -> Result<String>
         directory,
         previous.as_ref().map(|m| m.source_commit.as_str()),
         start_desktop,
+        &[],
     );
     if let Err(error) = result {
         if fs::read(&launcher).ok().as_deref() != Some(bytes.as_slice()) {

@@ -483,6 +483,15 @@ pub fn with_committed_current<T>(
     accept(&root.join(current)).map(Some)
 }
 
+/// Whether the last activation was accepted. Anything unfinished or taken back
+/// is not, and what came with it must go too.
+pub fn last_activation_stands(root: &Path) -> bool {
+    bounded(&root.join("update-journal.json"), 16 * 1024)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Journal>(&bytes).ok())
+        .is_some_and(|journal| journal.phase == "committed")
+}
+
 /// Rolls back an interrupted activation only while its exact pointer is current.
 pub fn recover_interrupted(root: &Path) -> Result<bool, String> {
     recover_interrupted_with(root, || Ok(()))
@@ -788,9 +797,11 @@ mod tests {
         let mut journal: Journal =
             serde_json::from_slice(&bounded(&root.join("update-journal.json"), 4096).unwrap())
                 .unwrap();
+        assert!(last_activation_stands(&root));
         for phase in ["activating", "rolledBack", "unknown"] {
             journal.phase = phase.into();
             atomic_json(&root.join("update-journal.json"), &journal).unwrap();
+            assert!(!last_activation_stands(&root), "{phase}");
             assert!(
                 with_committed_current(&root, &source, |_| -> Result<(), String> {
                     panic!("not committed")

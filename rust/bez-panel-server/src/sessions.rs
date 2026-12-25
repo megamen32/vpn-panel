@@ -79,6 +79,7 @@ pub async fn configure(
         .await
         .map_err(|_| std::io::Error::other("panel database unavailable"))?;
     let app = crate::runtime::configure(app, db.clone());
+    let app = crate::releases::configure(app);
     let routes = Router::<Store>::new()
         .route("/login", get(page))
         .route("/api/admin/cert/sweb", post(cert::handle))

@@ -1082,6 +1082,11 @@ pub struct ProcessResult {
     pub stdout: String,
     pub stderr: String,
 }
+/// Where the running client takes connections of other programs.
+pub(crate) fn listening_http_port() -> Option<u16> {
+    let snapshot = DesktopSnapshot::read(&state_dir().ok()?).ok()?;
+    snapshot.socks_listening.then_some(snapshot.http_port)
+}
 pub fn run(
     program: &Path,
     args: &[&str],

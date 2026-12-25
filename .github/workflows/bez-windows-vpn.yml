@@ -10,6 +10,9 @@ on:
       - "rust/bez-autoheal/crates/bez-agent/src/bin/native_xray/**"
       - "rust/bez-autoheal/crates/bez-agent/src/native_cli/full_tunnel.rs"
       - "rust/bez-autoheal/crates/bez-agent/src/native_cli/windows*.rs"
+      - "rust/bez-autoheal/crates/bez-platform/src/tunnel_files.rs"
+      - "rust/bez-autoheal/crates/bez-platform/src/release_files.rs"
+      - "rust/bez-autoheal/crates/bez-core/src/policy/release.rs"
       - "scripts/test-windows-vpn.ps1"
       - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-windows-vpn.yml"
@@ -44,9 +47,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      # The client trusts a key made here: it is for this check only.
       - name: Build the client
         working-directory: rust/bez-autoheal
         run: |
+          cargo +stable build --locked --release -p bez-release --bin bez-release-sign
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          $env:BEZ_TEST_RELEASE_KEY=(& ./target/release/bez-release-sign.exe key (Join-Path $env:RUNNER_TEMP 'release.key')|Out-String).Trim()
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           cargo +stable build --locked --release -p bez-agent --bin bez --bin bez-native-xray --bin bez-native-dns
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Fetch the pinned engines
@@ -65,5 +73,5 @@ jobs:
           foreach($file in @('xray.exe','geoip.dat','geosite.dat')){Copy-Item (Join-Path $env:RUNNER_TEMP "xray/$file") $engine}
           Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'singbox') -Recurse -Filter 'sing-box.exe'|Copy-Item -Destination $engine
       - name: Check the full VPN
-        timeout-minutes: 12
-        run: ./scripts/test-windows-vpn.ps1 -Programs rust/bez-autoheal/target/release -Engine (Join-Path $env:RUNNER_TEMP 'engine')
+        timeout-minutes: 15
+        run: ./scripts/test-windows-vpn.ps1 -Programs rust/bez-autoheal/target/release -Engine (Join-Path $env:RUNNER_TEMP 'engine') -Key (Join-Path $env:RUNNER_TEMP 'release.key')

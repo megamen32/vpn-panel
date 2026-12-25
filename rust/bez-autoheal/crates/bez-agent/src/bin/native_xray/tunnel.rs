@@ -12,6 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "tunnel_renewal.rs"]
+mod renewal;
 #[cfg(target_os = "linux")]
 #[path = "tunnel_linux.rs"]
 mod system;
@@ -23,7 +25,7 @@ pub use system::execute;
 type Result<T> = std::result::Result<T, String>;
 
 /// The client asks for a new installation only when this number has changed.
-const PROTOCOL: &str = "3";
+const PROTOCOL: &str = "4";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const SING_BOX: &str = "85f570b96754cd7c354d28e50f66e9340b374e06b5d77ec9e15e8d04f0c87a25";
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]

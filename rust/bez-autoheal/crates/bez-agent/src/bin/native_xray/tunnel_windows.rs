@@ -16,10 +16,13 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) const PLACE: System = System::Windows;
 pub(super) const SING_BOX_NAME: &str = "sing-box.exe";
+pub(super) const PROGRAM_NAME: &str = "tunnel.exe";
+/// For whom the services were installed: `arrange` gives them the same rights.
+const USER: &str = "user";
 /// The first start also installs the driver of the tunnel's network card.
 pub(super) const SLOWEST_START: Duration = Duration::from_secs(30);
 pub(super) const NOT_OPENED: &str = "sing-box не открыл туннель";
@@ -31,21 +34,68 @@ pub(super) fn programs() -> Result<PathBuf> {
 pub(super) fn state() -> Result<PathBuf> {
     files::state()
 }
-/// The folder belongs to the user, so a link from it leads nowhere.
 pub(super) fn wish() -> Result<Vec<u8>> {
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(0x0020_0000)
-        .open(files::wish()?)
-        .map_err(|error| error.to_string())?;
-    let meta = file.metadata().map_err(|error| error.to_string())?;
-    if meta.file_attributes() & 0x400 != 0 || meta.len() > LONGEST_REQUEST {
+    let bytes = read_plain(&files::wish()?, LONGEST_REQUEST)?;
+    if bytes.len() as u64 > LONGEST_REQUEST {
         return Err("непонятная просьба клиента".into());
     }
+    Ok(bytes)
+}
+/// The folder belongs to the user, so a link from it leads nowhere. What is
+/// longer than `most` is not read to its end.
+pub(super) fn read_plain(path: &Path, most: u64) -> Result<Vec<u8>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0020_0000)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let meta = file.metadata().map_err(|error| error.to_string())?;
+    if meta.file_attributes() & 0x400 != 0 {
+        return Err("вместо файла лежит ссылка".into());
+    }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    file.take(most + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
     Ok(bytes)
+}
+pub(super) fn hide(command: &mut Command) {
+    command.creation_flags(NO_WINDOW);
+}
+/// Whether the full VPN was on and whether it was open.
+pub(super) struct Work {
+    on: bool,
+    open: bool,
+}
+fn phase_is_open() -> bool {
+    state()
+        .ok()
+        .and_then(|folder| fs::read(folder.join("status.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|status| status["phase"] == "open")
+}
+/// The kill switch holds what it has closed also without the service.
+pub(super) fn pause() -> Result<Work> {
+    let on = services::running(files::SERVICE)?;
+    let open = on && phase_is_open();
+    services::stop(files::SERVICE)?;
+    Ok(Work { on, open })
+}
+pub(super) fn resume(work: &Work) -> Result<()> {
+    if !work.on {
+        return Ok(());
+    }
+    super::report("", "waiting", None)?;
+    services::stop(files::SERVICE)?;
+    services::start(files::SERVICE)?;
+    let deadline = Instant::now() + SLOWEST_START + Duration::from_secs(5);
+    while work.open && !phase_is_open() {
+        if Instant::now() >= deadline {
+            return Err(NOT_OPENED.into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
 }
 /// Replaces a file as a whole, so nobody reads half of it. Who may read it is
 /// decided by its folder.
@@ -144,6 +194,19 @@ impl Service for Part {
     }
 }
 
+/// Started by the client, ends by itself.
+struct Updater;
+impl Service for Updater {
+    const NAME: &'static str = files::UPDATER;
+    fn run(_stop: &Stop) -> bool {
+        let done = files::renewal().and_then(|folder| super::renewal::renew(&folder));
+        let reason = done.err().unwrap_or_default();
+        files::renewal_result()
+            .and_then(|path| place(&path, reason.as_bytes(), 0))
+            .is_ok()
+    }
+}
+
 fn call(name: &str, arguments: &[&str]) -> Result<()> {
     let done = Command::new(os::system_executable(name)?)
         .args(arguments)
@@ -197,7 +260,6 @@ fn install(sing_box: &str, user: &str) -> Result<()> {
         .and_then(fs::read)
         .map_err(|error| error.to_string())?;
     let programs = programs()?;
-    let program = programs.join("tunnel.exe");
     services::stop(files::SERVICE)?;
     let wishes = files::wish()?
         .parent()
@@ -209,23 +271,35 @@ fn install(sing_box: &str, user: &str) -> Result<()> {
     allow(&state()?, user, "RX")?;
     allow(&wishes, user, "M")?;
     place(&programs.join(SING_BOX_NAME), &engine, 0)?;
-    place(&program, &own, 0)?;
-    let start = format!("\"{}\" tunnel serve", program.display());
-    let words = [
-        "binPath=",
-        &start,
-        "start=",
-        "auto",
-        "DisplayName=",
-        "BezVPN",
-    ];
-    let known = services::exists(files::SERVICE)?;
+    place(&programs.join(PROGRAM_NAME), &own, 0)?;
+    place(&programs.join(USER), user.as_bytes(), 0)?;
+    arrange()
+}
+/// A service of this program that `user` may start and stop.
+fn keep_service(name: &str, shown: &str, word: &str, start: &str, user: &str) -> Result<()> {
+    let program = programs()?.join(PROGRAM_NAME);
+    let line = format!("\"{}\" tunnel {word}", program.display());
+    let words = ["binPath=", &line, "start=", start, "DisplayName=", shown];
+    let known = services::exists(name)?;
     let action = if known { "config" } else { "create" };
-    call(
-        "sc.exe",
-        &[&[action, files::SERVICE], words.as_slice()].concat(),
+    call("sc.exe", &[&[action, name], words.as_slice()].concat())?;
+    call("sc.exe", &["sdset", name, &rights(user)])
+}
+/// Everything around the two programs, as this version wants it.
+fn arrange() -> Result<()> {
+    let programs = programs()?;
+    let user = fs::read_to_string(programs.join(USER)).map_err(|error| error.to_string())?;
+    if !is_user(&user) {
+        return Err("неизвестный пользователь".into());
+    }
+    keep_service(files::SERVICE, "BezVPN", "serve", "auto", &user)?;
+    keep_service(
+        files::UPDATER,
+        "BezVPN: обновление",
+        "renew",
+        "demand",
+        &user,
     )?;
-    call("sc.exe", &["sdset", files::SERVICE, &rights(user)])?;
     call(
         "sc.exe",
         &[
@@ -243,8 +317,11 @@ fn install(sing_box: &str, user: &str) -> Result<()> {
 fn uninstall() -> Result<()> {
     services::stop(files::SERVICE)?;
     clean()?;
-    if services::exists(files::SERVICE)? {
-        call("sc.exe", &["delete", files::SERVICE])?;
+    services::stop(files::UPDATER)?;
+    for name in [files::SERVICE, files::UPDATER] {
+        if services::exists(name)? {
+            call("sc.exe", &["delete", name])?;
+        }
     }
     match fs::remove_dir_all(programs()?) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
@@ -255,6 +332,9 @@ fn uninstall() -> Result<()> {
 pub fn execute(arguments: &[&str]) -> Result<()> {
     match arguments {
         ["serve"] => services::dispatch::<Part>(),
+        ["renew"] => services::dispatch::<Updater>(),
+        ["arrange"] => arrange(),
+        ["ready"] => Ok(()),
         ["install", sing_box, user] => {
             let done = install(sing_box, user);
             if let Err(reason) = &done {

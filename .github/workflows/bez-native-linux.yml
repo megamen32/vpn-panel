@@ -8,7 +8,9 @@ on:
       - "config/**"
       - "src/bez-version.ts"
       - "scripts/build-native-runtime.mjs"
-      - "scripts/*-linux-client.sh"
+      - "scripts/*-linux-*.sh"
+      - "scripts/build-test-update.sh"
+      - "scripts/fixtures/*.sh"
       - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-linux.yml"
   pull_request:
@@ -18,7 +20,9 @@ on:
       - "config/**"
       - "src/bez-version.ts"
       - "scripts/build-native-runtime.mjs"
-      - "scripts/*-linux-client.sh"
+      - "scripts/*-linux-*.sh"
+      - "scripts/build-test-update.sh"
+      - "scripts/fixtures/*.sh"
       - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-linux.yml"
   workflow_dispatch:
@@ -130,6 +134,14 @@ jobs:
           chmod -R a+rX "$engine"
           sudo scripts/test-full-tunnel.sh "$runtime/bez-native-xray" "$engine/xray" "$engine/sing-box" "$USER"
           sudo xray="$engine/xray" scripts/test-linux-vpn.sh "$RUNNER_TEMP"/package/BezVPN-*.tar.gz "$USER"
+
+      # Two more builds that trust a key made here; they never leave this machine.
+      - name: Take a signed update and refuse every wrong one
+        run: |
+          scripts/build-test-update.sh "$RUNNER_TEMP/xray" "$RUNNER_TEMP/update"
+          sudo xray="$RUNNER_TEMP/xray/xray" scripts/test-linux-update.sh "$RUNNER_TEMP/update" "$USER"
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
 
       - name: Keep the package
         uses: actions/upload-artifact@v4
