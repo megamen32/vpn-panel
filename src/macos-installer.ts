@@ -1317,12 +1317,14 @@ function renderCliUpdate(data) {
   else if (data.state === "checking") message = "Проверяем новую версию…";
   else if (data.state === "updating") message = "Устанавливаем " + (latest || "обновление") + "…";
   else if (data.error) message = "Ошибка обновления: " + data.error;
+  else if (data.updateAvailable && data.state === "package-needed") message = "Вышла версия " + latest + ". Нажмите «Обновить сейчас»: она скачается сама, останется ввести пароль от этого Mac.";
   else if (data.updateAvailable) message = "Доступна новая версия " + latest + " (сейчас " + installed + ").";
   else if (data.state === "updated") message = "Bez CLI обновлён до " + installed + ".";
   else if (latest) message = "Установлена последняя версия " + installed + ".";
   else message = "Установлена версия " + installed + ". Ожидаем первую проверку.";
-  if (data.updateAvailable && enabled && !busy && !data.error) message += " Автоматическая проверка каждые 15 минут.";
-  else if (data.updateAvailable && !enabled && !busy) message += " Можно установить вручную.";
+  const password = data.state === "package-needed";
+  if (data.updateAvailable && enabled && !busy && !data.error && !password) message += " Автоматическая проверка каждые 15 минут.";
+  else if (data.updateAvailable && !enabled && !busy && !password) message += " Можно установить вручную.";
   document.getElementById("cli-update-status").textContent = message;
   const checked = data.checkedAt ? " · проверено " + formatChecked(data.checkedAt) : "";
   document.getElementById("cli-update-meta").textContent = (data.updateAvailable && latest ? "Доступна " + latest + " · " : "") + (checked ? checked.slice(3) + " · " : "") + "Проверка каждые 15 мин.";

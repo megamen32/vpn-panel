@@ -36,6 +36,11 @@ $request.CertificateExtensions.Add($san.Build())
 $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false,$false,0,$true))
 $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature,$true))
 $cert=$request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddHours(1))
+# Windows TLS refuses a key that lives only in memory. A PFX import puts it into
+# a key container of this user, which goes away together with the certificate.
+$pfx=$cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx,$Proof)
+$cert.Dispose()
+$cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx,$Proof,[Security.Cryptography.X509Certificates.X509KeyStorageFlags]::DefaultKeySet)
 $certificate=Join-Path $root 'tls-origin.pem'
 [IO.File]::WriteAllText($certificate,$cert.ExportCertificatePem(),$Utf8)
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)

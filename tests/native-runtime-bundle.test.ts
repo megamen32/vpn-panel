@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {readFile, readdir} from "node:fs/promises";
-import {artifactFilename, components, pinnedRootArtifacts, rootComponents, rootInputs, rustTarget, verifyRuntimeFiles} from "../scripts/build-native-runtime.mjs";
+import {artifactFilename, components, parseArgs, pinnedRootArtifacts, rootComponents, rootInputs, rustTarget, verifyRuntimeFiles} from "../scripts/build-native-runtime.mjs";
 
 test("Windows uses the same four native components with executable filesystem names", () => {
   assert.deepEqual(components, ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"]);
@@ -69,6 +69,14 @@ test("a release reuses the packaged root executables while their sources are unc
     assert.ok(rootInputs.includes("rust/bez-autoheal/crates/bez-agent/build.rs"), "root reuse must account for build-script changes");
     const changed = async () => "rust/bez-autoheal/crates/bez-agent/src/bin/native_dns/macos.rs\n";
     await assert.rejects(pinnedRootArtifacts({commit, platform, from: directory, diff: changed}), /Root components changed/);
+    const told: string[] = [];
+    const kept = await pinnedRootArtifacts({commit, platform, from: directory, diff: changed, rootChanges: "keep-old", tell: (line: string) => told.push(line)});
+    assert.deepEqual(kept, pinned);
+    assert.match(told.join(), /native_dns\/macos\.rs/);
+    const build = ["--out", "/tmp/out", "--commit", commit, "--platform", platform];
+    assert.equal(parseArgs([...build, "--root-components-from", "/old", "--changed-root-components", "keep-old"]).rootChanges, "keep-old");
+    assert.throws(() => parseArgs([...build, "--changed-root-components", "keep-old"]), /belongs to/);
+    assert.throws(() => parseArgs([...build, "--root-components-from", "/old", "--changed-root-components", "yes"]), /belongs to/);
     await assert.rejects(pinnedRootArtifacts({commit, platform: "macos-x64", from: directory, diff: unchanged}), /identity/);
     await writeFile(path.join(directory, "bez-native-xray"), "tampered");
     await assert.rejects(pinnedRootArtifacts({commit, platform, from: directory, diff: unchanged}), /artifact verification/);

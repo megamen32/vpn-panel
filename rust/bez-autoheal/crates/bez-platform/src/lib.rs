@@ -6,6 +6,7 @@ pub mod persistence;
 pub mod policy;
 pub mod protocol;
 pub mod runtime_update;
+pub mod signed_package;
 pub mod ui;
 
 pub use diagnostics::connection;

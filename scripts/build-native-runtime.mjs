@@ -23,8 +23,9 @@ export const rootInputs=[
 const targets={"macos-arm64":"aarch64-apple-darwin","macos-x64":"x86_64-apple-darwin","linux-x64":"x86_64-unknown-linux-gnu","linux-arm64":"aarch64-unknown-linux-gnu","windows-x64":"x86_64-pc-windows-msvc","windows-arm64":"aarch64-pc-windows-msvc"};
 export function parseArgs(args){
  const result={root:sourceRoot};
- const keys={"--root":"root","--out":"out","--commit":"commit","--platform":"platform","--cargo-target-dir":"targetDir","--rust-target":"rustTarget","--root-components-from":"rootFrom"};
+ const keys={"--root":"root","--out":"out","--commit":"commit","--platform":"platform","--cargo-target-dir":"targetDir","--rust-target":"rustTarget","--root-components-from":"rootFrom","--changed-root-components":"rootChanges"};
  for(let i=0;i<args.length;i++){const key=keys[args[i]];if(!key||!args[i+1])throw Error("Unknown or incomplete native build option");result[key]=args[++i];}
+ if(result.rootChanges&&(result.rootChanges!=="keep-old"||!result.rootFrom))throw Error("--changed-root-components keep-old belongs to --root-components-from DIR");
  if(!result.out||!/^[0-9a-f]{40}$/.test(result.commit||"")||!Object.hasOwn(targets,result.platform))throw Error("Native build requires --out DIR --commit SHA --platform PLATFORM");
  return result;
 }
@@ -62,10 +63,17 @@ async function sha256(file){return createHash("sha256").update(await readFile(fi
 // sources changed. macOS stamps every build with a new linker UUID, so a
 // recompiled root executable never matches the package byte for byte, and the
 // client would ask for the administrator password on every update.
-export async function pinnedRootArtifacts({root=sourceRoot,commit,platform,from,diff=defaultDiff}){
+//
+// With `rootChanges: "keep-old"` they are reused although their sources changed.
+// A Mac takes an update without its package only with the root executables that
+// it has, so this is how a version that can install the next package by itself
+// reaches Macs that have an earlier one. What changed for root waits for the
+// package, so such a client has to work with the earlier root executables too.
+export async function pinnedRootArtifacts({root=sourceRoot,commit,platform,from,rootChanges,diff=defaultDiff,tell=console.error}){
  const manifest=await verifyRuntimeFiles(path.resolve(from),{platform});
  const changed=(await diff(root,manifest.sourceCommit,commit,rootInputs)).trim();
- if(changed)throw Error("Root components changed since "+manifest.sourceCommit+"; ship the Bez package instead:\n"+changed);
+ if(changed&&rootChanges==="keep-old")tell("Kept from the package "+manifest.version+" although the sources changed:\n"+changed);
+ else if(changed)throw Error("Root components changed since "+manifest.sourceCommit+"; ship the Bez package instead:\n"+changed);
  return Object.fromEntries(rootComponents.map(name=>[name,{file:path.join(path.resolve(from),artifactFilename(platform,name)),...manifest.artifacts[name]}]));
 }
 async function defaultDiff(root,from,to,paths){return (await run("git",["diff","--name-only",from,to,"--",...paths],{cwd:root})).stdout;}
@@ -98,7 +106,7 @@ export async function runNativeProbe(phase, probe) {
   throw error;
  }
 }
-export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDir,rustTarget:requestedTarget,rootFrom}){
+export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDir,rustTarget:requestedTarget,rootFrom,rootChanges}){
  root=path.resolve(root);out=path.resolve(out);
  const exact=async()=>{
   const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();
@@ -110,7 +118,7 @@ export async function buildRuntime({root=sourceRoot,out,commit,platform,targetDi
  const versionSource=await readFile(path.join(root,"src/bez-version.ts"),"utf8");
  const version=versionSource.match(/BEZ_CLIENT_VERSION\s*=\s*["']([0-9]+\.[0-9]+\.[0-9]+)["']/)?.[1];
  if(!version)throw Error("Canonical Bez release version missing");
- const pinned=rootFrom?await pinnedRootArtifacts({root,commit,platform,from:rootFrom}):{};
+ const pinned=rootFrom?await pinnedRootArtifacts({root,commit,platform,from:rootFrom,rootChanges}):{};
  const target=rustTarget(platform,requestedTarget),cargoTarget=path.resolve(targetDir||path.join(out,".cargo"));
  await mkdir(cargoTarget,{recursive:true});
  await run("cargo",["build","--offline","--locked","--release","--target",target,"--target-dir",cargoTarget,"-p","bez-agent"],{

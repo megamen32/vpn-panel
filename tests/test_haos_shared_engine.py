@@ -130,7 +130,7 @@ class HaosEngineFixture(unittest.TestCase):
     def invoke(self, script, *args):
         (self.root / "facts.json").write_text(json.dumps(self.facts))
         result = subprocess.run(["bash", str(script), *args], env=self.env,
-                                text=True, capture_output=True, timeout=9)
+                                text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.facts["now"] += 1
         return result

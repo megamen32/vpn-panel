@@ -1,6 +1,8 @@
 //! Native desktop lifecycle and verified complete-client updates.
 #[cfg(not(windows))]
 mod macos_services;
+#[cfg(any(target_os = "macos", test))]
+mod next_package;
 mod root_code;
 #[cfg(windows)]
 mod windows;
@@ -116,7 +118,7 @@ pub fn execute(args: &[String]) -> Result<String> {
         ["tray","status"]=>{
             platform_required()?;Ok(checked(&stable_binary("bez-tray")?.to_string_lossy(),&["--inspect"],None,5)?)
         }
-        ["upgrade"]=>upgrade(false),
+        ["upgrade"]=>upgrade(true),
         ["auto-update"]|["auto-update","status"]=>Ok(format!("{}\n",update_status()?)),
         ["auto-update","on"]=>{
             platform_required()?;stop_latch()?;native_cli::client_configuration()?;
@@ -147,7 +149,7 @@ pub fn execute(args: &[String]) -> Result<String> {
         ["auto-update","run"]=>{
             let request=native_cli::state_dir()?.join("auto-update-request");
             if !request.exists()&&!update_enabled()?{return Ok(String::new());}
-            let result=upgrade(true);
+            let result=upgrade(request.exists());
             // Preserve a failed explicit request for a later checked retry.
             if result.is_ok()&&request.exists(){fs::remove_file(request)?;}
             result
@@ -293,30 +295,29 @@ fn same_root_program(
         Err(PACKAGE_REQUIRED.into())
     }
 }
-/// Before downloading an update: reject a platform change at once, and skip a
-/// release whose root programs were already found to differ from the package.
-/// The install compares the downloaded files.
-fn precheck_privileged_runtime(manifest: &Manifest, refusal: &Value) -> Result<()> {
+/// Before anything is downloaded: other root programs come only with a package.
+/// The install still compares the files it was given.
+fn precheck_privileged_runtime(manifest: &Manifest) -> Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
-    let installed = runtime_update::read_manifest(Path::new(ROOT_PACKAGE))?;
-    let changed =
-        changed_root_components(manifest, &installed).map_err(|e| refused_for(&installed, e))?;
-    if !changed.is_empty() && package_requirement_known(refusal, manifest, &installed) {
-        return Err(package_refusal(&installed));
-    }
-    Ok(())
+    installable_without_package(
+        manifest,
+        &runtime_update::read_manifest(Path::new(ROOT_PACKAGE))?,
+    )
 }
-/// A refusal names the package its programs were compared with, so the record
-/// kept for the next attempt is the package of that comparison, not whatever
-/// package is installed when the record is written. Two builds of one revision
-/// differ in their programs, so both sides are identified by their whole
-/// receipt, not by the source commit alone.
+/// Pure: a release that names the root programs of the installed package.
+fn installable_without_package(release: &Manifest, installed: &Manifest) -> Result<()> {
+    match changed_root_components(release, installed) {
+        Ok(changed) if changed.is_empty() => Ok(()),
+        Ok(_) => Err(package_refusal(installed)),
+        Err(error) => Err(refused_for(installed, error)),
+    }
+}
+/// The installed package cannot carry this release; a person installs the new one.
 #[derive(Debug)]
 struct PackageRefusal {
     commit: String,
-    receipt: String,
 }
 impl std::fmt::Display for PackageRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -324,13 +325,9 @@ impl std::fmt::Display for PackageRefusal {
     }
 }
 impl std::error::Error for PackageRefusal {}
-fn receipt_digest(manifest: &Manifest) -> String {
-    runtime_update::hash_bytes(&serde_json::to_vec(manifest).unwrap_or_default())
-}
 fn package_refusal(installed: &Manifest) -> Error {
     Box::new(PackageRefusal {
         commit: installed.source_commit.clone(),
-        receipt: receipt_digest(installed),
     })
 }
 fn refused_for(installed: &Manifest, error: Error) -> Error {
@@ -340,29 +337,6 @@ fn refused_for(installed: &Manifest, error: Error) -> Error {
         error
     }
 }
-/// The refused release and the package it was compared with live in their own
-/// file, so a later check or a failed manifest fetch does not forget them.
-const PACKAGE_REFUSAL_FILE: &str = "runtime-package-refusal.json";
-fn refusal_record(release: &Manifest, package: &str) -> Value {
-    json!({"schema":2,"release":receipt_digest(release),"package":package})
-}
-fn package_requirement_known(refusal: &Value, manifest: &Manifest, installed: &Manifest) -> bool {
-    *refusal == refusal_record(manifest, &receipt_digest(installed))
-}
-fn read_package_refusal() -> Value {
-    native_cli::state_dir()
-        .ok()
-        .and_then(|root| read_small(&root.join(PACKAGE_REFUSAL_FILE), 4 * 1024).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or(Value::Null)
-}
-fn remember_package_refusal(release: &Manifest, refusal: &PackageRefusal) -> Result<()> {
-    write_private(
-        &native_cli::state_dir()?.join(PACKAGE_REFUSAL_FILE),
-        &serde_json::to_vec(&refusal_record(release, &refusal.receipt))?,
-    )
-}
-
 fn authorize_components() -> Result<String> {
     #[cfg(windows)]
     {
@@ -1377,11 +1351,35 @@ fn check_update() -> Result<String> {
         }
     }
 }
-fn upgrade(_background: bool) -> Result<String> {
+/// The new version is there, but its system programs need the password.
+fn needs_package(release: &Manifest, asked: bool) -> Result<String> {
+    #[cfg(target_os = "macos")]
+    if asked {
+        // Asked once: the window never comes back by itself.
+        let _ = fs::remove_file(native_cli::state_dir()?.join("auto-update-request"));
+        save_update("updating", Some(release), None)?;
+        match next_package::install(&release.platform) {
+            // The new client writes its own state from here on.
+            Ok(Some(version)) => return Ok(format!("bez: установлена версия {version}\n")),
+            Ok(None) => {}
+            Err(error) => {
+                save_update("error", Some(release), Some(error.to_string()))?;
+                return Err(error);
+            }
+        }
+    }
+    let _ = asked;
+    save_update("package-needed", Some(release), None)?;
+    Ok(format!(
+        "bez: вышла версия {}, для неё нужен пароль от этого Mac: bez upgrade\n",
+        release.version
+    ))
+}
+/// `asked`: a person waits for it, so a window for the password may open.
+fn upgrade(asked: bool) -> Result<String> {
     platform_required()?;
     stop_latch()?;
     recover_pending_runtime()?;
-    let refusal = read_package_refusal();
     save_update("checking", None, None)?;
     let mut latest = None;
     let result = (|| -> Result<String> {
@@ -1396,9 +1394,8 @@ fn upgrade(_background: bool) -> Result<String> {
             return Ok(format!("bez: актуальная версия {}\n", manifest.version));
         }
         // The small authenticated manifest already identifies both privileged
-        // helpers. Reject a known macOS package change before downloading any
-        // binaries; the final install compares the root programs themselves.
-        precheck_privileged_runtime(&manifest, &refusal)?;
+        // helpers, so a release that needs a package downloads nothing here.
+        precheck_privileged_runtime(&manifest)?;
         let expected = current.as_ref().map(|m| m.source_commit.as_str());
         let root = runtime_root()?;
         let stage = root.join(format!(
@@ -1465,10 +1462,8 @@ fn upgrade(_background: bool) -> Result<String> {
         attempt
     })();
     if let Err(error) = &result {
-        if let (Some(release), Some(refusal)) =
-            (latest.as_ref(), error.downcast_ref::<PackageRefusal>())
-        {
-            let _ = remember_package_refusal(release, refusal);
+        if let (Some(release), true) = (latest.as_ref(), error.is::<PackageRefusal>()) {
+            return needs_package(release, asked);
         }
         let _ = save_update("error", latest.as_ref(), Some(error.to_string()));
     }
@@ -1830,51 +1825,41 @@ mod tests {
     }
 
     #[test]
-    fn a_release_already_refused_for_its_root_programs_is_not_downloaded_again() {
-        let artifact = json!({"sha256":"a".repeat(64),"bytes":10});
-        let manifest: Manifest = serde_json::from_value(json!({"schema":"bez.runtime.v1",
-            "sourceCommit":"b".repeat(40),"version":"1.4.2","platform":"macos-arm64",
-            "artifacts":{"bez":artifact.clone(),"bez-tray":artifact.clone(),
-                "bez-native-xray":artifact.clone(),"bez-native-dns":artifact}}))
-        .unwrap();
-        let package = |commit: char| -> Manifest {
-            let mut value = serde_json::to_value(&manifest).unwrap();
-            value["sourceCommit"] = json!(commit.to_string().repeat(40));
-            serde_json::from_value(value).unwrap()
+    fn other_root_programs_ask_for_the_package_before_any_download() {
+        let release = |file: &str, platform: &str| -> Manifest {
+            let artifact = |name: &str| {
+                let letter = if name == file { "f" } else { "a" };
+                json!({"sha256":letter.repeat(64),"bytes":10})
+            };
+            serde_json::from_value(
+                json!({"schema":"bez.runtime.v1","sourceCommit":"b".repeat(40),
+                "version":"1.4.5","platform":platform,"artifacts":{
+                    "bez":artifact("bez"),"bez-tray":artifact("bez-tray"),
+                    "bez-native-xray":artifact("bez-native-xray"),
+                    "bez-native-dns":artifact("bez-native-dns")}}),
+            )
+            .unwrap()
         };
-        let (old, new) = (package('d'), package('e'));
-        // The record names the package of the failed comparison, carried by the
-        // refusal itself, even if another package is installed by then.
-        let refusal = package_refusal(&old);
-        let compared = refusal.downcast_ref::<PackageRefusal>().unwrap();
-        assert!(refusal.to_string().contains(PACKAGE_REQUIRED));
-        let refused = refusal_record(&manifest, &compared.receipt);
-        assert!(package_requirement_known(&refused, &manifest, &old));
-        assert!(!package_requirement_known(&refused, &manifest, &new));
-        let other_release = refusal_record(&package('c'), &receipt_digest(&old));
-        assert!(!package_requirement_known(&other_release, &manifest, &old));
-        // Another build of the same package revision, or of the same release
-        // revision, is compared again rather than matched by its commit.
-        let rebuilt = |of: &Manifest| -> Manifest {
-            let mut value = serde_json::to_value(of).unwrap();
-            value["artifacts"]["bez-native-xray"]["sha256"] = json!("f".repeat(64));
-            serde_json::from_value(value).unwrap()
-        };
-        assert!(!package_requirement_known(
-            &refused,
-            &manifest,
-            &rebuilt(&old)
-        ));
-        assert!(!package_requirement_known(
-            &refused,
-            &rebuilt(&manifest),
-            &old
-        ));
-        // A record written by an earlier client, keyed by commits only, is ignored.
-        let legacy = json!({"release":manifest.source_commit,"package":old.source_commit});
-        assert!(!package_requirement_known(&legacy, &manifest, &old));
-        // A check or a failed fetch writes the update status, never this record.
-        assert!(!package_requirement_known(&Value::Null, &manifest, &old));
+        let installed = release("", "macos-arm64");
+        for own in ["", "bez", "bez-tray"] {
+            let own_program = release(own, "macos-arm64");
+            assert!(
+                installable_without_package(&own_program, &installed).is_ok(),
+                "{own}"
+            );
+        }
+        for (file, platform) in ROOT_COMPONENTS
+            .iter()
+            .map(|name| (*name, "macos-arm64"))
+            .chain([("", "macos-x64")])
+        {
+            let refused = installable_without_package(&release(file, platform), &installed);
+            // This very refusal is what offers the package to the person.
+            assert!(
+                refused.is_err_and(|e| e.is::<PackageRefusal>()),
+                "{file} {platform}"
+            );
+        }
     }
 
     #[test]
