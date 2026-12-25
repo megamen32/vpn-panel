@@ -529,11 +529,15 @@ pub fn supervise_child(
         .stderr(Stdio::null())
         .spawn()
         .map_err(system("worker_failed", "worker-start"))?;
-    // The pipe has room for a request, so this cannot wait for the worker.
-    let given = child
-        .stdin
-        .take()
-        .is_some_and(|mut pipe| pipe.write_all(input).is_ok());
+    // The pipe has room for a request, so this cannot wait for the worker. One
+    // that has ended without reading it tells by its own end how it went.
+    let given = child.stdin.take().is_some_and(|mut pipe| {
+        let written = pipe.write_all(input);
+        written.map_or_else(
+            |error| error.kind() == std::io::ErrorKind::BrokenPipe,
+            |()| true,
+        )
+    });
     let reserve = Duration::from_millis(750).min(budget / 2);
     let mut result = Child {
         stage: "worker-start".into(),
