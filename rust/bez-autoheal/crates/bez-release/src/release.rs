@@ -6,12 +6,13 @@ use bez_platform::policy::release::{file_name, newer, parts, PLATFORMS};
 use bez_platform::release_files::{hash, LIST, SIGNATURE};
 use bez_release::places::Places;
 use bez_release::publish::{artifact, assets, builder, changes, next, source_version, Build, Next};
-use bez_release::signing::{all_for_people, pack, public, Result};
+use bez_release::signing::{all_for_people, pack, Result, Seal, Signatures};
 use bez_release::site::{give, given, lay_out, Folders, Ready};
 use bez_release::{judge, settled, version, Verdict};
 use clap::Parser;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -36,19 +37,29 @@ struct Arguments {
     /// Only build, check and show what would be released
     #[arg(long)]
     prepare: bool,
+    /// Signatures made by `--prepare` on the computer with the key, for a
+    /// computer without it
+    #[arg(long)]
+    signatures: Option<PathBuf>,
 }
 /// No secrets in here, only where they lie.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
-    site: String,
     github: String,
-    /// The secret key of the signature.
-    key: PathBuf,
-    /// Token of a client, to see what signed-in clients are given.
-    token_file: PathBuf,
     /// A folder of its own for downloads.
     work: PathBuf,
+    /// The secret key of the signature. Better not on the computer of the site.
+    key: Option<PathBuf>,
+    /// Not there on a computer that only signs.
+    site: Option<Site>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Site {
+    address: String,
+    /// Token of a client, to see what signed-in clients are given.
+    token_file: PathBuf,
     /// Restarts the panel, so that it reads the new version.
     restart: Vec<String>,
     folders: Folders,
@@ -185,10 +196,25 @@ fn verify(build: &Build, platform: &str, folder: &Path, key: &str) -> Result<Pat
     all_for_people(key, platform, &files)?;
     Ok(installer)
 }
+/// The key of this computer, or what the computer with the key has made.
+fn seal(key: Option<&Path>, made: Option<Signatures>, build: &Build) -> Result<Seal> {
+    match (made, key) {
+        (Some(made), _) if made.version != build.version || made.commit != build.commit => {
+            Err(format!(
+                "подписи сделаны для {} из сборки {}",
+                made.version, made.commit
+            )
+            .into())
+        }
+        (Some(made), _) => Ok(Seal::Made(made)),
+        (None, Some(key)) => Seal::from_key(key.to_str().ok_or("непонятное имя ключа")?),
+        (None, None) => Err("здесь нет ключа: нужны готовые подписи, --signatures ФАЙЛ".into()),
+    }
+}
 /// Signs every system and lays everything for GitHub into one folder.
-fn sign(build: &Build, key: &Path, work: &Path) -> Result<Vec<PathBuf>> {
+fn sign(build: &Build, seal: &Seal, work: &Path) -> Result<(Vec<PathBuf>, Signatures)> {
     let (built, signed, github) = (work.join("built"), work.join("signed"), work.join("github"));
-    let known = public(key.to_str().ok_or("непонятное имя ключа")?)?;
+    let mut lists = BTreeMap::new();
     for folder in [&signed, &github] {
         if folder.exists() {
             fs::remove_dir_all(folder)?;
@@ -197,14 +223,13 @@ fn sign(build: &Build, key: &Path, work: &Path) -> Result<Vec<PathBuf>> {
     fs::create_dir_all(&github)?;
     for platform in PLATFORMS {
         let folder = built.join(platform);
-        let installer = verify(build, platform, &folder, &known)?;
-        let key = key.to_str().ok_or("непонятное имя ключа")?;
+        let installer = verify(build, platform, &folder, &seal.key())?;
         let files = folder.join("parts");
         let package = platform
             .starts_with("macos-")
             .then_some(installer.as_path());
-        pack(
-            key,
+        let signature = pack(
+            seal,
             build.version,
             build.commit,
             platform,
@@ -212,6 +237,7 @@ fn sign(build: &Build, key: &Path, work: &Path) -> Result<Vec<PathBuf>> {
             &signed,
             package,
         )?;
+        lists.insert(platform.to_owned(), signature);
         say(&format!(
             "{platform}: проверено, файлов {}",
             parts(platform).count()
@@ -236,7 +262,15 @@ fn sign(build: &Build, key: &Path, work: &Path) -> Result<Vec<PathBuf>> {
         .collect::<Vec<_>>();
     match all.iter().find(|file| !file.is_file()) {
         Some(file) => Err(format!("нет файла {}", file.display()).into()),
-        None => Ok(all),
+        None => Ok((
+            all,
+            Signatures {
+                version: build.version.to_owned(),
+                commit: build.commit.to_owned(),
+                key: seal.key(),
+                lists,
+            },
+        )),
     }
 }
 /// All files lie on GitHub, but nobody sees them before `show`.
@@ -307,19 +341,25 @@ fn agreed(version: &str) -> Result<bool> {
 fn run(arguments: &Arguments) -> Result<ExitCode> {
     let number = version(&arguments.version).ok_or("версия пишется так: 1.5.0")?;
     let config: Config = serde_json::from_slice(&fs::read(&arguments.config)?)?;
-    let token = fs::read_to_string(&config.token_file)?;
+    if config.site.is_none() && !arguments.prepare {
+        return Err("в настройках нет сайта, на этом компьютере можно только --prepare".into());
+    }
+    let made = arguments
+        .signatures
+        .as_ref()
+        .map(|file| Ok::<_, Box<dyn std::error::Error>>(serde_json::from_slice(&fs::read(file)?)?))
+        .transpose()?;
     let github = GitHub(&config.github);
     // A client never goes back, so an older version would reach only new people.
-    for known in [given(&config.folders), github.latest()]
-        .into_iter()
-        .flatten()
-    {
+    let here = config.site.as_ref().and_then(|site| given(&site.folders));
+    for known in [here, github.latest()].into_iter().flatten() {
         if newer(&known, number) {
             return Err(format!("люди уже получают {known}, а это версия старше").into());
         }
     }
     let main = github.commit("main")?;
-    let commit = match &arguments.commit {
+    let signed = made.as_ref().map(|made: &Signatures| &made.commit);
+    let commit = match arguments.commit.as_ref().or(signed) {
         Some(commit) => github.commit(commit)?,
         None => main.clone(),
     };
@@ -337,20 +377,28 @@ fn run(arguments: &Arguments) -> Result<ExitCode> {
         version: number,
         commit: &commit,
     };
+    let seal = seal(config.key.as_deref(), made, &build)?;
     let runs = checked(&github, &commit, commit == main)?;
     let work = config.work.join(format!("{number}-{commit}"));
     let (built, notes) = (work.join("built"), work.join("notes.md"));
     fs::create_dir_all(&built)?;
     fs::write(&notes, format!("{text}\n"))?;
     download(&github, &runs, &built)?;
-    let files = sign(&build, &config.key, &work)?;
+    let (files, signatures) = sign(&build, &seal, &work)?;
+    let list = work.join("signatures.json");
+    fs::write(&list, serde_json::to_vec_pretty(&signatures)?)?;
     say(&format!(
         "\nBezVPN {number}, что изменится у людей:\n\n{text}"
     ));
-    if arguments.prepare {
-        say(&format!("\nГотово к выпуску: {}", work.display()));
+    let (false, Some(site)) = (arguments.prepare, &config.site) else {
+        say(&format!(
+            "\nГотово к выпуску: {}\nПодписи: {}",
+            work.display(),
+            list.display()
+        ));
         return Ok(ExitCode::SUCCESS);
-    }
+    };
+    let token = fs::read_to_string(&site.token_file)?;
     if !arguments.yes && !agreed(number)? {
         say("Ничего не выпущено.");
         return Ok(ExitCode::from(4));
@@ -364,12 +412,12 @@ fn run(arguments: &Arguments) -> Result<ExitCode> {
     say("Загружаю на GitHub");
     upload(&github, &build, &files, &notes)?;
     say("Кладу файлы на сайт");
-    lay_out(&config.folders, &ready)?;
+    lay_out(&site.folders, &ready)?;
     say("Открываю новую версию всем");
     let tag = format!("v{number}");
     github.on(&["release", "edit", &tag, "--draft=false", "--latest"])?;
-    give(&config.folders, &ready)?;
-    let (program, words) = config
+    give(&site.folders, &ready)?;
+    let (program, words) = site
         .restart
         .split_first()
         .ok_or("не сказано, как перезапустить панель")?;
@@ -377,7 +425,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode> {
         return Err("панель не перезапустилась".into());
     }
     let places = Places {
-        site: config.site.trim_end_matches('/'),
+        site: site.address.trim_end_matches('/'),
         github: &config.github,
         token: Some(token.trim()),
     };

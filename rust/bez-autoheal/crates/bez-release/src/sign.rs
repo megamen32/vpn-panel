@@ -12,7 +12,7 @@
 //!     reads a finished folder the way an installed client does
 use bez_platform::policy::release::PLATFORMS;
 use bez_platform::release_files::trusted_names;
-use bez_release::signing::{all_for_people, check, new_key, pack, public, Result};
+use bez_release::signing::{all_for_people, check, new_key, pack, public, Result, Seal};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -24,11 +24,13 @@ fn run(words: &[&str]) -> Result<String> {
         [word @ ("pack" | "pack-for-test"), secret, version, commit, platform, from, out, package @ ..]
             if PLATFORMS.contains(platform) && package.len() < 2 =>
         {
+            let seal = Seal::from_key(secret)?;
             if *word == "pack" {
-                all_for_people(&public(secret)?, platform, Path::new(from))?;
+                all_for_people(&seal.key(), platform, Path::new(from))?;
             }
             let package = package.first().map(Path::new);
-            pack(secret, version, commit, platform, Path::new(from), Path::new(out), package)
+            pack(&seal, version, commit, platform, Path::new(from), Path::new(out), package)?;
+            Ok(format!("{platform}: {version} подписана"))
         }
         ["check", platform, folder] => check(platform, Path::new(folder)),
         _ => Err("bez-release-sign key FILE | public FILE | trusted | pack KEY VERSION COMMIT PLATFORM FOLDER OUT [PACKAGE] | check PLATFORM FOLDER".into()),

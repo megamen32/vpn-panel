@@ -3,6 +3,8 @@ use bez_platform::policy::release::{file_name, parts, Part, Release, MAC_PACKAGE
 use bez_platform::release_files::{complete, hash, published, read, LIST, SIGNATURE, TEST_BUILD};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -43,6 +45,48 @@ pub fn new_key(path: &str) -> Result<String> {
 pub fn public(path: &str) -> Result<String> {
     Ok(hex(key(path)?.public_key().as_ref()))
 }
+/// Made where the key lies and used where the site is, which never sees the key.
+/// Nothing in it is a secret.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signatures {
+    pub version: String,
+    pub commit: String,
+    /// The public half.
+    pub key: String,
+    /// Of the list of every system.
+    pub lists: BTreeMap<String, String>,
+}
+/// Who signs a list: the key itself, or somebody who has done it already.
+pub enum Seal {
+    Key(Ed25519KeyPair),
+    Made(Signatures),
+}
+impl Seal {
+    pub fn from_key(path: &str) -> Result<Seal> {
+        key(path).map(Seal::Key)
+    }
+    /// The public half.
+    pub fn key(&self) -> String {
+        match self {
+            Seal::Key(secret) => hex(secret.public_key().as_ref()),
+            Seal::Made(made) => made.key.clone(),
+        }
+    }
+    fn sign(&self, platform: &str, list: &[u8]) -> Result<String> {
+        match self {
+            Seal::Key(secret) => Ok(hex(secret.sign(list).as_ref())),
+            Seal::Made(made) => {
+                let signature = made.lists.get(platform).cloned();
+                signature.ok_or_else(|| format!("{platform}: нет готовой подписи").into())
+            }
+        }
+    }
+}
+fn bytes(hex: &str) -> Option<Vec<u8>> {
+    let pair = |at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+    (0..hex.len()).step_by(2).map(pair).collect()
+}
 /// The programs that check signatures by themselves.
 const CHECKING: [&str; 2] = ["bez", "bez-native-xray"];
 
@@ -74,9 +118,9 @@ pub fn all_for_people(key: &str, platform: &str, from: &Path) -> Result<()> {
 }
 /// Lays the files out as they are published: by their sums, so that a file that
 /// has not changed since the last version is the same file. `package` is the
-/// installer that a Mac client before 1.5.0 opens.
+/// installer that a Mac client before 1.5.0 opens. Gives the signature back.
 pub fn pack(
-    secret: &str,
+    seal: &Seal,
     version: &str,
     commit: &str,
     platform: &str,
@@ -84,7 +128,6 @@ pub fn pack(
     out: &Path,
     package: Option<&Path>,
 ) -> Result<String> {
-    let secret = key(secret)?;
     let lying = parts(platform)
         .map(|part| (part, from.join(file_name(platform, part))))
         .chain(package.map(|package| (MAC_PACKAGE, package.to_owned())))
@@ -105,9 +148,11 @@ pub fn pack(
     };
     let list = serde_json::to_vec_pretty(&release)?;
     Release::read(&list, platform)?;
-    let signature = hex(secret.sign(&list).as_ref());
-    let own = secret.public_key().as_ref().to_vec();
-    read(&list, &signature, &[own], platform)?;
+    let signature = seal.sign(platform, &list)?;
+    let known = bytes(&seal.key()).ok_or("ключ подписи нечитаем")?;
+    // A signature made elsewhere fits only the very same files.
+    read(&list, &signature, &[known], platform)
+        .map_err(|reason| format!("{platform}: подпись не от этих файлов: {reason}"))?;
     let files = out.join("files");
     let folder = out.join(platform);
     fs::create_dir_all(&files)?;
@@ -120,10 +165,7 @@ pub fn pack(
     }
     fs::write(folder.join(LIST), &list)?;
     fs::write(folder.join(SIGNATURE), format!("{signature}\n"))?;
-    Ok(format!(
-        "{platform}: {version}, файлов {}",
-        release.parts.len()
-    ))
+    Ok(signature)
 }
 pub fn check(platform: &str, folder: &Path) -> Result<String> {
     let release = bez_platform::release_files::list(folder, platform)?;
@@ -162,18 +204,10 @@ mod tests {
         let secret = folder.join("key");
         let secret = secret.to_str().unwrap();
         let known = new_key(secret).unwrap();
+        let seal = Seal::from_key(secret).unwrap();
         let commit = "a".repeat(40);
         let packed = |package| {
-            pack(
-                secret,
-                "1.5.0",
-                &commit,
-                "macos-arm64",
-                &from,
-                &out,
-                package,
-            )
-            .unwrap();
+            pack(&seal, "1.5.0", &commit, "macos-arm64", &from, &out, package).unwrap();
             let list = fs::read(out.join("macos-arm64").join(LIST)).unwrap();
             let signature = fs::read_to_string(out.join("macos-arm64").join(SIGNATURE)).unwrap();
             let own = key(secret).unwrap().public_key().as_ref().to_vec();
@@ -187,6 +221,40 @@ mod tests {
             fs::read(out.join("files").join(listed)).unwrap(),
             b"installer"
         );
+        // Where the site is, there is no key: a ready signature does, but only
+        // for the files that were signed.
+        let list = fs::read(out.join("macos-arm64").join(LIST)).unwrap();
+        let signature = seal.sign("macos-arm64", &list).unwrap();
+        let made = Signatures {
+            version: "1.5.0".into(),
+            commit: commit.clone(),
+            key: known,
+            lists: [("macos-arm64".to_owned(), signature.clone())].into(),
+        };
+        let elsewhere = |made: Signatures, platform| {
+            let (seal, out) = (Seal::Made(made), folder.join("site"));
+            pack(
+                &seal,
+                "1.5.0",
+                &commit,
+                platform,
+                &from,
+                &out,
+                Some(&package),
+            )
+        };
+        assert_eq!(elsewhere(made.clone(), "macos-arm64").unwrap(), signature);
+        assert_eq!(
+            fs::read(folder.join("site/macos-arm64").join(LIST)).unwrap(),
+            list
+        );
+        for part in parts("macos-x64") {
+            fs::write(from.join(file_name("macos-x64", part)), part).unwrap();
+        }
+        assert!(elsewhere(made.clone(), "macos-x64").is_err());
+        fs::write(&package, "another installer").unwrap();
+        let refused = elsewhere(made, "macos-arm64").unwrap_err().to_string();
+        assert!(refused.contains("не от этих файлов"), "{refused}");
         fs::remove_dir_all(folder).unwrap();
     }
 }

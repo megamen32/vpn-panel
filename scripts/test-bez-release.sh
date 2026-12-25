@@ -64,20 +64,31 @@ runs() { # CONCLUSION of the last check
 site=$RELEASE_WORLD/site
 echo token > "$work/token"
 cat > "$work/config.json" <<JSON
-{"site":"https://vpn.example.org","github":"a/b","key":"$work/release.key","token_file":"$work/token","work":"$work/releases",
- "restart":["cp","$site/version.env","$RELEASE_WORLD/running.env"],
- "folders":{"installers":"$site/installers","channels":"$site/channels","releases":"$site/releases","version_file":"$site/version.env"}}
+{"github":"a/b","work":"$work/releases",
+ "site":{"address":"https://vpn.example.org","token_file":"$work/token","restart":["cp","$site/version.env","$RELEASE_WORLD/running.env"],
+ "folders":{"installers":"$site/installers","channels":"$site/channels","releases":"$site/releases","version_file":"$site/version.env"}}}
 JSON
-release() { "$target/debug/bez-release" "$version" --config "$work/config.json" "$@" > "$work/answer" 2>&1; }
+# The key lies on another computer, which has no site.
+echo "{\"github\":\"a/b\",\"work\":\"$work/apart\",\"key\":\"$work/release.key\"}" > "$work/signer.json"
+signed=$work/apart/$version-$commit/signatures.json config=$work/config.json
+release() { "$target/debug/bez-release" "$version" --config "$config" "$@" > "$work/answer" 2>&1; }
 refused() { # WHAT REASON [ANSWER]
-  if release <<< "${3:-$version}"; then fail "released: $1"; fi
+  if release --signatures "${made:-$signed}" <<< "${3:-$version}"; then fail "released: $1"; fi
   grep -qF "$2" "$work/answer" || fail "$1: the reason is not told"
   [[ -z $(ls -A "$site") ]] && ! grep -q '"isDraft":false' "$RELEASE_WORLD/github.json" || fail "$1: something was given out"
   echo "$1: $(tail -n 1 "$work/answer")"
 }
 
+say "Signed on the computer with the key"
+changelog ' — 10 января 2027'; runs success
+config=$work/signer.json release --prepare || fail "nothing was signed"
+tail -n 2 "$work/answer"
+if config=$work/signer.json release --yes; then fail "released from a computer without the site"; fi
+if release --yes; then fail "released without the key and without signatures"; fi
+grep -qF "здесь нет ключа" "$work/answer" || fail "the lack of the key is not told"
+
 say "What must not go out"
-changelog ' — 10 января 2027'; runs failure
+runs failure
 refused "a failed check" "https://example.org/ci"
 runs success; changelog ' — в разработке'
 refused "a version without a date" "нет даты выхода"
@@ -87,6 +98,10 @@ part=$RELEASE_WORLD/artifacts/bezvpn-release-windows-x64/parts/bezvpn.exe
 cp "$part" "$work/kept"; echo changed >> "$part"; rm -rf "$work/releases"
 refused "a program that is not the listed one" "программы не от версии"
 cp "$work/kept" "$part"; rm -rf "$work/releases"
+sed 's/"commit": "1/"commit": "2/' "$signed" > "$work/other.json"
+made=$work/other.json refused "signatures of another build" "из сборки 2"
+sed -E 's/("linux-x64": ")(.)/\1\2\2/; s/("linux-x64": "..)(.*).(",?)$/\1\2\3/' "$signed" > "$work/other.json"
+made=$work/other.json refused "signatures of other files" "подпись не от этих файлов"
 runs success ',"latest":"v1.5.1"'
 refused "a version older than the one people have" "уже получают 1.5.1"
 
@@ -94,7 +109,7 @@ say "The connection breaks, then the same command goes on"
 runs success ',"uploads":5'
 refused "half of the files" "the connection broke"
 sed -i 's/"uploads":0/"uploads":null/' "$RELEASE_WORLD/github.json"
-release <<< "$version" || fail "the release did not go on"
+release --signatures "$signed" <<< "$version" || fail "the release did not go on"
 grep -q "BezVPN $version раздаётся везде" "$work/answer" || fail "not everywhere"
 cat "$work/answer"
 
@@ -105,5 +120,5 @@ done
 grep -q "Работает на Linux" "$RELEASE_WORLD/github.json" || fail "no words about the version"
 if grep -q "Другое" "$RELEASE_WORLD/github.json"; then fail "inner words went to people"; fi
 [[ $(node -p 'const names=JSON.parse(require("fs").readFileSync(process.argv[1])).release.assets.map(a=>a.name); names.length===new Set(names).size' "$RELEASE_WORLD/github.json") == true ]] || fail "a file was loaded twice"
-release --yes || fail "the second time is not quiet"
+release --signatures "$signed" --yes || fail "the second time is not quiet"
 say "Everything passed"
