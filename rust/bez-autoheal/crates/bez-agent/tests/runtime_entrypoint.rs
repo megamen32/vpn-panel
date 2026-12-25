@@ -9,40 +9,38 @@ fn bez() -> Command {
 }
 
 #[test]
-fn native_help_does_not_read_legacy_state() {
-    let result = bez().arg("--help").output().unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(String::from_utf8_lossy(&result.stdout).contains("Usage:"));
+fn help_names_the_commands_without_a_client() {
+    for arguments in [&["--help"][..], &["help"], &[]] {
+        let result = bez().args(arguments).output().unwrap();
+        assert!(result.status.success(), "{arguments:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("bezvpn <команда>"));
+    }
 }
 
-/// On macOS and Windows a status always describes the installed client; the
-/// test of the installed facts below covers it.
-#[cfg(not(any(target_os = "macos", windows)))]
+// Protects: a computer without a client is told so, in plain words, and no
+// state is made up for it.
 #[test]
-fn native_status_does_not_read_legacy_state() {
-    let result = bez().arg("status").output().unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let state: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert!(state.get("health").is_some());
+fn a_status_without_a_client_is_not_invented() {
+    let empty = std::env::temp_dir().join(format!("bezvpn-no-client-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).unwrap();
+    for arguments in [&["status"][..], &["status", "--json"]] {
+        let result = bez()
+            .env("BEZ_DESKTOP_STATE_DIR", &empty)
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(!result.status.success() && result.stdout.is_empty());
+        let told = String::from_utf8_lossy(&result.stderr);
+        assert!(told.starts_with("BezVPN на этом компьютере ещё не настроен"));
+    }
+    std::fs::remove_dir_all(empty).unwrap();
 }
 
 #[test]
-fn native_probe_reaches_native_entrypoint() {
+fn an_unknown_command_is_named() {
     let result = bez().args(["probe", "telegram"]).output().unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(String::from_utf8_lossy(&result.stdout).contains("service=telegram"));
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("«probe telegram»"));
 }
 
 /// On macOS and Windows the client is always there and this command is real.

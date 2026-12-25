@@ -104,6 +104,11 @@ pub fn available() -> bool {
         || std::env::var_os("BEZ_DESKTOP_STATE_DIR").is_some()
         || system::base_dir().is_ok_and(|root| root.join("state").is_file())
 }
+pub const NOT_SET_UP: &str =
+    "BezVPN на этом компьютере ещё не настроен. Откройте программу BezVPN или выполните: bezvpn setup";
+pub fn set_up() -> bool {
+    state_dir().is_ok_and(|root| root.join("state").is_file())
+}
 pub fn state_dir() -> Result<PathBuf> {
     match std::env::var_os("BEZ_DESKTOP_STATE_DIR") {
         Some(path) if !cfg!(windows) => Ok(path.into()),
@@ -624,8 +629,8 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         _ => Err("invalid native command arguments; see bez help".into()),
     }
 }
-fn help() -> &'static str {
-    "BezVPN — native Rust desktop client\nUsage: bezvpn <command>\n\n  status [--json]          Текущий статус\n  on                      Подключить так, как эта система умеет лучше всего\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  vpn setup                Один раз разрешить полный VPN\n  vpn kill-switch on|off   Без VPN интернет остаётся закрыт\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через BezVPN\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить BezVPN и восстановить сеть\n  remove [--settings]      Удалить программу, с ключом и настройки (Linux, Windows)\n"
+pub fn help() -> &'static str {
+    "BezVPN\nКоманды: bezvpn <команда>\n\n  status [--json]          Текущий статус\n  on                      Подключить так, как эта система умеет лучше всего\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  vpn setup                Один раз разрешить полный VPN\n  vpn kill-switch on|off   Без VPN интернет остаётся закрыт\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через BezVPN\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить BezVPN и восстановить сеть\n  remove [--settings]      Удалить программу, с ключом и настройки (Linux, Windows)\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];

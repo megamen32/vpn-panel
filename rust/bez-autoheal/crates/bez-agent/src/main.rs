@@ -17,7 +17,7 @@ use bez_runtime::lines::{
     plan_check, plan_create, plan_delete, plan_disable, plan_select, plan_update,
 };
 use bez_runtime::{
-    health, EnvironmentNetworkIdentityAdapter, Runtime, RuntimeConfig, XraySelectorAdapter,
+    EnvironmentNetworkIdentityAdapter, Runtime, RuntimeConfig, XraySelectorAdapter,
     XraySupervisorAdapter,
 };
 use bez_telemetry::LogSink;
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Debug, Parser)]
-#[command(name = "bez", about = "Unified low-memory Rust autoheal controller")]
+#[command(name = "bezvpn", about = "Unified low-memory Rust autoheal controller")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -49,19 +49,6 @@ enum Command {
         #[arg(long, default_value_t = web::DEFAULT_WEB_PORT)]
         port: u16,
     },
-    /// Print the current bootstrap state and invariants.
-    Status,
-    /// Explain the probe contract without touching a live route.
-    Probe {
-        #[arg(default_value = "codex")]
-        service: String,
-    },
-    /// Check that the local runtime can be composed.
-    Doctor,
-    /// Show telemetry dimensions and delivery constraints.
-    Telemetry,
-    /// Print the install boundary. Installation is intentionally an adapter step.
-    Install,
     /// Emit the canonical managed hosts block as JSON.
     HostsPlan {
         #[arg(long, default_value = "vusa")]
@@ -74,7 +61,18 @@ enum Command {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> std::process::ExitCode {
+    // Told as it is written: a person reads it in a terminal or in a window.
+    match execute().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn execute() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     if let Some(code) = bez_platform::adapters::windows_launcher::dispatch() {
         std::process::exit(code);
@@ -118,9 +116,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         return Ok(());
     }
+    if arguments.is_empty() || matches!(arguments[0].as_str(), "help" | "--help" | "-h") {
+        print!("{}", native_cli::help());
+        return Ok(());
+    }
     if native_cli::knows(&arguments) {
-        let output =
-            native_cli::execute(&arguments).map_err(|e| -> Box<dyn std::error::Error> { e })?;
+        let output = native_cli::execute(&arguments).map_err(|error| {
+            if native_cli::set_up() {
+                error as Box<dyn std::error::Error>
+            } else {
+                native_cli::NOT_SET_UP.into()
+            }
+        })?;
         print!("{output}");
         return Ok(());
     }
@@ -139,11 +146,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             web_port,
         } => run_agent(observe_only, web_port).await?,
         Command::Serve { port } => serve_desktop(port).await?,
-        Command::Status => print_status()?,
-        Command::Probe { service } => print_probe(&service),
-        Command::Doctor => print_doctor(),
-        Command::Telemetry => print_telemetry(),
-        Command::Install => print_install(),
         Command::HostsPlan { edge, address } => print_hosts_plan(&edge, &address)?,
         Command::SmartRoute { host } => print_smart_route(&host)?,
     }
@@ -186,25 +188,7 @@ fn print_smart_dns_config(arguments: &[String]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-const NOT_SET_UP: &str =
-    "BezVPN на этом компьютере ещё не настроен. Откройте программу BezVPN или выполните: bezvpn setup";
-
 fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
-    if arguments.is_empty() {
-        return Ok(false);
-    }
-    if matches!(
-        arguments.first().map(String::as_str),
-        Some("help" | "--help" | "-h")
-    ) {
-        if arguments[0] == "help" {
-            use clap::CommandFactory;
-            Cli::command().print_help()?;
-            println!();
-            return Ok(true);
-        }
-        return Ok(false);
-    }
     let json_args = arguments.iter().map(String::as_str).collect::<Vec<_>>();
     let force_json = matches!(
         json_args.as_slice(),
@@ -218,24 +202,17 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
     // The program's own tools, read by `Cli`.
     if matches!(
         arguments.first().map(String::as_str),
-        Some(
-            "run"
-                | "serve"
-                | "--help"
-                | "-h"
-                | "help"
-                | "probe"
-                | "doctor"
-                | "hosts-plan"
-                | "smart-route"
-        )
+        Some("run" | "serve" | "hosts-plan" | "smart-route")
     ) {
         return Ok(false);
     }
-    let command = match commands::parse_command(parsed) {
-        Ok(Some(command)) => command,
-        Ok(None) if native_cli::is_command(arguments) => return Err(NOT_SET_UP.into()),
-        Ok(None) | Err(_) => return Ok(false),
+    let command = match commands::parse_command(parsed)? {
+        Some(command) => command,
+        None if native_cli::is_command(arguments) => return Err(native_cli::NOT_SET_UP.into()),
+        None => {
+            let unknown = arguments.join(" ");
+            return Err(format!("нет команды «{unknown}», все команды: bezvpn help").into());
+        }
     };
     match command {
         commands::Command::Version => {
@@ -280,7 +257,7 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
                 }
                 println!("{}", serde_json::to_string_pretty(&value)?);
             } else {
-                return Err(NOT_SET_UP.into());
+                return Err(native_cli::NOT_SET_UP.into());
             }
             Ok(true)
         }
@@ -293,7 +270,7 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
                 };
                 println!("{}", macos_user_cli::telemetry(&dir, action)?);
             } else {
-                return Err(NOT_SET_UP.into());
+                return Err(native_cli::NOT_SET_UP.into());
             }
             Ok(true)
         }
@@ -301,7 +278,7 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
             if let Some(desktop) = native_desktop_snapshot()? {
                 println!("{}", macos_user_cli::proxy_exports(&desktop));
             } else {
-                return Err(NOT_SET_UP.into());
+                return Err(native_cli::NOT_SET_UP.into());
             }
             Ok(true)
         }
@@ -839,11 +816,8 @@ fn bootstrap_state(observe_only: bool) -> State {
 fn native_desktop_state_dir() -> Option<PathBuf> {
     std::env::var_os("BEZ_DESKTOP_STATE_DIR")
         .map(PathBuf::from)
-        .or_else(|| {
-            native_cli::state_dir()
-                .ok()
-                .filter(|dir| dir.join("state").is_file())
-        })
+        .or_else(|| native_cli::state_dir().ok())
+        .filter(|dir| dir.join("state").is_file())
 }
 
 fn native_desktop_snapshot() -> Result<Option<DesktopSnapshot>, Box<dyn std::error::Error>> {
@@ -871,47 +845,7 @@ fn print_status() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    let state = bootstrap_state(true);
-    let config = RuntimeConfig::default();
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "health": health(&state, &config),
-            "state": state,
-        }))?
-    );
-    Ok(())
-}
-
-fn print_probe(service: &str) {
-    println!("service={service}");
-    println!("probe classes: tcp, tls, http, codex_upload, telegram_mtproto");
-    println!("codex_upload: stream bounded 16 KiB chunks; expected unauthenticated status 401");
-    println!("rule: probe failure is not a user stream disconnect");
-}
-
-fn print_doctor() {
-    println!("ok: one bounded event loop");
-    println!("ok: active path and candidate scouting are separate");
-    println!("ok: state transitions are pure and generation guarded");
-    println!("ok: selector changes require acknowledgement and have rollback");
-    println!("ok: telemetry is bounded in RAM and must use a capped spool");
-    println!("next: wire real selector/probe/network adapters through bez-runtime");
-}
-
-fn print_telemetry() {
-    println!("dimensions: node, network_kind, interface, candidate, generation, probe_kind");
-    println!("network profiles are isolated: wired, wifi, cellular4g, cellular5g, unknown");
-    println!("events: probe results, stream disconnects, selector switches, rollback");
-    println!("delivery: bounded ring -> batch -> OTLP/HTTPS; capped JSONL spool on failure");
-}
-
-fn print_install() {
-    println!("install boundary: one bez-agent service plus one thin bez CLI socket client");
-    println!(
-        "platform adapters: Clash/sing-box, systemd/container supervisor, OS network identity"
-    );
-    println!("migration order: shadow -> Codex probe -> selector adapter -> Ubuntu/HAOS cutover");
+    Err(native_cli::NOT_SET_UP.into())
 }
 
 #[cfg(test)]

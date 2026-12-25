@@ -80,12 +80,12 @@ impl fmt::Display for CommandParseError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingArgument { command, expected } => {
-                write!(formatter, "bez {command}: expected {expected}")
+                write!(formatter, "bezvpn {command}: expected {expected}")
             }
             Self::UnexpectedArguments { command, arguments } => {
                 write!(
                     formatter,
-                    "bez {command}: unexpected arguments {arguments:?}"
+                    "bezvpn {command}: unexpected arguments {arguments:?}"
                 )
             }
             Self::InvalidValue {
@@ -94,7 +94,7 @@ impl fmt::Display for CommandParseError {
                 expected,
             } => write!(
                 formatter,
-                "bez {command}: invalid value {value:?}, expected {expected}"
+                "bezvpn {command}: invalid value {value:?}, expected {expected}"
             ),
         }
     }
