@@ -28,7 +28,7 @@ say() { printf '\n== %s\n' "$*"; }
 fail() {
   echo "FAILED: $*" >&2
   tail -n 40 "$HOME"/Library/Logs/BezVPN*.log "$work"/*.log >&2 2>/dev/null || true
-  cat "$state/update-state.json" >&2 2>/dev/null || true
+  "$bez" auto-update status >&2 2>/dev/null || true
   launchctl list | grep bezrabotnyi >&2 || true
   exit 1
 }
@@ -91,6 +91,12 @@ printf 'enabled=0\n' > "$state/auto-update"
 printf '{"schema":"bez.native.client.v1","baseUrl":"https://%s","configToken":"%s","version":"1.4.4"}' "$host" "$token" > "$state/native-client.json"
 from_site 'api/user/client-xray-config?mode=all' "$state/config.json"
 cp "$state/config.json" "$state/config-base.json"; chmod 600 "$state"/*.json
+# Its engine is a service of its own, described like this.
+service=com.bezrabotnyi.bez
+node -e 'const [Label, engine, config, log] = process.argv.slice(1); console.log(JSON.stringify({Label, ProgramArguments: [engine, "run", "-config", config], RunAtLoad: true, KeepAlive: true, StandardOutPath: log, StandardErrorPath: log}))' \
+  "$service" "$state/bin/xray" "$state/config.json" "$HOME/Library/Logs/BezVPN.log" > "$work/engine.json"
+mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+plutil -convert xml1 -o "$HOME/Library/LaunchAgents/$service.plist" "$work/engine.json"
 "$runtime/bez" runtime bootstrap "$runtime" || fail "1.4.4 does not set itself up"
 soon 30 page_is "$before" || fail "this page is not the one of 1.4.4"
 "$bez" connection local || fail "1.4.4 does not connect"
