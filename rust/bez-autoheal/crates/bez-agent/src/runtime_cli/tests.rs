@@ -1,3 +1,6 @@
+#[cfg(windows)]
+use std::io::Write;
+
 #[cfg(not(windows))]
 #[test]
 fn gui_mutation_lock_covers_direct_writers_without_nested_install_lock() {
