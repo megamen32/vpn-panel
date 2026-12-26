@@ -58,7 +58,8 @@ function curl() {
   }
   if (place === "bezvpn") return file(path.join("releases", ...rest));
   if (rest[0] === "version") return answer(200, JSON.stringify({ version }));
-  return file(path.join("channels", rest[1], "current.json"));
+  const step = rest[1].startsWith("macos-") && !address.searchParams.has("from");
+  return file(path.join("channels", rest[1], step ? "bridge.json" : "current.json"));
 }
 mkdirSync(world, { recursive: true });
 path.basename(process.argv[1]) === "gh" ? gh() : curl();

@@ -18,6 +18,14 @@ pub const PLATFORMS: [(&str, &str); 4] = [
 ];
 pub const LINUX: [(&str, &str); 2] = [("linux-x64", "Linux x64"), ("linux-arm64", "Linux ARM64")];
 
+/// A Mac with 1.4.4 cannot install a version with other root programs by its
+/// button. This one, built with its root programs, teaches it to.
+/// REMOVE_AFTER(2027-06-30)
+pub const STEP: &str = "1.4.5";
+/// Where the site keeps that version for Macs that do not say their own one.
+/// The panel knows this name too: `rust/bez-panel-server/src/runtime.rs`.
+pub const STEP_POINTER: &str = "bridge.json";
+
 /// The version that brought Linux and the signed lists of files.
 pub fn has_signed_lists(version: &str) -> bool {
     version == "1.5.0" || newer(version, "1.5.0")

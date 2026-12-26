@@ -2,10 +2,11 @@
 //! give it. The first step changes nothing that anybody takes yet, so it may
 //! stop and be repeated; the second one only turns pointers.
 use crate::signing::Result;
-use crate::PLATFORMS as OLDER;
+use crate::{PLATFORMS as OLDER, STEP, STEP_POINTER};
 use bez_platform::policy::release::{file_name, PLATFORMS, PROGRAMS};
 use bez_platform::release_files::hash;
 use serde::Deserialize;
+use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -87,6 +88,30 @@ fn older_name(platform: &str, program: &str) -> String {
         ""
     };
     format!("{program}{ending}")
+}
+/// Macs with 1.4.4 need 1.4.5 before anything newer, so the site goes on giving
+/// it to them. Refuses when it was never given: they would be left behind.
+/// REMOVE_AFTER(2027-06-30)
+pub fn keep_the_step(folders: &Folders) -> Result<()> {
+    let kept = OLDER
+        .iter()
+        .filter(|(platform, _)| platform.starts_with("macos-"))
+        .map(|(platform, name)| (folders.channels.join(platform), name))
+        .filter(|(channel, _)| channel.join(STEP_POINTER).symlink_metadata().is_err())
+        .map(|(channel, name)| {
+            let given = fs::read(channel.join("current.json")).unwrap_or_default();
+            let known = serde_json::from_slice::<Value>(&given).unwrap_or_default();
+            if known["version"] == STEP {
+                Ok((channel.join(STEP_POINTER), given))
+            } else {
+                Err(format!(
+                    "сначала выпустите {STEP} для {name}: без неё такие компьютеры с 1.4.4 останутся на старой версии"
+                ))
+            }
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    kept.iter()
+        .try_for_each(|(pointer, manifest)| replace(pointer, manifest))
 }
 /// Everything lies on the site, nothing is given yet.
 pub fn lay_out(folders: &Folders, ready: &Ready) -> Result<()> {
@@ -176,6 +201,37 @@ mod tests {
         write(signed.join("files/same"), "same");
         write(signed.join("files").join(version), version);
         (built, signed)
+    }
+
+    #[test]
+    fn macs_with_1_4_4_are_not_left_without_the_version_they_need_first() {
+        let root = std::env::temp_dir().join(format!("bez-step-{}", std::process::id()));
+        let folders = Folders {
+            installers: root.join("installers"),
+            channels: root.join("channels"),
+            releases: root.join("releases"),
+            version_file: root.join("version.env"),
+        };
+        let file = |mac: &str, name: &str| folders.channels.join(mac).join(name);
+        let given = |version: &str| format!("{{\"version\":\"{version}\"}}");
+        let kept = |mac| fs::read_to_string(file(mac, STEP_POINTER)).ok();
+        // Never released, and released for one kind of Mac only.
+        for ready in ["macos-arm64", "macos-x64"] {
+            assert!(keep_the_step(&folders).is_err());
+            assert_eq!(kept("macos-arm64"), None);
+            write(file(ready, "current.json"), &given(STEP));
+        }
+        keep_the_step(&folders).unwrap();
+        // The next versions take the usual place, the step stays.
+        for next in ["1.5.0", "1.5.1"] {
+            for mac in ["macos-arm64", "macos-x64"] {
+                write(file(mac, "current.json"), &given(next));
+            }
+            keep_the_step(&folders).unwrap();
+            assert_eq!(kept("macos-arm64"), Some(given(STEP)));
+            assert_eq!(kept("macos-x64"), Some(given(STEP)));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

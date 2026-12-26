@@ -41,11 +41,18 @@ export function registerNativeRuntimeRoutes(app: FastifyInstance, deps: {
 }) {
   const root = resolve(deps.root || process.env.BEZ_NATIVE_RUNTIMES_DIR || join(process.cwd(), "native-runtimes"));
   const verified = new Map<string, string>();
-  async function load(platform: string, commit?: string) {
+  // A Mac before 1.4.5 cannot install a version with other root programs by its
+  // button: it gets 1.4.5 first. Since 1.4.5 a client says which version asks.
+  // REMOVE_AFTER(2027-06-30), the same in rust/bez-panel-server/src/runtime.rs.
+  async function pointer(platform: string, says: boolean) {
+    if (says || !platform.startsWith("macos-")) return "current.json";
+    return await lstat(join(root, platform, "bridge.json")).then(() => "bridge.json", () => "current.json");
+  }
+  async function load(platform: string, commit?: string, says = true) {
     await directory(root);
     const platformRoot = join(root, platform);
     await directory(platformRoot);
-    const current = commit ? null : await readManifest(join(platformRoot, "current.json"));
+    const current = commit ? null : await readManifest(join(platformRoot, await pointer(platform, says)));
     const revision = commit || current!.sourceCommit;
     const release = join(platformRoot, revision);
     await directory(release);
@@ -79,7 +86,7 @@ export function registerNativeRuntimeRoutes(app: FastifyInstance, deps: {
     const input = z.object({platform: z.enum(nativeRuntimePlatforms)}).safeParse(request.params);
     if (!input.success) return reply.code(404).send({error: "unknown runtime platform"});
     try {
-      const {manifest} = await load(input.data.platform);
+      const {manifest} = await load(input.data.platform, undefined, Object.hasOwn(request.query as object, "from"));
       return reply.send(manifest);
     } catch { return reply.code(503).send({error: "complete native runtime is not published"}); }
   });

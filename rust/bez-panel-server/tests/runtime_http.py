@@ -2,7 +2,7 @@
 from pathlib import Path
 from http.client import HTTPConnection
 from urllib.parse import quote
-import os, sys, subprocess, hashlib, json, tempfile
+import os, sys, shutil, subprocess, hashlib, json, tempfile
 
 
 def sql(query):
@@ -50,6 +50,19 @@ with tempfile.TemporaryDirectory(dir=env['PGSYSCONFDIR']) as root:
             assert sql('select last_used_at is not null from subscription_tokens') == 't'
             for name in names:
                 assert get(rev+'/'+name,'fixture',200) == name.encode()
+            # 1.4.5 stays for Macs that cannot install the newest version.
+            step = release.parent/('c'*40)
+            shutil.copytree(release, step)
+            between = {**manifest, 'version':'1.4.5', 'sourceCommit':step.name}
+            for dest in [step/'runtime-manifest.json', release.parent/'bridge.json']:
+                dest.write_text(json.dumps(between))
+            assert json.loads(get('manifest.json','fixture',200)) == between
+            assert json.loads(get('manifest.json?from=1.4.5','fixture',200)) == manifest
+            assert get(step.name+'/bez','fixture',200) == b'bez'
+            (step/'bez').write_bytes(b'bad')
+            get('manifest.json','fixture',503)
+            get('manifest.json?from=1.4.5','fixture',200)
+            (release.parent/'bridge.json').unlink()
             sql('update accounts set enabled=false')
             get('manifest.json','test-sub',401)
             get(rev+'/unknown','fixture',404)

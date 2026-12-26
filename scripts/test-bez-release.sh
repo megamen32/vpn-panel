@@ -80,7 +80,7 @@ release() { "$target/debug/bez-release" "$version" --config "$config" "$@" > "$w
 refused() { # WHAT REASON [ANSWER]
   if release --signatures "${made:-$signed}" <<< "${3:-$version}"; then fail "released: $1"; fi
   grep -qF "$2" "$work/answer" || fail "$1: the reason is not told"
-  [[ -z $(ls -A "$site") ]] && ! grep -q '"isDraft":false' "$RELEASE_WORLD/github.json" || fail "$1: something was given out"
+  [[ $(ls -A "$site") == "${before:-}" ]] && ! grep -q '"isDraft":false' "$RELEASE_WORLD/github.json" || fail "$1: something was given out"
   echo "$1: $(tail -n 1 "$work/answer")"
 }
 
@@ -122,8 +122,15 @@ made=$work/other.json refused "signatures of other files" "подпись не �
 runs success ',"latest":"v1.5.1"'
 refused "a version older than the one people have" "уже получают 1.5.1"
 
+runs success
+refused "a version that leaves Macs with 1.4.4 behind" "сначала выпустите 1.4.5"
+
 say "The connection breaks, then the same command goes on"
+for mac in macos-arm64 macos-x64; do
+  mkdir -p "$site/channels/$mac"; echo '{"version":"1.4.5"}' > "$site/channels/$mac/current.json"
+done
 runs success ',"uploads":5'
+before='channels'
 refused "half of the files" "the connection broke"
 sed -i 's/"uploads":0/"uploads":null/' "$RELEASE_WORLD/github.json"
 release --signatures "$signed" <<< "$version" || fail "the release did not go on"
@@ -134,6 +141,8 @@ say "What people get"
 for platform in linux-x64 macos-arm64 windows-x64; do
   grep -q "\"version\": \"$version\"" "$site/releases/$platform/release.json" || fail "$platform is not given"
 done
+grep -q 1.4.5 "$site/channels/macos-arm64/bridge.json" || fail "Macs with 1.4.4 are left behind"
+grep -q "\"$version\"" "$site/channels/macos-arm64/current.json" || fail "Macs with 1.4.5 are left behind"
 grep -q "Работает на Linux" "$RELEASE_WORLD/github.json" || fail "no words about the version"
 if grep -q "Другое" "$RELEASE_WORLD/github.json"; then fail "inner words went to people"; fi
 [[ $(node -p 'const names=JSON.parse(require("fs").readFileSync(process.argv[1])).release.assets.map(a=>a.name); names.length===new Set(names).size' "$RELEASE_WORLD/github.json") == true ]] || fail "a file was loaded twice"

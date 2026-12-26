@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -18,6 +18,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 
 const NAMES: [&str; 4] = ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"];
+const CURRENT: &str = "current.json";
+const BRIDGE: &str = "bridge.json";
 const MAX: u64 = 128 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -81,21 +83,38 @@ fn receipt(path: &FsPath, platform: &str) -> Option<Manifest> {
     let m = serde_json::from_slice(&bounded(path, 16384)?).ok()?;
     valid(&m, platform).then_some(m)
 }
-fn verified(
-    root: &FsPath,
-    platform: &str,
-    request: Option<(&str, &str)>,
-) -> Option<(Manifest, Option<Vec<u8>>)> {
+/// What to give: the version of this pointer, or one program of a version.
+#[derive(Clone, Copy)]
+enum Wanted<'a> {
+    Version(&'a str),
+    Program(&'a str, &'a str),
+}
+/// The pointer to the version that this client can install. A Mac before 1.4.5
+/// cannot install a version with other root programs, so it gets 1.4.5 first,
+/// and since 1.4.5 a client says which version asks.
+/// REMOVE_AFTER(2027-06-30)
+fn pointer(platform: &str, query: Option<&str>, bridge: bool) -> &'static str {
+    let says = query
+        .unwrap_or_default()
+        .split('&')
+        .any(|part| part.starts_with("from="));
+    if bridge && platform.starts_with("macos-") && !says {
+        BRIDGE
+    } else {
+        CURRENT
+    }
+}
+fn verified(root: &FsPath, platform: &str, request: Wanted) -> Option<(Manifest, Option<Vec<u8>>)> {
     let base = root.join(platform);
     if !root.symlink_metadata().ok()?.is_dir() || !base.symlink_metadata().ok()?.is_dir() {
         return None;
     }
-    let current = match request {
-        None => Some(receipt(&base.join("current.json"), platform)?),
-        Some(_) => None,
+    let (current, wanted) = match request {
+        Wanted::Version(pointer) => (Some(receipt(&base.join(pointer), platform)?), None),
+        Wanted::Program(revision, name) => (None, Some((revision, name))),
     };
-    let revision = request
-        .map(|(rev, _)| rev)
+    let revision = wanted
+        .map(|(revision, _)| revision)
         .or_else(|| current.as_ref().map(|m| m.source_commit.as_str()))?;
     let dir = base.join(revision);
     if !dir.symlink_metadata().ok()?.is_dir() {
@@ -118,7 +137,7 @@ fn verified(
         {
             return None;
         }
-        Some(if request.is_some_and(|(_, file)| file == name) {
+        Some(if wanted.is_some_and(|(_, file)| file == name) {
             Some(bytes)
         } else {
             selected
@@ -187,6 +206,7 @@ async fn serve(
     c: Shared,
     h: HeaderMap,
     platform: String,
+    query: Option<String>,
     request: Option<(String, String)>,
 ) -> Response {
     match authorized(&c, &h).await {
@@ -224,11 +244,17 @@ async fn serve(
     };
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let (m, bytes) = verified(
-            &c.root,
-            &platform,
-            request.as_ref().map(|(a, b)| (a.as_str(), b.as_str())),
-        )?;
+        let bridge = c
+            .root
+            .join(&platform)
+            .join(BRIDGE)
+            .symlink_metadata()
+            .is_ok();
+        let wanted = match &request {
+            None => Wanted::Version(pointer(&platform, query.as_deref(), bridge)),
+            Some((revision, name)) => Wanted::Program(revision, name),
+        };
+        let (m, bytes) = verified(&c.root, &platform, wanted)?;
         Some(match request {
             None => Json(m).into_response(),
             Some((_, name)) => (
@@ -255,13 +281,38 @@ fn private(response: Response) -> Response {
     )
         .into_response()
 }
-async fn manifest(State(c): State<Shared>, h: HeaderMap, Path(platform): Path<String>) -> Response {
-    private(serve(c, h, platform, None).await)
+async fn manifest(
+    State(c): State<Shared>,
+    h: HeaderMap,
+    Path(platform): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    private(serve(c, h, platform, query, None).await)
 }
 async fn artifact(
     State(c): State<Shared>,
     h: HeaderMap,
     Path((platform, rev, name)): Path<(String, String, String)>,
 ) -> Response {
-    private(serve(c, h, platform, Some((rev, name))).await)
+    private(serve(c, h, platform, None, Some((rev, name))).await)
+}
+
+#[cfg(test)]
+mod tests {
+    // Protects: a Mac that cannot install the newest version by its button is
+    // never shown it, and nobody else is held back.
+    use super::*;
+
+    #[test]
+    fn only_a_mac_that_does_not_say_its_version_gets_the_step_between() {
+        for mac in ["macos-arm64", "macos-x64"] {
+            assert_eq!(pointer(mac, None, true), BRIDGE);
+            assert_eq!(pointer(mac, Some(""), true), BRIDGE);
+            assert_eq!(pointer(mac, Some("x=from=1.4.5"), true), BRIDGE);
+            assert_eq!(pointer(mac, Some("from=1.4.5"), true), CURRENT);
+            assert_eq!(pointer(mac, None, false), CURRENT);
+        }
+        assert_eq!(pointer("windows-x64", None, true), CURRENT);
+        assert_eq!(pointer("linux-x64", None, true), CURRENT);
+    }
 }

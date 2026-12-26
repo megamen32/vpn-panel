@@ -211,7 +211,7 @@ class GeoAdapterTests(unittest.TestCase):
     def test_invalid_json_after_exit_never_signals_a_reaped_process_group(self):
         with tempfile.TemporaryDirectory() as temporary:
             engine = Path(temporary) / "fixture-engine"
-            engine.write_text("#!" + sys.executable + "\nprint('{',flush=True)\n")
+            engine.write_text("#!" + sys.executable + "\nimport sys\nsys.stdin.read()\nprint('{',flush=True)\n")
             engine.chmod(0o700)
             with patch.object(adapter.os, "killpg") as kill:
                 with self.assertRaises(json.JSONDecodeError):

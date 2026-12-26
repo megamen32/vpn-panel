@@ -2,7 +2,7 @@
 //! public addresses that people and installed clients use.
 use crate::{
     has_signed_lists, installer_names, installer_version, list_names, newest, offered_filename,
-    released_version, version, Found, Reading, LINUX, PLATFORMS,
+    released_version, version, Found, Reading, LINUX, PLATFORMS, STEP,
 };
 use bez_platform::policy::release::Place;
 use serde_json::Value;
@@ -36,6 +36,7 @@ impl Places<'_> {
         });
         let version = expected.or(newest(&found)).unwrap_or_default();
         if has_signed_lists(version) {
+            found.extend(self.macs_before_the_step());
             found.extend(self.installers(&LINUX));
             found.extend(attachments(self.github, &release, &LINUX, installer_names));
             let all = [&known[..], &LINUX].concat();
@@ -67,7 +68,7 @@ impl Places<'_> {
             .map(|(platform, name)| {
                 (
                     format!("обновления прежних клиентов для {name}"),
-                    format!("/install/bez/runtime/{platform}/manifest.json"),
+                    format!("/install/bez/runtime/{platform}/manifest.json?from={STEP}"),
                 )
             })
             .chain([("версия на сайте".into(), "/install/bez/version".into())])
@@ -76,6 +77,33 @@ impl Places<'_> {
             place: place.clone(),
             found: json_version(fetch(&format!("{}{path}", self.site), Some(token), false)),
         })
+    }
+    /// Macs that have to install 1.4.5 before anything newer. Nothing to say
+    /// when they are given it.
+    fn macs_before_the_step(&self) -> Vec<Reading> {
+        let Some(token) = self.token else {
+            return Vec::new();
+        };
+        let macs = PLATFORMS.map(|(platform, name)| (platform, name));
+        let macs = macs.iter().filter(|(mac, _)| mac.starts_with("macos-"));
+        together(&macs.collect::<Vec<_>>(), |(platform, name)| Reading {
+            place: format!("переходная {STEP} для {name}"),
+            found: json_version(fetch(
+                &format!("{}/install/bez/runtime/{platform}/manifest.json", self.site),
+                Some(token),
+                false,
+            )),
+        })
+        .into_iter()
+        .filter_map(|reading| match reading.found {
+            Found::Version(version) if version == STEP => None,
+            Found::Version(_) => Some(Reading {
+                found: Found::Missing,
+                ..reading
+            }),
+            _ => Some(reading),
+        })
+        .collect()
     }
     fn signed_lists(&self, platforms: &[(&str, &str)]) -> Vec<Reading> {
         together(platforms, |(platform, name)| Reading {

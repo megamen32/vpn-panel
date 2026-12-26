@@ -9,7 +9,7 @@ use bez_release::publish::{
     archive, artifact, assets, builder, changes, next, source_version, Build, Next,
 };
 use bez_release::signing::{all_for_people, pack, Result, Seal, Signatures};
-use bez_release::site::{give, given, lay_out, Folders, Ready};
+use bez_release::site::{give, given, keep_the_step, lay_out, Folders, Ready};
 use bez_release::{judge, settled, version, Verdict};
 use clap::Parser;
 use serde::Deserialize;
@@ -463,6 +463,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode> {
         built: &built,
         signed: &work.join("signed"),
     };
+    keep_the_step(&site.folders)?;
     say("Загружаю на GitHub");
     upload(&github, &build, &files, &notes)?;
     say("Кладу файлы на сайт");
