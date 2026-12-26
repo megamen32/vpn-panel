@@ -105,37 +105,51 @@ pub(super) fn check_json(root: &Path) -> Result<Value> {
             "classification":if good{"reachable"}else if d.socks_listening{"failed"}else{"proxy-off"},"latencyMs":start.elapsed().as_millis()}]}),
     )
 }
+/// What confirms that a switched route carries traffic. Telegram alone cannot
+/// veto a switch: an exit that answers every other site but not t.me is a
+/// working exit, so a second neutral witness is accepted as well.
+pub(super) const TRAFFIC_WITNESSES: [(&str, &str); 2] = [
+    ("Telegram", "https://t.me/"),
+    ("HTTP", "http://cp.cloudflare.com/generate_204"),
+];
 pub(super) fn check_traffic(root: &Path) -> Result<String> {
     let d = DesktopSnapshot::read(root)?;
     if !d.socks_listening {
         return Err("local Xray is not running".into());
     }
     let proxy = format!("http://127.0.0.1:{}", d.http_port);
-    let r = checked(
-        Path::new("/usr/bin/curl"),
-        &[
-            "-q",
-            "--silent",
-            "--show-error",
-            "--max-time",
-            "8",
-            "--proxy",
-            &proxy,
-            "--output",
-            "/dev/null",
-            "--write-out",
-            "%{http_code}",
-            "https://t.me/",
-        ],
-        None,
-        10,
-    )?;
-    if !r.starts_with(['2', '3']) {
-        return Err(format!("Telegram traffic check failed: HTTP {r}").into());
+    let mut failures = Vec::new();
+    for (label, url) in TRAFFIC_WITNESSES {
+        let probe = checked(
+            Path::new("/usr/bin/curl"),
+            &[
+                "-q",
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "8",
+                "--proxy",
+                &proxy,
+                "--output",
+                "/dev/null",
+                "--write-out",
+                "%{http_code}",
+                url,
+            ],
+            None,
+            10,
+        );
+        match probe {
+            Ok(code) if code.starts_with(['2', '3']) => {
+                return Ok(format!(
+                    "✓ {label}: HTTP {code}\nПроверка завершена успешно\n"
+                ));
+            }
+            Ok(code) => failures.push(format!("{label} traffic check failed: HTTP {code}")),
+            Err(error) => failures.push(format!("{label}: {error}")),
+        }
     }
-    Ok(format!(
-        "✓ Telegram: HTTP {r}\nПроверка завершена успешно\n"
-    ))
+    Err(failures.join("; ").into())
 }
 pub(super) fn balancer_fallback(config: &Value, group: &str) -> Option<String> {
     config["routing"]["balancers"]
@@ -393,4 +407,69 @@ pub(super) fn human_status(root: &Path) -> Result<String> {
     let s = snapshot()?;
     let d = DesktopSnapshot::read(root)?;
     Ok(format!("BezVPN — текущий статус\nСостояние: {}\nПрофиль: {}\nПодключение: {}\nHTTP/HTTPS: 127.0.0.1:{}\nSOCKS: 127.0.0.1:{}\nРежим системного proxy (Global): {}\nEndpoint: {}\nWeb: http://127.0.0.1:28110\n",if d.socks_listening{"запущен"}else{"выключен"},d.profile,s["connectionStatus"].as_str().unwrap_or("не определено"),d.http_port,d.socks_port,d.proxy_mode,d.selected_endpoint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// A local stand-in for the running engine: it answers a plain HTTP
+    /// request with 204 and resets every HTTPS CONNECT, which is exactly what
+    /// an exit that works for everything except Telegram looks like.
+    fn engine(https_resets: bool) -> (PathBuf, TcpListener) {
+        let socks = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socks_port = socks.local_addr().unwrap().port();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http_port = proxy.local_addr().unwrap().port();
+        let root = std::env::temp_dir().join(format!(
+            "bez-traffic-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("state"), "mode=smart\n").unwrap();
+        fs::write(root.join("endpoint"), "us-hysteria2\n").unwrap();
+        fs::write(root.join("proxy-mode"), "mode=socks\n").unwrap();
+        fs::write(
+            root.join("ports"),
+            format!("socks={socks_port}\nhttp={http_port}\n"),
+        )
+        .unwrap();
+        std::thread::spawn(move || {
+            for stream in proxy.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 2048];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                if request.starts_with("CONNECT") {
+                    if https_resets {
+                        drop(stream);
+                        continue;
+                    }
+                    let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+                    let _ = stream.flush();
+                    continue;
+                }
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+                let _ = stream.flush();
+            }
+        });
+        (root, socks)
+    }
+
+    #[test]
+    fn a_route_that_cannot_reach_telegram_still_confirms_through_a_neutral_witness() {
+        let (root, _socks) = engine(true);
+        let result = check_traffic(&root);
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            result.is_ok(),
+            "a working route was refused because t.me failed: {result:?}"
+        );
+    }
 }

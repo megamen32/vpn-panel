@@ -782,9 +782,15 @@ pub fn site_materialize(
             .filter(|tag| allowed.contains(tag))
             .cloned()
             .unwrap_or_else(|| allowed[0].clone());
+        // A group that names a country is served only by that country's exits:
+        // Xray ranks a selector by measurement (or sends traffic to fallbackTag
+        // while the observer is off), never by selector order, so a foreign
+        // route here would move the group to another country's exit.
         let mut selector = preferred.clone();
-        for tag in &allowed {
-            push_unique(&mut selector, tag.clone());
+        if selector.is_empty() {
+            for tag in &allowed {
+                push_unique(&mut selector, tag.clone());
+            }
         }
         let fallback_tag = preferred.first().cloned().unwrap_or(fallback);
         balancers.push(SiteBalancerInput {

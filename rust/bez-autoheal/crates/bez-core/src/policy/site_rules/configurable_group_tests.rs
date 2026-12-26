@@ -54,3 +54,51 @@ fn group_alias_cannot_claim_main_control_or_another_group() {
     })
     .is_err());
 }
+
+/// A group that asks for a country must be served only by that country's
+/// exits. Xray picks a balancer member by measurement (or, with the observer
+/// off, by fallbackTag) — never by selector order — so a foreign route in the
+/// selector is a real leak of the group to the wrong exit.
+#[test]
+fn a_country_group_selects_only_that_countrys_exits() {
+    let outbound = |tag: &str| SiteOutboundInput {
+        tag: tag.to_owned(),
+        protocol: SiteOutboundProtocol::Hysteria2,
+    };
+    let config = SiteRoutingConfig {
+        outbounds: vec![outbound("de-hysteria2"), outbound("us-hysteria2")],
+        balancers: vec![
+            SiteBalancerInput {
+                tag: "bez-de".into(),
+                selector: vec!["de-hysteria2".into()],
+                fallback_tag: Some("de-hysteria2".into()),
+            },
+            SiteBalancerInput {
+                tag: "bez-ai-us".into(),
+                selector: vec!["us-hysteria2".into()],
+                fallback_tag: Some("us-hysteria2".into()),
+            },
+        ],
+        countries: BTreeMap::from([
+            ("de-hysteria2".to_owned(), SiteCountry::parse("de").unwrap()),
+            ("us-hysteria2".to_owned(), SiteCountry::parse("us").unwrap()),
+        ]),
+    };
+    let group: SiteGroup = serde_json::from_value(json!({
+        "id":"ai","name":"AI","domains":["claude.ai"],
+        "country":"us","strategy":"leastping","check":"neutral"
+    }))
+    .unwrap();
+    let policy = SitePolicy {
+        sites: BTreeMap::new(),
+        groups: vec![group],
+    };
+    let out = site_materialize(&config, &policy, "bez-de", None).unwrap();
+    let balancer = out
+        .balancers
+        .iter()
+        .find(|b| b.tag == "bez-user-ai")
+        .expect("group balancer");
+    assert_eq!(balancer.selector, vec!["us-hysteria2".to_string()]);
+    assert_eq!(balancer.fallback_tag.as_deref(), Some("us-hysteria2"));
+}
