@@ -235,6 +235,9 @@ jobs:
           sudo apt-get update --quiet
           sudo apt-get install --yes --quiet --no-install-recommends google-chrome-stable:arm64
           dpkg-query -W -f='Installed Chrome package: ${Version}\n' google-chrome-stable:arm64
+          # The package adds this source itself, with a key of its own, and apt
+          # refuses to read one source under two keys.
+          sudo rm /etc/apt/sources.list.d/bezvpn-ci-chrome.list
 
       - name: Check native browser and architecture
         env:

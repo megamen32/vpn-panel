@@ -15,6 +15,7 @@ on:
       - "tests/fixtures/windows-native-readiness.ps1"
       - "tests/fixtures/windows-native-search-identity.ps1"
       - "tests/windows-native-readiness.test.ts"
+      - "src/bez-version.ts"
       - "src/windows-*.ts"
       - "src/bez-native-runtime.ts"
       - "config/**"
