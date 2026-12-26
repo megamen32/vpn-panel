@@ -1019,10 +1019,27 @@ let latestEndpointChecks = new Map();
 let latestEndpointChecksKey = "";
 let profilePending = false;
 let stopPending = false;
+// What was asked while another change was under way. Only the last exit waits,
+// and nothing overtakes a stop: the same rule as in the tray.
+function queuedChange(waiting, asked) {
+  if (waiting && waiting.stop) return waiting;
+  return asked.stop || asked.exit ? asked : waiting;
+}
+function changeQueue(waiting = null) {
+  return {
+    ask(change) { waiting = queuedChange(waiting, change); return waiting; },
+    take() { const next = waiting; waiting = null; return next; },
+    willStop: () => Boolean(waiting && waiting.stop),
+  };
+}
+const nextChange = changeQueue();
+const stopControls = '#off, [data-connection="off"]';
+const exitControls = '[data-endpoint], #endpoint-select, #endpoint-apply, .endpoint-strategy';
 function setBusy(value) {
+  const stopAsked = stopPending || nextChange.willStop();
   document.querySelectorAll("button, select").forEach(function (node) {
-    const stop = node.matches('#off, [data-connection="off"]');
-    node.disabled = value && !(stop && profilePending && !stopPending);
+    const waits = changingConnection && !stopAsked && node.matches(stopControls + ", " + exitControls);
+    node.disabled = value && !waits;
   });
   if (!value) document.getElementById("update-apply").disabled = updating;
   applyDesktopCapabilities(undefined, value);
@@ -2521,7 +2538,14 @@ async function mutate(path, body, pending) {
   const connectionAction = ["/api/profile", "/api/connection"].includes(path);
   const profile = path === "/api/profile";
   const stop = path === "/api/off" || (path === "/api/connection" && body.mode === "off");
-  if (changingConnection && !(profilePending && stop && !stopPending)) return;
+  if (changingConnection && !(profilePending && stop && !stopPending)) {
+    const next = nextChange.ask({path, body, pending, stop, exit: path === "/api/endpoint"});
+    setBusy(true);
+    if (next) sectionNotice("connection-notice", next.stop ? "Выключу сразу после текущего изменения." : "Следом сменю выход.", false);
+    return;
+  }
+  if (stop) nextChange.take();
+  let failed = false;
   const showNotice = connectionAction || stop ? (message, error) => sectionNotice("connection-notice", message, error) : notice;
   const epoch = ++statusEpoch;
   if (profile) profilePending = true;
@@ -2534,20 +2558,23 @@ async function mutate(path, body, pending) {
     if (path === "/api/endpoint") document.getElementById("endpoint-select").dataset.dirty = "false";
     if (epoch === statusEpoch) { render(data.status); showNotice(data.message, false); }
   }
-  catch (error) { if (epoch === statusEpoch) { if (current) render(current); showNotice(error.message, true); } }
+  catch (error) { failed = true; if (epoch === statusEpoch) { if (current) render(current); showNotice(error.message, true); } }
   finally {
     if (profile) profilePending = false;
     if (stop) stopPending = false;
     changingConnection = profilePending || stopPending;
+    const next = changingConnection ? null : nextChange.take();
     setBusy(changingConnection);
     if (!changingConnection && epoch !== statusEpoch) refresh();
+    // After a failure the person looks first, but a stop is a stop.
+    if (next && (next.stop || !failed)) mutate(next.path, next.body, next.pending);
   }
 }
 document.querySelectorAll(".mode-tab[data-connection]").forEach(function (button) {
   button.addEventListener("click", function () {
     const connection = button.dataset.connection;
     updateView = false;
-    if (button.getAttribute("aria-selected") === "true" && current) { render(current); return; }
+    if (!changingConnection && button.getAttribute("aria-selected") === "true" && current) { render(current); return; }
     mutate("/api/connection", {mode: connection}, "Переключение подключения…");
   });
 });
@@ -2582,7 +2609,7 @@ document.getElementById("candidate-list").addEventListener("click", function (ev
   const button = event.target.closest("button[data-endpoint]");
   if (!button || !current) return;
   const tag = button.dataset.endpoint;
-  if (current.endpoint.mode === "manual" && current.endpoint.selected === tag) return;
+  if (!changingConnection && current.endpoint.mode === "manual" && current.endpoint.selected === tag) return;
   document.getElementById("endpoint-select").dataset.dirty = "false";
   mutate("/api/endpoint", {endpoint: tag}, "Закрепляю маршрут " + tag + "…");
 });

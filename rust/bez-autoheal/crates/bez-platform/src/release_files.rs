@@ -58,13 +58,14 @@ pub const TEST_BUILD: &str = "# this build trusts the key of a test";
 pub fn published() -> Vec<String> {
     keys(KEYS).iter().map(|key| hex(key)).collect()
 }
-/// The keys of this build. A test build adds its own one at compile time.
+/// The keys of this build. A test build trusts only the one it was given at
+/// compile time, so a version published for people never gets into a test.
 pub fn trusted() -> Vec<Vec<u8>> {
-    let (test, remark) = match option_env!("BEZ_TEST_RELEASE_KEY") {
+    let (text, remark) = match option_env!("BEZ_TEST_RELEASE_KEY") {
         Some(key) => (key, TEST_BUILD),
-        None => ("", ""),
+        None => (KEYS, ""),
     };
-    [KEYS, test, remark].into_iter().flat_map(keys).collect()
+    [text, remark].into_iter().flat_map(keys).collect()
 }
 pub fn trusted_names() -> Vec<String> {
     trusted().iter().map(|key| hex(key)).collect()

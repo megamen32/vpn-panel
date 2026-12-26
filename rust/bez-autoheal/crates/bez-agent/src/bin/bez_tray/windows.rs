@@ -1,5 +1,6 @@
 //! Win32 notification-area renderer for the same menu and HTTP owner as macOS.
 //! Opening the tray only reads the local API; mutations require a menu click.
+use super::commands::{is_probe, Turn};
 use super::http::{self, ActionOutcome, Client};
 use super::registration::{self, Command};
 use bez_platform::{
@@ -32,6 +33,7 @@ enum Work {
 enum Event {
     Snapshot(Result<DesktopTraySnapshot, String>),
     Action(Result<ActionOutcome, String>),
+    Probe(Result<ActionOutcome, String>),
 }
 struct State {
     hwnd: Hwnd,
@@ -48,7 +50,7 @@ struct State {
     api_error: Option<String>,
     last_action: Option<String>,
     action_failed: bool,
-    busy: bool,
+    turn: Turn,
     menu_open: bool,
     sender: Sender<Work>,
     receiver: Receiver<Event>,
@@ -107,7 +109,9 @@ fn nodes(state: &State) -> Vec<DesktopMenuNode> {
                 local_node("windows-quit", "Закрыть значок", "quit"),
             ]
         });
-    if let Some(message) = state.api_error.as_ref().or(state.last_action.as_ref()) {
+    let said = state.turn.says();
+    let last = || state.last_action.as_deref();
+    if let Some(message) = state.api_error.as_deref().or(said).or_else(last) {
         nodes.insert(
             0,
             DesktopMenuNode {
@@ -122,15 +126,17 @@ fn nodes(state: &State) -> Vec<DesktopMenuNode> {
             },
         );
     }
-    fn availability(nodes: &mut [DesktopMenuNode], unavailable: bool, busy: bool) {
+    fn availability(nodes: &mut [DesktopMenuNode], usable: &impl Fn(&Value) -> bool) {
         for node in nodes {
-            if node.payload.is_some() && (unavailable || busy) {
+            if node.payload.as_ref().is_some_and(|choice| !usable(choice)) {
                 node.enabled = false;
             }
-            availability(&mut node.children, unavailable, busy);
+            availability(&mut node.children, usable);
         }
     }
-    availability(&mut nodes, state.api_error.is_some(), state.busy);
+    availability(&mut nodes, &|choice| {
+        state.api_error.is_none() && state.turn.accepts(choice)
+    });
     nodes
 }
 fn receipt(state: &State) -> Result<(), String> {
@@ -142,7 +148,7 @@ fn receipt(state: &State) -> Result<(), String> {
         "buttonWindowVisible":Value::Null,"visibility":"notification-area-or-overflow",
         "title":title(state),"tooltip":tooltip(state),"apiConnected":state.snapshot.is_some()&&state.api_error.is_none(),
         "connection":state.snapshot.as_ref().map(|s|&s.connection),"clientVersion":state.snapshot.as_ref().map(|s|&s.client_version),
-        "busy":state.busy,"menuOpen":state.menu_open,"menu":nodes(state),"lastAction":state.last_action,"lastActionFailed":state.action_failed});
+        "busy":state.turn.changing,"probing":state.turn.probing,"menuOpen":state.menu_open,"menu":nodes(state),"lastAction":state.last_action,"lastActionFailed":state.action_failed});
     os::atomic_write(&receipt_path()?, body.to_string().as_bytes())
 }
 pub fn inspect() -> Result<(), String> {
@@ -246,26 +252,39 @@ fn worker(client: Client, hwnd: isize, rx: Receiver<Work>, tx: Sender<Event>) {
         return;
     }
     // The action runs on its own thread so the stages of the change show.
-    let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let running = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     loop {
-        let interval = http::poll_interval(running.load(std::sync::atomic::Ordering::Acquire));
+        let active = running.load(std::sync::atomic::Ordering::Acquire) != 0;
+        let interval = http::poll_interval(active);
         match rx.recv_timeout(interval) {
             Ok(Work::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Ok(Work::Action(payload)) => {
-                running.store(true, std::sync::atomic::Ordering::Release);
+                running.fetch_add(1, std::sync::atomic::Ordering::Release);
                 let (tx, running) = (tx.clone(), std::sync::Arc::clone(&running));
                 std::thread::spawn(move || {
+                    let probe = is_probe(&payload);
                     let result = client.action(payload);
-                    running.store(false, std::sync::atomic::Ordering::Release);
-                    post(&tx, hwnd, Event::Action(result));
+                    running.fetch_sub(1, std::sync::atomic::Ordering::Release);
+                    let event = if probe { Event::Probe } else { Event::Action };
+                    post(&tx, hwnd, event(result));
                     post(&tx, hwnd, Event::Snapshot(client.snapshot()));
                 });
             }
             Ok(Work::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if !post(&tx, hwnd, Event::Snapshot(client.snapshot())) {
+        let active = running.load(std::sync::atomic::Ordering::Acquire) != 0;
+        if !post(&tx, hwnd, Event::Snapshot(client.observe(active))) {
             return;
         }
+    }
+}
+/// Sends what the turn starts, and forgets the answer to the previous choice.
+fn proceed(state: &mut State, step: impl FnOnce(Turn) -> (Turn, Option<Value>)) {
+    let (turn, start) = step(std::mem::take(&mut state.turn));
+    state.turn = turn;
+    if let Some(payload) = start {
+        state.last_action = None;
+        let _ = state.sender.send(Work::Action(payload));
     }
 }
 unsafe fn drain_events() {
@@ -282,15 +301,26 @@ unsafe fn drain_events() {
                     state.api_error = None;
                 }
                 Event::Snapshot(Err(error)) => state.api_error = Some(error),
+                Event::Probe(result) => {
+                    state.turn = std::mem::take(&mut state.turn).probed();
+                    if let Err(error) = result {
+                        state.last_action = Some(format!("Проверка: {error}"));
+                        state.action_failed = true;
+                    }
+                }
                 Event::Action(Ok(ActionOutcome::Complete(message))) => {
-                    state.busy = false;
                     state.last_action = Some(message);
                     state.action_failed = false;
+                    proceed(state, |turn| turn.changed(false));
                 }
                 Event::Action(Err(error)) => {
-                    state.busy = false;
                     state.last_action = Some(error);
                     state.action_failed = true;
+                    proceed(state, |turn| turn.changed(true));
+                }
+                // Nobody has to agree to a change that a stop follows.
+                Event::Action(Ok(ActionOutcome::Confirmation { .. })) if state.turn.will_stop() => {
+                    proceed(state, |turn| turn.changed(false))
                 }
                 Event::Action(Ok(ActionOutcome::Confirmation {
                     payload,
@@ -318,15 +348,14 @@ unsafe fn drain_events() {
         STATE.with(|slot| {
             if let Some(state) = slot.borrow_mut().as_mut() {
                 if approved {
-                    state.busy = true;
                     let _ = state.sender.send(Work::Action(http::confirmed_payload(
                         payload,
                         &confirmation,
                     )));
                 } else {
-                    state.busy = false;
                     state.last_action = Some("Действие отменено".into());
                     let _ = state.sender.send(Work::Refresh);
+                    proceed(state, |turn| turn.changed(false));
                 }
             }
         });
@@ -445,11 +474,7 @@ unsafe fn popup(hwnd: Hwnd) {
             if let Some(payload) = node.payload {
                 STATE.with(|slot| {
                     if let Some(s) = slot.borrow_mut().as_mut() {
-                        if !s.busy {
-                            s.busy = true;
-                            s.last_action = None;
-                            let _ = s.sender.send(Work::Action(payload));
-                        }
+                        proceed(s, |turn| turn.choose(&payload));
                     }
                 });
             }
@@ -609,7 +634,7 @@ pub fn run(client: Client) -> Result<(), String> {
             api_error: None,
             last_action: None,
             action_failed: false,
-            busy: false,
+            turn: Turn::default(),
             menu_open: false,
             sender: work_tx,
             receiver: event_rx,

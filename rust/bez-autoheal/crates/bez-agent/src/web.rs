@@ -189,12 +189,56 @@ async fn perform_desktop_action(
     perform_desktop_action_guarded(payload, state, csrf_token, None).await
 }
 
+/// A check of the exits changes nothing and has a turn of its own, so the
+/// person can switch BezVPN off or choose another exit while it runs.
+async fn check_exits(
+    payload: serde_json::Value,
+    state: Arc<RwLock<State>>,
+    csrf_token: &str,
+    consent_key: Option<String>,
+) -> WebResponse {
+    let before = match desktop_state(Arc::clone(&state), csrf_token).await {
+        Ok(snapshot) => snapshot,
+        Err(response) => return response,
+    };
+    if let Err(code) = native::validate_action(&payload, &before, &v1_contract()) {
+        return action_error_response(code);
+    }
+    if consent_key
+        .as_ref()
+        .is_some_and(|key| !support::still_active(key))
+    {
+        return WebResponse::new(
+            StatusCode::Forbidden,
+            ContentType::Json,
+            "{\"code\":\"support_consent_expired\",\"error\":\"Согласие на помощь отозвано\"}",
+        );
+    }
+    let response = operations::run_diagnostics(
+        "/api/diagnostics/run",
+        &serde_json::json!({}),
+        state,
+        csrf_token,
+    )
+    .await;
+    if response.status != StatusCode::Ok {
+        return response;
+    }
+    let mut result = json_output(&response.body);
+    result["operation"] =
+        json_output(&legacy::diagnostics("/api/diagnostics?network=current").body);
+    WebResponse::new(StatusCode::Ok, ContentType::Json, result.to_string())
+}
+
 async fn perform_desktop_action_guarded(
     payload: serde_json::Value,
     state: Arc<RwLock<State>>,
     csrf_token: &str,
     consent_key: Option<String>,
 ) -> WebResponse {
+    if payload["action"] == "check" {
+        return check_exits(payload, state, csrf_token, consent_key).await;
+    }
     let _guard = match NATIVE_ACTION_LOCK.try_lock() {
         Ok(guard) => guard,
         Err(_) => return WebResponse::new(StatusCode::Conflict, ContentType::Json,
@@ -207,41 +251,12 @@ async fn perform_desktop_action_guarded(
     if let Err(code) = native::validate_action(&payload, &before, &v1_contract()) {
         return action_error_response(code);
     }
-    if payload["action"] == "check" {
-        if consent_key
-            .as_ref()
-            .is_some_and(|key| !support::still_active(key))
-        {
-            return WebResponse::new(
-                StatusCode::Forbidden,
-                ContentType::Json,
-                "{\"code\":\"support_consent_expired\",\"error\":\"Согласие на помощь отозвано\"}",
-            );
-        }
-        let response = operations::run_diagnostics(
-            "/api/diagnostics/run",
-            &serde_json::json!({}),
-            state,
-            csrf_token,
-        )
-        .await;
-        if response.status != StatusCode::Ok {
-            return response;
-        }
-        let mut result = json_output(&response.body);
-        result["operation"] =
-            json_output(&legacy::diagnostics("/api/diagnostics?network=current").body);
-        return WebResponse::new(StatusCode::Ok, ContentType::Json, result.to_string());
-    }
     let mut arguments = match native::arguments(&payload) {
         Ok(arguments) => arguments,
         Err(code) => return action_error_response(code),
     };
     if payload["confirmation"] == "hosts-unverified" {
         arguments.push("--accept-unverified".into());
-    }
-    if payload["action"] == "check" {
-        arguments.push("--json".into());
     }
     let queued_upgrade = payload["action"] == "upgrade";
     if queued_upgrade {

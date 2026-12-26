@@ -502,3 +502,19 @@ async fn serves_v1_contract_state_session_and_guarded_action() {
     let _ = shutdown.send(());
     task.await.expect("server task").expect("server result");
 }
+
+/// A change holds the lock here. The action with a needless value goes no
+/// further than the validation, so nothing happens on this machine.
+#[tokio::test]
+async fn a_check_of_the_exits_does_not_wait_for_a_change() {
+    let _change = NATIVE_ACTION_LOCK.lock().await;
+    let code = |action: &str| {
+        let payload = serde_json::json!({"action": action, "value": "needless"});
+        async move {
+            let state = Arc::new(RwLock::new(test_state()));
+            json_output(&perform_desktop_action(payload, state, "csrf").await.body)["code"].clone()
+        }
+    };
+    assert_ne!(code("check").await, "operation_busy");
+    assert_eq!(code("off").await, "operation_busy");
+}

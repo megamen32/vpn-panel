@@ -28,10 +28,12 @@ use macos as system;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::forget_old_updater;
 use serde_json::{json, Value};
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(not(windows))]
+use std::{fs::OpenOptions, io::Write};
 use system::{ensure_service, loaded, stop_service};
 #[cfg(windows)]
 use windows as system;

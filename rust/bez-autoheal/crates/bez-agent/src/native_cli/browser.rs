@@ -330,6 +330,7 @@ fn create_registration_parent(path: &Path) -> Result<()> {
         }
     }
     for directory in missing.into_iter().rev() {
+        #[cfg_attr(windows, allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {

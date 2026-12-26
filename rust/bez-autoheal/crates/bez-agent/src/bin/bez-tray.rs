@@ -1,7 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! Native, read-only-on-startup desktop tray for the shared BezVPN API.
 //! Network changes happen only after a menu click and through the API owner.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 #[path = "bez_tray/commands.rs"]
 mod commands;
 #[path = "bez_tray/http.rs"]

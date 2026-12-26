@@ -15,7 +15,7 @@ use core_foundation::number::CFNumber;
 use core_foundation::propertylist;
 use core_foundation::string::{CFString, CFStringRef};
 use serde_json::{json, Value};
-use std::os::raw::{c_int, c_void};
+use std::os::raw::c_int;
 use std::ptr::{null, null_mut};
 use system_configuration_sys::dynamic_store::{SCDynamicStoreCopyValue, SCDynamicStoreCreate};
 use system_configuration_sys::network_configuration::*;
