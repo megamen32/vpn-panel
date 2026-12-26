@@ -93,7 +93,7 @@ from_site 'api/user/client-xray-config?mode=all' "$state/config.json"
 cp "$state/config.json" "$state/config-base.json"; chmod 600 "$state"/*.json
 "$runtime/bez" runtime bootstrap "$runtime" || fail "1.4.4 does not set itself up"
 soon 30 page_is "$before" || fail "this page is not the one of 1.4.4"
-"$bez" connection local --unverified || fail "1.4.4 does not connect"
+"$bez" connection local || fail "1.4.4 does not connect"
 soon 40 through_proxy || fail "no page opens through 1.4.4"
 kept=$(settings) old_page=$(process_of bez-web) old_tray=$(process_of bez-tray)
 [[ $old_page && $old_tray ]] || fail "1.4.4 does not run as a service"
