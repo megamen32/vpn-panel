@@ -61,10 +61,8 @@ fn public_1_5_package_selects_all_six_platforms() {
         ("linux-x64", "BezVPN-1.5.0-linux-x64.tar.gz"),
         ("linux-arm64", "BezVPN-1.5.0-linux-arm64.tar.gz"),
     ];
-    let root = std::env::temp_dir().join(format!(
-        "bez-http-1-5-all-platforms-{}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("bez-http-1-5-all-platforms-{}", std::process::id()));
     let dir = root.join("1.5.0");
     fs::create_dir(&root).unwrap();
     fs::create_dir(&dir).unwrap();
