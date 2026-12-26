@@ -48,8 +48,8 @@ fn ask(origin: &str, address: &str, body: &Value) -> Result<Account> {
         "url = \"{address}\"\nheader = \"Content-Type: application/json\"\ndata = \"{}\"\nwrite-out = \"\\n%{{http_code}}\"\n",
         body.to_string().replace('\\', "\\\\").replace('"', "\\\"")
     );
-    let answer = checked(
-        Path::new("/usr/bin/curl"),
+    // A code works once, so it is sent again only if the site has not seen it.
+    let answer = curl(
         &[
             "-q",
             "--config",
@@ -67,7 +67,9 @@ fn ask(origin: &str, address: &str, body: &Value) -> Result<Account> {
         ],
         Some(request.as_bytes()),
         23,
+        never_arrived,
     )
+    .and_then(said)
     .map_err(|_| refusal(None, None))?;
     let (body, status) = answer.rsplit_once('\n').unwrap_or(("", &answer));
     let status = status.trim().parse::<u16>().ok();

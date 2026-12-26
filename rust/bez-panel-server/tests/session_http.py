@@ -7,6 +7,7 @@ import http.client
 import os
 import subprocess
 import sys
+import time
 from urllib.parse import quote
 
 
@@ -106,3 +107,42 @@ with subprocess.Popen([sys.argv[1], '.', '0', 'https://example.org'], stdout=sub
             assert sql('select count(*) from sessions') == '0'
     finally:
         process.terminate()
+
+# Telemetry brings its own tables, and its trouble never stops the panel.
+event = {'schemaVersion':1,'eventId':'ev1','runId':'qa','sequence':1,'timestamp':'2026-12-26T12:00:00.000Z',
+                    'type':'run_started','profile':'health','payload':{},
+                    'target':{'id':'mac','client':'xray','accessMethod':'socks-proxy','hostRole':'mac','wireMethod':'wifi',
+                              'networkClass':'external-wireless'}}
+def start(event=event):
+    """Starts the panel. Gives its page, its answer to an event, and whether it complained."""
+    global address
+    began = time.monotonic()
+    process = subprocess.Popen([sys.argv[1], '.', '0', 'https://example.org'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**env, 'BEZ_PANEL_DATABASE_URL':url,'VPN_PANEL_HEALTH_API_KEY':'test-key',
+                                    'VPN_PANEL_SMART_DNS_POLICY':str(policy)}, text=True)
+    try:
+        address = process.stdout.readline().strip()
+        assert address and time.monotonic()-began < 9, 'the panel waits for telemetry'
+        status = event and request('/api/telemetry/vpn-tests/events',json.dumps(event),'','application/json',{'Authorization':'Bearer test-key'})[0]
+        page = request('/login')[0]
+    finally:
+        process.terminate()
+    return page, status, 'telemetry tables are not ready' in process.communicate()[1]
+
+
+def count():
+    return sql('select count(*) from vpn_test_events')
+
+
+assert count()=='0', 'the first start made no tables'
+assert start()==(200,202,False) and count()=='1'
+assert start()==(200,202,False) and count()=='1', 'the rows are kept'
+holder = subprocess.Popen(['psql','-XAtq','-c','begin','-c','lock table vpn_test_events','-c','select 1','-c','select pg_sleep(60)'],
+                          stdout=subprocess.PIPE, text=True)
+assert holder.stdout.readline().strip()=='1'
+assert start(None)==(200,None,True), 'somebody holds the table'
+sql("select pg_terminate_backend(pid) from pg_stat_activity where query like '%pg_sleep%' and pid<>pg_backend_pid()")
+holder.communicate()
+sql("drop table vpn_test_runs; create table vpn_test_runs(run_id text primary key); insert into vpn_test_runs values('kept')")
+assert start({**event,'eventId':'ev2','sequence':2})==(200,503,True), 'a damaged table'
+assert sql('select run_id from vpn_test_runs')=='kept' and count()=='1'

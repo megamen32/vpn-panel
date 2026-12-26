@@ -51,8 +51,7 @@ fn panel_base(root: &Path) -> Result<Value> {
 fn download(url: &str) -> std::result::Result<(Option<String>, bez_import::Imported), String> {
     let config = format!("url = \"{}\"\n", checked_url(url)?);
     let agent = format!("BezVPN/{}", release_version());
-    let response = checked(
-        Path::new("/usr/bin/curl"),
+    let response = asked(
         &[
             "-q",
             "--config",

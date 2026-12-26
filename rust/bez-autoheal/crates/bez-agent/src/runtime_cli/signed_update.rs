@@ -2,6 +2,7 @@
 //! downloads what is not here yet and hands a checked folder to the installer.
 //! It does not matter who gives the files, only who signed the list.
 use super::*;
+use crate::native_cli::{lost_on_the_way, ProcessResult, BREATH, TRIES};
 use bez_platform::policy::release::{
     engine, file_name, offer, Offer, Place, Release, ENGINE, PROGRAMS,
 };
@@ -118,7 +119,13 @@ fn ways() -> Vec<Way> {
         .chain(native_cli::listening_http_port().map(Some))
         .collect()
 }
-fn curl(way: Way, words: &[&str], url: &str, seconds: u64) -> Result<String> {
+fn curl(
+    way: Way,
+    words: &[&str],
+    url: &str,
+    seconds: u64,
+    again: fn(i32) -> bool,
+) -> Result<ProcessResult> {
     let proxy = way.map(|port| format!("http://127.0.0.1:{port}"));
     let mut arguments = vec![
         "-q",
@@ -138,17 +145,22 @@ fn curl(way: Way, words: &[&str], url: &str, seconds: u64) -> Result<String> {
     }
     arguments.extend(words);
     arguments.push(url);
-    let answer = native_cli::run(Path::new("/usr/bin/curl"), &arguments, None, seconds)?;
-    if answer.status == 0 {
-        return Ok(answer.stdout);
-    }
-    let reason = answer.stderr.trim().chars().take(200).collect::<String>();
-    Err(reason.into())
+    native_cli::curl(&arguments, None, seconds, again)
+}
+fn reason(answer: &ProcessResult) -> String {
+    answer.stderr.trim().chars().take(200).collect()
 }
 fn signed_list(place: &Place, way: Way, platform: &str) -> Result<Found> {
     let small = ["--max-time", "20", "--max-filesize", "65536"];
-    let list = curl(way, &small, &place.list(platform), 25)?;
-    let signature = curl(way, &small, &place.signature(platform), 25)?;
+    let text = |url: &str| -> Result<String> {
+        let answer = curl(way, &small, url, 25, lost_on_the_way)?;
+        match answer.status {
+            0 => Ok(answer.stdout),
+            _ => Err(reason(&answer).into()),
+        }
+    };
+    let list = text(&place.list(platform))?;
+    let signature = text(&place.signature(platform))?;
     Ok(Found {
         place: place.clone(),
         way,
@@ -221,6 +233,26 @@ fn installed(release: &Release, part: &str) -> Option<PathBuf> {
     }
     Some(native_cli::state_dir().ok()?.join("bin").join(name))
 }
+/// What to do after curl's answer about a file.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Done,
+    /// The connection broke: go on from where it stopped.
+    GoOn,
+    /// The rest cannot be had, so the whole file is needed.
+    Whole,
+    /// Nothing helps now. What is there stays for the next time.
+    Later,
+}
+fn next(status: i32, had_a_part: bool, tries_left: u32) -> Next {
+    match status {
+        0 => Next::Done,
+        _ if tries_left == 0 => Next::Later,
+        lost if lost_on_the_way(lost) => Next::GoOn,
+        _ if had_a_part => Next::Whole,
+        _ => Next::Later,
+    }
+}
 /// A broken connection goes on from where it stopped, also hours later.
 fn download(found: &Found, part: &str, to: &Path) -> Result<()> {
     let wanted = &found.release.parts[part];
@@ -243,15 +275,17 @@ fn download(found: &Found, part: &str, to: &Path) -> Result<()> {
         "--output",
         &output,
     ];
-    let whole = || curl(found.way, &patient, &url, 1810);
-    if begun() > 0 {
-        let rest = [&patient[..], &["--continue-at", "-"]].concat();
-        if curl(found.way, &rest, &url, 1810).is_err() {
-            fs::remove_file(to)?;
-            whole()?;
+    for tries_left in (0..TRIES).rev() {
+        let part = begun() > 0;
+        let rest: &[&str] = if part { &["--continue-at", "-"] } else { &[] };
+        let words = [&patient[..], rest].concat();
+        let answer = curl(found.way, &words, &url, 1810, |_| false)?;
+        match next(answer.status, part, tries_left) {
+            Next::Done => break,
+            Next::GoOn => std::thread::sleep(BREATH),
+            Next::Whole => fs::remove_file(to)?,
+            Next::Later => return Err(reason(&answer).into()),
         }
-    } else {
-        whole()?;
     }
     if !is_part(&found.release, part, to) {
         let _ = fs::remove_file(to);
@@ -379,5 +413,20 @@ mod tests {
             commit: &"b".repeat(40),
         };
         assert_eq!(judge(&release("1.4.0"), &same), Offer::Same);
+    }
+
+    #[test]
+    fn a_file_goes_on_after_a_break_and_starts_anew_only_when_it_must() {
+        assert_eq!(next(0, true, 0), Next::Done);
+        // Reset, stopped in the middle, too slow: what is there is kept.
+        for lost in [35, 56, 18, 28] {
+            assert_eq!(next(lost, true, 2), Next::GoOn);
+            assert_eq!(next(lost, false, 1), Next::GoOn);
+            assert_eq!(next(lost, true, 0), Next::Later);
+        }
+        // The place gives no rest of a file, or gives no file at all.
+        assert_eq!(next(33, true, 2), Next::Whole);
+        assert_eq!(next(22, true, 2), Next::Whole);
+        assert_eq!(next(22, false, 2), Next::Later);
     }
 }

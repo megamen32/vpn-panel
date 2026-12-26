@@ -53,7 +53,7 @@ the_world() {
   echo FI > "$work/country"
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=world -addext subjectAltName=IP:1.1.1.1,DNS:server.example,DNS:github.com,DNS:www.gstatic.com,DNS:t.me,DNS:panel.example,DNS:blocked.example -keyout "$work/world.key" -out "$work/world.pem" 2>/dev/null || fail "openssl"
   cat > "$work/world.py" <<'PY'
-import http.server, json, pathlib, socket, socketserver, ssl, sys, threading
+import http.server, io, json, pathlib, socket, socketserver, ssl, sys, threading
 here = pathlib.Path(sys.argv[1])
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -92,6 +92,23 @@ class Releases(http.server.SimpleHTTPRequestHandler):
     def copyfile(self, *args):
         try: super().copyfile(*args)
         except OSError: pass
+    # While `$work/breaks` is there, every file breaks once: a list before the
+    # first byte, a program in the middle. What is left of it is given on request.
+    broken = set()
+    def do_GET(self):
+        start = int(self.headers.get("Range", "bytes=0-")[6:-1])
+        breaks = (here / "breaks").exists() and self.path not in self.broken
+        if not breaks and not start: return super().do_GET()
+        try: data = pathlib.Path(self.translate_path(self.path)).read_bytes()
+        except OSError: return super().do_GET()
+        self.broken.add(self.path)
+        if start:
+            with open(here / "continued", "a") as log: log.write(f"{start} {self.path}\n")
+            self.send_response(206); self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+        elif len(data) < 65536: self.connection.close(); return
+        else: self.send_response(200)
+        self.send_header("Content-Length", str(len(data) - start)); self.end_headers()
+        self.copyfile(io.BytesIO(data[start:len(data) // 2] if breaks else data[start:]), self.wfile)
 releases = http.server.ThreadingHTTPServer(("93.184.0.30", 443), Releases)
 releases.socket = safe.wrap_socket(releases.socket, server_side=True)
 start(releases)

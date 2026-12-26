@@ -139,7 +139,13 @@ pub(super) fn checked(
     input: Option<&[u8]>,
     seconds: u64,
 ) -> Result<String> {
-    let r = run(program, args, input, seconds)?;
+    said(run(program, args, input, seconds)?)
+}
+/// What a site answers to `curl`, or why it does not.
+pub(super) fn asked(args: &[&str], input: Option<&[u8]>, seconds: u64) -> Result<String> {
+    said(curl(args, input, seconds, lost_on_the_way)?)
+}
+pub(super) fn said(r: ProcessResult) -> Result<String> {
     if r.status != 0 {
         return Err(format!(
             "native operation failed ({}): {}",
@@ -149,4 +155,121 @@ pub(super) fn checked(
         .into());
     }
     Ok(r.stdout)
+}
+/// curl's answers for a connection that was not made or broke before the end.
+/// On some networks, above all between countries, this happens to every third
+/// one, and the next one works.
+pub(crate) fn lost_on_the_way(status: i32) -> bool {
+    never_arrived(status) || matches!(status, 16 | 18 | 28 | 52 | 55 | 56 | 92)
+}
+/// The part of them where the site has certainly not seen the question.
+pub(super) fn never_arrived(status: i32) -> bool {
+    matches!(status, 6 | 7 | 35)
+}
+pub(crate) const TRIES: u32 = 3;
+pub(crate) const BREATH: Duration = Duration::from_millis(500);
+/// Less is not enough for one more connection.
+const LEAST: Duration = Duration::from_secs(4);
+
+/// Asks a site with curl. A lost connection is made again, but within the same
+/// limit: a person never waits longer than for one long answer.
+pub(crate) fn curl(
+    args: &[&str],
+    input: Option<&[u8]>,
+    seconds: u64,
+    again: impl Fn(i32) -> bool,
+) -> Result<ProcessResult> {
+    let until = Instant::now() + Duration::from_secs(seconds);
+    let mut tries = 1;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        // curl takes the last limit it is given, and explains itself better
+        // than a program that was stopped.
+        let limit = left.as_secs().saturating_sub(1).max(1).to_string();
+        let shorter: &[&str] = if tries > 1 {
+            &["--max-time", &limit]
+        } else {
+            &[]
+        };
+        let answer = run_with_timeout(
+            Path::new("/usr/bin/curl"),
+            &[args, shorter].concat(),
+            input,
+            left,
+        )?;
+        let left = until.saturating_duration_since(Instant::now());
+        if tries == TRIES || !again(answer.status) || left < LEAST {
+            return Ok(answer);
+        }
+        std::thread::sleep(BREATH);
+        tries += 1;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// A site that drops the first connections after it has read the question.
+    /// Gives its address and, at the end, how many connections there were.
+    fn site(dropped: usize, until: usize) -> (String, std::thread::JoinHandle<usize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        let served = std::thread::spawn(move || {
+            for number in 0..until {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]).unwrap();
+                if number >= dropped {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhere")
+                        .unwrap();
+                }
+            }
+            until
+        });
+        (address, served)
+    }
+    fn words(address: &str) -> Vec<&str> {
+        vec![
+            "-q",
+            "--silent",
+            "--show-error",
+            "--noproxy",
+            "*",
+            "--max-time",
+            "5",
+            address,
+        ]
+    }
+
+    #[test]
+    fn a_lost_connection_is_made_again() {
+        let (address, served) = site(2, 3);
+        assert_eq!(asked(&words(&address), None, 10).unwrap(), "here");
+        assert_eq!(served.join().unwrap(), 3);
+    }
+
+    #[test]
+    fn it_stops_after_the_last_try() {
+        let (address, served) = site(TRIES as usize, TRIES as usize);
+        let error = asked(&words(&address), None, 10).unwrap_err().to_string();
+        assert!(error.contains("native operation failed (5"), "{error}");
+        assert_eq!(served.join().unwrap(), TRIES as usize);
+    }
+
+    #[test]
+    fn what_the_site_may_have_seen_is_not_sent_again() {
+        let (address, served) = site(1, 1);
+        let answer = curl(&words(&address), None, 10, never_arrived).unwrap();
+        assert!(lost_on_the_way(answer.status) && !never_arrived(answer.status));
+        assert_eq!(served.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn an_answer_is_an_answer() {
+        // A refusal, a wrong certificate, too large, no rest of the file.
+        for status in [0, 22, 60, 63, 33] {
+            assert!(!lost_on_the_way(status), "{status}");
+        }
+    }
 }

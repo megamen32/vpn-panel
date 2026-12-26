@@ -175,8 +175,23 @@ jobs:
 
   # The button of the client, the site and back, with nobody's real password.
   sign-in:
+    name: ${{ matrix.check_name }}
     needs: native
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            architecture: amd64
+            check_name: sign-in
+            screenshot_artifact: bezvpn-sign-in
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            architecture: arm64
+            check_name: sign-in (linux-arm64)
+            screenshot_artifact: bezvpn-sign-in-linux-arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
       - name: Check out public source
@@ -192,7 +207,7 @@ jobs:
       - name: Take the client that was just packed
         uses: actions/download-artifact@v4
         with:
-          name: bez-linux-x64
+          name: bez-${{ matrix.platform }}
           path: ${{ runner.temp }}/package
 
       - name: Build the panel
@@ -200,6 +215,36 @@ jobs:
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           rustup run "$RUST_TOOLCHAIN" cargo build --locked --features subscription-pg-sqlx
+
+      # ARM64 hosted runners do not currently include Chrome. Install only from
+      # the signed Google stable APT repository, with the official signer pinned.
+      - name: Provision ARM64 Chrome
+        if: matrix.architecture == 'arm64'
+        run: |
+          set -euo pipefail
+          test "$(dpkg --print-architecture)" = arm64
+          signer=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf "$key_dir"' EXIT
+          curl --fail --silent --show-error https://dl.google.com/linux/linux_signing_key.pub -o "$key_dir/google.asc"
+          gpg --homedir "$key_dir" --batch --import "$key_dir/google.asc"
+          gpg --homedir "$key_dir" --batch --export "$signer" > "$key_dir/chrome.gpg"
+          test -s "$key_dir/chrome.gpg"
+          sudo install -m 0644 "$key_dir/chrome.gpg" /usr/share/keyrings/bezvpn-ci-chrome.gpg
+          printf '%s\n' 'deb [arch=arm64 signed-by=/usr/share/keyrings/bezvpn-ci-chrome.gpg] https://dl.google.com/linux/chrome-stable/deb/ stable main' | sudo tee /etc/apt/sources.list.d/bezvpn-ci-chrome.list >/dev/null
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet --no-install-recommends google-chrome-stable:arm64
+          dpkg-query -W -f='Installed Chrome package: ${Version}\n' google-chrome-stable:arm64
+
+      - name: Check native browser and architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.architecture }}
+        run: |
+          test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH"
+          CHROME="$(command -v google-chrome)"
+          test -x "$CHROME"
+          "$CHROME" --version
+          printf 'CHROME=%s\n' "$CHROME" >> "$GITHUB_ENV"
 
       - name: Sign in through a real Chrome
         run: |
@@ -216,7 +261,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: bezvpn-sign-in
+          name: ${{ matrix.screenshot_artifact }}
           path: ${{ runner.temp }}/pictures/*.png
           if-no-files-found: ignore
           retention-days: 7

@@ -3,7 +3,7 @@
 # the site with the versions is closed, and never takes a wrong one.
 # Protects: only a signed list and exactly its files are installed, a version
 # that does not work is taken back whole, an older one is never taken, and the
-# person's connection survives all of it. The administrator's part follows by
+# person's connection survives all of it. A broken download goes on. The administrator's part follows by
 # itself without a password, and takes nothing that is not signed.
 # Usage (root, on a disposable computer):
 #   xray=PATH test-linux-update.sh BUILD_DIR USER    (BUILD_DIR of build-test-update.sh)
@@ -70,8 +70,12 @@ say "The right version, by itself"
 # An early build called its program otherwise, and the command leads there.
 person sh -c 'command=$HOME/.local/bin/bezvpn; ln -sfn "$(dirname "$(readlink "$command")")/bez" "$command"'
 publish release 0.9.2 "$(commit 2)" "$build/new"
+# Every connection to the place with the versions breaks once, as on a bad line.
+touch "$work/breaks"
 person systemctl --user start bezvpn-update.service || fail "the update does not start"
 within 40 page_version "$(commit 2)" || fail "the new version did not come: $(bezvpn auto-update status)"
+grep -q "^[1-9]" "$work/continued" || fail "a broken download starts from the beginning"
+rm "$work/breaks"
 [[ $(installed) == 0.9.2 && $(engine) == "$(sha256sum "$build/new/xray" | cut -d' ' -f1)" ]] || fail "not everything is new"
 within 10 works || fail "the connection is lost after the update"
 within 10 person sh -c '"$HOME/.local/bin/bezvpn" version' || fail "the command of an early build does not lead to the new program"

@@ -367,8 +367,7 @@ pub(in crate::native_cli) fn policy_sync(root: &Path) -> Result<String> {
         "{}/api/user/client-policy?schema=2",
         conf.base_url.trim_end_matches('/')
     );
-    let response = checked(
-        Path::new("/usr/bin/curl"),
+    let response = asked(
         &[
             "-q",
             "--config",

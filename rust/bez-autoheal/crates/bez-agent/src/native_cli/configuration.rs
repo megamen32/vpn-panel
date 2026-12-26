@@ -523,8 +523,7 @@ pub(super) fn download_profile(root: &Path, profile: &str) -> Result<Value> {
         "header = \"Authorization: Bearer {}\"\n",
         conf.config_token.replace('\\', "\\\\").replace('"', "\\\"")
     );
-    let response = checked(
-        Path::new("/usr/bin/curl"),
+    let response = asked(
         &[
             "-q",
             "--config",
@@ -578,8 +577,7 @@ fn download_geo_assets(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
                 "{}/api/user/client-geo/{name}",
                 conf.base_url.trim_end_matches('/')
             );
-            checked(
-                Path::new("/usr/bin/curl"),
+            asked(
                 &[
                     "-q",
                     "--config",

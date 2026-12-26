@@ -62,6 +62,10 @@ struct Store {
 }
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
+async fn telemetry_tables(db: &PgPool) -> Result<(), sqlx::Error> {
+    let mut connection = db.acquire().await?;
+    bez_panel_server::telemetry_migration::migrate_telemetry_schema(&mut connection).await
+}
 pub async fn configure(
     app: Router,
     url: &str,
@@ -78,6 +82,10 @@ pub async fn configure(
         .connect_with(options)
         .await
         .map_err(|_| std::io::Error::other("panel database unavailable"))?;
+    if let Err(error) = telemetry_tables(&db).await {
+        // Without them telemetry answers 503. Subscriptions do not need them.
+        eprintln!("telemetry tables are not ready: {error}");
+    }
     let app = crate::runtime::configure(app, db.clone());
     let app = crate::releases::configure(app);
     let routes = Router::<Store>::new()
