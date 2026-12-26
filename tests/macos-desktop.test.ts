@@ -157,7 +157,7 @@ test("Mac native tray renders the shared menu and never edits runtime or hosts d
   assert.match(source, /Ok\(Work::Action\(payload\)\)[\s\S]*?client\.action\(payload\)/);
   assert.match(http, /"GET", "\/api\/v1\/state"/);
   assert.match(http, /"GET", "\/api\/v1\/session"/);
-  assert.match(http, /let csrf = self\.session\(\)\?;[\s\S]*?"POST",\s*"\/api\/v1\/actions"/);
+  assert.match(http, /let csrf = self\.session\(\)\?;[\s\S]*?"POST",\s*if smart \{\s*"\/api\/auto-heal\/run"\s*\} else \{\s*"\/api\/v1\/actions"\s*\},[\s\S]*?Some\(&csrf\)/);
   assert.match(http, /X-Bez-CSRF/);
   assert.doesNotMatch(source, /BEZ_CLI_PATH|perform_command|\/etc\/hosts|swiftc|macos-native-app/);
 });

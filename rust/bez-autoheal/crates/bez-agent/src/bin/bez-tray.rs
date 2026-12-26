@@ -1,6 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! Native, read-only-on-startup desktop tray for the shared BezVPN API.
 //! Network changes happen only after a menu click and through the API owner.
+#[cfg(any(target_os = "macos", test))]
+#[path = "bez_tray/commands.rs"]
+mod commands;
 #[path = "bez_tray/http.rs"]
 mod http;
 #[cfg(target_os = "macos")]
@@ -79,7 +82,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::http::{self, ActionOutcome, Client};
-    use super::macos_icon;
+    use super::{commands, macos_icon};
     use bez_platform::ui::tray::{
         compact_mac_tray_view, CompactMacTrayView, DesktopMenuNode, DesktopTrayContext,
         DesktopTraySnapshot,
@@ -110,6 +113,7 @@ mod macos {
     enum Event {
         Snapshot(Result<DesktopTraySnapshot, String>),
         Action(Result<ActionOutcome, String>),
+        Probe(Result<ActionOutcome, String>),
     }
 
     struct NativeState {
@@ -126,6 +130,8 @@ mod macos {
         action_message: Option<String>,
         action_failed: bool,
         busy: bool,
+        probing: bool,
+        pending: Option<Value>,
         menu_open: bool,
         dirty: bool,
         last_render_second: u64,
@@ -218,24 +224,35 @@ mod macos {
         }
         // The action runs on its own thread so state keeps refreshing and the
         // menu bar can show each stage of the change.
-        let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let running = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         loop {
-            let interval = http::poll_interval(running.load(std::sync::atomic::Ordering::Acquire));
+            let interval =
+                http::poll_interval(running.load(std::sync::atomic::Ordering::Acquire) != 0);
             match receiver.recv_timeout(interval) {
                 Ok(Work::Action(payload)) => {
-                    running.store(true, std::sync::atomic::Ordering::Release);
+                    running.fetch_add(1, std::sync::atomic::Ordering::Release);
                     let (sender, running) = (sender.clone(), std::sync::Arc::clone(&running));
                     std::thread::spawn(move || {
+                        let probe = commands::is_probe(&payload);
                         let result = client.action(payload);
-                        running.store(false, std::sync::atomic::Ordering::Release);
-                        let _ = sender.send(Event::Action(result));
+                        running.fetch_sub(1, std::sync::atomic::Ordering::Release);
+                        let _ = sender.send(if probe {
+                            Event::Probe(result)
+                        } else {
+                            Event::Action(result)
+                        });
                         let _ = sender.send(Event::Snapshot(client.snapshot()));
                     });
                 }
                 Ok(Work::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
-            if sender.send(Event::Snapshot(client.snapshot())).is_err() {
+            if sender
+                .send(Event::Snapshot(client.observe(
+                    running.load(std::sync::atomic::Ordering::Acquire) != 0,
+                )))
+                .is_err()
+            {
                 return;
             }
         }
@@ -245,7 +262,6 @@ mod macos {
         menu: Id,
         node: &DesktopMenuNode,
         target: Id,
-        busy: bool,
         tooltips: &BTreeMap<String, String>,
     ) {
         if node.kind == "separator" {
@@ -265,11 +281,7 @@ mod macos {
             },
             string(""),
         );
-        let _: () = send_bool(
-            item,
-            selector("setEnabled:"),
-            node.enabled && (!busy || node.payload.is_none()),
-        );
+        let _: () = send_bool(item, selector("setEnabled:"), node.enabled);
         let _: () = send_i64(
             item,
             selector("setState:"),
@@ -292,7 +304,7 @@ mod macos {
             let submenu = new_object("NSMenu");
             let _: () = send_bool(submenu, selector("setAutoenablesItems:"), false);
             for child in &node.children {
-                add_node(submenu, child, target, busy, tooltips);
+                add_node(submenu, child, target, tooltips);
             }
             let _: () = send_id(item, selector("setSubmenu:"), submenu);
             release(submenu);
@@ -302,7 +314,7 @@ mod macos {
     }
 
     fn presentation(state: &NativeState) -> CompactMacTrayView {
-        compact_mac_tray_view(
+        let mut view = compact_mac_tray_view(
             state.snapshot.as_ref(),
             DesktopTrayContext {
                 busy: state.busy,
@@ -311,7 +323,61 @@ mod macos {
                 action_failed: state.action_failed,
                 now_unix_ms: now_millis(),
             },
-        )
+        );
+        if let Some(pending) = &state.pending {
+            if let Some(row) = view.menu.iter_mut().find(|i| i.id == "compact-busy") {
+                row.label = if commands::is_stop(pending) {
+                    "Выключу после текущего изменения".into()
+                } else {
+                    "Следом сменю выход".into()
+                };
+            }
+        }
+        if state.probing {
+            if let Some(exits) = view.menu.iter_mut().find(|i| i.id == "endpoint") {
+                for row in &mut exits.children {
+                    if row.payload.as_ref().is_some_and(commands::is_probe) {
+                        row.enabled = false;
+                    }
+                }
+            }
+            if !view.menu.iter().any(|i| i.id == "probe-progress") {
+                let row = DesktopMenuNode {
+                    id: "probe-progress".into(),
+                    kind: "status".into(),
+                    label: "Проверяю выходы…".into(),
+                    enabled: false,
+                    checked: false,
+                    local: None,
+                    payload: None,
+                    children: vec![],
+                };
+                view.menu.insert(0, row);
+            }
+        }
+        view
+    }
+
+    fn dispatch(state: &mut NativeState, payload: Value) {
+        let probe = commands::is_probe(&payload);
+        if probe && state.probing {
+            return;
+        }
+        state.dirty = true;
+        if state.busy && !probe {
+            state.pending = commands::pending(state.pending.as_ref(), &payload);
+            return;
+        }
+        state.action_failed = false;
+        state.action_message = None;
+        if state.sender.send(Work::Action(payload)).is_err() {
+            state.action_failed = true;
+            state.action_message = Some("Рабочий поток BezVPN завершился".into());
+        } else if probe {
+            state.probing = true;
+        } else {
+            state.busy = true;
+        }
     }
 
     /// Keep observations current while an open menu retains its action targets.
@@ -418,7 +484,7 @@ mod macos {
         } else {
             let _: () = send0(state.menu, selector("removeAllItems"));
             for node in &view.menu {
-                add_node(state.menu, node, state.target, state.busy, &view.tooltips);
+                add_node(state.menu, node, state.target, &view.tooltips);
             }
         }
         state.dirty = false;
@@ -553,6 +619,13 @@ mod macos {
                         state.api_error = None;
                     }
                     Event::Snapshot(Err(error)) => state.api_error = Some(error),
+                    Event::Probe(result) => {
+                        state.probing = false;
+                        if let Err(error) = result {
+                            state.action_failed=true;
+                            state.action_message=Some(format!("Проверка: {error}"));
+                        }
+                    }
                     Event::Action(Ok(ActionOutcome::Complete(message))) => {
                         state.busy = false;
                         state.action_failed = false;
@@ -570,8 +643,15 @@ mod macos {
                         message,
                         confirmation,
                     })) => {
-                        confirmations.push((payload, message, confirmation));
+                        if state.pending.as_ref().is_some_and(commands::is_stop) {
+                            state.busy = false;
+                        } else { confirmations.push((payload, message, confirmation)); }
                     }
+                }
+            }
+            if !state.busy {
+                if let Some(next) = state.pending.take() {
+                    if commands::is_stop(&next) || !state.action_failed { dispatch(state,next); }
                 }
             }
             let second = now_millis() / 1000;
@@ -678,17 +758,9 @@ mod macos {
                 Some("refresh") => {
                     let _ = state.sender.send(Work::Refresh);
                 }
-                None if !state.busy => {
+                None => {
                     if let Some(payload) = value.get("payload").filter(|value| value.is_object()) {
-                        state.busy = true;
-                        state.action_failed = false;
-                        state.action_message = Some("Выполняется действие…".into());
-                        state.dirty = true;
-                        if state.sender.send(Work::Action(payload.clone())).is_err() {
-                            state.busy = false;
-                            state.action_failed = true;
-                            state.action_message = Some("Рабочий поток BezVPN завершился".into());
-                        }
+                        dispatch(state, payload.clone());
                     }
                 }
                 _ => {}
@@ -756,6 +828,8 @@ mod macos {
                 action_message: None,
                 action_failed: false,
                 busy: false,
+                probing: false,
+                pending: None,
                 menu_open: false,
                 dirty: true,
                 last_render_second: 0,

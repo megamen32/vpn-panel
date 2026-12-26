@@ -50,16 +50,18 @@ test("installer cards keep admin English and account Russian before and after pu
    const admin=desktopInstallSection({...input,admin:true}),account=desktopInstallSection(input);
    assert.doesNotMatch(admin,/[а-яА-ЯёЁ]/);
    assert.match(admin,/<h3>Install BezVPN<\/h3>/);
-   assert.match(admin,/<summary>Installation command<\/summary>/);
+   assert.match(admin,/>Create a link<\/button>/);
+   assert.doesNotMatch(admin,/<summary>Installation command<\/summary>/);
    assert.match(account,/<h3>Установка BezVPN<\/h3>/);
-   assert.match(account,/<summary>Команда установки<\/summary>/);
+   assert.match(account,/>Создать ссылку<\/button>/);
+   assert.doesNotMatch(account,/<summary>Команда установки<\/summary>/);
    if(published){
     assert.match(admin,/>Download x64<\/a>/);
     assert.match(admin,/>Personal installer x64<\/button>/);
-    assert.match(admin,/action="\/api\/user\/bez-installer\/windows-x64\/1"/);
+    assert.ok(admin.includes('data-invite="/api/user/invite/1" data-platform="windows-x64"'));
     assert.match(account,/>Скачать x64<\/a>/);
     assert.match(account,/>Персональная сборка x64<\/button>/);
-    assert.match(account,/action="\/api\/user\/bez-installer\/windows-x64\/self"/);
+    assert.ok(account.includes('data-invite="/api/user/invite/self" data-platform="windows-x64"'));
    }else{
     assert.match(admin,/x64: installer is not published yet/);
     assert.match(account,/x64: установщик ещё не опубликован/);

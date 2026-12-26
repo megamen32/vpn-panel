@@ -195,12 +195,23 @@ fn contains_local(nodes: &[DesktopMenuNode], action: &str) -> bool {
         .any(|node| node.local.as_deref() == Some(action) || contains_local(&node.children, action))
 }
 
-fn disabled_api_actions(nodes: &mut [DesktopMenuNode]) {
+fn disabled_api_actions(nodes: &mut [DesktopMenuNode], disconnected: bool) {
     for node in nodes {
-        if node.payload.is_some() {
-            node.enabled = false;
+        if let Some(p) = &node.payload {
+            let allowed = matches!(
+                p["action"].as_str(),
+                Some(
+                    "off"
+                        | "endpoint"
+                        | "endpoint-auto-ping"
+                        | "endpoint-auto-speed"
+                        | "endpoint-auto-balanced"
+                        | "check"
+                )
+            ) || (p["action"] == "connection" && p["value"] == "off");
+            node.enabled &= !disconnected && allowed;
         }
-        disabled_api_actions(&mut node.children);
+        disabled_api_actions(&mut node.children, disconnected);
     }
 }
 
@@ -556,7 +567,15 @@ pub fn compact_mac_tray_view(
 
     if let Some(snapshot) = snapshot {
         let mut used = BTreeSet::new();
-        for id in ["open", "routing", "connection", "endpoint", "off"] {
+        for id in [
+            "probe-progress",
+            "probe-choice",
+            "open",
+            "routing",
+            "connection",
+            "endpoint",
+            "off",
+        ] {
             if let Some(original) = snapshot.menu.iter().find(|node| node.id == id) {
                 let mut item = original.clone();
                 if id == "endpoint" {
@@ -564,6 +583,14 @@ pub fn compact_mac_tray_view(
                     let mut check = node("compact-check", "action", "Проверить все выходы");
                     check.enabled = item.enabled && !off;
                     check.payload = Some(serde_json::json!({"action":"check"}));
+                    let mut smart = node(
+                        "compact-smart",
+                        "action",
+                        "Проверить все и применить правила Авто",
+                    );
+                    smart.enabled = check.enabled && choice.is_none();
+                    smart.payload = Some(serde_json::json!({"action":"check-smart"}));
+                    item.children.insert(0, smart);
                     item.children.insert(0, check);
                 }
                 used.insert(original.id.clone());
@@ -618,7 +645,7 @@ pub fn compact_mac_tray_view(
         menu.push(local("compact-quit", "Закрыть трей", "quit"));
     }
     if changing || context.api_error.is_some() {
-        disabled_api_actions(&mut menu);
+        disabled_api_actions(&mut menu, context.api_error.is_some());
     }
     let icon_plan = icon_plan(&IconState::observe(
         snapshot,

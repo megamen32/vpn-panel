@@ -274,6 +274,7 @@ pub(super) async fn desktop_state(
         .unwrap_or_default()
         .as_millis() as u64;
     payload["configRevision"] = serde_json::json!(operations::config_revision());
+    payload["diagnosticProgress"] = operations::diagnostic_progress();
     payload["trayStatus"] = tray_status::project(
         &payload,
         observed_at,

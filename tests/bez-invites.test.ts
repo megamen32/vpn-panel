@@ -89,7 +89,7 @@ test("the way of an invitation", { skip: !postgresAvailable, timeout: 45000 }, (
 
     // The same file for everybody under a name of its own.
     assert.equal((await page(path + "/download/windows-x64")).statusCode, 404);
-    publish(`Bez-${BEZ_CLIENT_VERSION}-windows-x64.exe`, "windows-x64");
+    publish(`BezVPN-${BEZ_CLIENT_VERSION}-windows-x64.exe`, "windows-x64");
     publish(`BezVPN-${BEZ_CLIENT_VERSION}-linux-x64.tar.gz`, "linux-x64");
     assert.match((await page(path)).body, /data-ready="windows-x64 linux-x64"/);
     const file = await page(path + "/download/windows-x64");

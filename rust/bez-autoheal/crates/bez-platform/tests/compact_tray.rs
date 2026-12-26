@@ -310,7 +310,7 @@ fn compaction_preserves_every_shared_action_payload_and_capability() {
         .filter(|action| {
             !matches!(
                 action.0.as_str(),
-                "compact-refresh" | "compact-check" | "compact-logs"
+                "compact-refresh" | "compact-check" | "compact-smart" | "compact-logs"
             )
         })
         .collect();
@@ -328,7 +328,7 @@ fn compaction_preserves_every_shared_action_payload_and_capability() {
 }
 
 #[test]
-fn api_failure_and_busy_disable_product_actions_but_keep_local_recovery() {
+fn api_failure_blocks_writes_but_a_busy_tray_accepts_stop_and_exit_changes() {
     let state = snapshot(input());
     for context in [
         DesktopTrayContext {
@@ -344,8 +344,13 @@ fn api_failure_and_busy_disable_product_actions_but_keep_local_recovery() {
     ] {
         let presentation = compact_mac_tray_view(Some(&state), context);
         for (_, payload, local, enabled) in actions(&presentation.menu) {
-            if payload.is_some() {
-                assert!(!enabled);
+            if let Some(payload) = payload {
+                let allowed = context.busy
+                    && matches!(
+                        payload["action"].as_str(),
+                        Some("off" | "endpoint-auto-ping" | "check")
+                    );
+                assert_eq!(enabled, allowed, "{payload}");
             }
             if local.is_some() {
                 assert!(enabled);
