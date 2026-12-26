@@ -46,7 +46,53 @@ impl Client {
         if status != 200 {
             return Err(response_error(status, &body));
         }
-        DesktopTraySnapshot::from_value(body)
+        Self::menu_snapshot(body)
+    }
+
+    fn menu_snapshot(mut body: Value) -> Result<DesktopTraySnapshot, String> {
+        let endpoint = body
+            .get_mut("endpoint")
+            .map(Value::take)
+            .unwrap_or_default();
+        let mut snapshot = DesktopTraySnapshot::from_value(body)?;
+        if let Some(menu) = snapshot.menu.iter_mut().find(|node| node.id == "endpoint") {
+            let candidates = endpoint["candidates"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            let manual = candidates
+                .iter()
+                .any(|c| c["id"].is_string() && c["id"] == endpoint["selected"]);
+            for row in &mut menu.children {
+                let Some(payload) = &row.payload else {
+                    continue;
+                };
+                match payload["action"].as_str() {
+                    Some("endpoint") => {
+                        let Some(candidate) =
+                            candidates.iter().find(|c| c["id"] == payload["value"])
+                        else {
+                            continue;
+                        };
+                        if manual {
+                            row.checked = payload["value"] == endpoint["selected"];
+                        }
+                        let result = match candidate["reachable"].as_bool() {
+                            Some(false) => "нет ответа".into(),
+                            Some(true) => candidate["latencyMs"]
+                                .as_u64()
+                                .map_or_else(|| "доступен".into(), |ms| format!("{ms} мс")),
+                            None => "нет замера".into(),
+                        };
+                        row.label = format!("{} · {result}", row.label);
+                    }
+                    Some(action) if manual && action.starts_with("endpoint-auto-") => {
+                        row.checked = false
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(snapshot)
     }
 
     fn session(&self) -> Result<String, String> {
@@ -88,6 +134,14 @@ impl Client {
             break;
         }
         let (status, body) = result.ok_or("Локальная сессия BezVPN изменилась")?;
+        Self::outcome(payload, status, body)
+    }
+
+    fn outcome(payload: Value, status: u16, body: Value) -> Result<ActionOutcome, String> {
+        // The running round already publishes to the same state we poll.
+        if status == 409 && payload["action"] == "check" && body["code"] == "diagnostics_busy" {
+            return Ok(ActionOutcome::Complete("Проверка уже выполняется".into()));
+        }
         if status == 409
             && body.get("code").and_then(Value::as_str) == Some("confirmation_required")
         {
@@ -310,6 +364,35 @@ mod tests {
             .unwrap();
         });
         Client { port }
+    }
+
+    #[test]
+    fn an_existing_probe_round_satisfies_only_a_check_request() {
+        let busy = json!({"code":"diagnostics_busy","error":"Проверка уже выполняется"});
+        assert!(Client::outcome(json!({"action":"check"}), 409, busy.clone()).is_ok());
+        assert!(Client::outcome(json!({"action":"endpoint"}), 409, busy).is_err());
+        assert!(Client::outcome(json!({"action":"check"}), 409, json!({"code":"other"})).is_err());
+    }
+
+    #[test]
+    fn manual_exit_has_one_tick_and_last_probe_result() {
+        let client = serve_once(
+            json!({
+                "schema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.4",
+                "connection":"local","statusLabel":"Smart","connectionStatus":"Local",
+                "endpoint":{"selected":"us","candidates":[{"id":"us","reachable":true,"latencyMs":123},{"id":"de","reachable":false}]},
+                "menu":[{"id":"endpoint","kind":"submenu","label":"Exit","children":[
+                    {"id":"auto-ping","label":"Auto","kind":"action","checked":true,"payload":{"action":"endpoint-auto-ping"}},
+                    {"id":"endpoint-item:us","label":"US","kind":"action","checked":true,"payload":{"action":"endpoint","value":"us"}},
+                    {"id":"endpoint-item:de","label":"DE","kind":"action","payload":{"action":"endpoint","value":"de"}}
+                ]}]
+            }),
+            |_| {},
+        );
+        let rows = &client.snapshot().unwrap().menu[0].children;
+        assert!(!rows[0].checked && rows[1].checked);
+        assert_eq!(rows[1].label, "US · 123 мс");
+        assert_eq!(rows[2].label, "DE · нет ответа");
     }
 
     #[test]

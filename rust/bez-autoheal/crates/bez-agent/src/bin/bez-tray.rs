@@ -561,7 +561,9 @@ mod macos {
                     Event::Action(Err(error)) => {
                         state.busy = false;
                         state.action_failed = true;
-                        state.action_message = Some(format!("Ошибка: {error}"));
+                        state.action_message = Some(if error.contains("previous state restored") {
+                            "Выход не прошёл проверку. Возвращено прежнее подключение. Проверьте все выходы.".into()
+                        } else { format!("Ошибка: {error}") });
                     }
                     Event::Action(Ok(ActionOutcome::Confirmation {
                         payload,
@@ -649,6 +651,20 @@ mod macos {
             let Some(state) = slot.as_mut() else { return };
             match value.get("local").and_then(Value::as_str) {
                 Some("quit") => quit = state.app,
+                Some("logs") => {
+                    let path = std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .map(|home| home.join("Library/Logs/BezVPN.log"));
+                    if let Some(path) = path.filter(|path| path.is_file()) {
+                        if Command::new("/usr/bin/open").arg(&path).spawn().is_ok() {
+                            return;
+                        }
+                    }
+                    state.action_failed = true;
+                    state.action_message =
+                        Some("Не удалось открыть ~/Library/Logs/BezVPN.log".into());
+                    state.dirty = true;
+                }
                 Some("open") => {
                     if let Err(error) = Command::new("/usr/bin/open")
                         .arg(state.client.url())

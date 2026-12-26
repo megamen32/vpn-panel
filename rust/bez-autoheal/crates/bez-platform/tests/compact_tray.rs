@@ -307,9 +307,22 @@ fn compaction_preserves_every_shared_action_payload_and_capability() {
     let original = actions(&state.menu);
     let rendered: Vec<_> = actions(&presentation.menu)
         .into_iter()
-        .filter(|action| action.0 != "compact-refresh")
+        .filter(|action| {
+            !matches!(
+                action.0.as_str(),
+                "compact-refresh" | "compact-check" | "compact-logs"
+            )
+        })
         .collect();
     assert_eq!(rendered, original);
+    assert_eq!(
+        find(&presentation.menu, "compact-logs").local.as_deref(),
+        Some("logs")
+    );
+    assert_eq!(
+        find(&presentation.menu, "compact-check").payload,
+        Some(json!({"action":"check"}))
+    );
     assert!(!find(&presentation.menu, "profile:full").enabled);
     assert!(find(&presentation.menu, "profile:smart").checked);
 }
@@ -547,4 +560,19 @@ fn a_reported_connection_change_shows_its_stage_instead_of_an_unknown_state() {
         .menu
         .iter()
         .all(|node| node.id != "compact-busy"));
+}
+
+#[test]
+fn a_manual_choice_is_visible_without_claiming_verified_traffic() {
+    let mut state = input();
+    state["trayStatus"]["active"] = Value::Null;
+    state["trayStatus"]["selectedEndpoint"] = json!("us");
+    let menu = state["menu"].as_array_mut().unwrap();
+    let exits = menu.iter_mut().find(|x| x["id"] == "endpoint").unwrap();
+    exits["children"] = json!([{"id":"endpoint-item:us","kind":"action","label":"USA","checked":true,"payload":{"action":"endpoint","value":"us"}}]);
+    assert_eq!(
+        find(&view(state.clone()).menu, "compact-primary").label,
+        "Выбран выход: USA · трафик не подтверждён"
+    );
+    assert!(find_optional(&view(state).menu, "compact-measurements").is_none());
 }

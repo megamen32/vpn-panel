@@ -386,8 +386,6 @@ fn traffic_label(
     }
 }
 
-/// Reorganize existing actions without changing their payloads or capabilities.
-/// Only read-only summary rows and local Open/Refresh/Quit fallbacks are added.
 /// The stage label of a connection change the client reports as running.
 fn transition_stage(snapshot: Option<&DesktopTraySnapshot>) -> Option<String> {
     snapshot
@@ -460,14 +458,23 @@ pub fn compact_mac_tray_view(
             "не определён".into()
         }
     });
-    let primary = format!(
-        "{}: {primary_name}",
-        if context.api_error.is_some() {
-            "Последний сервер"
-        } else {
-            "Сервер"
+    let choice = snapshot.and_then(|snapshot| {
+        let selected = status?.selected_endpoint.as_deref()?;
+        let exits = snapshot.menu.iter().find(|node| node.id == "endpoint")?;
+        exits.children.iter().find(|row| {
+            row.checked
+                && row.payload.as_ref().is_some_and(|payload| {
+                    payload["action"] == "endpoint" && payload["value"] == selected
+                })
+        })
+    });
+    let primary = match choice {
+        _ if context.api_error.is_some() => format!("Последний сервер: {primary_name}"),
+        Some(row) if active.is_none() && !off => {
+            format!("Выбран выход: {} · трафик не подтверждён", row.label)
         }
-    );
+        _ => format!("Сервер: {primary_name}"),
+    };
     menu.push(node("compact-primary", "status", label(&primary)));
     let measurements = active
         .map(|route| {
@@ -478,7 +485,12 @@ pub fn compact_mac_tray_view(
             )
         })
         .unwrap_or_else(|| "Задержка и замер скорости: нет данных".into());
-    menu.push(node("compact-measurements", "status", label(&measurements)));
+    let measurement_line = if active.is_none() && choice.is_some() && !off {
+        String::new()
+    } else {
+        menu.push(node("compact-measurements", "status", label(&measurements)));
+        format!("\n{measurements}")
+    };
     if let Some(route) = active {
         let tooltip = route_tooltip(route, elapsed);
         tooltips.insert("compact-primary".into(), tooltip.clone());
@@ -548,7 +560,11 @@ pub fn compact_mac_tray_view(
             if let Some(original) = snapshot.menu.iter().find(|node| node.id == id) {
                 let mut item = original.clone();
                 if id == "endpoint" {
-                    item.label = "Выбрать выход".into();
+                    item.label = "Выбрать выход · последние проверки".into();
+                    let mut check = node("compact-check", "action", "Проверить все выходы");
+                    check.enabled = item.enabled && !off;
+                    check.payload = Some(serde_json::json!({"action":"check"}));
+                    item.children.insert(0, check);
                 }
                 used.insert(original.id.clone());
                 menu.push(item);
@@ -589,6 +605,7 @@ pub fn compact_mac_tray_view(
     let mut more = node("compact-details", "submenu", "Подробнее");
     more.children = details;
     menu.push(more);
+    menu.push(local("compact-logs", "Открыть журнал BezVPN", "logs"));
     menu.push(node("compact-exit-separator", "separator", ""));
     if let Some(quit) = snapshot.and_then(|snapshot| {
         snapshot
@@ -610,7 +627,7 @@ pub fn compact_mac_tray_view(
     ));
     let accessibility_label = format!("{summary}. {}. {primary}", icon_plan.accessibility_label);
     let mode = mode.map(|mode| format!("\n{mode}")).unwrap_or_default();
-    let mut tooltip = format!("BezVPN\n{summary}{mode}\n{primary}\n{measurements}\n{traffic}");
+    let mut tooltip = format!("BezVPN\n{summary}{mode}\n{primary}{measurement_line}\n{traffic}");
     match &stage {
         Some(stage) => tooltip.push_str(&format!("\n{stage}")),
         None if context.busy => tooltip.push_str("\nВыполняется действие"),
