@@ -38,7 +38,7 @@ refused() { # WHAT REASON
 
 say "An old version is installed and connected"
 the_world
-within 5 opens blocked.example router || fail "the home network does not lie as it should"
+the_home_lies
 boot
 person mkdir /tmp/package
 person tar --extract --gzip --directory /tmp/package < "$(echo "$build"/BezVPN-*.tar.gz)"

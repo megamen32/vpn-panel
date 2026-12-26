@@ -13,7 +13,7 @@ archive=$(realpath "$1") user=$2 uid=$(id -u "$2")
 
 say "A home with a router and a computer that starts"
 the_world
-within 5 opens blocked.example router || fail "the home network does not lie as it should"
+the_home_lies
 boot
 
 say "The client of an ordinary user"
@@ -159,7 +159,9 @@ if [[ -x /usr/lib/systemd/systemd-resolved ]]; then
   inside systemd-sysusers; inside systemctl reload dbus; inside systemctl enable --now systemd-resolved || fail "systemd-resolved does not start"
   inside ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
   inside resolvectl dns card0 10.50.0.1 && inside resolvectl default-route card0 yes || fail "resolvectl"
-  asks() { [[ $(inside curl --silent --max-time 4 --noproxy '*' "http://$1/") == "$2 "* ]]; }
+  # A single question in UDP can be lost, the resolver repeats it after five
+  # seconds. How many are lost is counted in test-full-tunnel.sh.
+  asks() { [[ $(inside curl --silent --max-time 9 --noproxy '*' "http://$1/") == "$2 "* ]]; }
   asks blocked.example router || fail "the resolver does not work without the VPN"
   # On a busy computer the resolver learns of the tunnel late.
   inside sh -c 'cat > /run/slow; cp /usr/bin/resolvectl /run/resolvectl; chmod 755 /run/slow; mount --bind /run/slow /usr/bin/resolvectl' <<'END'

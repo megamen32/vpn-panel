@@ -93,23 +93,32 @@ fn older_name(platform: &str, program: &str) -> String {
 /// it to them. Refuses when it was never given: they would be left behind.
 /// REMOVE_AFTER(2027-06-30)
 pub fn keep_the_step(folders: &Folders) -> Result<()> {
+    let is_the_step = |manifest: &[u8]| {
+        serde_json::from_slice::<Value>(manifest).is_ok_and(|known| known["version"] == STEP)
+    };
     let kept = OLDER
         .iter()
         .filter(|(platform, _)| platform.starts_with("macos-"))
         .map(|(platform, name)| (folders.channels.join(platform), name))
-        .filter(|(channel, _)| channel.join(STEP_POINTER).symlink_metadata().is_err())
         .map(|(channel, name)| {
-            let given = fs::read(channel.join("current.json")).unwrap_or_default();
-            let known = serde_json::from_slice::<Value>(&given).unwrap_or_default();
-            if known["version"] == STEP {
-                Ok((channel.join(STEP_POINTER), given))
+            let pointer = channel.join(STEP_POINTER);
+            // One that lies there already is kept, but only when it is the step.
+            let given = match fs::read(&pointer) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    fs::read(channel.join("current.json")).unwrap_or_default()
+                }
+                found => found?,
+            };
+            if is_the_step(&given) {
+                Ok((pointer, given))
             } else {
                 Err(format!(
                     "сначала выпустите {STEP} для {name}: без неё такие компьютеры с 1.4.4 останутся на старой версии"
-                ))
+                )
+                .into())
             }
         })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>>>()?;
     kept.iter()
         .try_for_each(|(pointer, manifest)| replace(pointer, manifest))
 }
@@ -231,6 +240,9 @@ mod tests {
             assert_eq!(kept("macos-arm64"), Some(given(STEP)));
             assert_eq!(kept("macos-x64"), Some(given(STEP)));
         }
+        // Another version in its place would strand them just the same.
+        write(file("macos-x64", STEP_POINTER), &given("1.4.4"));
+        assert!(keep_the_step(&folders).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

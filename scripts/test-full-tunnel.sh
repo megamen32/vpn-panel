@@ -20,7 +20,7 @@ no_tunnel() { ! at_home ip link show bezvpn0; }
 
 say "A home with a router and the world behind it"
 the_world
-within 5 opens blocked.example router || fail "the home network does not lie as it should"
+the_home_lies
 opens direct.example direct || fail "the ordinary internet does not work"
 
 say "The engine of an ordinary user and the administrator's part"
@@ -36,8 +36,12 @@ engine() { at_home setpriv --reuid="$user" --clear-groups "$own" proxy "$xray" "
 tunnel() { at_home "$programs/tunnel" tunnel serve > "$work/tunnel.log" 2>&1 & }
 request() { printf '{"socksPort":10808,"servers":["server.example"],"killSwitch":%s}' "$1" > "$state"; }
 of_ours() { ip netns pids bvhome | while read -r pid; do if [[ $(readlink "/proc/$pid/exe") == "$1" ]]; then echo "$pid"; fi; done; }
+# Ends every process of a program. One may end by itself just before that.
+end() { local pid; for pid in $(of_ours "$1"); do kill "${2:--TERM}" "$pid" 2>/dev/null || [[ ! -e /proc/$pid ]] || return 1; done; }
+# The same for a program that has to be running.
+strike() { [[ $(of_ours "$1") ]] || fail "nothing to end: $1"; end "$@"; }
 # systemd calls `settle` after every end of the service.
-stop() { of_ours "$programs/tunnel" | xargs -r kill "${1:--TERM}"; while [[ $(of_ours "$programs/tunnel") ]]; do sleep 0.1; done; at_home "$programs/tunnel" tunnel settle; }
+stop() { end "$programs/tunnel" "${1:--TERM}"; while [[ $(of_ours "$programs/tunnel") ]]; do sleep 0.1; done; at_home "$programs/tunnel" tunnel settle; }
 install -d "$programs" /var/lib/bezvpn "$run"
 install -m 755 "$own" "$programs/tunnel"; install -m 755 "$sing_box" "$programs/sing-box"
 at_home ip rule > "$work/rules-before"
@@ -88,7 +92,7 @@ grep 'query\[' "$work/home-names.log" | grep -vE '(server\.example|nas\.lan) ' &
 if tcpdump -nr "$work/wire.pcap" 2>/dev/null | grep -E 'blocked|direct|secret'; then fail "a name of a site was on the wire"; fi
 
 say "sing-box is killed, then the whole administrator's part"
-of_ours "$programs/sing-box" | xargs kill -9
+strike "$programs/sing-box" -9
 within 10 opens blocked.example site || fail "the tunnel did not return"
 stop -9
 within 5 opens blocked.example router || fail "the ordinary internet did not return after a crash"
@@ -96,7 +100,7 @@ tunnel
 within 10 opens blocked.example site || fail "the tunnel did not return after a restart"
 
 say "The engine dies for good"
-of_ours "$own" | xargs kill
+strike "$own"
 within 30 opens blocked.example router || fail "the ordinary internet did not return without the engine"
 engine
 within 10 opens blocked.example site || fail "the tunnel did not follow the engine"
@@ -133,11 +137,11 @@ settings["outbounds"][0] = {
         "tlsSettings": {"serverName": "server.example", "alpn": ["h3"]}}}
 json.dump(settings, open(path, "w"))
 PY
-of_ours "$own" | xargs -r kill; sleep 0.5
+end "$own"; sleep 0.5
 export SSL_CERT_FILE="$work/world.pem"; engine; unset SSL_CERT_FILE; tunnel
 within 10 opens blocked.example site || fail "a site does not open through Hysteria 2"
 at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through Hysteria 2"
-stop; of_ours "$own" | xargs -r kill; sleep 0.5
+stop; end "$own"; sleep 0.5
 
 say "TUIC, which sing-box carries beside the engine"
 beside="$(dirname "$xray")/sing-box"
@@ -165,9 +169,9 @@ outside "$beside" run -c "$work/tuic.json" > "$work/tuic.log" 2>&1 &
 engine; tunnel
 within 15 opens blocked.example site || fail "a site does not open through TUIC"
 at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through TUIC"
-of_ours "$beside" | xargs kill -9
+strike "$beside" -9
 within 20 opens blocked.example site || fail "the VPN did not return after sing-box was killed"
-of_ours "$own" | xargs kill -9; sleep 0.5
+strike "$own" -9; sleep 0.5
 [[ -z $(of_ours "$beside") ]] || fail "sing-box outlived the client"
 stop
 cat "$work/vless.json" > "$folder/config.json"; engine
@@ -175,7 +179,7 @@ cat "$work/vless.json" > "$folder/config.json"; engine
 say "The kill switch"
 request true; tunnel
 within 10 opens blocked.example site || fail "the VPN does not work with the kill switch"
-of_ours "$own" | xargs kill; of_ours "$programs/sing-box" | xargs kill -9
+strike "$own"; strike "$programs/sing-box" -9
 for _ in 1 2 3; do shut 93.184.0.10 && shut direct.example || fail "the internet opened silently"; done
 opens 10.50.0.9 router || fail "the kill switch closed the home network"
 stop -9; sleep 1

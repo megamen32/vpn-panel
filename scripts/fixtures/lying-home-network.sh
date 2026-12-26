@@ -19,6 +19,9 @@ outside() { ip netns exec bvworld "$@"; }
 # Tries for the given number of seconds.
 within() { local end=$((SECONDS + $1)); shift; until "$@" >/dev/null 2>&1; do ((SECONDS < end)) || return 1; sleep 0.2; done; }
 page() { at_home curl --silent --max-time 4 --noproxy '*' "http://$1/"; }
+# The first question can be lost while the network starts, and the system asks
+# again only after five seconds.
+the_home_lies() { within 20 opens blocked.example router || fail "the home network does not lie as it should"; }
 opens() { [[ $(page "$1") == "$2 "* ]]; }
 shut() { ! page "$1"; }
 lose_server() { outside nft "add table ip lost; add chain ip lost in { type filter hook input priority 0; }; add rule ip lost in tcp dport 4430 reject with tcp reset"; }

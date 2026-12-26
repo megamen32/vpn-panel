@@ -91,7 +91,9 @@ jobs:
   # lock file behind. Its pages are asked over HTTP with a temporary database.
   panel:
     if: ${{ github.event.repository.private == false }}
-    runs-on: ubuntu-24.04
+    # The system of the server that runs it: a program built on a newer one
+    # asks for a newer C library and does not start there.
+    runs-on: ubuntu-22.04
     timeout-minutes: 25
     defaults:
       run:
@@ -121,6 +123,16 @@ jobs:
           for test in accounts session runtime bootstrap; do
             pg_virtualenv python3 "tests/${test}_http.py" target/release/bez-panel-server
           done
+
+      # The server takes the program that was checked here and builds nothing.
+      - name: Keep the program for the server
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bez-panel-server-linux-x64
+          path: rust/bez-panel-server/target/release/bez-panel-server
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Verify native telemetry migrations in disposable PostgreSQL
         run: |

@@ -1,6 +1,9 @@
 # Серверная панель BezVPN на Rust
 
 Сборка для службы: `cargo build --locked --release --features subscription-pg-sqlx`.
+На сервере собирать не нужно: проверенная программа лежит в публичном репозитории,
+задание `panel` прогона `rust-autoheal`, архив `bez-panel-server-linux-x64`
+(хранится 14 дней, SHA-256 архива называет GitHub).
 Задайте `BEZ_PANEL_DATABASE_URL` в закрытом `/etc/vpn-panel/panel-db.env`.
 Используйте основную базу панели и обновляйте файл при смене подключения.
 Вход и выход используют существующие таблицы accounts и sessions.
