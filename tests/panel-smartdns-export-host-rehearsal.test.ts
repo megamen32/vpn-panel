@@ -4,6 +4,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { gitSourceRepo } from "./git-source.js";
 
 const launcher = "scripts/run-packaged-smart-dns-export.mjs";
 const verifier = "scripts/stage-panel-linux-validator.mjs";
@@ -22,7 +23,7 @@ function spawn(root: string, policy: string, ...args: string[]) {
 }
 
 function installFixture(temp: string, root: string, packagePath?: string) {
-  execFileSync("git", ["clone", "-s", "--no-checkout", resolve("."), root], { stdio: "ignore" });
+  execFileSync("git", ["clone", "-s", "--no-checkout", gitSourceRepo(resolve(".")), root], { stdio: "ignore" });
   execFileSync("git", ["checkout", "HEAD", "--", protectedPolicy, openAiPolicy, laneConfig], { cwd: root });
   for (const file of [launcher, verifier]) {
     const target = join(root, file);

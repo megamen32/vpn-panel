@@ -5,6 +5,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { gitSourceRepo } from "./git-source.js";
 
 const root = process.cwd();
 const binary = process.env.BEZ_PANEL_DEPLOY_PREFLIGHT_PLANNER;
@@ -16,7 +17,7 @@ async function withRepo(work: (repo: string, run: (script: string, args: string[
   const calls = join(temp, "calls");
   const mocks = join(temp, "bin");
   try {
-    execFileSync("git", ["clone", "-s", "--no-checkout", root, repo], { stdio: "ignore" });
+    execFileSync("git", ["clone", "-s", "--no-checkout", gitSourceRepo(root), repo], { stdio: "ignore" });
     for (const file of [
       "scripts/deploy-all.sh", "scripts/deploy-telegram-transparent-lane.sh",
       "scripts/stage-panel-linux-validator.mjs", "scripts/verify-panel-native-validator.mjs", config,

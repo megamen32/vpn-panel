@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
+import { gitSourceRepo } from "./git-source.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const binary = process.env.BEZ_TEST_ROUTING_MIGRATION_BIN || process.env.BEZ_PLAN_TEST_BIN;
@@ -33,7 +34,7 @@ test("retired TypeScript migration cannot be reached by shipped tools or deploym
   const retired = "src/cli/" + "migrate-routing-rules" + ".ts";
   assert.equal(existsSync(join(root, retired)), false);
   const refs = spawnSync("git", ["grep", "-l", "-F", retired, "--", "package.json", "scripts", "deploy", ".github", "docs"],
-    { cwd: root, encoding: "utf8" });
+    { cwd: gitSourceRepo(root), encoding: "utf8" });
   assert.equal(refs.status, 1, refs.stderr || refs.stdout);
   assert.equal(refs.stdout, "");
 });

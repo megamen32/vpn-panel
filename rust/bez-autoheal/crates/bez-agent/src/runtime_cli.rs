@@ -1271,10 +1271,15 @@ fn curl_auth() -> Result<(String, Vec<u8>)> {
         format!("header = {header}\n").into_bytes(),
     ))
 }
+/// Says which version asks. A Mac before 1.4.5 cannot install 1.5.0 by its
+/// button, so the site keeps 1.4.5 for those who do not say it.
+fn manifest_url(base: &str, platform: &str, version: &str) -> String {
+    format!("{base}/install/bez/runtime/{platform}/manifest.json?from={version}")
+}
 fn fetch_manifest(installed: Option<&Manifest>) -> Result<Manifest> {
     let (base, auth) = curl_auth()?;
     let platform = runtime_update::host_platform()?;
-    let url = format!("{base}/install/bez/runtime/{platform}/manifest.json");
+    let url = manifest_url(&base, platform, env!("BEZ_RELEASE_VERSION"));
     let bytes = checked(
         "/usr/bin/curl",
         &[
@@ -1471,6 +1476,14 @@ fn upgrade(asked: bool) -> Result<String> {
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn the_site_learns_which_version_asks_for_the_next_one() {
+        assert_eq!(
+            manifest_url("https://vpn.example", "macos-arm64", "1.4.5"),
+            "https://vpn.example/install/bez/runtime/macos-arm64/manifest.json?from=1.4.5"
+        );
+    }
     #[cfg(not(windows))]
     #[test]
     fn gui_mutation_lock_covers_direct_writers_without_nested_install_lock() {
