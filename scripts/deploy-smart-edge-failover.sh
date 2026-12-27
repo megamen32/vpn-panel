@@ -25,7 +25,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=5 "$router" 'set -e; for command in uci f
 # each target. Compare the authenticated, actually applied policy revision.
 expected_revision="$("$script_dir/../node_modules/.bin/tsx" "$script_dir/../src/cli/export-smart-dns-policy.ts" --revision)"
 primary_revision="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -p 2228 root@10.77.0.12 'docker exec app_00000000_bezrabotnyi_transparent_smart_edge python3 /usr/bin/apply-smartdns-policy.py --status' | jq -er '.appliedPolicyRevision')"
-backup_revision="$(ssh -o BatchMode=yes -o ConnectTimeout=5 vpnuser@10.77.0.40 'sudo -n docker exec vpn-smart-edge-standby python3 /usr/bin/apply-smartdns-policy.py --status' | jq -er '.appliedPolicyRevision')"
+backup_revision="$("${SMART_EDGE_STANDBY_POLICY_BIN:-$script_dir/smart-edge-standby-policy.sh}" --status | jq -er '.appliedPolicyRevision')"
 [[ "$expected_revision" =~ ^[0-9a-f]{64}$ && "$primary_revision" == "$expected_revision" && "$backup_revision" == "$expected_revision" ]] || {
   echo 'SmartDNS policy differs or cannot be verified; dual DNS migration refused.' >&2; exit 1;
 }
@@ -54,7 +54,7 @@ done
 smart_dns_pool_lock
 [ -z "$(uci -q changes firewall)$(uci -q changes dhcp)" ] || { echo 'Pending UCI changes; migration refused' >&2; exit 1; }
 cp -p /etc/config/dhcp "$backup/dhcp"
-for target in '10.77.0.12' '10.77.0.40:2053'; do
+for target in '10.77.0.12' '192.168.2.254:2053'; do
     nslookup chatgpt.com "$target" | grep -q '203.0.113.1' || { echo "DNS probe failed: $target" >&2; exit 1; }
     nslookup example.com "$target" >/dev/null 2>&1 || { echo "Direct DNS probe failed: $target" >&2; exit 1; }
 done

@@ -1,5 +1,9 @@
 # Server 44 Smart Edge standby
 
+> Superseded on 2026-12-25: the live standby runs in k3s at 192.168.2.254, see
+> `deploy/k3s/smart-edge-standby/README.md`. The container on server-44 is stopped and
+> kept only for rollback; do not run the deploy script with `--apply`.
+
 Independent container `vpn-smart-edge-standby`, installed from the canonical
 VPN Panel checkout with `bash scripts/deploy-server44-smart-edge-standby.sh --apply`.
 `--check` builds and validates without installing. It copies protected policy,

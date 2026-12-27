@@ -1,0 +1,183 @@
+# Запасной Smart Edge (DNS, прозрачный TLS, региональные прокси) в k3s.
+# Основа живёт на Home Assistant (10.77.0.12), выбирает между ними роутер.
+# Настройки лежат в секрете vpn/smart-edge-config, правила DNS копии сами
+# берут у панели каждые 30 секунд, поэтому общий диск не нужен.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vpn
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: vpn-standby
+value: 1000000
+globalDefault: false
+description: Запасной VPN дома
+---
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: vpn-standby
+  namespace: metallb-system
+spec:
+  addresses: ["192.168.2.254/32"]
+  autoAssign: false
+  serviceAllocation:
+    namespaces: ["vpn"]
+---
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: vpn-standby
+  namespace: metallb-system
+spec:
+  ipAddressPools: ["vpn-standby"]
+  interfaces: ["enp5s0", "enp6s0", "enp28s0f2np2"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: smart-edge-standby
+  namespace: vpn
+  labels: {app: smart-edge-standby}
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  selector:
+    matchLabels: {app: smart-edge-standby}
+  template:
+    metadata:
+      labels: {app: smart-edge-standby}
+    spec:
+      priorityClassName: vpn-standby
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      tolerations:
+      - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
+      - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 30}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels: {app: smart-edge-standby}
+        nodeAffinity:
+          # server-100 перегревается, и на нём мало мест для подов
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: kubernetes.io/hostname, operator: In, values: [vpnuser-server-88, server-44]}
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: ["10.77.0.10", "8.8.8.8"]
+      initContainers:
+      - name: config
+        image: 10.77.0.41:5000/vpn-smart-edge@sha256:9047e5609c34fbd29299ddd89ec32a1b16844a1034b324c4d402bd3431a093b1
+        imagePullPolicy: IfNotPresent
+        command: ["sh", "-ec", "umask 077; for f in config.json singbox.json proxy-users.json options.json; do cat /config/$f > /data/$f; done"]
+        volumeMounts:
+        - {name: config, mountPath: /config, readOnly: true}
+        - {name: data, mountPath: /data}
+      containers:
+      - name: smart-edge
+        image: 10.77.0.41:5000/vpn-smart-edge@sha256:9047e5609c34fbd29299ddd89ec32a1b16844a1034b324c4d402bd3431a093b1
+        imagePullPolicy: IfNotPresent
+        command: ["/usr/bin/run.sh"]
+        securityContext:
+          # Профиль AppArmor из containerd на 88 не даёт процессам контейнера
+          # посылать сигналы друг другу: без этого не работают перечитывание
+          # правил DNS и остановка. Взамен убраны все права ядра.
+          appArmorProfile: {type: Unconfined}
+          seccompProfile: {type: RuntimeDefault}
+          allowPrivilegeEscalation: false
+          capabilities: {drop: ["ALL"]}
+        env:
+        - {name: CLASH_API_ADDRESS, value: "127.0.0.1:19095"}
+        - {name: ROUTE_HEALTH_CLASH_API, value: "http://127.0.0.1:19095"}
+        - {name: GOMEMLIMIT, value: 512MiB}
+        ports:
+        - {name: dns-udp, containerPort: 2053, protocol: UDP}
+        - {name: dns-tcp, containerPort: 2053, protocol: TCP}
+        - {name: tls, containerPort: 2443, protocol: TCP}
+        resources:
+          requests: {cpu: 300m, memory: 256Mi}
+          limits: {memory: 2Gi}
+        startupProbe:
+          # Свежая копия первые 15-30 секунд не пускает к ChatGPT, пока не проверит
+          # выходы. Адрес ей отдаём после первого удачного ответа, но не позже
+          # чем через 90 секунд: при общем сбое заграницы DNS должен работать.
+          exec:
+            command:
+            - sh
+            - -c
+            - |
+              /usr/bin/healthcheck.sh >/dev/null 2>&1 || exit 1
+              f=/tmp/first-probe; [ -f $f ] || touch $f
+              [ $(( $(date +%s) - $(stat -c %Y $f) )) -ge 90 ] && exit 0
+              code=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --connect-timeout 2 --max-time 6 --connect-to chatgpt.com:443:127.0.0.1:2443 https://chatgpt.com/backend-api/codex/responses)
+              [ "${code:-000}" -ge 100 ]
+          periodSeconds: 5
+          timeoutSeconds: 15
+          failureThreshold: 60
+        readinessProbe:
+          tcpSocket: {port: 2443}
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        livenessProbe:
+          tcpSocket: {port: 2053}
+          periodSeconds: 20
+          timeoutSeconds: 5
+          failureThreshold: 6
+        volumeMounts:
+        - {name: data, mountPath: /data}
+      volumes:
+      - name: config
+        secret:
+          secretName: smart-edge-config
+          defaultMode: 0400
+      - name: data
+        emptyDir: {medium: Memory, sizeLimit: 128Mi}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: smart-edge-standby
+  namespace: vpn
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: smart-edge-standby}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: smart-edge-standby
+  namespace: vpn
+  annotations:
+    metallb.io/address-pool: vpn-standby
+    metallb.io/loadBalancerIPs: 192.168.2.254
+spec:
+  type: LoadBalancer
+  allocateLoadBalancerNodePorts: false
+  externalTrafficPolicy: Local
+  selector: {app: smart-edge-standby}
+  ports:
+  - {name: dns-udp, port: 2053, protocol: UDP}
+  - {name: dns-tcp, port: 2053, protocol: TCP}
+  - {name: tls, port: 2443, protocol: TCP}
+  - {name: world, port: 23125, protocol: TCP}
+  - {name: fi, port: 23126, protocol: TCP}
+  - {name: us, port: 23127, protocol: TCP}
+  - {name: de, port: 23128, protocol: TCP}
+  - {name: ru, port: 23130, protocol: TCP}
+  - {name: world-auth, port: 63125, protocol: TCP}
+  - {name: fi-auth, port: 63126, protocol: TCP}
+  - {name: us-auth, port: 63127, protocol: TCP}
+  - {name: de-auth, port: 63128, protocol: TCP}
+  - {name: ru-auth, port: 63130, protocol: TCP}

@@ -2,7 +2,7 @@
 # One router DNS pool contract. Domain writers must preserve it; only the
 # explicit failover installer calls smart_dns_pool_stage under this lock.
 smart_dns_primary_upstream=${SMART_DNS_PRIMARY_UPSTREAM:-10.77.0.12}
-smart_dns_backup_upstream=${SMART_DNS_BACKUP_UPSTREAM:-10.77.0.40#2053}
+smart_dns_backup_upstream=${SMART_DNS_BACKUP_UPSTREAM:-192.168.2.254#2053}
 smart_dns_pool_lock_dir=${SMART_EDGE_FAILOVER_STATE_DIR:-/var/run/vpn-panel-smart-edge-failover}
 
 smart_dns_pool_lock() {

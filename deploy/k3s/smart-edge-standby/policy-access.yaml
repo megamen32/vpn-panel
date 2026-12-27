@@ -1,0 +1,27 @@
+# Узкий доступ панели VPN на server-100: читать поды и выполнять команды
+# только в namespace vpn. Этим она применяет правила DNS к обеим копиям.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: vpn-panel-policy, namespace: vpn}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vpn-panel-policy-token
+  namespace: vpn
+  annotations: {kubernetes.io/service-account.name: vpn-panel-policy}
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vpn-panel-policy, namespace: vpn}
+rules:
+- {apiGroups: [""], resources: [pods], verbs: [get, list]}
+- {apiGroups: [""], resources: [pods/exec], verbs: [get, create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vpn-panel-policy, namespace: vpn}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vpn-panel-policy}
+subjects:
+- {kind: ServiceAccount, name: vpn-panel-policy, namespace: vpn}

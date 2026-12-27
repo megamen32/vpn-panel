@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# REMOVE_AFTER(2027-03-27): the --apply half and the container on server-44. The k3s
+# standby (deploy/k3s/smart-edge-standby) replaces them; move the image build there first.
 # Build a reviewable, immutable release. Only --apply changes the target host.
 mode="${1:---check}"
 [[ "$mode" == --check || "$mode" == --apply ]] || { echo 'usage: deploy-server44-smart-edge-standby.sh --check|--apply' >&2; exit 2; }

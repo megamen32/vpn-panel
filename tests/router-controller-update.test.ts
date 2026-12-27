@@ -25,7 +25,7 @@ def service(value=None):
  return p.read_text()=='1'
 if command=='ssh':
  args=strip_options(args);host=args.pop(0)
- if host in ('root@10.77.0.12','vpnuser@10.77.0.40'):
+ if host=='root@10.77.0.12':
   revision=(r/'consumer-revision').read_text().strip()
   print(json.dumps({'appliedPolicyRevision':revision}));sys.exit(0)
  assert host=='root@10.77.0.10',host
@@ -37,6 +37,8 @@ if command=='ssh':
   if os.environ.get('ROUTER_UPDATE_TRACE')=='1':args.insert(1,'-x')
   sys.exit(subprocess.run(args,input=translate(script),text=True).returncode)
  sys.exit(subprocess.run(['sh','-c',translate(' '.join(args))]).returncode)
+if command=='standby-policy':
+ assert args==['--status'];print(json.dumps({'appliedPolicyRevision':(r/'consumer-revision').read_text().strip()}));sys.exit(0)
 if command=='scp':
  args=strip_options(args);target=args.pop().split(':',1)[1]
  target=pathlib.Path(translate(target));assert target.is_relative_to(r)
@@ -101,14 +103,14 @@ if command=='ip':
 if command=='uci':
  args=[x for x in args if x!='-q']
  if args[0]=='changes':sys.exit(0)
- values={'firewall.vpn_panel_transparent_https.dest_ip':'10.77.0.40',
+ values={'firewall.vpn_panel_transparent_https.dest_ip':'192.168.2.254',
  'firewall.vpn_panel_transparent_https.dest_port':'2443',
- 'dhcp.@dnsmasq[0].server':'10.77.0.12 10.77.0.40#2053',
+ 'dhcp.@dnsmasq[0].server':'10.77.0.12 192.168.2.254#2053',
  'dhcp.@dnsmasq[0].allservers':'1','dhcp.@dnsmasq[0].noresolv':'1'}
  if args[0]=='get':print(values[args[1]]);sys.exit(0)
  sys.exit(2)
 if command=='nft':
- assert args==['list','table','inet','fw4'];print('dnat ip to 10.77.0.40:2443');sys.exit(0)
+ assert args==['list','table','inet','fw4'];print('dnat ip to 192.168.2.254:2443');sys.exit(0)
 if command=='fw4':sys.exit(0 if args==['check'] else 2)
 if command=='flock':
  if len(args)!=2 or args[0] not in ('-n','-u') or not args[1].isdigit():sys.exit(2)
@@ -124,7 +126,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
     await mkdir(path.join(dir, suffix), { recursive: true });
   }
   await writeFile(path.join(dir, "mock.py"), mock);
-  for (const command of ["ssh", "scp", "mv", "cp", "jsonfilter", "ubus", "ip", "uci", "nft", "fw4", "curl", "nc", "nslookup", "flock"]) {
+  for (const command of ["ssh", "standby-policy", "scp", "mv", "cp", "jsonfilter", "ubus", "ip", "uci", "nft", "fw4", "curl", "nc", "nslookup", "flock"]) {
     await writeFile(path.join(dir, "bin", command), `#!/bin/sh\nexec python3 "$ROUTER_UPDATE_TEST_ROOT/mock.py" ${command} "$@"\n`, { mode: 0o700 });
   }
   await writeFile(path.join(dir, "etc/rc.common"), '#!/bin/sh\nexec python3 "$ROUTER_UPDATE_TEST_ROOT/mock.py" rc.common "$@"\n', { mode: 0o700 });
@@ -153,7 +155,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   const env = { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, TMPDIR: `${dir}/tmp`, ROUTER_UPDATE_TEST_ROOT: dir,
     ROUTER_UPDATE_REAL_FLOCK: realFlock.stdout.trim(),
     BEZ_PLAN_DEPLOY_REVISION: /^[0-9a-f]{40}$/.test(revision) ? revision : "0".repeat(40),
-    TELEGRAM_TPROXY_LIVE_APPROVED: "1", SMART_EDGE_POLICY_REVISION: policyRevision };
+    SMART_EDGE_STANDBY_POLICY_BIN: `${dir}/bin/standby-policy`, TELEGRAM_TPROXY_LIVE_APPROVED: "1", SMART_EDGE_POLICY_REVISION: policyRevision };
   const run = (kind = "telegram", overrides: Record<string, string> = {}) => spawnSync("bash", [path.join(root, "scripts", kind === "telegram" ? "deploy-telegram-transparent-lane.sh" : "deploy-smart-edge-failover.sh"), "--update-controller"], {
     encoding: "utf8", timeout: 150_000, env: { ...env, ...overrides },
   });
@@ -189,7 +191,7 @@ test("SmartEdge controller-only update preserves dual DNS, current TLS and publi
   assert.deepEqual(await readFile(path.join(f.dir, "usr/sbin/smart-edge-failover")), await readFile(path.join(root, "deploy/router/transparent-smart-edge/failover.sh")));
   await preserved(f.dir);
   const calls = await f.calls();
-  for (const host of ['root@10.77.0.12','vpnuser@10.77.0.40']) assert.ok(calls.filter(call => call.includes(host)).length >= 2);
+  for (const host of ['root@10.77.0.12','standby-policy']) assert.ok(calls.filter(call => call.includes(host)).length >= 2);
   assert.ok(!calls.some(call => call[0] === 'fw4' && call.includes('reload')));
 });
 

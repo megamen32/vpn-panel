@@ -60,7 +60,7 @@ uci_get() { uci -q get "$1"; }
 select_target() {
     case "$1" in
         primary) selected_ip=10.77.0.12; selected_dns=10.77.0.12; dns_port=53; edge_port=443; lan_prefix=3; wan_prefix=13 ;;
-        backup) selected_ip=10.77.0.40; selected_dns=10.77.0.40#2053; dns_port=2053; edge_port=2443; lan_prefix=23; wan_prefix=63 ;;
+        backup) selected_ip=192.168.2.254; selected_dns=192.168.2.254#2053; dns_port=2053; edge_port=2443; lan_prefix=23; wan_prefix=63 ;;
         *) return 1 ;;
     esac
 }
@@ -154,7 +154,7 @@ usable() (
 current_target() {
     case "$(uci_get firewall.vpn_panel_transparent_https.dest_ip)" in
         10.77.0.12) echo primary ;;
-        10.77.0.40) echo backup ;;
+        192.168.2.254) echo backup ;;
         *) log 'Неизвестный адрес активного шлюза; маршрутизация сохранена.' >&2; return 1 ;;
     esac
 }
@@ -296,7 +296,7 @@ cycle() {
     if [ "$mode" = --force ]; then
         manual_target="\"$target\""
     fi
-    request=$(printf '{"family":"dual_edge","schema_version":1,"now_ms":%s,"context":"smart-edge:10.77.0.12:10.77.0.40:v1","current":"%s","primary":{"local":{"ok":%s,"checked_at_ms":%s},"egress":{"ok":%s,"checked_at_ms":%s}},"backup":{"local":{"ok":%s,"checked_at_ms":%s},"egress":{"ok":%s,"checked_at_ms":%s}},"configuration":{"ok":%s,"checked_at_ms":%s},"manual_target":%s,"state":%s}' \
+    request=$(printf '{"family":"dual_edge","schema_version":1,"now_ms":%s,"context":"smart-edge:10.77.0.12:192.168.2.254:v1","current":"%s","primary":{"local":{"ok":%s,"checked_at_ms":%s},"egress":{"ok":%s,"checked_at_ms":%s}},"backup":{"local":{"ok":%s,"checked_at_ms":%s},"egress":{"ok":%s,"checked_at_ms":%s}},"configuration":{"ok":%s,"checked_at_ms":%s},"manual_target":%s,"state":%s}' \
         "$now_ms" "$active" "$(json_verdict "$primary_local")" "$primary_local_at" \
         "$(json_verdict "$primary_egress")" "$primary_egress_at" \
         "$(json_verdict "$backup_local")" "$backup_local_at" \

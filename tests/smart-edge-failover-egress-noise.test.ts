@@ -124,7 +124,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
     section(`vpn_panel_public_${region}_proxy`, `13${suffix}`);
   }
   const dhcp = {
-    "dhcp.@dnsmasq[0].server": "10.77.0.12 10.77.0.40#2053",
+    "dhcp.@dnsmasq[0].server": "10.77.0.12 192.168.2.254#2053",
     "dhcp.@dnsmasq[0].allservers": "1",
     "dhcp.@dnsmasq[0].noresolv": "1",
     "dhcp.@dnsmasq[0].rebind_protection": "1",

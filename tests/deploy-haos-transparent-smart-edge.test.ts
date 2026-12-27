@@ -11,6 +11,13 @@ const addOnRun = path.join(
   "deploy/haos/transparent-smart-edge-addon/rootfs/usr/bin/run.sh",
 );
 
+async function fakeStandbyPolicy(dir: string): Promise<string> {
+  const file = path.join(dir, "standby-policy");
+  const users = JSON.stringify({ users: [{ username: "u", password: "p" }] });
+  await writeFile(file, ["#!/bin/sh", "[ \"$1\" = --proxy-users ] || exit 2", "cat <<'JSON'", users, "JSON", ""].join("\n"), { mode: 0o700 });
+  return file;
+}
+
 test("the add-on keeps the panel sync block and points it at the reachable control plane", async () => {
   const source = await readFile(addOnRun, "utf8");
 
@@ -192,7 +199,7 @@ cat >/dev/null || true
       cwd: root,
       encoding: "utf8",
       env: {
-        ...process.env, SSH_BIN: fakeSsh, SSH_LOG: log, DIG_BIN: fakeDig, CURL_BIN: fakeCurl,
+        ...process.env, SSH_BIN: fakeSsh, SMART_EDGE_STANDBY_POLICY_BIN: await fakeStandbyPolicy(path.dirname(fakeSsh)), SSH_LOG: log, DIG_BIN: fakeDig, CURL_BIN: fakeCurl,
         VPN_PANEL_SECURE_CONFIG: secure, VPN_PANEL_ENV_PATH: panelEnv, DATABASE_URL: "",
         LAN_SMART_DNS_PUBLIC_EDGE_IP: "203.0.113.1",
       },
@@ -256,7 +263,7 @@ cat >/dev/null || true
       cwd: root,
       encoding: "utf8",
       env: {
-        ...process.env, SSH_BIN: fakeSsh, SSH_LOG: log, DIG_BIN: fakeDig, CURL_BIN: fakeCurl,
+        ...process.env, SSH_BIN: fakeSsh, SMART_EDGE_STANDBY_POLICY_BIN: await fakeStandbyPolicy(path.dirname(fakeSsh)), SSH_LOG: log, DIG_BIN: fakeDig, CURL_BIN: fakeCurl,
         VPN_PANEL_SECURE_CONFIG: secure, VPN_PANEL_ENV_PATH: panelEnv, DATABASE_URL: "",
         LAN_SMART_DNS_PUBLIC_EDGE_IP: "203.0.113.9",
       },

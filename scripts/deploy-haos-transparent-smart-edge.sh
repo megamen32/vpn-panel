@@ -43,7 +43,7 @@ smart_dns_sync_url="${HAOS_SMART_EDGE_SYNC_URL:-http://10.77.0.11:30130/api/inte
 transport_renderer="${HAOS_SMART_EDGE_TRANSPORT_RENDERER:-$panel_dir/node_modules/.bin/tsx}"
 transport_renderer_source="$panel_dir/src/cli/render-haos-finland-transport.ts"
 policy_exporter=/usr/local/lib/vpn-panel/bez-panel-server
-standby_container=vpn-smart-edge-standby
+standby_policy="${SMART_EDGE_STANDBY_POLICY_BIN:-$script_dir/smart-edge-standby-policy.sh}"
 policy_helper=/usr/bin/apply-smartdns-policy.py
 
 ssh_bin="${SSH_BIN:-ssh}"
@@ -337,13 +337,13 @@ run_policy_apply() {
     # Both targets must support authenticated revision readback before either
     # one is changed. Listener health alone is never an apply receipt.
     previous_haos="$(haos_ssh "docker exec '$container' python3 '$policy_helper' --status" | jq -er '.appliedPolicyRevision // ""')"
-    previous_standby="$(server44_ssh "sudo -n docker exec '$standby_container' python3 '$policy_helper' --status" | jq -er '.appliedPolicyRevision // ""')"
+    previous_standby="$("$standby_policy" --status | jq -er '.appliedPolicyRevision // ""')"
     [[ -z "$previous_haos" || "$previous_haos" =~ ^[0-9a-f]{64}$ ]] || die "invalid HAOS applied revision"
     [[ -z "$previous_standby" || "$previous_standby" =~ ^[0-9a-f]{64}$ ]] || die "invalid standby applied revision"
     assert_policy_revision "$revision"
     haos_status="$(reload_runtime_policy "$container" "$revision" "$previous_haos")"
     assert_policy_revision "$revision"
-    standby_status="$(policy_payload | server44_ssh "sudo -n docker exec -i '$standby_container' python3 '$policy_helper' --expected-revision '$revision' --previous-revision '$previous_standby'")"
+    standby_status="$(policy_payload | "$standby_policy" --apply "$revision")"
     assert_policy_revision "$revision"
     jq -en --arg revision "$revision" --argjson haos "$haos_status" --argjson standby "$standby_status" \
         '$haos.appliedPolicyRevision == $revision and $standby.appliedPolicyRevision == $revision' >/dev/null
@@ -446,7 +446,7 @@ stream_bootstrap_proxy_users() {
     local container="$1" stamp="$2"
     # Explicit first-install recovery may import identity from the healthy
     # standby. Normal policy/transport upgrades preserve target credentials.
-    server44_ssh "sudo -n docker exec '$standby_container' cat /data/proxy-users.json" | haos_ssh "docker exec -i '$container' sh -eu -c '
+    "$standby_policy" --proxy-users | haos_ssh "docker exec -i '$container' sh -eu -c '
 umask 077
 candidate=/data/.proxy-users.candidate.$stamp
 trap \"rm -f \\\"\$candidate\\\"\" EXIT INT TERM

@@ -43,7 +43,7 @@ verify_policy_consumers() {
   [[ "$kind" == smart-edge ]] || return 0
   local primary backup
   primary="$(ssh "${ssh_opts[@]}" -p 2228 root@10.77.0.12 'docker exec app_00000000_bezrabotnyi_transparent_smart_edge python3 /usr/bin/apply-smartdns-policy.py --status' | python3 -c 'import json,sys; print(json.load(sys.stdin)["appliedPolicyRevision"])')"
-  backup="$(ssh "${ssh_opts[@]}" vpnuser@10.77.0.40 'sudo -n docker exec vpn-smart-edge-standby python3 /usr/bin/apply-smartdns-policy.py --status' | python3 -c 'import json,sys; print(json.load(sys.stdin)["appliedPolicyRevision"])')"
+  backup="$("${SMART_EDGE_STANDBY_POLICY_BIN:-$script_dir/smart-edge-standby-policy.sh}" --status | python3 -c 'import json,sys; print(json.load(sys.stdin)["appliedPolicyRevision"])')"
   [[ "$primary" == "$policy_revision" && "$backup" == "$policy_revision" ]] || die 'SmartDNS applied policy changed; controller update refused'
 }
 verify_policy_consumers
@@ -120,7 +120,7 @@ manifest() {
   lane_readback || return 1
   tls_ip=$(uci -q get firewall.vpn_panel_transparent_https.dest_ip) || return 1
   tls_port=$(uci -q get firewall.vpn_panel_transparent_https.dest_port) || return 1
-  case "$tls_ip:$tls_port" in 10.77.0.12:443|10.77.0.40:2443) ;; *) return 1 ;; esac
+  case "$tls_ip:$tls_port" in 10.77.0.12:443|192.168.2.254:2443) ;; *) return 1 ;; esac
   if [ "$kind" = smart-edge ]; then
     pool_hash=$(hash "$pool") || return 1
     [ "$pool_hash" != absent ] || return 1
@@ -300,7 +300,7 @@ python3 - "$expected" <<'PY'
 import re,sys
 fields=sys.argv[1].split()
 assert len(fields)==11 and all(value=='absent' or re.fullmatch('[0-9a-f]{64}',value) for value in fields[:10]), 'invalid router snapshot'
-assert fields[-1] in ('10.77.0.12:443','10.77.0.40:2443'), 'unknown TLS owner'
+assert fields[-1] in ('10.77.0.12:443','192.168.2.254:2443'), 'unknown TLS owner'
 PY
 remote_stage="/tmp/vpn-panel-controller-${kind}-${revision:0:12}-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 ssh "${ssh_opts[@]}" "$router" "umask 077; mkdir '$remote_stage'"
