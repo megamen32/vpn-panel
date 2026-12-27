@@ -29,6 +29,13 @@ mod configurable_group_policy_tests {
         .unwrap();
         assert_eq!(custom.witness, historical.witness);
         assert_eq!(custom.service, historical.service);
+        let service = custom.service.unwrap();
+        assert_eq!(
+            service.url,
+            "https://chatgpt.com/backend-api/codex/responses"
+        );
+        assert!(service.accepted_statuses.contains(&405));
+        assert!(!service.accepted_statuses.contains(&403));
         assert_eq!(custom.strategy, Strategy::MaxSpeed);
         assert_eq!(custom.max_latency_ms, Some(850.0));
         assert_eq!(custom.min_speed_mbps, Some(5.0));

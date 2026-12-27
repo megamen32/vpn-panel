@@ -313,21 +313,31 @@ fn without_stale_vote(state: State, group: &GroupRound, samples: &[Sample]) -> S
 }
 
 /// A group with a country guard and no route yet is closed until its first
-/// switch, so it goes first. The others keep their order.
+/// switch, so it goes first. Give stalled routes the next slots before
+/// routine startup and performance changes use the two-switch budget.
 fn ordered(mut switches: Vec<Switch>, groups: &[Measured], now: u64) -> Vec<Switch> {
     switches.sort_by_key(|switch| {
-        !groups
-            .iter()
-            .find(|row| row.round.group == switch.group)
-            .is_some_and(|row| {
-                row.round.active.is_none()
-                    && row.round.policy.egress_guard.is_some()
-                    && row.samples.iter().any(|sample| {
-                        sample.endpoint == switch.target
-                            && sample.reachable
-                            && candidate_admitted(sample, &row.round.policy, now)
-                    })
+        let Some(row) = groups.iter().find(|row| row.round.group == switch.group) else {
+            return 2;
+        };
+        if row.round.active.is_none()
+            && row.round.policy.egress_guard.is_some()
+            && row.samples.iter().any(|sample| {
+                sample.endpoint == switch.target
+                    && sample.reachable
+                    && candidate_admitted(sample, &row.round.policy, now)
             })
+        {
+            0
+        } else if row
+            .samples
+            .iter()
+            .any(|sample| row.round.active.as_ref() == Some(&sample.endpoint) && !sample.reachable)
+        {
+            1
+        } else {
+            2
+        }
     });
     switches
 }

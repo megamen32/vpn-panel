@@ -649,9 +649,12 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
             None => limited = true,
         }
     }
-    // Probes run outside the runtime lock; the lease commit takes it.
-    let egress_guard_state =
-        crate::native_cli::egress::reconcile_committing_under_runtime_lock(&root)?;
+    // Scheduled rounds share the independent guard loop's latest receipt.
+    let egress_guard_state = if manual {
+        crate::native_cli::egress::reconcile_committing_under_runtime_lock(&root)?
+    } else {
+        Value::Null
+    };
     let status = if rollback_error.is_some() {
         "rollback-failed"
     } else if checks.is_empty() {

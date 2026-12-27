@@ -151,6 +151,9 @@ pub(super) fn record(mut receipt: Value) {
     receipt["healing"] = json!(false);
     receipt["lastCheck"] = json!(operations::utc_stamp());
     update(|value| {
+        if receipt["egressGuard"].is_null() {
+            receipt["egressGuard"] = value["egressGuard"].clone();
+        }
         receipt["schedulerRunning"] = value["schedulerRunning"].clone();
         receipt["checkSchedule"] = value["checkSchedule"].clone();
         *value = receipt.clone();
@@ -335,14 +338,14 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
         return;
     }
     update(|value| value["schedulerRunning"] = json!(true));
+    // Both loops share the server lifetime, but a long diagnostic round
+    // must never delay lease renewal or allow two guard ticks to overlap.
+    tokio::join!(guard_loop(), quality_loop(state, csrf_token));
+}
+
+async fn guard_loop() {
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut last_attempt: Option<Instant> = None;
-    let mut last_round_at: Option<u64> = None;
-    let mut seen_engine: Option<String> = None;
-    let mut restart_seen: Option<Instant> = None;
-    let mut covered: BTreeSet<String> = BTreeSet::new();
-    // Startup never selects a mode, restarts an engine or changes DNS/proxy.
     loop {
         ticker.tick().await;
         // Egress admission expires independently of the optional quality scheduler.
@@ -356,6 +359,20 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
                 }
             });
         }
+    }
+}
+
+async fn quality_loop(state: Arc<RwLock<State>>, csrf_token: String) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_attempt: Option<Instant> = None;
+    let mut last_round_at: Option<u64> = None;
+    let mut seen_engine: Option<String> = None;
+    let mut restart_seen: Option<Instant> = None;
+    let mut covered: BTreeSet<String> = BTreeSet::new();
+    // Startup never selects a mode, restarts an engine or changes DNS/proxy.
+    loop {
+        ticker.tick().await;
         let settings = settings();
         let stopped = stop_latched();
         if settings["enabled"] != true || stopped {
@@ -621,4 +638,22 @@ fn busy_manual_check_does_not_consume_a_background_turn() {
         StatusCode::Conflict,
         &json!({"code":"other"})
     ));
+}
+
+#[test]
+fn guard_refresh_does_not_wait_for_quality_rounds() {
+    let source = include_str!("scheduler.rs")
+        .split("#[cfg(test)]\nmod tests")
+        .next()
+        .unwrap();
+    let clock = source
+        .split("async fn guard_loop()")
+        .nth(1)
+        .expect("guard needs an independent clock")
+        .split("async fn ")
+        .next()
+        .unwrap();
+    assert!(clock.contains("egress_guard_tick"));
+    assert!(!clock.contains("autoheal_step"));
+    assert!(source.contains("tokio::join!(guard_loop(), quality_loop("));
 }

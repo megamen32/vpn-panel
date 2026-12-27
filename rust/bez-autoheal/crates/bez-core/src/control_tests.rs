@@ -409,3 +409,31 @@ fn a_changed_journal_names_the_line_that_does_not_repeat() {
     assert_eq!(replay(&lines[1]).unwrap_err().line, 1);
     assert_eq!(replay(&(lines[0].clone() + "\n{}")).unwrap_err().line, 2);
 }
+
+#[test]
+fn stalled_service_gets_a_switch_slot_before_unguarded_startups() {
+    let order = restart(|groups| {
+        let row = &mut groups[0];
+        let active = "full-us-relay-mobile";
+        row.round.active = Some(active.into());
+        row.round.observed.override_tag = Some(active.into());
+        row.round.endpoints.push(active.into());
+        row.samples.push(Sample {
+            endpoint: active.into(),
+            http_code: Some(401),
+            latency_ms: Some(250),
+            reachable: false,
+            ..Sample::default()
+        });
+        groups.rotate_left(1);
+    });
+    assert_eq!(
+        order,
+        [
+            "bez-user-claude",
+            "bez-ai-us",
+            "bez-de",
+            "bez-user-telegram"
+        ]
+    );
+}

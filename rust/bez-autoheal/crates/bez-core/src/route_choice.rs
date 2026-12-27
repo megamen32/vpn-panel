@@ -95,8 +95,9 @@ pub fn group_policy(
                 accepted_statuses: BTreeSet::from([401]),
             };
             policy.service = Some(ProbeWitness {
-                url: "https://chatgpt.com/robots.txt".into(),
-                accepted_statuses: BTreeSet::from([200]),
+                // An anonymous GET reaches the POST-only service without a payload.
+                url: "https://chatgpt.com/backend-api/codex/responses".into(),
+                accepted_statuses: BTreeSet::from([405]),
             });
         }
         "claude" => {

@@ -110,7 +110,7 @@ impl SocksProbeExecutor {
         })
     }
 
-    /// One complete HTTP response through the candidate's dedicated SOCKS lane.
+    /// HTTP headers and a bounded response sample through the candidate's dedicated SOCKS lane.
     /// The caller receives the status so denial responses cannot become healthy.
     pub async fn probe_http(
         &self,
@@ -201,11 +201,7 @@ impl SocksProbeExecutor {
         let host = target
             .host_str()
             .ok_or(ProbeError::Failed(ErrorClass::Protocol))?;
-        let path = if target.path().is_empty() {
-            "/"
-        } else {
-            target.path()
-        };
+        let path = &target[url::Position::BeforePath..url::Position::AfterQuery];
         let request_bytes = format!(
             "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: bez-rust-probe/1\r\nConnection: close\r\n\r\n"
         );
@@ -332,29 +328,90 @@ where
     S: AsyncReadExt + AsyncWriteExt + Unpin,
 {
     stream.write_all(request).await.map_err(classify_io_error)?;
-    let mut response = Vec::with_capacity(256);
-    let mut chunk = [0_u8; 128];
-    while response.len() < 4096 {
-        let count = stream.read(&mut chunk).await.map_err(classify_io_error)?;
-        if count == 0 {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    // Keep service checks bounded even when the target is a large landing page.
+    const BODY_LIMIT: u64 = 32 * 1024;
+    let protocol = || ProbeError::Failed(ErrorClass::Protocol);
+    let mut input = BufReader::new(stream).take(16 * 1024);
+    let mut line = Vec::new();
+    input
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(classify_io_error)?;
+    let status = std::str::from_utf8(&line)
+        .ok()
+        .and_then(|s| s.split_ascii_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|s| (200..600).contains(s))
+        .ok_or(ProbeError::Failed(ErrorClass::HttpStatus))?;
+    let mut length = None;
+    let mut chunked = false;
+    loop {
+        line.clear();
+        input
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(classify_io_error)?;
+        if line == b"\r\n" {
             break;
         }
-        response.extend_from_slice(&chunk[..count]);
-        if response.windows(4).any(|window| window == b"\r\n\r\n") {
-            break;
+        if !line.ends_with(b"\r\n") {
+            return Err(protocol());
+        }
+        if let Some(i) = line.iter().position(|b| *b == b':') {
+            let (name, value) = (&line[..i], &line[i + 1..]);
+            if name.eq_ignore_ascii_case(b"content-length") {
+                length = Some(
+                    std::str::from_utf8(value)
+                        .map_err(|_| protocol())?
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| protocol())?,
+                );
+            } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+                chunked = value.windows(7).any(|s| s.eq_ignore_ascii_case(b"chunked"));
+            }
         }
     }
-    let line = response
-        .split(|byte| *byte == b'\n')
-        .next()
-        .ok_or(ProbeError::Failed(ErrorClass::Protocol))?;
-    let mut fields = line.split(|byte| *byte == b' ');
-    let _version = fields.next();
-    let status = fields
-        .next()
-        .and_then(|value| std::str::from_utf8(value).ok())
-        .and_then(|value| value.parse::<u16>().ok())
-        .ok_or(ProbeError::Failed(ErrorClass::HttpStatus))?;
+    if status == 204 || status == 304 {
+        return Ok(status);
+    }
+    let mut body = input.into_inner().take(BODY_LIMIT + 8192);
+    let mut remaining = BODY_LIMIT;
+    while remaining > 0 {
+        let size = if chunked {
+            line.clear();
+            body.read_until(b'\n', &mut line)
+                .await
+                .map_err(classify_io_error)?;
+            let raw = line.strip_suffix(b"\r\n").ok_or_else(protocol)?;
+            let hex = raw.split(|b| *b == b';').next().ok_or_else(protocol)?;
+            let n = u64::from_str_radix(std::str::from_utf8(hex).map_err(|_| protocol())?, 16)
+                .map_err(|_| protocol())?;
+            if n == 0 {
+                break;
+            }
+            n
+        } else {
+            length.unwrap_or(BODY_LIMIT)
+        };
+        let expected = size.min(remaining);
+        let got = tokio::io::copy(&mut (&mut body).take(expected), &mut tokio::io::sink())
+            .await
+            .map_err(classify_io_error)?;
+        if got < expected && (chunked || length.is_some()) {
+            return Err(protocol());
+        }
+        if !chunked || got == remaining {
+            break;
+        }
+        remaining -= got;
+        let mut end = [0; 2];
+        body.read_exact(&mut end).await.map_err(classify_io_error)?;
+        if end != *b"\r\n" {
+            return Err(protocol());
+        }
+    }
     Ok(status)
 }
 
@@ -502,6 +559,58 @@ mod desktop_diagnostic_tests {
     }
 
     #[tokio::test]
+    async fn incomplete_reply_does_not_pass_as_a_healthy_route() {
+        for data in [
+            &b"HTTP/1.1 200 OK\r\n"[..],
+            b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabc",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+        ] {
+            let (mut client, mut peer) = tokio::io::duplex(128);
+            peer.write_all(data).await.unwrap();
+            peer.shutdown().await.unwrap();
+            assert!(
+                write_and_read_status(&mut client, b"GET / HTTP/1.1\r\n\r\n")
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn payload_progress_is_required_but_large_downloads_are_bounded() {
+        for data in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        ] {
+            let (mut client, mut peer) = tokio::io::duplex(128);
+            peer.write_all(data).await.unwrap();
+            assert_eq!(
+                write_and_read_status(&mut client, b"GET / HTTP/1.1\r\n\r\n").await,
+                Ok(200)
+            );
+        }
+        let (mut client, mut peer) = tokio::io::duplex(65536);
+        peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 119823\r\n\r\n")
+            .await
+            .unwrap();
+        peer.write_all(&[0; 15269]).await.unwrap();
+        let reply = write_and_read_status(&mut client, b"GET / HTTP/1.1\r\n\r\n");
+        tokio::pin!(reply);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut reply)
+                .await
+                .is_err()
+        );
+        peer.write_all(&[0; 32768 - 15269]).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), reply)
+                .await
+                .unwrap(),
+            Ok(200)
+        );
+    }
+
+    #[tokio::test]
     async fn diagnostic_http_preserves_rejection_status() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let executor = SocksProbeExecutor::new(BTreeMap::from([(
@@ -511,6 +620,7 @@ mod desktop_diagnostic_tests {
         .unwrap();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
             let mut hello = [0_u8; 3];
             stream.read_exact(&mut hello).await.unwrap();
             assert_eq!(hello, [5, 1, 0]);
@@ -525,16 +635,18 @@ mod desktop_diagnostic_tests {
                 .unwrap();
             let mut body = [0_u8; 512];
             assert!(stream.read(&mut body).await.unwrap() > 0);
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
             stream
                 .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                 .await
                 .unwrap();
         });
-        let (status, _) = executor
+        let (status, elapsed) = executor
             .probe_http("candidate", "http://example.com/", 1000)
             .await
             .unwrap();
         assert_eq!(status, 403);
+        assert!(elapsed >= 100, "SOCKS and target delay must both count");
         server.await.unwrap();
     }
 }

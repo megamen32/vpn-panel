@@ -94,7 +94,8 @@ pub(super) fn decode_speed_result(result: ProcessResult, expected_bytes: u64) ->
             if first <= 0.0 || total <= first {
                 return None;
             }
-            let rate = expected_bytes as f64 * 8.0 / ((total - first) * 1_000_000.0);
+            // Effective download rate includes the full path and time to first byte.
+            let rate = expected_bytes as f64 * 8.0 / (total * 1_000_000.0);
             (rate.is_finite() && rate > 0.0 && rate <= 100_000.0).then_some(rate)
         })
     } else {
@@ -808,7 +809,9 @@ mod tests {
         };
         let measured = decode_speed_result(reply(0, "200 0.2 1.2 4194304"), 4_194_304);
         assert_eq!(measured.downloaded_bytes, Some(4_194_304));
-        assert_eq!(measured.speed_mbps, Some(33.554432));
+        assert_eq!(measured.speed_mbps, Some(33.554432 / 1.2));
+        let delayed = decode_speed_result(reply(0, "200 1.0 2.0 4194304"), 4_194_304);
+        assert_eq!(delayed.speed_mbps, Some(16.777216));
         for (status, body) in [
             (0, "200 0.2 1.2 1048576"),
             (0, "200 1.2 0.2 4194304"),

@@ -388,3 +388,62 @@ pub(super) fn prepare_group_round(
         endpoints,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_stall_overrides_a_healthy_api_and_neutral_probe() {
+        let active = "full-us-relay-mobile";
+        let backup = "us-grpc";
+        let policy = group_policy(&json!({"sites":{"groups":[{
+            "id":"openai","name":"OpenAI","domains":["chatgpt.com"],"country":"us",
+            "strategy":"leastping","check":"chatgpt","selection":{"mode":"sticky","affinity":"egress-ip"}
+        }]}}), "bez-user-openai", "auto").unwrap();
+        let group = GroupRound {
+            group: "bez-user-openai".into(),
+            observed: SelectorObservation {
+                override_tag: Some(active.into()),
+                selected_tag: None,
+            },
+            active: Some(active.into()),
+            pending_candidate: None,
+            policy,
+            endpoints: vec![active.into(), backup.into()],
+        };
+        let probe = |endpoint: &str, url: &str, code: Option<u16>| {
+            (
+                (endpoint.to_owned(), url.to_owned()),
+                Measurement {
+                    code,
+                    latency: code.map(|_| 100),
+                    checked: 1000,
+                },
+            )
+        };
+        let api = "https://api.openai.com/v1/models";
+        let codex = "https://chatgpt.com/backend-api/codex/responses";
+        let measurements = BTreeMap::from([
+            probe(active, bez_core::probe_plan::AUTO_NEUTRAL_URL, Some(204)),
+            probe(active, api, Some(401)),
+            probe(active, codex, None),
+            probe(backup, api, Some(401)),
+            probe(backup, codex, Some(405)),
+        ]);
+        let samples = samples_for(&group, &measurements);
+        let step = control::advance(
+            &control::initial(),
+            &Event::Measured {
+                at_ms: 1000,
+                groups: vec![Measured {
+                    round: group,
+                    samples,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(step.switches.len(), 1);
+        assert_eq!(step.switches[0].target, backup);
+    }
+}
