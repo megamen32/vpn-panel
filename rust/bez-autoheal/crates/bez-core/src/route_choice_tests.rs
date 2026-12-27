@@ -539,6 +539,58 @@ mod strategy_tests {
         );
     }
 
+    #[test]
+    fn direct_first_is_per_exit_and_needs_a_working_route() {
+        for mode in ["auto", "auto-balanced", "auto-maxspeed"] {
+            let mut policy = group_policy(&json!({}), "bez-de", mode).unwrap();
+            let mut rows = [route("a", 400, Some(5.0)), route("b", 10, Some(500.0))];
+            rows[0].path = Some(ExitPath::Direct("one".into()));
+            rows[1].path = Some(ExitPath::Relay("one".into()));
+            assert_eq!(initial_target(&rows, &policy, NOW).as_deref(), Some("a"));
+            assert_eq!(proposed_target("a", &rows, &policy, NOW), None);
+            assert_eq!(
+                proposed_target("b", &rows, &policy, NOW).as_deref(),
+                Some("a")
+            );
+            policy.sticky = true;
+            assert_eq!(proposed_target("b", &rows, &policy, NOW), None);
+            policy.sticky = false;
+            policy.max_latency_ms = Some(100.0);
+            assert_eq!(initial_target(&rows, &policy, NOW).as_deref(), Some("b"));
+            policy.max_latency_ms = None;
+            rows[0].reachable = false;
+            assert_eq!(
+                proposed_target("a", &rows, &policy, NOW).as_deref(),
+                Some("b")
+            );
+            rows[0].reachable = true;
+            rows[1].path = Some(ExitPath::Relay("two".into()));
+            assert_eq!(initial_target(&rows, &policy, NOW).as_deref(), Some("b"));
+        }
+    }
+
+    #[test]
+    fn direct_first_respects_country_and_observed_guard() {
+        let mut policy = group_policy(&json!({}), "default", "auto").unwrap();
+        let mut rows = [route("a", 5, None), route("b", 300, None)];
+        rows[0].path = Some(ExitPath::Direct("one".into()));
+        rows[1].path = Some(ExitPath::Relay("one".into()));
+        for (row, code) in rows.iter_mut().zip(["FI", "DE"]) {
+            row.egress_ip = Some("8.8.8.8".parse().unwrap());
+            row.egress_checked_at_unix_ms = Some(NOW);
+            row.egress_country = Some(code.into());
+        }
+        policy.country = Some(country::ExitCountry::De);
+        assert_eq!(initial_target(&rows, &policy, NOW).as_deref(), Some("b"));
+        assert_eq!(proposed_target("b", &rows, &policy, NOW), None);
+        policy.country = None;
+        policy.egress_guard = Some(
+            serde_json::from_value(json!({"denyCountries":["FI"],"unknown":"block"})).unwrap(),
+        );
+        assert_eq!(initial_target(&rows, &policy, NOW).as_deref(), Some("b"));
+        assert_eq!(proposed_target("b", &rows, &policy, NOW), None);
+    }
+
     const PROGRAM: &str = "reserve-socks-1080";
 
     // Protects: another program carries the traffic only while no ordinary

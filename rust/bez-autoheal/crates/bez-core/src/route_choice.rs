@@ -138,6 +138,12 @@ pub struct GroupRound {
     pub endpoints: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ExitPath {
+    Direct(String),
+    Relay(String),
+}
+
 /// One measured route of one group.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,6 +162,8 @@ pub struct Sample {
     pub egress_country: Option<String>,
     pub egress_checked_at_unix_ms: Option<u64>,
     pub declared_exit_country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<ExitPath>,
     pub route_catalog_present: bool,
 }
 
@@ -347,6 +355,34 @@ pub fn permits_degraded_start(policy: &GroupPolicy) -> bool {
     policy.sticky || policy.egress_guard.is_some()
 }
 
+fn replaces_relay(direct: &Sample, relay: &Sample, policy: &GroupPolicy, now: u64) -> bool {
+    matches!((&direct.path, &relay.path),
+        (Some(ExitPath::Direct(a)), Some(ExitPath::Relay(b))) if a == b)
+        && !is_reserve(&direct.endpoint)
+        && candidate_admitted(direct, policy, now)
+        && quality(direct, policy) == Quality::Pass
+        && strategy_measured(direct, policy)
+        && (policy.country.is_none() || sample_country(direct, now) == sample_country(relay, now))
+}
+
+// Eliminate within an exit before comparing across exits. A pairwise sort
+// mixing path priority and performance across exits would be non-transitive.
+fn has_direct(
+    relay: &Sample,
+    samples: &[Sample],
+    policy: &GroupPolicy,
+    now: u64,
+    sticky_ip: Option<std::net::IpAddr>,
+) -> bool {
+    matches!(relay.path, Some(ExitPath::Relay(_)))
+        && samples.iter().any(|direct| {
+            replaces_relay(direct, relay, policy, now)
+                && (sticky_ip.is_none()
+                    || fresh_egress_ip(relay, now) != sticky_ip
+                    || fresh_egress_ip(direct, now) == sticky_ip)
+        })
+}
+
 pub fn initial_target(samples: &[Sample], policy: &GroupPolicy, now: u64) -> Option<String> {
     let mut options = samples
         .iter()
@@ -364,6 +400,7 @@ pub fn initial_target(samples: &[Sample], policy: &GroupPolicy, now: u64) -> Opt
         .copied()
         .filter(|row| quality(row, policy) == Quality::Pass)
         .collect::<Vec<_>>();
+    healthy.retain(|row| !has_direct(row, samples, policy, now, None));
     if !healthy.is_empty() {
         healthy.sort_by(|a, b| compare_samples(a, b, policy, now));
         return healthy.first().map(|row| row.endpoint.clone());
@@ -397,6 +434,7 @@ pub fn proposed_target(
                     && row.reachable
                     && candidate_admitted(row, policy, now)
                     && quality(row, policy) != Quality::Fail
+                    && !has_direct(row, samples, policy, now, None)
             })
             .min_by(|a, b| compare_samples(a, b, policy, now));
         if let Some(server) = back {
@@ -420,6 +458,8 @@ pub fn proposed_target(
         })
         .collect::<Vec<_>>();
     let current_ip = fresh_egress_ip(current, now);
+    let sticky_ip = current_ip.filter(|_| policy.sticky);
+    options.retain(|row| !has_direct(row, samples, policy, now, sticky_ip));
     options.sort_by(|a, b| {
         let same_ip = |row: &Sample| {
             policy.sticky && current_ip.is_some() && fresh_egress_ip(row, now) == current_ip
@@ -443,6 +483,9 @@ pub fn proposed_target(
             && sample_country(current, now) != sample_country(candidate, now)
         {
             continue;
+        }
+        if replaces_relay(candidate, current, policy, now) {
+            return Some(candidate.endpoint.clone());
         }
         let better = match policy.strategy {
             Strategy::LeastPing => current
@@ -547,10 +590,14 @@ pub fn round_input_for(
                         || permits_degraded_start(&group.policy)))
         })
         .collect::<Vec<_>>();
+    let sticky_ip = active
+        .filter(|_| group.policy.sticky)
+        .and_then(|row| fresh_egress_ip(row, now));
     ranked.sort_by_key(|row| {
         (
             target.as_ref() != Some(&row.endpoint),
             is_reserve(&row.endpoint),
+            has_direct(row, samples, &group.policy, now, sticky_ip),
             row.latency_ms.unwrap_or(u32::MAX),
         )
     });

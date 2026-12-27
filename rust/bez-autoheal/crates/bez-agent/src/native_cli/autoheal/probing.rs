@@ -241,6 +241,10 @@ pub(super) fn refresh_service_admission(
 
 pub(super) fn attach_catalog(ctx: &Context, samples: &mut [Sample]) {
     for sample in samples {
+        sample.path = ctx
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.exit_path(&sample.endpoint));
         sample.route_catalog_present = ctx.catalog.is_some();
         sample.declared_exit_country = ctx
             .catalog

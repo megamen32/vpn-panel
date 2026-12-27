@@ -232,6 +232,18 @@ fn measured(state: &State, at_ms: u64, groups: &[Measured]) -> Result<Step, Redu
             decisions,
         });
     }
+    // A failed or missing direct probe breaks the confirmation streak.
+    let ready = inputs.iter().fold(ready, |state, (row, input)| {
+        let active_relay = row.samples.iter().any(|sample| {
+            Some(&sample.endpoint) == row.round.active.as_ref()
+                && matches!(sample.path, Some(crate::route_choice::ExitPath::Relay(_)))
+        });
+        if active_relay && input.as_ref().is_ok_and(|group| group.candidate.is_none()) {
+            with_group(&state, &row.round.group, |entry| entry.vote = None)
+        } else {
+            state
+        }
+    });
     let generation = ready.generation;
     let transition = round(
         ready,

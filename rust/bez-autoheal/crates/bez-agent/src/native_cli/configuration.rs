@@ -836,7 +836,8 @@ fn warm_auto_uses_only_recent_reachable_group_members() {
             &json!({"key":key,"path":"lan"}),
             now,
             &members,
-            mode,
+            &bez_core::route_choice::group_policy(&json!({}), "default", mode).unwrap(),
+            None,
         )
     };
     assert_eq!(pick("auto-balanced", "wifi", 2000).as_deref(), Some("fast"));
@@ -847,16 +848,20 @@ fn warm_auto_uses_only_recent_reachable_group_members() {
 
 // A pin disables switching, but its independent node probes still describe
 // the old running configuration. Never import results from another network.
-fn warm_pick(
+pub(super) fn warm_pick(
     history: &Value,
     revision: &str,
     network: &Value,
     now: u64,
     members: &[String],
-    mode: &str,
+    policy: &bez_core::route_choice::GroupPolicy,
+    catalog: Option<&super::route_catalog::BoundCatalog>,
 ) -> Option<String> {
-    use bez_domain::auto_route::{auto_mode, expected_fetch_ms, AutoMode};
-    let mode = auto_mode(mode)?;
+    use bez_core::route_choice::{initial_target, Sample};
+    // Diagnostics cannot attest a guarded egress or the sticky address.
+    if policy.egress_guard.is_some() || policy.sticky {
+        return None;
+    }
     if network["key"]
         .as_str()
         .is_none_or(|s| s.is_empty() || s == "unknown")
@@ -875,7 +880,7 @@ fn warm_pick(
                 .as_u64()
                 .is_some_and(|t| t <= now && now - t <= 900_000)
     });
-    members
+    let samples = members
         .iter()
         .filter(|id| !bez_domain::reserve::is_reserve(id) && *id != "bez-system")
         .filter_map(|id| {
@@ -898,15 +903,21 @@ fn warm_pick(
                         .as_f64()
                         .filter(|v| v.is_finite() && *v > 0.0)
                 });
-            let cost = match mode {
-                AutoMode::LeastPing => latency as f64,
-                AutoMode::Balanced => expected_fetch_ms(Some(latency), speed)?,
-                AutoMode::MaxSpeed => speed.map(|v| -v).unwrap_or(latency as f64),
-            };
-            Some((cost, id))
+            Some(Sample {
+                endpoint: id.clone(),
+                reachable: true,
+                latency_ms: Some(latency),
+                speed_mbps: speed,
+                path: catalog.and_then(|c| c.exit_path(id)),
+                route_catalog_present: catalog.is_some(),
+                declared_exit_country: catalog
+                    .and_then(|c| c.declared_country(id))
+                    .map(str::to_owned),
+                ..Default::default()
+            })
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, id)| id.clone())
+        .collect::<Vec<_>>();
+    initial_target(&samples, policy, now)
 }
 
 fn warm_start(root: &Path, config: &mut Value, mode: &str) {
@@ -923,6 +934,13 @@ fn warm_start(root: &Path, config: &mut Value, mode: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
+    let Ok(catalog) = super::route_catalog::load_bound(root, config) else {
+        return;
+    };
+    let Ok(sites) = merged_site_policy(root) else {
+        return;
+    };
+    let context = json!({"sites":sites});
     let groups = super::autoheal::configured_groups(config);
     for group in config["routing"]["balancers"]
         .as_array_mut()
@@ -932,7 +950,22 @@ fn warm_start(root: &Path, config: &mut Value, mode: &str) {
         let Some(members) = group["tag"].as_str().and_then(|tag| groups.get(tag)) else {
             continue;
         };
-        if let Some(id) = warm_pick(&history, &revision, &network, now, members, mode) {
+        let Ok(policy) = bez_core::route_choice::group_policy(
+            &context,
+            group["tag"].as_str().unwrap_or_default(),
+            mode,
+        ) else {
+            continue;
+        };
+        if let Some(id) = warm_pick(
+            &history,
+            &revision,
+            &network,
+            now,
+            members,
+            &policy,
+            catalog.as_ref(),
+        ) {
             group["fallbackTag"] = json!(id);
         }
     }

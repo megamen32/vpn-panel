@@ -84,6 +84,30 @@ fn sticky_only_claims_an_unowned_acceptable_current_route() {
     assert_eq!(needs_sticky_override(&group, &rows, NOW), group.active);
 }
 
+#[test]
+fn direct_recovery_needs_two_votes_and_survives_replay() {
+    use crate::route_choice::ExitPath;
+    let mut group = scope();
+    group.policy = group_policy(&json!({}), "default", "auto").unwrap();
+    let mut rows = samples();
+    rows[0].latency_ms = Some(10);
+    rows[0].path = Some(ExitPath::Relay("de".into()));
+    rows[1].path = Some(ExitPath::Direct("de".into()));
+    let replayed = |minute, rows: &[Sample]| {
+        serde_json::from_value(serde_json::to_value(event(minute, one(&group, rows))).unwrap())
+            .unwrap()
+    };
+    let first = advance(&initial(), &replayed(0, &rows)).unwrap();
+    assert_eq!(status(&first), "confirm-next");
+    assert!(first.switches.is_empty());
+    let second = advance(&first.state, &replayed(1, &rows)).unwrap();
+    assert_eq!(second.switches[0].target, rows[1].endpoint);
+    rows[1].reachable = false;
+    let held = advance(&first.state, &replayed(1, &rows)).unwrap();
+    assert!(held.switches.is_empty());
+    assert!(held.state.groups[&group.group].vote.is_none());
+}
+
 /// A single bad round is noise; the vote must not survive a good round.
 #[test]
 fn a_slow_route_is_left_only_after_two_bad_rounds_in_a_row() {

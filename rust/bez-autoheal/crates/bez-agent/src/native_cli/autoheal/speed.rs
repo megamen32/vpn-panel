@@ -328,11 +328,16 @@ pub(super) fn measure_speeds_with(
         }
         return Ok(());
     }
-    let candidate = candidates[if group.policy.sticky {
-        0
+    let candidate = if group.policy.sticky {
+        candidates[0]
     } else {
-        turn % candidates.len()
-    }];
+        // Recheck a pending vote before rotating to another challenger.
+        candidates
+            .iter()
+            .copied()
+            .find(|i| group.pending_candidate.as_deref() == Some(samples[*i].endpoint.as_str()))
+            .unwrap_or(candidates[turn % candidates.len()])
+    };
     if !reserve(2)? {
         return Ok(());
     }
@@ -454,6 +459,31 @@ mod fair_speed_budget_tests {
                 },
             ],
         )
+    }
+
+    #[test]
+    fn direct_recovery_rechecks_pending_speed_within_budget() {
+        let (mut group, mut rows) = scope("main");
+        group.pending_candidate = Some("alternative".into());
+        rows.push(Sample {
+            endpoint: "other".into(),
+            latency_ms: Some(10),
+            reachable: true,
+            ..Default::default()
+        });
+        let mut remaining = 2;
+        measure_speeds_with(
+            &group,
+            &mut rows,
+            When { turn: 0, now: NOW },
+            &mut remaining,
+            |_| true,
+            |_| Ok(true),
+            |_| Some(10.0),
+        )
+        .unwrap();
+        assert_eq!(rows[1].speed_mbps, Some(10.0));
+        assert_eq!(remaining, 0);
     }
 
     #[test]

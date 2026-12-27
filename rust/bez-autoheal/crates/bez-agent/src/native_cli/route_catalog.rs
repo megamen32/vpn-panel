@@ -24,6 +24,23 @@ impl BoundCatalog {
     pub(super) fn is_bound(&self, tag: &str) -> bool {
         self.bound_routes.contains(tag)
     }
+    pub(super) fn exit_path(&self, tag: &str) -> Option<bez_core::route_choice::ExitPath> {
+        use bez_core::route_choice::ExitPath;
+        if !self.is_bound(tag) {
+            return None;
+        }
+        let route = self.catalog.route(tag)?;
+        let exit = route.declared.exit_vps_id.as_ref()?;
+        let entry = route.entry.vps_id.as_ref();
+        // A different entry (e.g. Finland for Germany) proves an extra hop.
+        if route.declared.relay == Some(true) || entry.is_some_and(|id| id != exit) {
+            Some(ExitPath::Relay(exit.clone()))
+        } else if entry.is_some() || route.declared.relay == Some(false) {
+            Some(ExitPath::Direct(exit.clone()))
+        } else {
+            None
+        }
+    }
     /// Probe-priority hint only. Affinity and admission require observed egress.
     pub(super) fn may_share_exit(&self, left: &str, right: &str) -> bool {
         if !self.is_bound(left) || !self.is_bound(right) {
@@ -469,6 +486,9 @@ mod tests {
         let mut alternate = data.routes[0].clone();
         alternate.id = "alternate-route".into();
         alternate.entry.port = 443;
+        alternate.entry.vps_id = Some("vpn2".into());
+        alternate.declared.relay = None;
+        data.routes[0].declared.relay = Some(false);
         data.routes.push(alternate);
         data.revision = data.content_revision().unwrap();
         let mut config = config();
@@ -481,8 +501,24 @@ mod tests {
         let bound = load_bound(&root, &config).unwrap().unwrap();
         assert!(bound.may_share_exit("custom-route", "alternate-route"));
         assert!(!bound.may_share_exit("custom-route", "not-in-catalog"));
+        let history = json!({"runs":[{"configRevision":"v","network":{"key":"wifi","path":"lan"},"finishedAtUnixMs":1000,"results":[
+            {"endpoint":"custom-route","reachable":true,"latencyMs":5},
+            {"endpoint":"alternate-route","reachable":true,"latencyMs":300}]}]});
+        let pick = |catalog: &BoundCatalog| {
+            super::super::configuration::warm_pick(
+                &history,
+                "v",
+                &json!({"key":"wifi","path":"lan"}),
+                1100,
+                &["custom-route".into(), "alternate-route".into()],
+                &bez_core::route_choice::group_policy(&json!({}), "default", "auto").unwrap(),
+                Some(catalog),
+            )
+        };
+        assert_eq!(pick(&bound).as_deref(), Some("alternate-route"));
         config["outbounds"][1]["settings"]["port"] = json!(8443);
         let unbound = load_bound(&root, &config).unwrap().unwrap();
+        assert_eq!(pick(&unbound).as_deref(), Some("custom-route"));
         assert!(!unbound.may_share_exit("custom-route", "alternate-route"));
         fs::remove_dir_all(root).unwrap();
     }
