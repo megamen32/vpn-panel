@@ -571,6 +571,8 @@
     <div id="dashboard" data-page>
     <section id="status" class="quick-panel">
       <div class="answer" role="status"><span class="dot" id="status-dot"></span><div><h2 id="status-text">Читаем состояние…</h2><p id="status-detail"></p></div></div>
+      <a href="#diagnostics">Диагностика и журнал</a>
+      <p id="latest-event" class="hint" hidden></p>
       <ol class="stage-strip" id="transition-steps" aria-label="Стадии смены подключения" hidden></ol>
       <div class="quick-action"><button class="primary" id="quick-setup" type="button" disabled>Проверить снова</button><p id="quick-hint" class="hint"></p></div>
       <p class="notice" id="quick-notice" role="status"></p>
@@ -871,7 +873,11 @@
       <div class="notice" id="notice" role="status"></div>
     </section>
     <section id="diagnostics">
-      <div class="section-bar"><h2>Проверка endpoint</h2><button class="primary" id="diagnostics-run">Проверить все маршруты</button></div>
+      <div class="section-bar"><h2>Диагностика и журнал</h2><button class="primary" id="diagnostics-run">Проверить все маршруты</button></div>
+      <p class="hint">Проверка всех маршрутов измеряет задержку, затем скорость доступных выходов. До 4 МиБ на выход с учётом лимита.</p>
+      <details open><summary>Последние переключения</summary><div id="connection-log" style="white-space:pre-line"></div></details>
+      <div id="group-decisions" class="hint" style="white-space:pre-line"></div>
+      <p class="hint" id="recent-runs"></p>
       <div class="smart-actions"><label for="diagnostics-network">Физическая сеть</label><select id="diagnostics-network" style="width:auto"><option value="current">Текущая сеть</option><option value="all">Все сети</option><option value="unknown">Сеть неизвестна</option></select></div>
       <details class="update-panel route-history-panel" id="route-history-ranking" open>
   <summary><span><strong>История качества маршрутов</strong><small id="route-history-network">Текущая сеть</small></span><span class="history-summary-label">Auto · аналитика</span></summary>
@@ -1071,6 +1077,7 @@ function desktopActionForRequest(path, body) {
     return action;
   }
   if (path === "/api/endpoint" && only("endpoint", "strategy")) {
+    if (body.endpoint === "auto" && body.strategy === "balanced") return {action:"endpoint-auto-balanced"};
     if (body.endpoint === "auto" && [undefined, "leastping", "maxspeed"].includes(body.strategy)) {
       return {action: body.strategy === "maxspeed" ? "endpoint-auto-speed" : "endpoint-auto-ping"};
     }
@@ -2054,6 +2061,19 @@ document.getElementById("source-list").addEventListener("click",event=>{
 
 function render(data) {
   renderSupport(data.support);
+  const events = (data.connectionEvents || []).map(row => new Date(row.at).toLocaleString("ru-RU") + " · " + row.message);
+  const healing = data.autoHeal?.state;
+  const reasons = Object.entries(healing?.decisions || {}).map(([id, decision]) => {
+    const group = data.siteGroupNames?.[id] || "Основной выход";
+    const route = decision.active ? friendlyEndpointName(data.endpoint, decision.active) : "нет подтверждённого выбора";
+    return [group, route, decision.reason].filter(Boolean).join(" · ");
+  });
+  document.getElementById("group-decisions").textContent = reasons.length
+    ? ["Последний автовыбор", ...reasons].join("\n") : "";
+  const latestEvent = document.getElementById("latest-event");
+  latestEvent.hidden = !events.length;
+  latestEvent.textContent = events[0] || "";
+  document.getElementById("connection-log").textContent = events.join("\n") || "Переключений пока нет";
   // The first page already says it in the answer itself.
   renderConnectionProblem(data.mainStatus && activePage === "dashboard" ? null : data.connectionCheck);
   renderExitCountry(data);
@@ -2178,6 +2198,7 @@ function renderAutoHeal(data) {
   ].filter(Boolean).join(" · ");
   const state = data.state || {};
   let message = data.enabled ? "Фоновая проверка включена" : "Фоновая проверка выключена";
+  if (state.status === "pinned") message = "Выход закреплён вручную. Фон проверяет задержку всех маршрутов и скорость до двух доступных выходов за цикл. Выход не меняется";
   if (state.status === "manual") message = "Закреплён ручной маршрут";
   if (state.healing) message = "Ищу рабочий endpoint…";
   else if (state.status === "healthy") message = "Работает · " + (state.detail || "HTTP probe успешен");
@@ -2311,7 +2332,7 @@ function formatChecked(value) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 }
-const diagnosticSources = {manual: "Ручная проверка", precise: "Длинный замер", leastping: "Auto Ping", maxspeed: "Auto Speed"};
+const diagnosticSources = {background: "Фоновая проверка", manual: "Ручная проверка", precise: "Длинный замер", leastping: "Auto Ping", maxspeed: "Auto Speed"};
 const diagnosticPhases = {preparing: "подготовка", latency: "задержка и доступность", throughput: "скорость", selection: "выбор маршрута"};
 const speedReasons = {
   "latency-only": "В этот раз скорость не измеряли.",
@@ -2321,6 +2342,19 @@ const speedReasons = {
   failed: "Проверка скорости не дала результата.",
   unknown: "В этот раз скорость не измеряли. Выберите в истории другой замер.",
 };
+const diagnosticNumber = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 2});
+function diagnosticSpeedLabel(item, source) {
+  if (item.endpoint === "bez-system") return "Системный выход · не VPN";
+  if (Number.isFinite(item.speedMbps)) {
+    return diagnosticNumber.format(item.speedMbps) + "\u00a0Мбит/с" + (source === "precise" ? " · 4 МиБ" : "");
+  }
+  if (item.speedStatus === "short" && Number.isFinite(item.speedEstimateMbps)) {
+    const size = Number.isFinite(item.speedProbeBytes) ? " · " + diagnosticNumber.format(item.speedProbeBytes / 1024) + "\u00a0КиБ" : "";
+    return "≈ " + diagnosticNumber.format(item.speedEstimateMbps) + "\u00a0Мбит/с" + size;
+  }
+  return {"budget-limited":"Пропущен по лимиту", superseded:"Подключение изменилось", failed: "Замер не удался", budget: "Пропущен по лимиту", deferred: "Отложен до следующей проверки"}[item.speedProbeStatus || item.speedStatus] || "Нет замера";
+}
+
 let diagnosticsSort = {key: "speedMbps", direction: "desc"};
 let currentDiagnostics = null;
 const diagnosticSortDefaults = {speedMbps: "desc", checkedAt: "desc"};
@@ -2340,7 +2374,7 @@ function diagnosticSortValue(item, key) {
   const group = historyGroupLabel(item.group,current?.siteGroupNames||{}) || "—";
   if (key === "endpoint") return item.endpoint || "";
   if (key === "group") return group;
-  if (key === "status") return item.samples ? item.succeeded / item.samples : ok ? "Работает" : (item.error || "Ошибка");
+  if (key === "status") return item.samples ? item.succeeded / item.samples : item.telegramOk === false ? "Google доступен, t.me не отвечает" : ok ? "Работает" : (item.error || "Ошибка");
   if (key === "latencyMs" || key === "speedMbps") {
     const value = item[key];
     return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -2389,6 +2423,8 @@ function renderDiagnostics(data) {
   const history = document.getElementById("diagnostics-history");
   const runs = data.runs || [];
   const days = data.days || [];
+  const recent = runs.filter(run => run.completed && Date.parse(run.finishedAt) >= Date.now() - 3600000);
+  document.getElementById("recent-runs").textContent = "За последний час · завершено проверок: " + recent.length + " · замеров скорости: " + recent.reduce((sum,run) => sum + (run.speedCount || 0), 0);
   const historyKey = [data.selectedNetwork || "all", ...runs.map(function (run) { return run.id; }), ...days].join(",");
   if (history.dataset.key !== historyKey) {
     const previous = history.value;
@@ -2421,22 +2457,20 @@ function renderDiagnostics(data) {
   }
   const body = document.getElementById("diagnostics-body");
   const selected = runs.find(run => run.id === data.selected);
-  const manualRunning = ["manual", "precise"].includes(data.source);
+  const manualRunning = data.running && ["manual", "precise"].includes(data.source);
   const available = new Set(current?.endpoint?.candidates || []);
   body.replaceChildren();
   updateDiagnosticSortControls();
   sortDiagnosticItems(data.results || []).forEach(function (item) {
     const row = document.createElement("tr");
     const ok = data.day ? item.succeeded > 0 : (item.reachable ?? item.ok);
-    const state = data.day ? item.succeeded + "/" + item.samples + " успешно" : ok ? "Работает" : (item.error || "Ошибка");
+    const state = data.day ? item.succeeded + "/" + item.samples + " успешно" : item.telegramOk === false ? "Google доступен, t.me не отвечает" : ok ? "Работает" : (item.error || "Ошибка");
     const group = historyGroupLabel(item.group,current?.siteGroupNames||{}) || "—";
-    const speedLabel = item.endpoint === "bez-system" ? "Системный выход · не VPN" : item.speedMbps != null ? item.speedMbps + " Мбит/с" + (selected?.source === "precise" ? " · 4 МиБ" : "")
-      : item.speedStatus === "short" ? "≈ " + item.speedEstimateMbps + " Мбит/с · " + item.speedProbeBytes / 1024 + " КиБ"
-      : ({failed: "Замер не удался", budget: "Пропущен по лимиту", deferred: "Отложен до следующей проверки"}[item.speedStatus] || "Нет замера");
+    const speedLabel = diagnosticSpeedLabel(item, selected?.source);
     [friendlyEndpointName(current?.endpoint, item.endpoint), group, state, item.latencyMs == null ? "—" : item.latencyMs + " мс", item.exitIp || "—", speedLabel, formatChecked(item.checkedAt)].forEach(function (value, index) {
       const cell = document.createElement("td");
       if (index === 2) {
-        const status = document.createElement("span"); status.className = "health " + (ok ? "ok" : "failed");
+        const status = document.createElement("span"); status.className = "health " + (ok && item.telegramOk !== false ? "ok" : "failed");
         const dot = document.createElement("span"); dot.className = "dot";
         const text = document.createElement("span"); text.textContent = value;
         status.append(dot, text); cell.appendChild(status);
@@ -2473,7 +2507,7 @@ function renderDiagnostics(data) {
   const button = document.getElementById("diagnostics-run");
   button.disabled = Boolean(data.queued || manualRunning);
   button.textContent = data.queued ? "Проверка в очереди" : manualRunning ? "Проверка идёт…" : "Проверить все маршруты";
-  const finished = selected && selected.finishedAt ? diagnosticSources[selected.source] + " · " + new Date(selected.finishedAt).toLocaleString("ru-RU") : "";
+  const finished = selected && selected.finishedAt ? (diagnosticSources[selected.source] || "Проверка") + " · " + new Date(selected.finishedAt).toLocaleString("ru-RU") : "";
   const speedInfo = selected && (selected.speedTotal
     ? "Скорость измерена у " + selected.speedCount + " из " + selected.speedTotal + " узлов (попыток: " + selected.speedAttempted + ")"
     : selected.speedCount > 0 ? "Замеров скорости: " + selected.speedCount : speedReasons[selected.speedState]);
@@ -2488,9 +2522,9 @@ function renderDiagnostics(data) {
   historyError.textContent = data.error || "";
   historyError.hidden = !data.error;
   const checkName = data.source === "precise" ? "Идёт длинный замер на 4 МиБ" : data.source === "manual"
-    ? "Идёт ручная проверка" : "Идёт проверка " + diagnosticSources[data.source];
-  const showProgress = data.total && (data.phase === "latency" || (data.phase === "throughput" && data.source === "maxspeed"));
-  const running = data.running ? [checkName, formatChecked(data.startedAt), diagnosticPhases[data.phase], showProgress ? data.done + "/" + data.total : ""].filter(Boolean).join(" · ") : "";
+    ? "Идёт ручная проверка" : data.source === "background" ? "Идёт фоновая проверка" : "Идёт проверка " + (diagnosticSources[data.source] || "маршрутов");
+  const showProgress = data.total && (data.phase === "latency" || data.phase === "throughput");
+  const running = data.running ? [checkName, data.startedAt && formatChecked(data.startedAt), diagnosticPhases[data.phase], showProgress ? data.done + "/" + data.total : ""].filter(Boolean).join(" · ") : "";
   const lastIncomplete = !data.running && runs[0] && !runs[0].completed
     ? "Последняя попытка в " + formatChecked(runs[0].finishedAt) + " не завершилась" : "";
   const next = diagnosticsScheduleText(data.checkSchedule);

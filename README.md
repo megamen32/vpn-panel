@@ -1,5 +1,13 @@
 # VPN Panel / Bez
 
+## Road to BezVPN 1.6.0
+
+We plan to move to public-first development one component at a time.
+Today this repository is a sanitized mirror. Keep sending pull requests here.
+As each component moves, its changes will land here first. We plan to run CI
+on every public push and build releases from verified public commits.
+Deployment settings, credentials and operator infrastructure will stay private.
+
 VPN Panel combines a web control panel, configurable VPN endpoint catalogs,
 subscriptions, connection diagnostics, Smart DNS policy and native client
 components. Bez is the Rust client/runtime workspace used by the desktop and
@@ -60,7 +68,7 @@ Node/TypeScript, Rust and the Home Assistant image without any private checkout,
 production credentials or access to an operator network. Container publication
 is a separate explicit release action.
 
-Submit changes through a pull request. Maintainers integrate accepted changes
+Submit changes through a pull request. For mirrored components, maintainers integrate changes
 into the source repository and regenerate this public mirror. Never add real deployment inventories,
 private keys, database dumps, subscription URLs, access tokens or operational
 logs to a contribution. The source is licensed under [MIT](LICENSE).

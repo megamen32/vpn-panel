@@ -234,3 +234,14 @@ fn history_rollup_preserves_networks_and_rejects_context_changed_metrics() {
         json!([10.0, 1])
     );
 }
+
+#[test]
+fn warm_manual_pin_measures_without_switching() {
+    let rows = json!([{"endpoint":"b","reachable":true},{"endpoint":"a","reachable":true},{"endpoint":"c","reachable":false},{"endpoint":"reserve-x","reachable":true},{"endpoint":"d","reachable":true}]);
+    let plan =
+        |source, selected, turn| speed_plan(rows.as_array().unwrap(), source, selected, turn);
+    assert_eq!(plan("background", "b", 0), ["a", "b"]);
+    assert_eq!(plan("background", "b", 1), ["d", "a"]);
+    assert!(plan("background", "auto-balanced", 0).is_empty());
+    assert_eq!(plan("manual", "b", 0), ["a", "b", "d"]);
+}

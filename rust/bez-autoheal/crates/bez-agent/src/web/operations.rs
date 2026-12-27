@@ -663,6 +663,27 @@ impl Drop for DiagnosticProgress {
         }
     }
 }
+fn speed_plan(rows: &[Value], source: &str, selected: &str, turn: usize) -> Vec<String> {
+    let background = source == "background";
+    if background && (selected.is_empty() || bez_domain::auto_route::is_auto_endpoint(selected)) {
+        return vec![];
+    }
+    let mut eligible = rows
+        .iter()
+        .filter(|r| r["reachable"] == true)
+        .filter_map(|r| r["endpoint"].as_str())
+        .filter(|id| *id != "bez-system" && !bez_domain::reserve::is_reserve(id))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    eligible.sort();
+    if background && !eligible.is_empty() {
+        let offset = turn.wrapping_mul(2) % eligible.len();
+        eligible.rotate_left(offset);
+        eligible.truncate(2);
+    }
+    eligible
+}
+
 pub(super) async fn diagnostic_round(
     path: &str,
     payload: &Value,
@@ -679,6 +700,9 @@ pub(super) async fn diagnostic_round(
             )
         }
     };
+    if path == "/internal/auto-heal" {
+        super::scheduler::begin_round();
+    }
     let root = match root() {
         Ok(root) => root,
         Err(error) => return native_failure("state_unavailable", &error),
@@ -717,9 +741,11 @@ pub(super) async fn diagnostic_round(
     } else {
         "manual"
     };
+    let selected = fs::read_to_string(root.join("endpoint")).unwrap_or_default();
+    let check_switch = !bez_domain::auto_route::is_auto_endpoint(&selected) && filter.is_none();
     let _progress = DiagnosticProgress;
     set_diagnostic_progress(
-        json!({"running":true,"source":source,"phase":"latency","done":0,"total":total}),
+        json!({"running":true,"source":source,"startedAt":started,"phase":"latency","done":0,"total":total}),
     );
     let mut tasks = tokio::task::JoinSet::new();
     let limit = Arc::new(tokio::sync::Semaphore::new(4));
@@ -729,13 +755,18 @@ pub(super) async fn diagnostic_round(
         tasks.spawn(async move{
             let _permit=limit.acquire_owned().await.expect("diagnostic semaphore");
             let result=executor.probe_http(&candidate,"https://www.google.com/generate_204",8_000).await;
-            match result{
+            let mut row=match result{
                 Ok((status,latency))=>json!({"endpoint":candidate,"id":candidate,"path":"xray","httpCode":status,
                     "reachable":status==204,"ok":status==204,"latencyMs":latency,"checkedAt":utc_stamp(),
                     "classification":if status==204{"expected"}else if status==403{"forbidden"}else{"unexpected_http_response"}}),
                 Err(error)=>json!({"endpoint":candidate,"id":candidate,"path":"xray","httpCode":null,
                     "reachable":false,"ok":false,"latencyMs":null,"checkedAt":utc_stamp(),"classification":"no_http_response","error":error.to_string()}),
+            };
+            if check_switch && row["reachable"]==true {
+                let witness=executor.probe_http(&candidate,"https://t.me/",4_000).await;
+                row["telegramOk"]=json!(matches!(witness,Ok((200..=399,_))));
             }
+            row
         });
     }
     let mut results = Vec::new();
@@ -744,15 +775,39 @@ pub(super) async fn diagnostic_round(
             Ok(value) => {
                 results.push(value);
                 set_diagnostic_progress(
-                    json!({"running":true,"source":source,"phase":"latency","done":results.len(),"total":total}),
+                    json!({"running":true,"source":source,"startedAt":started,"phase":"latency","done":results.len(),"total":total}),
                 );
             }
             Err(error) => return native_failure("diagnostic_failed", &error.to_string()),
         }
     }
-    if let Some(endpoint) = filter {
+    let probes = match filter {
+        Some(id) => vec![id.to_owned()],
+        None if path == "/api/diagnostics/run" || source == "background" => {
+            let turn = recent_history()
+                .ok()
+                .and_then(|h| {
+                    h["runs"]
+                        .as_array()
+                        .map(|runs| runs.iter().filter(|r| r["source"] == "background").count())
+                })
+                .unwrap_or_default();
+            speed_plan(&results, source, selected.trim(), turn)
+        }
+        None => vec![],
+    };
+    for (index, id) in probes.iter().enumerate() {
+        if source == "background"
+            && fs::read_to_string(root.join("endpoint")).ok().as_ref() != Some(&selected)
+        {
+            break;
+        }
+        if index > 0 && results.iter().any(|r| r["contextChanged"] == true) {
+            break;
+        }
+        let endpoint = id.as_str();
         set_diagnostic_progress(
-            json!({"running":true,"source":source,"phase":"throughput","done":0,"total":1}),
+            json!({"running":true,"source":source,"startedAt":started,"phase":"throughput","done":index,"total":probes.len()}),
         );
         let endpoint = endpoint.to_owned();
         let measured =
@@ -761,20 +816,20 @@ pub(super) async fn diagnostic_round(
         let value = match measured {
             Ok(Ok(value)) => value,
             Ok(Err(error)) => {
-                json!({"endpoint":filter,"status":"failed","network":network,"configRevision":config_revision,"error":error.to_string()})
+                json!({"endpoint":id,"status":"failed","network":network,"configRevision":config_revision,"error":error.to_string()})
             }
             Err(_) => {
-                json!({"endpoint":filter,"status":"failed","network":network,"configRevision":config_revision,"error":"Замер скорости не завершён"})
+                json!({"endpoint":id,"status":"failed","network":network,"configRevision":config_revision,"error":"Замер скорости не завершён"})
             }
         };
-        for row in &mut results {
+        for row in results.iter_mut().filter(|r| r["endpoint"] == id.as_str()) {
             merge_precise_speed(row, &value, &config_revision, &network);
             if let Some(error) = value.get("error") {
                 row["speedError"] = error.clone();
             }
         }
         set_diagnostic_progress(
-            json!({"running":true,"source":source,"phase":"throughput","done":1,"total":1}),
+            json!({"running":true,"source":source,"startedAt":started,"phase":"throughput","done":index+1,"total":probes.len()}),
         );
     }
     results.sort_by(|a, b| a["endpoint"].as_str().cmp(&b["endpoint"].as_str()));

@@ -307,6 +307,7 @@ pub fn snapshot() -> Result<Value> {
 pub(super) fn snapshot_at(root: &Path) -> Result<Value> {
     snapshot_base(root).map(|mut value| {
         value["connectionCheck"] = json!(verification::view(root));
+        value["connectionEvents"] = progress::journal(root);
         with_transition(value, progress::view(root))
     })
 }

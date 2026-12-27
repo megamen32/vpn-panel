@@ -314,10 +314,10 @@ function edgeCanary(t) {
     console.log(`edge canary skipped for ${t.id} (VPN_PANEL_SMART_EDGE_SKIP_CANARY=1)`);
     return 'skipped';
   }
-  const cmd = `curl -4 -fsS --max-time 20 --resolve 'httpbin.org:443:${t.publicIp}' 'https://httpbin.org/ip'`;
+  const args = ['-4', '-fsS', '--max-time', '20', '--resolve', `httpbin.org:443:${t.publicIp}`, 'https://httpbin.org/ip'];
   let last = '';
   for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const res = spawnSync('bash', ['-lc', cmd], { encoding: 'utf8', timeout: 30000 });
+    const res = spawnSync('curl', args, { encoding: 'utf8', timeout: 30000 });
     const out = String(res.stdout || '').trim();
     if (res.status === 0 && out.includes(t.publicIp)) return out;
     const why = res.status === 0

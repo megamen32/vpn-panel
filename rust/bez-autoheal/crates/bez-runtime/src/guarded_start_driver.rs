@@ -82,30 +82,39 @@ pub fn step(
             deadline_ms,
         } => {
             journal.append(event.clone())?;
-            let result = driver.arm(candidate, network, *deadline_ms);
-            let result = match result {
+            let result = match driver.arm(candidate, network, *deadline_ms) {
                 Err(error) => Err((Failure::Guard, error)),
-                Ok(()) => driver
-                    .activate(candidate, *deadline_ms)
-                    .map_err(|error| (Failure::Activation, error)),
+                Ok(()) => {
+                    let armed_at = driver.now_ms();
+                    if armed_at >= *deadline_ms {
+                        Ok(armed_at)
+                    } else {
+                        driver
+                            .activate(candidate, *deadline_ms)
+                            .map(|()| driver.now_ms())
+                            .map_err(|error| (Failure::Activation, error))
+                    }
+                }
             };
-            if let Err((reason, error)) = result {
-                let ended = driver.now_ms().max(*at_ms);
-                finish_off(
-                    journal,
-                    driver,
-                    Some(Event::Failed {
-                        candidate: candidate.clone(),
-                        network: network.clone(),
-                        at_ms: ended,
-                        reason,
-                    }),
-                    ended,
-                )?;
-                return Err(error);
-            }
-            if driver.now_ms() >= *deadline_ms {
-                let ended = driver.now_ms().max(*deadline_ms);
+            let ended = match result {
+                Ok(ended) => ended,
+                Err((reason, error)) => {
+                    let ended = driver.now_ms().max(*at_ms);
+                    finish_off(
+                        journal,
+                        driver,
+                        Some(Event::Failed {
+                            candidate: candidate.clone(),
+                            network: network.clone(),
+                            at_ms: ended,
+                            reason,
+                        }),
+                        ended,
+                    )?;
+                    return Err(error);
+                }
+            };
+            if ended >= *deadline_ms {
                 let failed = Event::Failed {
                     candidate: candidate.clone(),
                     network: network.clone(),
@@ -201,6 +210,7 @@ mod tests {
     struct Mock {
         now: u64,
         arm_error: bool,
+        arm_at: Option<u64>,
         off_error: bool,
         activate_at: Option<u64>,
         confirm_at: Option<u64>,
@@ -220,6 +230,9 @@ mod tests {
         }
         fn arm(&mut self, _: &Candidate, _: &Network, _: u64) -> io::Result<()> {
             self.calls.push("arm");
+            if let Some(at) = self.arm_at {
+                self.now = at;
+            }
             if self.arm_error {
                 return Err(io::Error::other("guard unavailable"));
             }
@@ -267,6 +280,29 @@ mod tests {
         );
         drop(journal);
         fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn guard_arm_that_returns_at_or_after_deadline_never_activates() {
+        for arm_at in [60_000, 61_000] {
+            fixture(|_, j, n, routes| {
+                let mut d = Mock {
+                    arm_at: Some(arm_at),
+                    ..Mock::default()
+                };
+                step(j, &mut d, &routes, Some(n), Observation::Tick).unwrap();
+                assert!(matches!(
+                    step(j, &mut d, &routes, Some(n), Observation::Tick).unwrap(),
+                    Decision::ShutDown {
+                        record: Some(Event::Failed {
+                            reason: Failure::Deadline,
+                            ..
+                        })
+                    }
+                ));
+                assert_eq!(d.calls, ["off", "arm", "off"]);
+            });
+        }
     }
 
     #[test]

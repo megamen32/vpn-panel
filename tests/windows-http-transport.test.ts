@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { createConnection, createServer } from "node:net";
+import { createConnection } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,18 +11,6 @@ import { BEZ_CLIENT_VERSION } from "../src/bez-version.js";
 
 const pwsh = process.env.BEZ_PWSH || (process.platform === "win32" ? "powershell.exe" : "/usr/bin/pwsh");
 const available = process.platform === "win32" || existsSync(pwsh);
-
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  return address.port;
-}
 
 async function request(port: number, raw: string, fragment = false) {
   const bytes = Buffer.from(raw, "utf8");
@@ -62,12 +50,11 @@ test("Windows dashboard serves real TCP requests with the .NET Framework String 
   const directory = mkdtempSync(join(tmpdir(), "bez-windows-http-"));
   const bootstrap = join(directory, "bez.ps1");
   const harness = join(directory, "server.ps1");
-  const port = await freePort();
   writeFileSync(bootstrap, bezWindowsInstallerScript("https://vpn.example.com", "http-fixture-token"));
   // Restore the Framework overload family in Core CI. Four char arguments select
   // its unsupported vararg overload, as they do in Windows PowerShell 5.1.
   // All parsing, socket I/O and response generation below are the generated code.
-  writeFileSync(harness, String.raw`param([string]$Bootstrap,[int]$Port,[string]$Scratch)
+  writeFileSync(harness, String.raw`param([string]$Bootstrap,[string]$Scratch)
 $ErrorActionPreference='Stop'
 Add-Type @'
 public static class BezFrameworkString {
@@ -86,6 +73,13 @@ if($errors.Count){throw 'generated bootstrap must parse'}
 foreach($statement in $ast.EndBlock.Statements){
   if($statement -is [Management.Automation.Language.FunctionDefinitionAst]){
     $definition=$statement.Extent.Text -replace '\[(?:System\.)?String\]::Concat','[BezFrameworkString]::Concat'
+    if($statement.Name -eq 'Start-WebServe'){
+      # Let the same listener bind port 0. Carry its actual port into the
+      # unchanged generated Host check and readiness message.
+      $needle='$listener.Start()'
+      if(-not $definition.Contains($needle)){throw 'generated listener must bind before announcing readiness'}
+      $definition=$definition.Replace($needle,$needle+'; $script:WebPort=$listener.LocalEndpoint.Port')
+    }
     . ([scriptblock]::Create($definition))
   }elseif($statement -is [Management.Automation.Language.AssignmentStatementAst] -and
           $statement.Left -is [Management.Automation.Language.VariableExpressionAst] -and
@@ -93,7 +87,7 @@ foreach($statement in $ast.EndBlock.Statements){
     . ([scriptblock]::Create($statement.Extent.Text))
   }
 }
-$WebPort=$Port;$AppDir=$Scratch;$ConfigPath=Join-Path $Scratch 'missing-config.json'
+$WebPort=0;$AppDir=$Scratch;$ConfigPath=Join-Path $Scratch 'missing-config.json'
 $env:SystemRoot=$Scratch
 function Test-BezOwnedXray{return $false}
 function Test-BezManagedProxy{return $false}
@@ -103,7 +97,7 @@ function Get-Mode{return 'smart'}
 function Invoke-BezDesktopAction($Payload){return @{ok=$true;action=$Payload.action}}
 Start-WebServe
 `);
-  const child = spawn(pwsh, ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", harness, bootstrap, String(port), directory], {
+  const child = spawn(pwsh, ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", harness, bootstrap, directory], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -111,13 +105,15 @@ Start-WebServe
   child.stdout.on("data", chunk => { output += chunk.toString(); });
   child.stderr.on("data", chunk => { output += chunk.toString(); });
   try {
-    await new Promise<void>((resolve, reject) => {
+    const port = await new Promise<number>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error("server did not start: " + output)), 15_000);
       child.once("error", error => { clearTimeout(timeout); reject(error); });
       child.once("exit", code => { clearTimeout(timeout); reject(new Error("server exited: " + code + "\n" + output)); });
       child.stdout.on("data", () => {
-        if (output.includes("bez web: listening on http://127.0.0.1:" + port + "/")) {
-          clearTimeout(timeout); resolve();
+        const match = /bez web: listening on http:\/\/127\.0\.0\.1:(\d+)\//.exec(output);
+        const bound = Number(match?.[1]);
+        if (bound > 0 && bound <= 65_535) {
+          clearTimeout(timeout); resolve(bound);
         }
       });
     });

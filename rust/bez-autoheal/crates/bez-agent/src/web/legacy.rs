@@ -280,6 +280,30 @@ fn archived_rows(summary: &Value) -> Vec<Value> {
     rows
 }
 
+fn run_summary(run: &Value) -> Value {
+    let rows = array(&run["results"]);
+    let speed = rows
+        .iter()
+        .filter(|row| row["speedMbps"].is_number())
+        .count();
+    let total = rows
+        .iter()
+        .filter(|r| r["speedMbps"].is_number() || r["speedProbeStatus"].is_string())
+        .count();
+    let attempted = rows
+        .iter()
+        .filter(|r| {
+            r["speedMbps"].is_number()
+                || matches!(
+                    r["speedProbeStatus"].as_str(),
+                    Some("failed" | "superseded")
+                )
+        })
+        .count();
+    json!({"id":run["id"],"source":run["source"],"startedAt":run["startedAt"],"finishedAt":run["finishedAt"],"completed":completed(run),
+        "speedCount":speed,"speedTotal":total,"speedAttempted":attempted,"network":network(run)})
+}
+
 pub(super) fn diagnostics(target: &str) -> WebResponse {
     let q = match query(target) {
         Ok(q) => q,
@@ -341,11 +365,7 @@ pub(super) fn diagnostics(target: &str) -> WebResponse {
         .as_ref()
         .map(archived_rows)
         .unwrap_or_else(|| array(&selected["results"]));
-    let summaries=runs.iter().map(|run|{
-        let speed=array(&run["results"]).iter().filter(|row|row["speedMbps"].is_number()).count();
-        json!({"id":run["id"],"source":run["source"],"startedAt":run["startedAt"],"finishedAt":run["finishedAt"],"completed":completed(run),
-            "speedCount":speed,"speedTotal":speed,"network":network(run)})
-    }).collect::<Vec<_>>();
+    let summaries = runs.iter().map(run_summary).collect::<Vec<_>>();
     let mut networks = BTreeMap::new();
     for run in array(&history["runs"]) {
         let n = network(&run);
@@ -381,7 +401,7 @@ pub(super) fn diagnostics(target: &str) -> WebResponse {
     let schedule = super::scheduler::check_schedule();
     reply(
         json!({"running":operations::diagnostics_running(),"queued":false,"source":progress["source"],
-        "phase":progress["phase"],"done":progress["done"],"total":progress["total"],
+        "startedAt":progress["startedAt"],"phase":progress["phase"],"done":progress["done"],"total":progress["total"],
         "runs":summaries,"archivedRuns":history["archivedRuns"],"days":days,"nextCheckAt":schedule["nextCheckAt"],"checkSchedule":schedule,"network":current,"networks":networks.values().collect::<Vec<_>>(),
         "selectedNetwork":filter,"selected":selected_id,"day":day_view,"finishedAt":selected["finishedAt"],
         "results":result_rows,"endpointMeasurements":measurements,"error":selected["error"],"historyImport":history["historyImport"]}),
@@ -826,4 +846,14 @@ mod tests {
         assert_eq!(metric(&[], 100.0, true)["median"], Value::Null);
         assert_eq!(metric(&[(1.0, 5.0)], 2000.0, true)["fresh"], false);
     }
+}
+
+#[test]
+fn warm_speed_summary_counts_failed_and_skipped_separately() {
+    let r = run_summary(&json!({"source":"background","results":[
+        {"speedMbps":2.5,"speedProbeStatus":"measured"},
+        {"speedProbeStatus":"failed"},{"speedProbeStatus":"budget-limited"},{"reachable":false}]}));
+    assert_eq!(r["speedCount"], 1);
+    assert_eq!(r["speedAttempted"], 2);
+    assert_eq!(r["speedTotal"], 3);
 }

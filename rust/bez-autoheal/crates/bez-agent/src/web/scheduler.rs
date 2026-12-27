@@ -314,6 +314,22 @@ fn publish_wait(remaining: Duration) {
         })
     });
 }
+fn consumes_turn(status: StatusCode, result: &Value) -> bool {
+    !(status == StatusCode::Conflict && result["code"] == "diagnostics_busy")
+}
+
+// Publish activity only once this round owns the diagnostic lock.
+pub(super) fn begin_round() {
+    update(|value| {
+        value["running"] = json!(true);
+        value["healing"] = json!(true);
+        value["status"] = json!("checking");
+        value["checkSchedule"] = json!({"status":"running"});
+        value["error"] = Value::Null;
+        value["detail"] = Value::Null;
+    });
+}
+
 pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
     if !super::native_desktop_available() {
         return;
@@ -398,15 +414,8 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
             publish_wait(remaining);
             continue;
         }
-        last_attempt = Some(Instant::now());
-        last_round_at = Some(wall_clock_ms());
-        update(|value| {
-            value["running"] = json!(true);
-            value["healing"] = json!(true);
-            value["status"] = json!("checking");
-            value["checkSchedule"] = json!({"status":"running"});
-            value["error"] = Value::Null;
-        });
+        let started = Instant::now();
+        let started_at = wall_clock_ms();
         let response = operations::run_diagnostics(
             "/internal/auto-heal",
             &json!({}),
@@ -415,6 +424,12 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
         )
         .await;
         let result = serde_json::from_str::<Value>(&response.body).unwrap_or(Value::Null);
+        if !consumes_turn(response.status, &result) {
+            publish_wait(Duration::from_secs(5));
+            continue;
+        }
+        last_attempt = Some(started);
+        last_round_at = Some(started_at);
         let receipt = if response.status == StatusCode::Ok {
             let round = result["run"].clone();
             match tokio::task::spawn_blocking(move || crate::native_cli::autoheal_step(&round))
@@ -595,4 +610,15 @@ mod round_tests {
         assert_eq!(observe_generation(gap.0.as_deref(), b.clone()), (b, true));
         assert_eq!(observe_generation(None, None), (None, false));
     }
+}
+
+#[test]
+fn busy_manual_check_does_not_consume_a_background_turn() {
+    let busy = json!({"code":"diagnostics_busy","error":"Проверка уже выполняется"});
+    assert!(!consumes_turn(StatusCode::Conflict, &busy));
+    assert!(consumes_turn(StatusCode::Ok, &json!({"run":{}})));
+    assert!(consumes_turn(
+        StatusCode::Conflict,
+        &json!({"code":"other"})
+    ));
 }

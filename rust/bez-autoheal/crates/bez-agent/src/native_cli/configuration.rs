@@ -486,7 +486,10 @@ pub(super) fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
         return Ok(format!("BezVPN: endpoint selection is {endpoint}\n"));
     }
     let profile = DesktopSnapshot::read(root)?.profile;
-    let config = materialize(root, &base, &profile, endpoint)?;
+    let mut config = materialize(root, &base, &profile, endpoint)?;
+    if bez_domain::auto_route::is_auto_endpoint(endpoint) {
+        warm_start(root, &mut config, endpoint);
+    }
     validate_config(root, &config)?;
     let saved = SavedFiles::take(root, &["config.json", "endpoint", "auto-heal.json"])?;
     let running = saved.is_running();
@@ -811,3 +814,126 @@ mod tests;
 
 #[cfg(test)]
 mod materialization_tests;
+
+#[test]
+fn warm_auto_uses_only_recent_reachable_group_members() {
+    let history = json!({"runs":[{"configRevision":"v","network":{"key":"wifi","path":"lan"},"finishedAtUnixMs":1000,"results":[
+        {"endpoint":"bad","reachable":false,"latencyMs":1},
+        {"endpoint":"outside","reachable":true,"latencyMs":2},
+        {"endpoint":"fails-check","reachable":true,"telegramOk":false,"latencyMs":3,"speedMbps":500.0},
+        {"endpoint":"slow","reachable":true,"latencyMs":80,"speedMbps":1.0},
+        {"endpoint":"fast","reachable":true,"latencyMs":90,"speedMbps":50.0}]}]});
+    let members = vec![
+        "fails-check".into(),
+        "bad".into(),
+        "fast".into(),
+        "slow".into(),
+    ];
+    let pick = |mode, key, now| {
+        warm_pick(
+            &history,
+            "v",
+            &json!({"key":key,"path":"lan"}),
+            now,
+            &members,
+            mode,
+        )
+    };
+    assert_eq!(pick("auto-balanced", "wifi", 2000).as_deref(), Some("fast"));
+    assert_eq!(pick("auto", "wifi", 2000).as_deref(), Some("slow"));
+    assert_eq!(pick("auto", "other", 2000), None);
+    assert_eq!(pick("auto", "wifi", 2_000_000), None);
+}
+
+// A pin disables switching, but its independent node probes still describe
+// the old running configuration. Never import results from another network.
+fn warm_pick(
+    history: &Value,
+    revision: &str,
+    network: &Value,
+    now: u64,
+    members: &[String],
+    mode: &str,
+) -> Option<String> {
+    use bez_domain::auto_route::{auto_mode, expected_fetch_ms, AutoMode};
+    let mode = auto_mode(mode)?;
+    if network["key"]
+        .as_str()
+        .is_none_or(|s| s.is_empty() || s == "unknown")
+        || network["path"].as_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    let runs = history["runs"].as_array()?.iter().filter(|r| {
+        r["configRevision"] == revision
+            && r["network"]["key"] == network["key"]
+            && r["network"]["path"] == network["path"]
+            && r["contextChanged"] != true
+            && r["networkChanged"] != true
+            && r["error"].is_null()
+            && r["finishedAtUnixMs"]
+                .as_u64()
+                .is_some_and(|t| t <= now && now - t <= 900_000)
+    });
+    members
+        .iter()
+        .filter(|id| !bez_domain::reserve::is_reserve(id) && *id != "bez-system")
+        .filter_map(|id| {
+            let mut rows = runs.clone().filter_map(|r| {
+                r["results"]
+                    .as_array()?
+                    .iter()
+                    .find(|row| row["endpoint"] == id.as_str())
+            });
+            let latest = rows.next()?;
+            if latest["reachable"] != true || latest["telegramOk"] == false {
+                return None;
+            }
+            let latency = u32::try_from(latest["latencyMs"].as_u64()?).ok()?;
+            let speed = std::iter::once(latest)
+                .chain(rows)
+                .take_while(|row| row["reachable"] == true)
+                .find_map(|row| {
+                    row["speedMbps"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                });
+            let cost = match mode {
+                AutoMode::LeastPing => latency as f64,
+                AutoMode::Balanced => expected_fetch_ms(Some(latency), speed)?,
+                AutoMode::MaxSpeed => speed.map(|v| -v).unwrap_or(latency as f64),
+            };
+            Some((cost, id))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, id)| id.clone())
+}
+
+fn warm_start(root: &Path, config: &mut Value, mode: &str) {
+    let Ok(history) = optional_json(&root.join("endpoint-diagnostics-history.json"), json!({}))
+    else {
+        return;
+    };
+    let Ok(bytes) = read_file(&root.join("config.json"), MAX_FILE, false) else {
+        return;
+    };
+    let revision = bez_platform::runtime_update::hash_bytes(&bytes);
+    let network = crate::web::current_network_context();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let groups = super::autoheal::configured_groups(config);
+    for group in config["routing"]["balancers"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        let Some(members) = group["tag"].as_str().and_then(|tag| groups.get(tag)) else {
+            continue;
+        };
+        if let Some(id) = warm_pick(&history, &revision, &network, now, members, mode) {
+            group["fallbackTag"] = json!(id);
+        }
+    }
+}

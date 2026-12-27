@@ -23,6 +23,7 @@ async function harness(ip: string) {
   await writeFile(
     curl,
     `#!/bin/sh
+printf "%s\\n" "$@" >> "$FAKE_CANARY_LOG"
 case "$FAKE_CANARY_MODE" in
   fail) echo "curl: (35) SSL connect error" >&2; exit 35 ;;
   foreign) echo '{"origin":"198.51.100.7"}' ;;
@@ -31,6 +32,19 @@ esac
 `,
   );
   await chmod(curl, 0o755);
+
+  // A login shell would reset PATH and could execute the real curl/sudo.
+  // Admit only the known local fixture mutation script; a canary must use
+  // literal argv, not shell interpolation. No test may reach a real service.
+  const bash = path.join(bin, "bash");
+  await writeFile(bash, `#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = "-lc" ] || exit 98
+case "$2" in
+  "set -euo pipefail"*) exec /bin/bash -c "$2" ;;
+  *) echo "unexpected shell command in canary fixture" >&2; exit 98 ;;
+esac
+`);
+  await chmod(bash, 0o755);
 
   // sudo: run the command as the test user instead of needing root. "sudo"
   // itself is the script name here, so the arguments start at the command.
@@ -70,7 +84,7 @@ esac
   const secureFile = path.join(dir, "secure.json");
   await writeFile(secureFile, JSON.stringify({ vps_list: [] }));
 
-  return { dir, bin, smartDnsConfig, stateFile, targetsFile, secureFile };
+  return { dir, bin, smartDnsConfig, stateFile, targetsFile, secureFile, canaryLog: path.join(dir, "canary.log") };
 }
 
 function selectPrimary(h: Awaited<ReturnType<typeof harness>>, mode: CanaryMode) {
@@ -81,6 +95,7 @@ function selectPrimary(h: Awaited<ReturnType<typeof harness>>, mode: CanaryMode)
       ...process.env,
       PATH: `${h.bin}:${process.env.PATH}`,
       FAKE_CANARY_MODE: mode,
+      FAKE_CANARY_LOG: h.canaryLog,
       VPN_PANEL_SMART_EDGE_TARGETS: h.targetsFile,
       VPN_PANEL_SMART_EDGE_STATE: h.stateFile,
       VPN_PANEL_SECURE_CONFIG: h.secureFile,
@@ -91,12 +106,22 @@ function selectPrimary(h: Awaited<ReturnType<typeof harness>>, mode: CanaryMode)
   });
 }
 
+function expectedCanaryArguments(ip: string) {
+  return ["-4", "-fsS", "--max-time", "20", "--resolve", `httpbin.org:443:${ip}`, "https://httpbin.org/ip"];
+}
+
+async function canaryCalls(h: Awaited<ReturnType<typeof harness>>) {
+  return (await readFile(h.canaryLog, "utf8")).trim().split("\n");
+}
+
 test("select-primary refuses a target that does not answer the canary", async () => {
   const h = await harness("192.0.2.10");
   const res = selectPrimary(h, "fail");
 
   assert.notEqual(res.status, 0, "select-primary must fail when the canary cannot be answered");
   assert.match(res.stderr, /edge canary failed for fake-edge/);
+  const args = expectedCanaryArguments("192.0.2.10");
+  assert.deepEqual(await canaryCalls(h), [...args, ...args]);
 
   const config = JSON.parse(await readFile(h.smartDnsConfig, "utf8"));
   assert.equal(config.edgeProfiles.public.ipv4, "203.0.113.1", "the gateway config must stay untouched");
@@ -108,6 +133,8 @@ test("select-primary refuses a target whose answer carries a foreign exit addres
 
   assert.notEqual(res.status, 0, "select-primary must fail when the exit address is not the target");
   assert.match(res.stderr, /edge canary failed for fake-edge/);
+  const args = expectedCanaryArguments("192.0.2.10");
+  assert.deepEqual(await canaryCalls(h), [...args, ...args]);
 
   const config = JSON.parse(await readFile(h.smartDnsConfig, "utf8"));
   assert.equal(config.edgeProfiles.public.ipv4, "203.0.113.1", "the gateway config must stay untouched");
@@ -119,6 +146,7 @@ test("select-primary switches the public edge when the canary proves the target"
   const res = selectPrimary(h, "edge");
 
   assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(await canaryCalls(h), expectedCanaryArguments(ip));
 
   const config = JSON.parse(await readFile(h.smartDnsConfig, "utf8"));
   assert.equal(config.edgeProfiles.public.ipv4, ip);
