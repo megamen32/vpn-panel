@@ -340,3 +340,14 @@ fn refresh_window_rejects_future_and_old_samples() {
         "a person asked for a new check"
     );
 }
+
+#[test]
+fn blocked_tick_reaches_beyond_failed_probe_budget() {
+    let routes = ["a", "b", "c", "d", "e", "f"].map(String::from);
+    let previous = json!({"groups":[{"id":"claude","state":"blocked","checked":[{"route":"a"}]}]});
+    let candidates = guard_candidates(None, false, None, &routes, |_| true);
+    assert_eq!(retry_order(candidates.clone(), &previous, "other"), routes);
+    assert_eq!(retry_order(vec!["a".into()], &previous, "claude"), ["a"]);
+    let candidates = retry_order(candidates, &previous, "claude");
+    assert_eq!(&candidates[..3], &["d", "e", "f"], "{previous}");
+}

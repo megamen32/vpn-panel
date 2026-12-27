@@ -43,6 +43,27 @@ pub(super) fn guard_candidates(
             }
         })
 }
+/// A blocked tick spent its budget without a grant. Resume at the next
+/// window of the existing order, without trusting prior admissions.
+pub(super) fn retry_order(routes: Vec<String>, previous: &Value, id: &str) -> Vec<String> {
+    if routes.len() <= PROBES_PER_GROUP {
+        return routes;
+    }
+    let next = previous["groups"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["id"] == id && row["state"] == "blocked")
+        })
+        .and_then(|row| row["checked"][0]["route"].as_str())
+        .and_then(|first| routes.iter().position(|tag| tag == first))
+        .map_or(0, |start| (start + PROBES_PER_GROUP) % routes.len());
+    routes[next..]
+        .iter()
+        .chain(&routes[..next])
+        .cloned()
+        .collect()
+}
 /// Fallback first, then the selector order of the group's balancer.
 pub(super) fn balancer_routes(config: &Value, tag: &str) -> Vec<String> {
     config["routing"]["balancers"]
@@ -192,6 +213,8 @@ pub(super) fn reconcile_inner(
         json!({"schema":1,"grants":{}}),
     )
     .unwrap_or_else(|_| json!({"grants":{}}));
+    let previous_state =
+        optional_json(&root.join("egress-guard-state.json"), Value::Null).unwrap_or_default();
     let mut grants = serde_json::Map::new();
     let mut rows = Vec::new();
     let mut refreshed = std::collections::BTreeSet::<(String, Option<String>)>::new();
@@ -227,6 +250,7 @@ pub(super) fn reconcile_inner(
                     && (tag != bez_platform::policy::system_route::TAG || system_ok)
             },
         );
+        let candidates = retry_order(candidates, &previous_state, &group.id);
         let site = guard_site(group);
         let path = network["path"].as_str().unwrap_or("");
         let mut probes_left = PROBES_PER_GROUP;
