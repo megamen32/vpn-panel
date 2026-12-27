@@ -750,15 +750,26 @@ pub(crate) fn begin_connection_watch() -> Result<()> {
     }
     verification::started(&state_dir()?)
 }
+#[cfg(any(test, target_os = "macos"))]
+fn competing_vpn(line: &str) -> bool {
+    line.contains("(Connected)")
+        && line.contains("VPN")
+        && !line.trim_end().ends_with("[VPN:io.tailscale.ipn.macsys]")
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn blocks_smart_dns(list: &str) -> bool {
+    list.lines().any(competing_vpn)
+}
+
 /// The names of connected VPN programs, as `scutil --nc list` prints them.
 #[cfg(any(test, target_os = "macos"))]
 fn connected_vpns(list: &str) -> Vec<String> {
     list.lines()
-        .filter(|line| line.contains("(Connected)"))
+        .filter(|line| competing_vpn(line))
         .filter_map(|line| line.split('"').nth(1))
         .map(str::trim)
-        // Tailscale is a private network, not a way to the internet.
-        .filter(|name| !name.is_empty() && !name.contains("Tailscale"))
+        .filter(|name| !name.is_empty())
         .map(|name| name.chars().filter(|c| !c.is_control()).take(40).collect())
         .collect()
 }

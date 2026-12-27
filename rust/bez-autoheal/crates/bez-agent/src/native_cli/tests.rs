@@ -437,3 +437,13 @@ fn process_output_bound_is_preserved_through_the_default_guard() {
         .err()
         .is_some_and(|error| error.to_string() == "native component exceeded output limit"));
 }
+
+#[test]
+fn mac152_smart_dns_allows_only_the_private_tailscale_provider() {
+    let private = r#"* (Connected) 1F VPN (io.tailscale.ipn.macsys) "Tailscale" [VPN:io.tailscale.ipn.macsys]"#;
+    assert!(!super::blocks_smart_dns(private));
+    let other = r#"* (Connected) 2F VPN (org.other) "Tailscale" [VPN:org.other]"#;
+    assert!(super::blocks_smart_dns(&format!("{private}\n{other}")));
+    assert!(super::blocks_smart_dns("* (Connected) VPN"));
+    assert!(!super::blocks_smart_dns("* (Disconnected) VPN"));
+}

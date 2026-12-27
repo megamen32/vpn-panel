@@ -117,7 +117,10 @@ pub(super) fn ensure_service(label: &str, enable: bool) -> Result<()> {
     let was_loaded = loaded(label)?;
     if !same {
         if was_loaded && label == UPDATE_LABEL {
-            return Ok(());
+            let job_state = run_launch(&["print", &job(label)?], 4)?;
+            if job_state.status != 0 || keep_loaded_updater(&job_state.stdout) {
+                return Ok(());
+            }
         }
         if was_loaded {
             let r = run_launch(&["bootout", &job(label)?], 5)?;
@@ -367,4 +370,25 @@ mod tests {
         assert!(!update.contains("<key>KeepAlive</key>"));
         assert!(update.contains("<key>RunAtLoad</key><true/>"));
     }
+}
+
+// Do not unload the updater installing us. Only replace the idle pre-rename job.
+fn keep_loaded_updater(job: &str) -> bool {
+    job.lines()
+        .any(|line| line.trim_start().starts_with("pid ="))
+        || !job
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("program = "))
+            .any(|path| Path::new(path).ends_with(".local/lib/bez-rust/current/bez"))
+}
+
+#[test]
+fn mac152_only_replaces_the_stale_idle_updater() {
+    let old = "program = /Users/example/.local/lib/bez-rust/current/bez\nstate = spawn scheduled";
+    assert!(!keep_loaded_updater(old));
+    assert!(keep_loaded_updater(&format!("{old}\npid = 123")));
+    assert!(keep_loaded_updater(
+        "program = /Users/example/.local/lib/bez-rust/current/bezvpn"
+    ));
+    assert!(keep_loaded_updater(""));
 }

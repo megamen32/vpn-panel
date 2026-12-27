@@ -55,10 +55,7 @@ pub(crate) fn smart_dns_on(root: &Path, service: Option<&str>) -> Result<()> {
     }
     privileged("dns-guard-check", None, 8)?;
     let vpns = checked(Path::new("/usr/sbin/scutil"), &["--nc", "list"], None, 4)?;
-    if vpns
-        .lines()
-        .any(|s| s.contains("(Connected)") && s.contains("VPN"))
-    {
+    if blocks_smart_dns(&vpns) {
         return Err("disable the other connected VPN before Smart DNS".into());
     }
     ensure_daemon(root)?;
