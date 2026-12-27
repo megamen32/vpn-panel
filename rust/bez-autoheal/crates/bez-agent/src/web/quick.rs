@@ -254,11 +254,14 @@ fn groups_good(probe: &Value) -> bool {
 fn good(probe: &Value) -> bool {
     probe["contextChanged"] != true
         && probe["proxyConflict"] != true
-        && probe["path"]["state"] == "ok"
+        && probe["smartDnsProof"]
+            .as_bool()
+            .unwrap_or(probe["path"]["state"] == "ok")
         && groups_good(probe)
 }
 fn fast(probe: &Value) -> bool {
     good(probe)
+        && probe["path"]["state"] == "ok"
         && probe["path"]["totalMs"]
             .as_u64()
             .is_some_and(|value| value < 1500)
@@ -271,6 +274,7 @@ fn isolated(probe: &Value) -> bool {
         && probe["proxyConflict"] != true
         && probe["systemPathVerified"] == true
         && probe["smartDnsActive"] == true
+        && probe["smartDnsProof"] != true
         && probe["path"]["state"] == "error"
         && probe["path"]["httpCode"].is_null()
         && groups_good(probe)
@@ -314,7 +318,16 @@ async fn probe(snapshot: &Value) -> Result<Value, WebResponse> {
     let mut result = json!({"groups":[],"contextChanged":false,"proxyConflict":snapshot["proxyDiagnostics"]["conflict"],
         "path":{"state":"skipped","httpCode":null},"systemPathVerified":false});
     if snapshot["connection"] == "smart-dns" {
+        // A comparison with one website cannot establish or disprove tunnel ownership.
+        let proof = (cfg!(target_os = "macos") && snapshot["quickPerService"] != true).then(|| {
+            tokio::task::spawn_blocking(|| {
+                crate::native_cli::execute(&["smart-dns-health".into(), "verify".into()]).is_ok()
+            })
+        });
         let response = super::details::connection_compare().await;
+        if let Some(proof) = proof {
+            result["smartDnsProof"] = json!(proof.await.unwrap_or(false));
+        }
         if response.status != StatusCode::Ok {
             return Err(response);
         }
@@ -378,6 +391,27 @@ fn reply(value: Value) -> WebResponse {
     WebResponse::new(StatusCode::Ok, ContentType::Json, value.to_string())
 }
 
+fn start_command(macos: bool, available: impl Fn(&str) -> bool) -> Vec<String> {
+    let mode = if macos {
+        bez_platform::policy::connection_check::preferred_mode(true, available)
+    } else {
+        "global"
+    };
+    vec!["connection".into(), mode.into(), "--unverified".into()]
+}
+
+#[test]
+fn mac_on_web_uses_smart_dns() {
+    assert_eq!(
+        start_command(true, |_| true),
+        ["connection", "smart-dns", "--unverified"]
+    );
+    assert_eq!(
+        start_command(false, |_| true),
+        ["connection", "global", "--unverified"]
+    );
+}
+
 pub(super) async fn run(
     state: Arc<RwLock<State>>,
     csrf_token: &str,
@@ -405,8 +439,11 @@ pub(super) async fn run(
                 json!({"outcome":"limited","message":"Сначала проверьте оставшиеся настройки подключения macOS","checks":[],"state":before}),
             );
         }
+        let refused = crate::native_cli::refused_modes();
         if let Err(response) = command(
-            vec!["connection".into(), "global".into(), "--unverified".into()],
+            start_command(cfg!(target_os = "macos"), |mode| {
+                !refused.contains_key(mode)
+            }),
             context(&before),
             consent.clone(),
         )
@@ -604,6 +641,12 @@ pub(super) async fn run(
         "Проверено: сайты через VPN открываются."
     } else if restored {
         "Не получилось, вернули всё как было."
+    } else if connected
+        && checks
+            .last()
+            .is_some_and(|probe| probe["path"]["state"] != "ok")
+    {
+        "Smart DNS работает, но контрольный сайт не ответил."
     } else if connected {
         "Сайты открываются, но медленно."
     } else {
@@ -635,11 +678,26 @@ mod tests {
     }
     use super::*;
     #[test]
+    fn mac_on_quick_requires_tunnel_evidence_and_keeps_a_proven_path() {
+        let mut probe =
+            json!({"path":{"state":"ok"},"groups":[{"state":"ok"}],"smartDnsProof":false});
+        assert!(!good(&probe));
+        probe["path"]["state"] = json!("error");
+        probe["smartDnsProof"] = json!(true);
+        assert!(good(&probe));
+        probe["contextChanged"] = json!(true);
+        assert!(!good(&probe));
+    }
+
+    #[test]
     fn fallback_requires_two_complete_scoped_observations_and_no_http_denial() {
         let mut probe = json!({"contextChanged":false,"systemPathVerified":true,"smartDnsActive":true,
             "path":{"state":"error","httpCode":null},"socks":{"state":"ok"},"upstream":{"state":"ok"},
             "groups":[{"state":"ok","fast":true}]});
         assert!(isolated(&probe));
+        probe["smartDnsProof"] = json!(true);
+        assert!(!isolated(&probe));
+        probe["smartDnsProof"] = json!(false);
         probe["path"]["httpCode"] = json!(403);
         assert!(!isolated(&probe));
         probe["path"]["httpCode"] = Value::Null;

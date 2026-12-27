@@ -566,6 +566,33 @@ pub fn compact_mac_tray_view(
     menu.push(node("compact-actions-separator", "separator", ""));
 
     if let Some(snapshot) = snapshot {
+        if off {
+            let option = |mode: &str| {
+                snapshot
+                    .menu
+                    .iter()
+                    .find(|node| node.id == "connection")?
+                    .children
+                    .iter()
+                    .find(|node| {
+                        node.enabled
+                            && node.payload.as_ref().is_some_and(|p| {
+                                p["action"] == "connection"
+                                    && p["value"] == mode
+                                    && p.get("transport").is_none()
+                            })
+                    })
+            };
+            let mode = crate::policy::connection_check::preferred_mode(true, |mode| {
+                option(mode).is_some()
+            });
+            if let Some(action) = option(mode) {
+                let mut on = action.clone();
+                on.id = "compact-on".into();
+                on.label = format!("Включить · {}", connection_label(mode));
+                menu.push(on);
+            }
+        }
         let mut used = BTreeSet::new();
         for id in [
             "probe-progress",

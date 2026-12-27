@@ -581,3 +581,32 @@ fn a_manual_choice_is_visible_without_claiming_verified_traffic() {
     );
     assert!(find_optional(&view(state).menu, "compact-measurements").is_none());
 }
+
+#[test]
+fn mac_on_uses_available_smart_dns_only_when_off() {
+    let mut value = input();
+    value["connection"] = json!("off");
+    let modes = value["menu"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "connection")
+        .unwrap();
+    for mode in ["global", "smart-dns"] {
+        modes["children"].as_array_mut().unwrap().push(json!({"id":format!("connection-mode:{mode}"),"kind":"action","label":mode,"enabled":true,"payload":{"action":"connection","value":mode}}));
+    }
+    let menu = view(value.clone()).menu;
+    assert_eq!(
+        find(&menu, "compact-on").payload,
+        Some(json!({"action":"connection","value":"smart-dns"}))
+    );
+    assert_eq!(
+        find(&menu, "connection-mode:global")
+            .payload
+            .as_ref()
+            .unwrap()["value"],
+        "global"
+    );
+    value["connection"] = json!("vpn");
+    assert!(!view(value).menu.iter().any(|row| row.id == "compact-on"));
+}

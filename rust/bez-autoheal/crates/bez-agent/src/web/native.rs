@@ -591,6 +591,33 @@ mod tests {
         }
     }
     #[test]
+    fn mac_on_tray_dispatches_the_available_native_action() {
+        use bez_platform::ui::tray::{compact_mac_tray_view, DesktopTraySnapshot};
+        for (dns, expected) in [(true, "smart-dns"), (false, "global")] {
+            let mut state = state();
+            state["schema"] = json!("bez.desktop.state.v1");
+            state["contractVersion"] = json!(1);
+            state["connection"] = json!("off");
+            state["running"] = json!(false);
+            capabilities(&mut state, |args| {
+                dns || !args.iter().any(|arg| arg == "smart-dns")
+            });
+            state["menu"] = menu(&contract(), &state);
+            let snapshot = DesktopTraySnapshot::from_value(state).unwrap();
+            let view = compact_mac_tray_view(Some(&snapshot), Default::default());
+            let on = view
+                .menu
+                .iter()
+                .find(|row| row.id == "compact-on" && row.enabled)
+                .unwrap();
+            assert_eq!(
+                arguments(on.payload.as_ref().unwrap()).unwrap(),
+                ["connection", expected]
+            );
+        }
+    }
+
+    #[test]
     fn produced_menu_satisfies_strict_tray_dto_with_untrusted_display_text() {
         let mut state = state();
         state["schema"] = json!("bez.desktop.state.v1");

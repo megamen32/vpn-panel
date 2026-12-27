@@ -464,3 +464,23 @@ mod tests {
         }
     }
 }
+
+pub fn preferred_mode(macos: bool, available: impl Fn(&str) -> bool) -> &'static str {
+    if macos && available("smart-dns") {
+        "smart-dns"
+    } else if available("global") {
+        "global"
+    } else if available("vpn") {
+        "vpn"
+    } else {
+        "local"
+    }
+}
+#[test]
+fn mac_on_defaults_to_dns_with_supported_fallbacks() {
+    assert_eq!(preferred_mode(true, |_| true), "smart-dns");
+    assert_eq!(preferred_mode(false, |_| true), "global");
+    assert_eq!(preferred_mode(true, |m| m != "smart-dns"), "global");
+    assert_eq!(preferred_mode(true, |m| m == "vpn"), "vpn");
+    assert_eq!(preferred_mode(true, |_| false), "local");
+}

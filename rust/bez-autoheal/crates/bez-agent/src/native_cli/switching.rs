@@ -35,13 +35,9 @@ pub(super) fn vpn_off(root: &Path) -> Result<()> {
 }
 
 pub(super) fn everyday_mode() -> &'static str {
-    if system::refusal(&["connection", "global"]).is_none() {
-        "global"
-    } else if system::refusal(&["connection", "vpn"]).is_none() {
-        "vpn"
-    } else {
-        "local"
-    }
+    bez_platform::policy::connection_check::preferred_mode(cfg!(target_os = "macos"), |mode| {
+        system::refusal(&["connection", mode]).is_none()
+    })
 }
 pub(super) fn connection(root: &Path, mode: &str) -> Result<String> {
     verified(root, mode, || apply_connection(root, mode))

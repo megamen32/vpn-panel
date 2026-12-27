@@ -48,8 +48,10 @@ mapping and route-specific probe still have to be connected before enabling it.
 
 On macOS, `bez smart-dns-health verify` is the Smart DNS path check. It
 requires the OS resolver, the synthetic prefix owned by that mode, a fresh
-answer from the local resolver, ordinary HTTPS to YouTube and Telegram Web
-without an explicit proxy, and the same route at readback. The full VPN
+answer from the local resolver, ordinary HTTPS to at least one of YouTube or
+Telegram Web without an explicit proxy, and the same route at readback.
+Both run independently. The managed peer 203.0.113.1 also needs its own
+/32 on the same utun as 198.18.0.0/15 and a matching host route. The full VPN
 must be off; cached synthetic host routes cannot override the prefix proof.
 The existing `bez check` remains an explicit local-proxy diagnostic and must
 not confirm a Smart DNS episode. This command proves the path of those
