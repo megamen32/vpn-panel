@@ -145,6 +145,27 @@ pub enum ExitPath {
     Relay(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProbeFailure {
+    pub host: String,
+    pub reason: ProbeFailureReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProbeFailureReason {
+    Timeout,
+    IncompleteBody,
+    Unavailable,
+    ConnectionRefused,
+    TlsHandshake,
+    HttpStatus,
+    UploadReset,
+    Protocol,
+    SelectorAck,
+    Unknown,
+}
+
 /// One measured route of one group.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +176,9 @@ pub struct Sample {
     pub reachable: bool,
     pub http_code: Option<u16>,
     pub latency_ms: Option<u32>,
+    // Omit empty evidence to preserve the serialized form of old journal events.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_failures: Vec<ProbeFailure>,
     pub service_latency_ms: Option<u32>,
     pub speed_mbps: Option<f64>,
     pub speed_probe_bytes: Option<u64>,

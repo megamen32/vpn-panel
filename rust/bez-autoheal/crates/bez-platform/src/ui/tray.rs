@@ -11,6 +11,7 @@ use std::fmt;
 
 mod compact;
 pub mod icon;
+mod protection;
 pub use compact::{
     compact_mac_tray_view, CompactMacTrayView, DesktopTrafficStatus, DesktopTrayContext,
     DesktopTrayRoute, DesktopTrayStatus, DesktopTrayTraffic,
@@ -186,6 +187,8 @@ pub struct DesktopTrayRouting {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopTraySnapshot {
+    #[serde(skip)]
+    protection: Vec<protection::Group>,
     pub schema: String,
     pub contract_version: u32,
     pub client_version: String,
@@ -216,6 +219,7 @@ impl DesktopTraySnapshot {
     }
 
     pub fn from_value(value: serde_json::Value) -> Result<Self, String> {
+        let protection = protection::groups(&value);
         let state: Self = serde_json::from_value(value)
             .map_err(|error| format!("Некорректное состояние BezVPN: {error}"))?;
         if state.schema != "bez.desktop.state.v1" || state.contract_version != 1 {
@@ -247,7 +251,10 @@ impl DesktopTraySnapshot {
         if let Some(status) = &state.tray_status {
             status.validate()?;
         }
-        Ok(state)
+        Ok(Self {
+            protection,
+            ..state
+        })
     }
 
     /// Keep connection state visible even while the menu is closed.

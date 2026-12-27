@@ -29,6 +29,8 @@ pub struct ProbeRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 pub enum ProbeError {
+    #[error("incomplete HTTP body")]
+    IncompleteBody,
     #[error("probe timed out")]
     Timeout,
     #[error("probe failed: {0:?}")]
@@ -40,6 +42,7 @@ pub enum ProbeError {
 impl ProbeError {
     pub fn error_class(&self) -> ErrorClass {
         match self {
+            Self::IncompleteBody => ErrorClass::Protocol,
             Self::Timeout => ErrorClass::Timeout,
             Self::Failed(class) => *class,
             Self::Unavailable => ErrorClass::Unknown,
@@ -384,6 +387,9 @@ where
             body.read_until(b'\n', &mut line)
                 .await
                 .map_err(classify_io_error)?;
+            if !line.ends_with(b"\n") {
+                return Err(ProbeError::IncompleteBody);
+            }
             let raw = line.strip_suffix(b"\r\n").ok_or_else(protocol)?;
             let hex = raw.split(|b| *b == b';').next().ok_or_else(protocol)?;
             let n = u64::from_str_radix(std::str::from_utf8(hex).map_err(|_| protocol())?, 16)
@@ -400,14 +406,19 @@ where
             .await
             .map_err(classify_io_error)?;
         if got < expected && (chunked || length.is_some()) {
-            return Err(protocol());
+            return Err(ProbeError::IncompleteBody);
         }
         if !chunked || got == remaining {
             break;
         }
         remaining -= got;
         let mut end = [0; 2];
-        body.read_exact(&mut end).await.map_err(classify_io_error)?;
+        body.read_exact(&mut end)
+            .await
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::UnexpectedEof => ProbeError::IncompleteBody,
+                _ => classify_io_error(error),
+            })?;
         if end != *b"\r\n" {
             return Err(protocol());
         }
@@ -560,18 +571,26 @@ mod desktop_diagnostic_tests {
 
     #[tokio::test]
     async fn incomplete_reply_does_not_pass_as_a_healthy_route() {
-        for data in [
-            &b"HTTP/1.1 200 OK\r\n"[..],
-            b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabc",
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+        for (data, error) in [
+            (
+                &b"HTTP/1.1 200 OK\r\n"[..],
+                ProbeError::Failed(ErrorClass::Protocol),
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabc",
+                ProbeError::IncompleteBody,
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+                ProbeError::IncompleteBody,
+            ),
         ] {
             let (mut client, mut peer) = tokio::io::duplex(128);
             peer.write_all(data).await.unwrap();
             peer.shutdown().await.unwrap();
-            assert!(
-                write_and_read_status(&mut client, b"GET / HTTP/1.1\r\n\r\n")
-                    .await
-                    .is_err()
+            assert_eq!(
+                write_and_read_status(&mut client, b"GET / HTTP/1.1\r\n\r\n").await,
+                Err(error)
             );
         }
     }

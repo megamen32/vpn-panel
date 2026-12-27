@@ -610,3 +610,75 @@ fn mac_on_uses_available_smart_dns_only_when_off() {
     value["connection"] = json!("vpn");
     assert!(!view(value).menu.iter().any(|row| row.id == "compact-on"));
 }
+
+fn protected_input() -> Value {
+    let mut state = input();
+    state["configRevision"] = json!("cfg");
+    state["network"] = json!({"key":"home","path":"wifi"});
+    state["trayStatus"]["groups"][0] = route("bez-user-ai", "Мой Claude", "us-private");
+    state["autoHeal"] = json!({"state":{"egressGuard":{
+        "enabled":true, "checkedAtUnixMs":NOW,
+        "applied":{"enabled":true,"enginePid":7,"configRevision":"cfg","revoked":false},
+        "groups":[
+            {"id":"ai","state":"allowed","site":"claude.ai","route":"us-private",
+             "observation":{"country":"DE","ip":"192.0.2.1","checkedAtUnixMs":NOW,
+             "configRevision":"cfg","networkKey":"home","networkPath":"wifi","enginePid":7}},
+            {"id":"other","site":"example.org","state":"blocked","reason":"observed-egress-denied"}
+        ]
+    }}});
+    state
+}
+
+#[test]
+fn protected_groups_show_measured_country_and_blocked_site_without_actions() {
+    let menu = view(protected_input()).menu;
+    let guard = menu
+        .iter()
+        .find(|row| row.id == "protected-groups")
+        .unwrap();
+    assert_eq!(guard.children.len(), 2);
+    assert_eq!(guard.children[0].label, "Мой Claude · Разрешено · Германия");
+    assert_eq!(guard.children[1].label, "example.org · Заблокировано");
+    assert!(guard
+        .children
+        .iter()
+        .all(|row| !row.enabled && row.payload.is_none() && row.local.is_none()));
+    let output = serde_json::to_string(guard).unwrap();
+    assert!(!output.contains("192.0.2.1") && !output.contains("us-private"));
+    assert!(find_optional(&view(input()).menu, "protected-groups").is_none());
+}
+
+#[test]
+fn protected_groups_never_keep_a_stale_or_unconfirmed_exit() {
+    let saved = snapshot(protected_input());
+    for (time, connected) in [(NOW - 1, true), (NOW + 120_000, true), (NOW, false)] {
+        let menu = saved.menu_at(time, connected);
+        assert!(!find(&menu, "protected-group-0").label.contains("Разрешено"));
+    }
+    for (path, value) in [
+        ("/network/key", json!("another")),
+        ("/network/path", json!("cellular")),
+        ("/configRevision", json!("changed")),
+        ("/autoHeal/state/egressGuard/applied/revoked", json!(true)),
+        ("/autoHeal/state/egressGuard/applied/enginePid", json!(11)),
+        (
+            "/autoHeal/state/egressGuard/applied/targets",
+            json!({"bez-egress-guard-ai":"bez-egress-block"}),
+        ),
+        (
+            "/autoHeal/state/egressGuard/groups/0/observation",
+            Value::Null,
+        ),
+        ("/connection", json!("off")),
+    ] {
+        let mut state = protected_input();
+        state["autoHeal"]["state"]["egressGuard"]["applied"]["targets"] = Value::Null;
+        *state.pointer_mut(path).unwrap() = value;
+        let menu = view(state).menu;
+        let label = &find(&menu, "protected-group-0").label;
+        assert!(
+            !label.contains("Разрешено") && !label.contains("Германия"),
+            "{path} {label}"
+        );
+    }
+}

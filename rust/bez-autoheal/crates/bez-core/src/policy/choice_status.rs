@@ -61,7 +61,7 @@ fn why(detail: &str) -> &'static str {
 fn decided(decision: &str) -> Option<ChoiceStatus> {
     use Tone::{Good, Trouble, Waiting};
     let (tone, title, detail) = match decision {
-        "hold" => (Good, "Сервер выбран", "Менять его сейчас незачем."),
+        "hold" => (Good, "Сервер выбран", "Auto оставил текущий маршрут."),
         "confirmed" | "switched" => (
             Good,
             "Перешли на сервер получше",
@@ -105,13 +105,28 @@ fn decided(decision: &str) -> Option<ChoiceStatus> {
         ),
         "unavailable" => (
             Trouble,
-            "Ни один сервер не ответил",
+            "Подходящий сервер не подтверждён",
             "Попробуем ещё раз сами.",
         ),
         "superseded" => (Good, "Сервер выбрали вы", "BezVPN не меняет его сам."),
         _ => return None,
     };
     Some(status(tone, title, detail))
+}
+
+/// Keep historical decisions separate from the current network's status.
+pub fn check_fresh(at: f64, now: f64) -> bool {
+    (0.0..=1200.0).contains(&(now - at))
+}
+
+pub fn decision_warning(same_network: bool, at: Option<f64>, now: f64) -> Option<&'static str> {
+    if !same_network {
+        Some("Сеть изменилась или не определена. Прежняя проверка не относится к текущей сети.")
+    } else if !at.is_some_and(|time| check_fresh(time, now)) {
+        Some("Проверка устарела или её время неизвестно. Нужен новый замер.")
+    } else {
+        None
+    }
 }
 
 pub fn choice_status(facts: &Facts<'_>) -> ChoiceStatus {
@@ -175,6 +190,16 @@ pub fn choice_status(facts: &Facts<'_>) -> ChoiceStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_checks_do_not_describe_the_current_connection() {
+        assert!(decision_warning(false, Some(99.), 100.)
+            .unwrap()
+            .contains("Сеть"));
+        assert!(decision_warning(true, Some(1.), 1202.).is_some());
+        assert!(decision_warning(true, None, 100.).is_some());
+        assert_eq!(decision_warning(true, Some(1.), 1201.), None);
+    }
 
     const READY: Facts<'static> = Facts {
         running: true,

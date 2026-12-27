@@ -245,3 +245,13 @@ fn warm_manual_pin_measures_without_switching() {
     assert!(plan("background", "auto-balanced", 0).is_empty());
     assert_eq!(plan("manual", "b", 0), ["a", "b", "d"]);
 }
+
+#[test]
+fn only_an_explicit_timeout_names_the_manual_probe_site() {
+    use bez_probes::ProbeError;
+    assert_eq!(
+        manual_failures(&ProbeError::Timeout),
+        json!([{"host":"www.google.com","reason":"timeout"}])
+    );
+    assert_eq!(manual_failures(&ProbeError::Unavailable), json!([]));
+}

@@ -75,7 +75,7 @@
       "fi-cdn2"
     ],
     "macosDirectEndpointOrder": [
-      "de-hysteria2",
+      "de-hysteria2-direct",
       "us-hysteria2",
       "fi-hysteria2",
       "de-xhttp-h2",
@@ -96,6 +96,7 @@
       "fi-helsinki-relay"
     ],
     "macosRelayFallbackOrder": [
+      "de-hysteria2",
       "smart-de-relay",
       "full-de-relay",
       "smart-us-relay",

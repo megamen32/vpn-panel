@@ -101,7 +101,7 @@ fn nodes(state: &State) -> Vec<DesktopMenuNode> {
     let mut nodes = state
         .snapshot
         .as_ref()
-        .map(|s| s.menu.clone())
+        .map(|s| s.menu_at(now_ms(), state.api_error.is_none()))
         .unwrap_or_else(|| {
             vec![
                 local_node("windows-open", "Открыть BezVPN", "open"),

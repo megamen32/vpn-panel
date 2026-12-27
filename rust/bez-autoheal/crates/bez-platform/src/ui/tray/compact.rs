@@ -169,7 +169,7 @@ fn label(value: &str) -> String {
     }
 }
 
-fn node(id: &str, kind: &str, label: impl Into<String>) -> DesktopMenuNode {
+pub(super) fn node(id: &str, kind: &str, label: impl Into<String>) -> DesktopMenuNode {
     DesktopMenuNode {
         id: id.into(),
         kind: kind.into(),
@@ -457,6 +457,11 @@ pub fn compact_mac_tray_view(
         if let Some(message) = context.action_message {
             tooltips.insert("compact-action-error".into(), text(message));
         }
+    }
+    if let Some(item) =
+        snapshot.and_then(|s| s.protection_menu(context.now_unix_ms, context.api_error.is_none()))
+    {
+        menu.push(item);
     }
     let off = snapshot.is_some_and(|snapshot| snapshot.connection == "off");
     let active = status

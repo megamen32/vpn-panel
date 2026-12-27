@@ -3,16 +3,65 @@
 use super::engine::*;
 use super::live::block_on;
 use super::*;
-use bez_probes::SocksProbeExecutor;
+use bez_core::route_choice::{ProbeFailure, ProbeFailureReason as Reason};
+use bez_domain::ErrorClass;
+use bez_probes::{ProbeError, SocksProbeExecutor};
 use std::sync::Arc;
 
 pub(super) type ProbeKey = (String, String);
 
 #[derive(Clone, Debug)]
 pub(super) struct Measurement {
+    error: Option<ProbeError>,
     pub(super) code: Option<u16>,
     pub(super) latency: Option<u32>,
     pub(super) checked: u64,
+}
+
+fn measurement(result: std::result::Result<(u16, u32), ProbeError>, checked: u64) -> Measurement {
+    Measurement {
+        code: result.as_ref().ok().map(|r| r.0),
+        latency: result.as_ref().ok().map(|r| r.1),
+        error: result.err(),
+        checked,
+    }
+}
+
+fn failure(
+    policy: &bez_core::probe_plan::ProbeWitness,
+    measured: &Measurement,
+) -> Option<ProbeFailure> {
+    use ProbeError::*;
+    let reason = match measured.error.as_ref() {
+        Some(Timeout | Failed(ErrorClass::Timeout)) => Reason::Timeout,
+        Some(IncompleteBody) => Reason::IncompleteBody,
+        Some(Unavailable) => Reason::Unavailable,
+        Some(Failed(ErrorClass::ConnectionRefused)) => Reason::ConnectionRefused,
+        Some(Failed(ErrorClass::TlsHandshake)) => Reason::TlsHandshake,
+        Some(Failed(ErrorClass::HttpStatus)) => Reason::HttpStatus,
+        Some(Failed(ErrorClass::UploadReset)) => Reason::UploadReset,
+        Some(Failed(ErrorClass::Protocol)) => Reason::Protocol,
+        Some(Failed(ErrorClass::SelectorAck)) => Reason::SelectorAck,
+        Some(Failed(ErrorClass::Unknown)) => Reason::Unknown,
+        None if !policy.accepted_statuses.contains(&measured.code?) => Reason::HttpStatus,
+        None => return None,
+    };
+    let url = url::Url::parse(&policy.url).ok()?;
+    let host = url.domain()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(ProbeFailure {
+        host: host.into(),
+        reason,
+    })
 }
 
 pub(super) fn probe_queries(
@@ -52,17 +101,7 @@ pub(super) fn probe_queries(
             tasks.spawn(async move {
                 let _permit = gate.acquire_owned().await.ok();
                 let result = executor.probe_http(&endpoint, &url, 6_000).await;
-                let (code, latency) = result
-                    .map(|(code, latency)| (Some(code), Some(latency)))
-                    .unwrap_or((None, None));
-                (
-                    (endpoint, url),
-                    Measurement {
-                        code,
-                        latency,
-                        checked: now_ms(),
-                    },
-                )
+                ((endpoint, url), measurement(result, now_ms()))
             });
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
@@ -116,6 +155,10 @@ pub(super) fn samples_for(
                 .into(),
                 endpoint: endpoint.clone(),
                 reachable: healthy,
+                probe_failures: failure(&group.policy.witness, first)
+                    .into_iter()
+                    .chain(service.and_then(|(policy, m)| failure(policy, m)))
+                    .collect(),
                 http_code: first.code,
                 latency_ms: primary.then_some(first.latency).flatten(),
                 service_latency_ms: service.and_then(|(policy, m)| {
@@ -341,6 +384,24 @@ pub(super) fn shortlist(
             id.clone(),
         )
     });
+    // A sticky exit can have several transports that all fail together.
+    // Keep an independent probe slot for a responsive route outside that
+    // preference. Neutral results only schedule probes, never admit a route.
+    let mut responsive = order
+        .iter()
+        .filter(|id| !quality(id).0)
+        .cloned()
+        .collect::<Vec<_>>();
+    responsive.sort_by_key(|id| quality(id));
+    fn rotated(routes: &[String], turn: usize) -> impl Iterator<Item = String> + '_ {
+        let count = routes.len();
+        routes
+            .iter()
+            .cycle()
+            .skip(turn % count.max(1))
+            .take(count)
+            .cloned()
+    }
     let mut endpoints = active.into_iter().map(str::to_owned).collect::<Vec<_>>();
     for id in vote
         .into_iter()
@@ -351,14 +412,18 @@ pub(super) fn shortlist(
                 .find(|tag| tag.as_str() == bez_platform::policy::system_route::TAG)
                 .cloned(),
         )
+        .chain(responsive.first().cloned())
         .chain(order.iter().take(2).cloned())
-        .chain(order.get(turn % order.len().max(1)).cloned())
+        .chain(rotated(&responsive, turn))
+        .chain(rotated(&order, turn))
     {
         if allowed.contains(&id) && !endpoints.contains(&id) {
             endpoints.push(id);
+            if endpoints.len() == 5 {
+                break;
+            }
         }
     }
-    endpoints.truncate(5);
     endpoints
 }
 
@@ -393,6 +458,99 @@ pub(super) fn prepare_group_round(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn diagnostic_failure_uses_only_measured_reason_and_hostname() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let executor = SocksProbeExecutor::new(BTreeMap::from([(
+            "stalled".into(),
+            listener.local_addr().unwrap(),
+        )]))
+        .unwrap();
+        let target = bez_core::probe_plan::ProbeWitness {
+            url: "http://example.test:8080/private?token=secret".into(),
+            accepted_statuses: BTreeSet::from([204]),
+        };
+        for (endpoint, reason) in [("stalled", "timeout"), ("missing", "unavailable")] {
+            let result = executor.probe_http(endpoint, &target.url, 100).await;
+            assert_eq!(
+                json!(failure(&target, &measurement(result, 1000))),
+                json!({"host":"example.test","reason":reason})
+            );
+        }
+        for (result, reason) in [
+            (Err(ProbeError::IncompleteBody), "incompleteBody"),
+            (Err(ProbeError::Failed(ErrorClass::Protocol)), "protocol"),
+            (Ok((403, 10)), "httpStatus"),
+        ] {
+            assert_eq!(
+                json!(failure(&target, &measurement(result, 1000))),
+                json!({"host":"example.test","reason":reason})
+            );
+        }
+    }
+
+    #[test]
+    fn sticky_shortlist_keeps_room_for_reachable_alternatives() {
+        let group = "bez-user-openai";
+        let active = "full-de-relay";
+        let ctx = Context {
+            identity: Identity {
+                config_revision: "config".into(),
+                policy_revision: "policy".into(),
+                network_key: "wifi".into(),
+                network_path: "en0".into(),
+                profile: "smart".into(),
+                endpoint: "auto".into(),
+                process_id: 123,
+            },
+            network: json!({}),
+            config: json!({}),
+            catalog: None,
+            policy: json!({"sites":{"groups":[{
+                "id":"openai","name":"OpenAI","domains":["chatgpt.com"],"country":"de",
+                "strategy":"leastping","check":"chatgpt","selection":{"mode":"sticky","affinity":"egress-ip"}
+            }]}}),
+            settings: Settings {
+                enabled: true,
+                interval_seconds: 300,
+                speed_limit_mib_per_hour: 0,
+            },
+            groups: BTreeMap::from([(
+                group.into(),
+                [
+                    active,
+                    "de-cdn",
+                    "de-cdn2",
+                    "de-grpc",
+                    "de-direct",
+                    "full-us-relay",
+                    "fi-helsinki-relay",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            )]),
+            nodes: BTreeMap::new(),
+            group_sockets: BTreeMap::new(),
+        };
+        let round = json!({"results":[
+            {"endpoint":"fi-helsinki-relay","reachable":true,"latencyMs":320},
+            {"endpoint":"full-us-relay","reachable":true,"latencyMs":400}
+        ]});
+        let picks = shortlist(
+            &ctx,
+            &round,
+            group,
+            Some(active),
+            Some(active.into()),
+            None,
+            0,
+        );
+        assert_eq!(picks.len(), 5);
+        assert_eq!(picks[0], active);
+        assert!(picks.contains(&"fi-helsinki-relay".to_owned()));
+        assert!(picks.contains(&"full-us-relay".to_owned()));
+    }
+
     #[test]
     fn codex_stall_overrides_a_healthy_api_and_neutral_probe() {
         let active = "full-us-relay-mobile";
@@ -415,11 +573,10 @@ mod tests {
         let probe = |endpoint: &str, url: &str, code: Option<u16>| {
             (
                 (endpoint.to_owned(), url.to_owned()),
-                Measurement {
-                    code,
-                    latency: code.map(|_| 100),
-                    checked: 1000,
-                },
+                measurement(
+                    code.map(|status| (status, 100)).ok_or(ProbeError::Timeout),
+                    1000,
+                ),
             )
         };
         let api = "https://api.openai.com/v1/models";
@@ -431,7 +588,14 @@ mod tests {
             probe(backup, api, Some(401)),
             probe(backup, codex, Some(405)),
         ]);
+        assert!(samples_for(&group, &BTreeMap::new()).is_empty());
         let samples = samples_for(&group, &measurements);
+        let wire = serde_json::to_value(&samples).unwrap();
+        assert_eq!(
+            wire[0]["probeFailures"],
+            serde_json::json!([{"host":"chatgpt.com","reason":"timeout"}])
+        );
+        assert!(wire[1].get("probeFailures").is_none());
         let step = control::advance(
             &control::initial(),
             &Event::Measured {

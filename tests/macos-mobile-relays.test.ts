@@ -208,3 +208,16 @@ test("ordinary traffic never falls back to a US endpoint when FI and DE are abse
   assert.deepEqual(general?.selector, ["block"]);
   assert.equal(general?.fallbackTag, "block");
 });
+
+test("Germany HY2 direct precedes its relay and Finland stays independently selectable", () => {
+  const endpoints = ["de-hysteria2", "fi-hysteria2", "de-hysteria2-direct"].map(id => ({
+    ...relay(id), kind: "hysteria2" as const, port: id === "de-hysteria2" ? 24444 : 24443,
+  }));
+  const tags = (entries: Endpoint[]) => {
+    const generated = macosXraySubscription({ ...bundle, endpoints: entries }, secure, policy, "smart");
+    return (generated.outbounds as Array<{ protocol: string; tag: string }>)
+      .filter(outbound => outbound.protocol === "hysteria").map(outbound => outbound.tag);
+  };
+  assert.deepEqual(tags(endpoints), ["de-hysteria2-direct", "fi-hysteria2", "de-hysteria2"]);
+  assert.deepEqual(tags(endpoints.slice(0, 2)), ["fi-hysteria2", "de-hysteria2"]);
+});

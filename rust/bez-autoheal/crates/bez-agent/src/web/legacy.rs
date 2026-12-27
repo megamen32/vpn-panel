@@ -365,6 +365,15 @@ pub(super) fn diagnostics(target: &str) -> WebResponse {
         .as_ref()
         .map(archived_rows)
         .unwrap_or_else(|| array(&selected["results"]));
+    let snapshot_warning = selected["id"].as_str().and_then(|_| {
+        decision_warning(
+            current["key"]
+                .as_str()
+                .is_some_and(|key| key != "unknown" && selected["network"]["key"] == key),
+            run_stamp(&selected),
+            now(),
+        )
+    });
     let summaries = runs.iter().map(run_summary).collect::<Vec<_>>();
     let mut networks = BTreeMap::new();
     for run in array(&history["runs"]) {
@@ -390,7 +399,12 @@ pub(super) fn diagnostics(target: &str) -> WebResponse {
         }
     }
     let mut measurements = Map::new();
-    for run in runs.iter().rev().filter(|run| completed(run)) {
+    for run in runs.iter().rev().filter(|run| {
+        completed(run)
+            && current["key"]
+                .as_str()
+                .is_some_and(|key| key != "unknown" && run["network"]["key"] == key)
+    }) {
         for row in array(&run["results"]) {
             if let Some(tag) = row["endpoint"].as_str() {
                 measurements.insert(tag.into(), row);
@@ -404,7 +418,7 @@ pub(super) fn diagnostics(target: &str) -> WebResponse {
         "startedAt":progress["startedAt"],"phase":progress["phase"],"done":progress["done"],"total":progress["total"],
         "runs":summaries,"archivedRuns":history["archivedRuns"],"days":days,"nextCheckAt":schedule["nextCheckAt"],"checkSchedule":schedule,"network":current,"networks":networks.values().collect::<Vec<_>>(),
         "selectedNetwork":filter,"selected":selected_id,"day":day_view,"finishedAt":selected["finishedAt"],
-        "results":result_rows,"endpointMeasurements":measurements,"error":selected["error"],"historyImport":history["historyImport"]}),
+        "checkWarning":snapshot_warning,"results":result_rows,"endpointMeasurements":measurements,"error":selected["error"],"historyImport":history["historyImport"]}),
     )
 }
 fn groups(config: &Value) -> BTreeMap<String, BTreeSet<String>> {
@@ -444,12 +458,18 @@ fn percentile(mut values: Vec<f64>, fraction: f64) -> Option<f64> {
     let high = position.ceil() as usize;
     Some(values[low] + (values[high] - values[low]) * (position - low as f64))
 }
+use bez_platform::policy::choice_status::{check_fresh, decision_warning};
+
 fn metric(values: &[(f64, f64)], current: f64, speed: bool) -> Value {
     let samples = values.iter().map(|(_, value)| *value).collect::<Vec<_>>();
-    let measured = values.iter().map(|(stamp, _)| *stamp).reduce(f64::max);
+    let latest = values
+        .iter()
+        .filter(|(_, v)| v.is_finite() && *v >= 0.0)
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    let measured = latest.map(|v| v.0);
     let median = percentile(samples.clone(), 0.5);
     let tail = percentile(samples, if speed { 0.25 } else { 0.9 });
-    json!({"median":median,"tail":tail,"score":median,"fresh":measured.is_some_and(|at|current-at<=1200.0),
+    json!({"median":median,"tail":tail,"score":median,"latest":latest.map(|v| v.1),"fresh":measured.is_some_and(|at|check_fresh(at,current)),
         "ready":values.len()>=3,"lastMeasuredAt":measured,"samples":values.len()})
 }
 /// What the automatic choice is doing, for every group of sites.
@@ -555,27 +575,56 @@ fn history_view(network: &Value, config: &Value) -> Value {
             .filter(|(_, r)| successful(r))
             .filter_map(|(at, r)| r["speedMbps"].as_f64().map(|v| (*at, v)))
             .collect::<Vec<_>>();
+        let last = rows
+            .iter()
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(at, row)| {
+                json!({
+                    "at":at, "fresh":check_fresh(*at,current),
+                    "reachable":row["reachable"].as_bool().or(row["ok"].as_bool()),
+                    "probeFailures":row["probeFailures"],"error":row["error"].as_str()
+                })
+            });
         let weight = |at: f64| 2_f64.powf(-(current - at) / 3600.0);
-        let total: f64 = rows.iter().map(|(at, _)| weight(*at)).sum();
+        let total: f64 = rows
+            .iter()
+            .filter(|(_, r)| r["reachable"].is_boolean() || r["ok"].is_boolean())
+            .map(|(at, _)| weight(*at))
+            .sum();
         let succeeded: f64 = rows
             .iter()
             .filter(|(_, r)| successful(r))
             .map(|(at, _)| weight(*at))
             .sum();
-        ranking.entry(group).or_insert_with(|| json!({}))[&tag] = json!({"endpoint":tag,"ping":metric(&ping,current,false),"speed":metric(&speed,current,true),
+        ranking.entry(group).or_insert_with(|| json!({}))[&tag] = json!({"endpoint":tag,"lastCheck":last,"ping":metric(&ping,current,false),"speed":metric(&speed,current,true),
             "reliability":if total>0.0{Some(succeeded/total)}else{None},"samples":rows.len(),"earlierSettings":earlier});
     }
     let runtime = super::scheduler::payload();
     let state = &runtime["state"];
-    let decisions = if state["network"]["key"] == key {
-        state["decisions"].clone()
+    let same_network = key != "unknown" && state["network"]["key"] == key;
+    let warning = (!state["lastCheck"].is_null() || state["decisions"].is_object())
+        .then(|| decision_warning(same_network, stamp(&state["lastCheck"]), current))
+        .flatten();
+    let decisions = if same_network && warning.is_none() {
+        let mut decisions = state["decisions"].clone();
+        if let Some(groups) = decisions.as_object_mut() {
+            for (group, decision) in groups {
+                let failures = state["checks"].as_array().into_iter().flatten()
+                    .filter(|row| row["group"].as_str() == Some(group.as_str())
+                        && row["probeFailures"].as_array().is_some_and(|items| !items.is_empty()))
+                    .map(|row| json!({"endpoint":row["endpoint"],"probeFailures":row["probeFailures"]}))
+                    .collect::<Vec<_>>();
+                decision["failedChecks"] = json!(failures);
+            }
+        }
+        decisions
     } else {
         json!({})
     };
     let choices = choices(&runtime, &decisions, configured.keys());
     json!({"network":network,"historyAvailable":true,"historyImport":history["historyImport"],"ranking":ranking,"rankingSource":if key=="unknown"{"unknown-network"}else{"history"},
         "decisions":decisions,"choices":choices,
-        "decisionAt":state["lastCheck"],"decisionSource":"history","autoEnabled":runtime["enabled"],
+        "decisionWarning":warning,"decisionAt":state["lastCheck"],"decisionSource":"history","autoEnabled":runtime["enabled"],
         "autoChecking":runtime["running"],"autoStrategy":null,"probePlan":null,"activity24h":null})
 }
 /// The connection as the person had it, whichever server carried it.
@@ -843,6 +892,9 @@ mod tests {
         assert!(query("/api/x?route=%GG").is_err());
         assert_eq!(percentile(vec![], 0.5), None);
         assert_eq!(percentile(vec![10.0, 30.0], 0.5), Some(20.0));
+        let ping = metric(&[(99.0, 12.345), (1.0, 90.0)], 100.0, false);
+        assert_eq!(ping["latest"], 12.345);
+        assert_eq!(ping["median"], 51.1725);
         assert_eq!(metric(&[], 100.0, true)["median"], Value::Null);
         assert_eq!(metric(&[(1.0, 5.0)], 2000.0, true)["fresh"], false);
     }

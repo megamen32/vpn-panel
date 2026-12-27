@@ -684,6 +684,15 @@ fn speed_plan(rows: &[Value], source: &str, selected: &str, turn: usize) -> Vec<
     eligible
 }
 
+const MANUAL_HOST: &str = "www.google.com";
+
+fn manual_failures(error: &bez_probes::ProbeError) -> Value {
+    match error.error_class() {
+        bez_domain::ErrorClass::Timeout => json!([{"host":MANUAL_HOST,"reason":"timeout"}]),
+        _ => json!([]),
+    }
+}
+
 pub(super) async fn diagnostic_round(
     path: &str,
     payload: &Value,
@@ -754,13 +763,13 @@ pub(super) async fn diagnostic_round(
         let limit = Arc::clone(&limit);
         tasks.spawn(async move{
             let _permit=limit.acquire_owned().await.expect("diagnostic semaphore");
-            let result=executor.probe_http(&candidate,"https://www.google.com/generate_204",8_000).await;
+            let result=executor.probe_http(&candidate,&format!("https://{MANUAL_HOST}/generate_204"),8_000).await;
             let mut row=match result{
                 Ok((status,latency))=>json!({"endpoint":candidate,"id":candidate,"path":"xray","httpCode":status,
                     "reachable":status==204,"ok":status==204,"latencyMs":latency,"checkedAt":utc_stamp(),
                     "classification":if status==204{"expected"}else if status==403{"forbidden"}else{"unexpected_http_response"}}),
                 Err(error)=>json!({"endpoint":candidate,"id":candidate,"path":"xray","httpCode":null,
-                    "reachable":false,"ok":false,"latencyMs":null,"checkedAt":utc_stamp(),"classification":"no_http_response","error":error.to_string()}),
+                    "reachable":false,"ok":false,"latencyMs":null,"checkedAt":utc_stamp(),"classification":"no_http_response","probeFailures":manual_failures(&error),"error":error.to_string()}),
             };
             if check_switch && row["reachable"]==true {
                 let witness=executor.probe_http(&candidate,"https://t.me/",4_000).await;

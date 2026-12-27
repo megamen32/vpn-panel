@@ -176,7 +176,8 @@ mod tests {
         assert_eq!(known.control, ["192.0.2.1/32"]);
         assert_eq!(known.local.last().unwrap(), "domain:home.example");
         assert_eq!(known.products[0], "smart-de-relay");
-        assert_eq!(known.order[0], "de-hysteria2");
+        assert_eq!(known.order[0], "de-hysteria2-direct");
+        assert!(known.order.iter().any(|id| id == "de-hysteria2"));
         assert_eq!(known.order.last().unwrap(), "full-us-relay-mobile");
         assert_eq!(known.inventory.len(), 4);
         assert_eq!(known.inventory[0]["relay"], true);

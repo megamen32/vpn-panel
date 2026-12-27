@@ -35,7 +35,13 @@ fn main() {
     };
     if arguments == ["--snapshot"] {
         match client.snapshot() {
-            Ok(state) => println!("{}", serde_json::to_string(&state).expect("tray snapshot")),
+            Ok(mut state) => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                state.menu = state.menu_at(now.as_millis() as u64, true);
+                println!("{}", serde_json::to_string(&state).expect("tray snapshot"));
+            }
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);

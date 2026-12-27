@@ -22,6 +22,7 @@ name = "bezvpn-dns"
 path = "src/bin/bez-native-dns.rs"
 
 [dependencies]
+url.workspace = true
 libc = "0.2"
 bez-core = { path = "../bez-core" }
 bez-domain = { path = "../bez-domain" }

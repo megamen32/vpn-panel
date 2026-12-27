@@ -369,7 +369,7 @@
     .history-reliability[data-level="low"] .history-bar { background:#d3979b; }
     .history-tail { width:1.5px; height:10px; position:absolute; top:-2px; background:#e1e5f0; opacity:.8; transform:translateX(-50%); border-radius:2px; }
     .history-stale .history-bar { opacity:.48; background-image:repeating-linear-gradient(135deg,transparent 0 3px,#161822 3px 5px); }
-    .history-cell-note { color:var(--muted); font-size:9px; margin-top:4px; }
+    .history-cell-note { display:block; overflow-wrap:anywhere; color:var(--muted); font-size:11px; margin-top:4px; }
     .history-missing { color:var(--muted); font-size:11px; }
     .history-more { width:100%; margin-top:8px; }
     .history-detail { padding:14px; margin-top:18px; }
@@ -1280,13 +1280,13 @@ function renderEndpointCandidates(endpoint, active) {
     if (speed !== null) {
       const speedLabel = document.createElement("span");
       speedLabel.className = "candidate-speed";
-      speedLabel.textContent = speed.toLocaleString("ru-RU", {maximumFractionDigits: 1}) + " Мбит/с";
+      speedLabel.textContent = historyNum(speed,2) + " Мбит/с";
       node.appendChild(speedLabel);
     }
     if (latency !== null) {
       const latencyLabel = document.createElement("span");
       latencyLabel.className = "candidate-speed";
-      latencyLabel.textContent = latency + " мс";
+      latencyLabel.textContent = historyNum(latency,2) + " мс";
       node.appendChild(latencyLabel);
     }
 
@@ -1294,7 +1294,7 @@ function renderEndpointCandidates(endpoint, active) {
     if (reachable === true) details.push("последняя проверка прошла");
     else if (reachable === false) details.push("последняя проверка не прошла");
     if (speed !== null) {
-      details.push("скорость " + speed.toLocaleString("ru-RU", {maximumFractionDigits: 1}) + " Мбит/с");
+      details.push("скорость " + historyNum(speed,2) + " Мбит/с");
       if (check.speedCheckedAt) details.push("замер скорости " + formatChecked(check.speedCheckedAt));
     }
     if (check && check.checkedAt) details.push("проверен " + formatChecked(check.checkedAt));
@@ -1390,6 +1390,22 @@ function historySortRows(routes, sort, strategy) {
     return (aok ? (mode==="ping"?av-bv:bv-av) : 0) || String(a.endpoint).localeCompare(String(b.endpoint));
   });
 }
+function checkLabel(item) {
+  const failures=(item?.probeFailures||[]).map(({host,reason})=>{
+    const message={timeout:"Время ожидания истекло",incompleteBody:"Ответ оборвался",unavailable:"Проверка недоступна",connectionRefused:"Соединение отклонено",tlsHandshake:"Ошибка TLS",httpStatus:"Неожиданный ответ HTTP",uploadReset:"Передача прервана",protocol:"Ошибка протокола"}[reason];
+    return host+" — "+(message||"Проверка не прошла");
+  });
+  if(failures.length)return failures.join(" · ");
+  if(item?.telegramOk===false)return "Google доступен, t.me не отвечает";
+  if(item?.error)return item.error;
+  const ok=item?.reachable??item?.ok;
+  return ok===false?"Проверка не прошла":ok===true?"Работает":"Нет замера";
+}
+function historyCheck(node,check) {
+  if(!check)return;
+  if(check.reachable!==true || check.probeFailures?.length || check.error || !check.fresh)
+    node.append(historyNode("small",(check.fresh?"":"Устарело · ")+checkLabel(check)+" · "+historyAt(check.at),"history-cell-note"));
+}
 function historyMetricCell(row,key,max) {
   const metric=key==="reliability"?null:row[key];
   const value=key==="reliability" ? (historyValid(row.reliability)?row.reliability*100:null) : metric?.median;
@@ -1409,6 +1425,7 @@ function historyMetricCell(row,key,max) {
   if (metric?.fresh===false) td.classList.add("history-stale");
   if (key==="reliability") td.dataset.level=value<80?"low":"normal";
   td.append(line,track);
+  if (historyValid(metric?.latest)) td.append(historyNode("div","Последний: "+historyNum(metric.latest,2)+" "+unit+" · "+historyAt(metric.lastMeasuredAt),"history-cell-note"));
   if (metric && metric.fresh===false) td.append(historyNode("div","Устарело","history-cell-note"));
   else if (metric && metric.ready===false) td.append(historyNode("div","Мало данных","history-cell-note"));
   td.title=key==="reliability" ? "Взвешенная доля успешных проверок" :
@@ -1431,19 +1448,29 @@ function historyDecision(h,group,active,el=document.getElementById("history-deci
     el.append(historyNode("p","История прошлых проверок группы сохранена."));
     return;
   }
+  if(h.decisionWarning){
+    el.dataset.tone="pending";
+    el.replaceChildren(historyNode("div","Нет свежего решения Auto","history-decision-title"),historyNode("p",h.decisionWarning),historyNode("p",historyAt(h.decisionAt)));
+    return;
+  }
+  const d=(h.decisions||{})[group];
+  const failedChecks=(d?.failedChecks||[]).map(row=>historyNode("p",row.endpoint+" · "+checkLabel(row)));
   const choice=compact&&(h.choices||{})[group];
   if(choice){
     el.dataset.tone=choice.tone==="good"?"ok":choice.tone==="trouble"?"error":"pending";
     el.replaceChildren(historyNode("span","Выбор сервера","history-eyebrow"),historyNode("div",choice.title,"history-decision-title"),historyNode("p",choice.detail));
+    if(d?.reason && d.reason!==choice.detail)el.append(historyNode("p","Последнее решение: "+d.reason));
+    el.append(...failedChecks);
+    if(d?.candidate && d.candidate!==active)el.append(historyNode("p","Кандидат: "+d.candidate));
     if(h.decisionAt)el.append(historyNode("p","Последний замер: "+historyAt(h.decisionAt)));
     return;
   }
-  const d=(h.decisions||{})[group];
   el.replaceChildren(historyNode("span",h.decisionSource==="live"&&h.autoChecking?"Текущий замер Auto":"Последнее решение Auto","history-eyebrow"));
   const names={"service-degraded":"Проверочный сервис отвечает медленно",hold:"Маршрут сохранён","confirm-next":"Нужно подтверждение",recovered:"Связь восстановилась",switched:"Маршрут переключён",rollback:"Возврат к прежнему маршруту","rollback-failed":"Возврат не подтверждён","preflight-failed":"Кандидат не прошёл проверку","comparison-hold":"Преимущество не подтверждено",cooldown:"Проверка отложена",superseded:"Учтён ручной выбор",interrupted:"Проверка прервана",unavailable:"Рабочий маршрут не подтверждён"};
   el.dataset.tone=!d?"neutral":["hold","recovered","switched"].includes(d.status)?"ok":["service-degraded","rollback-failed","unavailable","preflight-failed"].includes(d.status)?"error":"pending";
   el.append(historyNode("div",d?(names[d.status]||d.status):h.autoChecking?"Измеряем маршруты":h.autoEnabled===false?"Auto неактивен":"Ждём первый замер","history-decision-title"));
   if (d?.reason) el.append(historyNode("p",d.reason));
+  el.append(...failedChecks);
   if (compact) {
     if (h.decisionAt) el.append(historyNode("p",historyAt(h.decisionAt)));
     return;
@@ -1461,7 +1488,8 @@ function historyDecision(h,group,active,el=document.getElementById("history-deci
       if (times) el.append(historyNode("p",service.origin + " через " + name + ": " + times));
     }
   }
-  if (d?.retryAt) el.append(historyNode("p","Повторная проверка после "+historyAt(d.retryAt)));
+  const retry=d?.retryAt || d?.retryAtUnixMs/1000;
+  if (retry) el.append(historyNode("p","Повторная проверка после "+historyAt(retry)));
   if (d?.comparison?.reason) el.append(historyNode("p","Контрольная пара: "+d.comparison.reason));
   if (h.decisionAt) el.append(historyNode("p","Завершённый замер · "+historyAt(h.decisionAt)));
   if (h.autoChecking) el.append(historyNode("p",h.decisionAt?"Идёт следующий замер":"Идёт текущий замер; решение появится после завершения."));
@@ -1707,7 +1735,7 @@ function renderDashboardQuality(data) {
   dashboardGroupTabs(groups,group,names);
   document.getElementById("dashboard-chart-context").textContent=h.network?.label || "Сеть не определена";
   document.getElementById("dashboard-chart-route").textContent=route?(active?"Сейчас: ":"По прошлым замерам: ")+friendlyEndpointName(data.endpoint,route):"Сервер ещё не выбран";
-  const key=JSON.stringify([network,group,h.groupEnabled?.[group],active,rows,h.decisions?.[group],h.decisionSource,h.decisionAt,h.autoChecking,h.autoEnabled,h.choices?.[group],data.endpoint?.labels]);
+  const key=JSON.stringify([network,group,h.groupEnabled?.[group],active,rows,h.decisions?.[group],h.decisionSource,h.decisionAt,h.decisionWarning,h.autoChecking,h.autoEnabled,h.choices?.[group],data.endpoint?.labels]);
   if (key!==v.rowsKey) {
     v.rowsKey=key;
     historyDecision(h,group,active,document.getElementById("dashboard-decision"),true);
@@ -1723,6 +1751,7 @@ function renderDashboardQuality(data) {
       name.append(historyNode("span",friendlyEndpointName(data.endpoint,row.endpoint),"history-route-name"));
       if(row.endpoint===active){tr.className="history-active";name.append(historyNode("small","Сейчас","history-role"));}
       if(row.earlierSettings)name.append(historyNode("small","До смены настроек","history-role"));
+      historyCheck(name,row.lastCheck);
       tr.append(name,historyMetricCell(row,"ping",pmax),historyMetricCell(row,"speed",smax));frag.append(tr);
     }
     if(!visible.length){const tr=historyNode("tr"),td=historyNode("td","В этой сети замеров ещё нет","history-missing");td.colSpan=3;tr.append(td);frag.append(tr);}
@@ -1780,7 +1809,7 @@ function historyDraw(force=false) {
   const strategy=h.decisions?.[group]?.strategy||data.siteGroupStrategies?.[group]||data.endpoint?.strategy;
   const rows=historySortRows(routes,historyView.sort,strategy);
   if(!rows.some(r=>r.endpoint===historyView.route))historyView.route=active||rows[0]?.endpoint;
-  const key=JSON.stringify([h.network.key,group,h.groupEnabled?.[group],historyView.sort,historyView.all,historyView.route,strategy,active,routes,h.decisions?.[group],h.probePlan,h.decisionAt,h.autoChecking,h.autoEnabled,h.autoStrategy]);
+  const key=JSON.stringify([h.network.key,group,h.groupEnabled?.[group],historyView.sort,historyView.all,historyView.route,strategy,active,routes,h.decisions?.[group],h.probePlan,h.decisionAt,h.decisionWarning,h.autoChecking,h.autoEnabled,h.autoStrategy]);
   if(force||key!==historyView.renderKey){
     historyView.renderKey=key;
     historyDecision(h,group,active);historyPlan(h,group);
@@ -1802,6 +1831,7 @@ function historyDraw(force=false) {
       if(row.endpoint===active)button.append(historyNode("span","● Активный маршрут","history-role"));
       else if(row.endpoint===historyView.route)button.append(historyNode("span","Выбран для графика","history-role"));
       button.addEventListener("click",()=>{historyView.route=row.endpoint;historyDraw(true);});
+      historyCheck(button,row.lastCheck);
       td.append(button);tr.append(td,historyMetricCell(row,"ping",pmax),historyMetricCell(row,"speed",smax),historyMetricCell(row,"reliability",100));frag.append(tr);
     }
     tbody.replaceChildren(frag);
@@ -2370,11 +2400,10 @@ function updateLatestEndpointChecks(results) {
   if (current && current.endpoint && results !== current.measurements) renderEndpoints(current.endpoint, current.running);
 }
 function diagnosticSortValue(item, key) {
-  const ok = item.reachable ?? item.ok;
   const group = historyGroupLabel(item.group,current?.siteGroupNames||{}) || "—";
   if (key === "endpoint") return item.endpoint || "";
   if (key === "group") return group;
-  if (key === "status") return item.samples ? item.succeeded / item.samples : item.telegramOk === false ? "Google доступен, t.me не отвечает" : ok ? "Работает" : (item.error || "Ошибка");
+  if (key === "status") return item.samples ? item.succeeded / item.samples : checkLabel(item);
   if (key === "latencyMs" || key === "speedMbps") {
     const value = item[key];
     return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -2464,13 +2493,13 @@ function renderDiagnostics(data) {
   sortDiagnosticItems(data.results || []).forEach(function (item) {
     const row = document.createElement("tr");
     const ok = data.day ? item.succeeded > 0 : (item.reachable ?? item.ok);
-    const state = data.day ? item.succeeded + "/" + item.samples + " успешно" : item.telegramOk === false ? "Google доступен, t.me не отвечает" : ok ? "Работает" : (item.error || "Ошибка");
+    const state = data.day ? item.succeeded + "/" + item.samples + " успешно" : checkLabel(item);
     const group = historyGroupLabel(item.group,current?.siteGroupNames||{}) || "—";
     const speedLabel = diagnosticSpeedLabel(item, selected?.source);
-    [friendlyEndpointName(current?.endpoint, item.endpoint), group, state, item.latencyMs == null ? "—" : item.latencyMs + " мс", item.exitIp || "—", speedLabel, formatChecked(item.checkedAt)].forEach(function (value, index) {
+    [friendlyEndpointName(current?.endpoint, item.endpoint), group, state, item.latencyMs == null ? "—" : historyNum(item.latencyMs,2) + " мс", item.exitIp || "—", speedLabel, formatChecked(item.checkedAt)].forEach(function (value, index) {
       const cell = document.createElement("td");
       if (index === 2) {
-        const status = document.createElement("span"); status.className = "health " + (ok && item.telegramOk !== false ? "ok" : "failed");
+        const status = document.createElement("span"); status.className = "health " + (item.probeFailures?.length || item.error || item.telegramOk === false || ok === false ? "failed" : ok ? "ok" : "");
         const dot = document.createElement("span"); dot.className = "dot";
         const text = document.createElement("span"); text.textContent = value;
         status.append(dot, text); cell.appendChild(status);
@@ -2515,7 +2544,7 @@ function renderDiagnostics(data) {
     (selected.speedTransferBytes / 1048576).toLocaleString("ru-RU", {maximumFractionDigits: 2}) + " МиБ" : "";
   document.getElementById("diagnostics-snapshot").textContent = data.day
     ? "Сводка за " + data.day.date + " · замеров: " + data.day.runs + " · прервано: " + data.day.failedRuns + " · средние задержка и скорость"
-    : [selected && !selected.completed ? "Незавершённый замер" : "", finished,
+    : [data.checkWarning, selected && !selected.completed ? "Незавершённый замер" : "", finished,
       selected && !selected.completed ? (data.results.length ? "Частичные результаты" : "") : speedInfo,
       selected?.speedShort ? "Коротких проб: " + selected.speedShort : "", transfer].filter(Boolean).join(" · ");
   const historyError = document.getElementById("diagnostics-history-error");
