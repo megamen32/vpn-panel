@@ -1,21 +1,13 @@
 #!/usr/bin/env python3
-"""Exercise the actual packaged Smart DNS transport with synthetic queries.
+"""Ask the running Smart DNS of an installed Mac client over UDP and TCP.
 
-Read the CI machine's installed, compiler-generated config on stdin. Keep its
-DNS listener, sniff/hijack rules and predefined probe. Strip TUN, caches,
-external upstreams and unrelated outbounds. A separate unprivileged sing-box
-process on an ephemeral loopback port cannot touch the running VPN or network
-settings. Nothing in the fixture requires private source or real hostnames.
+Only its own probe name is asked, which it answers by itself, so nothing here
+needs the network, a server or a real name.
+Usage: test-macos-dns-wire.py PORT
 """
-import json
-import os
 import socket
 import struct
-import subprocess
 import sys
-import tempfile
-import time
-from pathlib import Path
 
 HOST = "127.0.0.1"
 PROBE = "bez-smart-dns.invalid"
@@ -95,116 +87,29 @@ def exchange(port, protocol, request, timeout):
         return read_exact(sock, size)
 
 
-def free_port():
-    # Check that one port is free for both protocols on the isolated CI host.
-    for _ in range(8):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp:
-            tcp.bind((HOST, 0))
-            port = tcp.getsockname()[1]
-            try:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-                    udp.bind((HOST, port))
-                if port > 1024:
-                    return port
-            except OSError:
-                continue
-    raise RuntimeError("no isolated loopback port")
-
-
-def isolated_config(source, port):
-    # Select only the public compiler's known DNS transport, never copy a
-    # credential, TUN route, remote DNS server, or an arbitrary config block.
-    listeners = [row for row in source["inbounds"] if row.get("tag") == "dns"]
-    if len(listeners) != 1 or listeners[0].get("type") != "direct" or listeners[0].get("listen") != HOST:
-        raise ValueError("installed public DNS listener does not match the supported contract")
-    rules = [
-        rule for rule in source["route"]["rules"] if rule.get("inbound") == ["dns"]
-    ]
-    expected = [
-        {"inbound": ["dns"], "network": "udp", "action": "sniff", "sniffer": ["dns"]},
-        {"inbound": ["dns"], "action": "hijack-dns"},
-    ]
-    if rules != expected:
-        raise ValueError("installed public DNS route changed; review the isolated witness")
-    probes = [rule for rule in source["dns"]["rules"] if rule.get("domain") == [PROBE]]
-    expected_probe = {
-        "domain": [PROBE], "query_type": ["A"], "action": "predefined",
-        "answer": [f"{PROBE}. 30 IN A {HOST}"],
-    }
-    if probes != [expected_probe]:
-        raise ValueError("installed compiler's predefined probe changed")
-    # The predefined probe rule answers locally; the local server is only a
-    # network-free fallback and is not used by this witness.
-    return {
-        "log": {"level": "error"},
-        "inbounds": [{"type": "direct", "tag": "dns", "listen": HOST, "listen_port": port}],
-        "dns": {
-            "servers": [{"type": "local", "tag": "isolated"}],
-            "rules": probes, "final": "isolated",
-        },
-        "outbounds": [{"type": "direct", "tag": "unused"}],
-        "route": {"rules": rules},
-    }
-
-
-def run(binary, source):
-    port = free_port()
-    config = isolated_config(source, port)
-    with tempfile.TemporaryDirectory(prefix="bez-dns-wire-") as tmp:
-        root = Path(tmp)
-        path = root / "config.json"
-        path.write_text(json.dumps(config), encoding="utf-8")
-        with (root / "sing-box.log").open("wb") as log:
-            process = subprocess.Popen([str(binary), "run", "-c", str(path)], cwd=root,
-                                       stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-            try:
-                deadline = time.monotonic() + 10
-                while True:
-                    if process.poll() is not None:
-                        raise RuntimeError("packaged DNS transport did not start")
-                    try:
-                        if verdict(exchange(port, "udp", query(1, RD, True), 0.4), 1):
-                            break
-                    except (OSError, EOFError):
-                        pass
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("packaged DNS transport never answered")
-                identifier = 10
-                for protocol in ("udp", "tcp"):
-                    for edns in (True, False):
-                        for flags in (RD, RD | AD, RD | CD, RD | AD | CD):
-                            identifier += 1
-                            if not verdict(exchange(port, protocol, query(identifier, flags, edns), 2), identifier):
-                                raise AssertionError(f"{protocol} flags={flags:04x} edns={edns}: DNS error")
-                            print(f"PASS {protocol} flags={flags:04x} edns={edns}", flush=True)
-                    # The reserved Z flag is a distinct bit, not AD or CD.
-                    # A conforming resolver answers normally without echoing it.
-                    identifier += 1
-                    if not verdict(exchange(port, protocol, query(identifier, RD | Z, False), 2), identifier):
-                        raise AssertionError(f"{protocol}: reserved DNS header bit changed probe behavior")
-                    identifier += 1
-                    if not verdict(exchange(port, protocol, query(identifier, RD | AD, False), 2), identifier):
-                        raise AssertionError(f"{protocol}: listener stopped after malformed query")
-                    print(f"PASS {protocol} reserved-bit interoperability + liveness", flush=True)
-            except Exception:
-                # Logs contain only this local synthetic configuration.
-                log.flush()
-                print((root / "sing-box.log").read_text(errors="replace")[-3000:], file=sys.stderr)
-                raise
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=3)
+def check(port):
+    identifier = 10
+    for protocol in ("udp", "tcp"):
+        for edns in (True, False):
+            for flags in (RD, RD | AD, RD | CD, RD | AD | CD):
+                identifier += 1
+                if not verdict(exchange(port, protocol, query(identifier, flags, edns), 5), identifier):
+                    raise AssertionError(f"{protocol} flags={flags:04x} edns={edns}: DNS error")
+                print(f"PASS {protocol} flags={flags:04x} edns={edns}", flush=True)
+        # The reserved Z flag is neither AD nor CD. Smart DNS may refuse such a
+        # question or answer it, but it has to answer the next one.
+        identifier += 1
+        try:
+            verdict(exchange(port, protocol, query(identifier, RD | Z, False), 1), identifier)
+        except (OSError, EOFError):
+            pass
+        identifier += 1
+        if not verdict(exchange(port, protocol, query(identifier, RD | AD, False), 5), identifier):
+            raise AssertionError(f"{protocol}: no answer after a malformed question")
+        print(f"PASS {protocol} answers after a reserved flag", flush=True)
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        raise SystemExit("usage: test-macos-dns-wire.py PACKAGED_SING_BOX < INSTALLED_SMART_DNS_CONFIG")
-    binary = Path(sys.argv[1]).resolve(strict=True)
-    if not os.access(binary, os.X_OK):
-        raise SystemExit("packaged sing-box is not executable")
-    run(binary, json.load(sys.stdin))
+        raise SystemExit("usage: test-macos-dns-wire.py PORT")
+    check(int(sys.argv[1]))

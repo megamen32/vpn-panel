@@ -16,7 +16,7 @@ const INSIDE: [&str; 6] = [
 /// The countries every installed client understands in a recommendation.
 const COUNTRIES: [&str; 4] = ["auto", "us", "de", "fi"];
 
-/// ISO 3166-1. Clients before 1.5.3 refuse the whole document when it names
+/// ISO 3166-1. Clients before 1.6.0 refuse the whole document when it names
 /// allowed countries, so "only these" travels as "none of the others".
 const WORLD: &str = "\
     AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN \

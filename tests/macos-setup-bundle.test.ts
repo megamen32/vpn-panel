@@ -20,7 +20,8 @@ test("macOS bundle setup exposes safe install and uninstall commands", async () 
   const builder = await readFile(new URL('../scripts/build-desktop-installers.mjs', import.meta.url), 'utf8');
   const mac = builder.slice(builder.indexOf('if(process.platform!=="darwin")'));
   assert.match(mac, /download\(pins.xray/);
-  assert.doesNotMatch(mac, /sing-?box/i);
+  // Clients of 1.5 refuse a version without this file.
+  assert.match(mac, /path\.join\(runtime,"sing-box"\)/);
   assert.doesNotMatch(script, /networksetup\s+-set|scutil\s+--set|route\s+add/);
   assert.doesNotMatch(script, /\r/);
   assert.doesNotMatch(tools, /\r/);
