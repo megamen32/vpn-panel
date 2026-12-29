@@ -11,6 +11,7 @@ on:
       - "scripts/build-desktop-installers.mjs"
       - "scripts/build-native-runtime.mjs"
       - "scripts/test-macos-*.sh"
+      - "scripts/test-macos-dns-wire.py"
       - "scripts/build-macos-test-update.sh"
       - "scripts/fixtures/installer-site.mjs"
       - "scripts/fixtures/mac-computer.sh"
