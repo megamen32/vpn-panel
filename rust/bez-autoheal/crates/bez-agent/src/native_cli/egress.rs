@@ -91,6 +91,17 @@ fn with_route(map: Value, endpoint: &str, value: Option<Value>) -> Value {
     };
     Value::Object(map)
 }
+/// The store with a new observation of one route, or without it.
+fn remembered(
+    mut state: Value,
+    site: Option<&str>,
+    endpoint: &str,
+    value: Option<Value>,
+) -> Result<Value> {
+    let place = slot(&mut state, site)?;
+    *place = with_route(place.take(), endpoint, value);
+    Ok(state)
+}
 /// Drops observations of routes the current config no longer has.
 fn retain_bound(state: Value, bound: impl Fn(&str) -> bool) -> Value {
     let keep = |map: &Value| -> Value {
@@ -310,14 +321,11 @@ fn probe(
                 route_revision: endpoint_revision,
                 source,
             };
-            let current = std::mem::take(slot(&mut state, site)?);
-            *slot(&mut state, site)? =
-                with_route(current, endpoint, Some(serde_json::to_value(&value)?));
+            state = remembered(state, site, endpoint, Some(serde_json::to_value(&value)?))?;
             Some(value)
         }
         Err(_) => {
-            let current = std::mem::take(slot(&mut state, site)?);
-            *slot(&mut state, site)? = with_route(current, endpoint, None);
+            state = remembered(state, site, endpoint, None)?;
             None
         }
     };

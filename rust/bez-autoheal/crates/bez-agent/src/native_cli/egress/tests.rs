@@ -409,3 +409,20 @@ fn blocked_tick_reaches_beyond_failed_probe_budget() {
     let candidates = retry_order(candidates, &previous, "claude");
     assert_eq!(&candidates[..3], &["d", "e", "f"], "{previous}");
 }
+
+#[test]
+fn an_observation_replaces_the_former_one_for_a_route_and_for_a_site() {
+    for site in [None, Some("claude.ai")] {
+        let state = json!({"schema":1,"routes":{"de":{"ip":"old"},"us":{"ip":"kept"}}});
+        let state = remembered(state, site, "de", Some(json!({"ip":"new"}))).unwrap();
+        let state = remembered(state, site, "fi", Some(json!({"ip":"first"}))).unwrap();
+        let state = remembered(state, site, "fi", None).unwrap();
+        let map = match site {
+            None => &state["routes"],
+            Some(host) => &state["sites"][host],
+        };
+        assert_eq!(map["de"], json!({"ip":"new"}));
+        assert!(map.get("fi").is_none());
+        assert_eq!(state["routes"]["us"], json!({"ip":"kept"}));
+    }
+}
