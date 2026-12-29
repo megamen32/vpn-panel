@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 pub struct Checks {
     /// Rounds that dealt with the group.
     pub rounds: usize,
-    /// Those of them where no server of the group gave a number.
+    /// The latest rounds in a row where no server of the group gave a number.
     pub empty: usize,
     /// Why the group has its server, in the words of the latest round.
     pub reason: Option<String>,
@@ -80,7 +80,7 @@ pub fn checks(runs: &[Value], group: &str, network: &str, members: &[String]) ->
         rounds: rounds.len(),
         empty: rounds
             .iter()
-            .filter(|run| !rows(run).filter(of_group).any(|row| answered(&row)))
+            .take_while(|run| !rows(run).filter(of_group).any(|row| answered(&row)))
             .count(),
         reason: rounds.iter().find_map(|run| {
             let decision = decision(run);
@@ -126,6 +126,18 @@ mod tests {
         assert_eq!(seen.servers["de"].latency_ms, None);
         assert_eq!(seen.servers["de"].speed_mbps, Some(30.0));
         assert_eq!(seen.servers["us"], Numbers::default());
+    }
+
+    #[test]
+    fn an_old_number_does_not_hide_that_the_checks_stopped_working() {
+        let good = json!([{"group":"claude","endpoint":"de","reachable":true,"latencyMs":80}]);
+        let runs = [
+            run(1, good, json!({})),
+            run(2, json!([]), json!({"claude":{"status":"unavailable"}})),
+            run(3, json!([]), json!({"claude":{"status":"unavailable"}})),
+        ];
+        let seen = of(&runs);
+        assert_eq!((seen.rounds, seen.empty), (3, 2));
     }
 
     #[test]

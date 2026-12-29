@@ -74,7 +74,9 @@ fn the_slow_claude_names_its_way_its_author_and_both_faults() {
         told.problems[0].detail,
         "Через «США» сейчас 0,4 Мбит/с, а через «Финляндия» обычно 39 Мбит/с."
     );
-    assert!(told.problems[2].detail.contains("99 из 99"));
+    assert!(told.problems[2]
+        .detail
+        .contains("подряд: 99 (всего за сутки 99)"));
     assert!(line(&facts, "Правило").unwrap().contains("«Claude»"));
     assert!(line(&facts, "Почему этот сервер")
         .unwrap()

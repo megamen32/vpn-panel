@@ -149,10 +149,8 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
     let group = group_tag(target, &policy);
     let automatic = desktop.selected_endpoint.starts_with("auto");
     let entrances = bez_probes::xray_config::probe_map(&config).unwrap_or_default();
-    let members = if automatic {
-        autoheal::configured_groups(&config)
-            .remove(&group)
-            .unwrap_or_default()
+    let mut members = if automatic {
+        autoheal::members_of(&config, &group)
     } else {
         // Chosen by hand, it still may be worth knowing that another is faster.
         entrances
@@ -161,6 +159,19 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
             .cloned()
             .collect()
     };
+    let running = desktop.socks_listening;
+    // The engine itself says where the site goes now.
+    let selected = if !running || way(&decision) != Way::Vpn {
+        None
+    } else if automatic {
+        autoheal::selected_route(root, target).ok().flatten()
+    } else {
+        Some(desktop.selected_endpoint.clone())
+    };
+    let closed = selected.as_deref() == Some(CLOSED);
+    let active = selected.filter(|id| id != CLOSED);
+    // The server in use is told by name even if the group no longer lists it.
+    members.extend(active.clone().filter(|id| !members.contains(id)));
     let network = crate::web::current_network_context();
     let since = egress::now_ms().saturating_sub(DAY_MS);
     // Without the history there is still the rule, the server and the exit.
@@ -190,19 +201,10 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
         seen,
     );
     facts.automatic = automatic;
-    facts.running = desktop.socks_listening;
+    facts.running = running;
+    (facts.closed, facts.active) = (closed, active);
     if !facts.running {
         return Ok(facts);
-    }
-    if facts.way == Way::Vpn {
-        // The engine itself says where the site goes now.
-        let selected = if automatic {
-            autoheal::selected_route(root, target).ok().flatten()
-        } else {
-            Some(desktop.selected_endpoint.clone())
-        };
-        facts.closed = selected.as_deref() == Some(CLOSED);
-        facts.active = selected.filter(|id| id != CLOSED);
     }
     let common = SocketAddr::from(([127, 0, 0, 1], desktop.socks_port));
     let own = facts
@@ -253,6 +255,19 @@ mod tests {
         let tag = group_tag("bez-egress-guard-claude", &policy);
         assert_eq!(tag, site_group_tag(&policy.groups[0]));
         assert_eq!(group_tag("bez-de", &policy), "bez-de");
+    }
+
+    /// On the slow evening the rules named only the guard, never the group.
+    #[test]
+    fn a_guarded_group_still_has_its_servers() {
+        let config = json!({"outbounds":[{"tag":"us","protocol":"vless"},{"tag":"fi","protocol":"vless"}],
+            "routing":{"rules":[{"type":"field","domain":["domain:claude.ai"],"balancerTag":"bez-egress-guard-claude"}],
+            "balancers":[{"tag":"bez-user-claude","selector":["us","fi"]},
+                {"tag":"bez-egress-guard-claude","selector":["bez-egress-block"]}]}});
+        assert!(autoheal::configured_groups(&config).is_empty());
+        let mut members = autoheal::members_of(&config, "bez-user-claude");
+        members.sort();
+        assert_eq!(members, ["fi", "us"]);
     }
 
     /// The files of the slow evening lead to the faults that were really there.

@@ -181,7 +181,7 @@ impl Facts {
             })
     }
     fn nothing_measured(&self) -> bool {
-        self.compares() && self.rounds >= EMPTY_ROUNDS && self.empty_rounds == self.rounds
+        self.compares() && self.empty_rounds >= EMPTY_ROUNDS
     }
 }
 
@@ -291,7 +291,7 @@ fn nothing_measured(facts: &Facts) -> Option<Problem> {
             Trouble::NothingMeasured,
             "Автовыбор не сравнивает серверы",
             format!(
-                "Пустых проверок: {} из {}. Сервер выбран не потому, что он быстрый.",
+                "Последние проверки прошли впустую, подряд: {} (всего за сутки {}). Сервер выбран не потому, что он быстрый.",
                 facts.empty_rounds, facts.rounds
             ),
         )
