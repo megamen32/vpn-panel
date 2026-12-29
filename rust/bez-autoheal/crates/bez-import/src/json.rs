@@ -98,8 +98,7 @@ fn sing_box(item: &Value) -> Option<Entry> {
             .set("short_id", scalar(&reality["short_id"]))
             .set("insecure", scalar(&tls["insecure"]))
             .set("obfs", scalar(&item["obfs"]["type"]))
-            .set("obfs_password", scalar(&item["obfs"]["password"]))
-            .set("congestion", text("congestion_control")),
+            .set("obfs_password", scalar(&item["obfs"]["password"])),
     ))
 }
 

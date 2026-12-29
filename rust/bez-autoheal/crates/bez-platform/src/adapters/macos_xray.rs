@@ -271,13 +271,7 @@ pub fn prepare_native_tun_config(
             source: error,
         }
     })?;
-    // The engine ties every connection to the network card, also one to sing-box
-    // on this very computer, unless the outbound names another card.
-    for outbound in value["outbounds"].as_array_mut().into_iter().flatten() {
-        if bez_domain::second_engine::address(outbound).is_some() {
-            outbound["streamSettings"]["sockopt"]["interface"] = Value::String("lo0".into());
-        }
-    }
+    let mut value = bez_domain::reserve::past_tunnels(value);
     let inbounds = value
         .get_mut("inbounds")
         .and_then(Value::as_array_mut)
@@ -473,18 +467,6 @@ pub fn prepare_smart_tun(
     let hosts = validated_voice_hosts(candidates).map_err(|e| e.to_string())?;
     let (bytes, port) = prepare_native_tun_config(source, physical).map_err(|e| e.to_string())?;
     let mut engine: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if let Some(outbound) = engine["outbounds"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|outbound| outbound.get("bezBeyond").is_some())
-    {
-        return Err(format!(
-            "unsupported Xray Smart transport: {} ({})",
-            outbound["bezBeyond"]["type"].as_str().unwrap_or("unknown"),
-            outbound["tag"].as_str().unwrap_or("unnamed")
-        ));
-    }
     let mut routes = vec!["203.0.113.1/32".to_owned()];
     for host in hosts {
         let route = format!("{host}/32");

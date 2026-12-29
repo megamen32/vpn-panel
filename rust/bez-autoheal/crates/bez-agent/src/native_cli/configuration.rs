@@ -9,121 +9,6 @@ pub(super) use site_policy::*;
 
 mod groups;
 
-// TUN input: project the resolved runtime, never the saved subscription. A
-// fallback may be a sticky exit; only unselected alternatives can be omitted.
-pub(crate) fn mac_xray_catalog_only(mut config: Value, endpoint: &str) -> Result<Value> {
-    let outbounds = config["outbounds"]
-        .as_array_mut()
-        .ok_or("invalid outbounds")?;
-    let unsupported = outbounds
-        .iter()
-        .filter(|o| o.get("bezBeyond").is_some())
-        .map(|o| {
-            o["tag"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or("untagged secondary transport")
-        })
-        .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?;
-    if unsupported.is_empty() {
-        return Ok(config);
-    }
-    let reject = |tag: &str| -> Result<()> {
-        if unsupported.contains(tag) {
-            return Err(
-                format!("macOS Xray cannot use selected secondary transport: {tag}").into(),
-            );
-        }
-        Ok(())
-    };
-    reject(endpoint)?;
-    let replacing_default = outbounds
-        .first()
-        .is_some_and(|o| o.get("bezBeyond").is_some());
-    outbounds.retain(|o| o.get("bezBeyond").is_none());
-    let native = outbounds
-        .iter()
-        .position(|o| bez_domain::is_server_protocol(o["protocol"].as_str()))
-        .ok_or("no native Xray transport remains")?;
-    if replacing_default {
-        outbounds.swap(0, native);
-    }
-    for o in outbounds.iter() {
-        reject(o["proxySettings"]["tag"].as_str().unwrap_or_default())?;
-        reject(
-            o["streamSettings"]["sockopt"]["dialerProxy"]
-                .as_str()
-                .unwrap_or_default(),
-        )?;
-    }
-    for rule in config["routing"]["rules"]
-        .as_array()
-        .ok_or("invalid rules")?
-    {
-        reject(rule["outboundTag"].as_str().unwrap_or_default())?;
-    }
-    for group in config["routing"]["balancers"]
-        .as_array_mut()
-        .ok_or("invalid balancers")?
-    {
-        reject(group["fallbackTag"].as_str().unwrap_or_default())?;
-        let members = group["selector"].as_array_mut().ok_or("invalid selector")?;
-        members.retain(|tag| !tag.as_str().is_some_and(|s| unsupported.contains(s)));
-        if members.is_empty() {
-            return Err(format!("no native Xray transport for {}", group["tag"]).into());
-        }
-    }
-    Ok(config)
-}
-
-#[test]
-fn mac_xray_catalog() {
-    let door = bez_domain::second_engine::door(
-        "tuic",
-        "0123456789abcdef",
-        json!({"type":"tuic","tag":"remote","server":"example.org"}),
-    )
-    .unwrap();
-    let base = json!({"observatory":{"subjectSelector":[],"probeUrl":"https://example.org/"},"outbounds":[door,
-        {"tag":"hy","protocol":"hysteria","settings":{"version":2,"address":"example.org","port":443},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"example.org"},"hysteriaSettings":{"version":2,"auth":"fixture"}}},
-        {"tag":"reserve","protocol":"vless","settings":{"vnext":[{"address":"example.org","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001","encryption":"none"}]}]}},
-        {"tag":"direct","protocol":"freedom"}],
-        "routing":{"rules":[{"network":"tcp,udp","balancerTag":"sticky"}],"balancers":[{"tag":"sticky","selector":["tuic","hy","reserve"],"fallbackTag":"hy"}]}});
-    let clean = mac_xray_catalog_only(base.clone(), "auto").unwrap();
-    assert_eq!(
-        clean["outbounds"].as_array().unwrap(),
-        &base["outbounds"].as_array().unwrap()[1..]
-    );
-    assert_eq!(
-        clean["routing"]["balancers"][0]["selector"],
-        json!(["hy", "reserve"])
-    );
-    assert!(bez_domain::second_engine::config(&clean, None).is_none());
-    assert!(mac_xray_catalog_only(base.clone(), "tuic")
-        .unwrap_err()
-        .to_string()
-        .contains("tuic"));
-    let mut pinned = base.clone();
-    pinned["routing"]["balancers"][0]["fallbackTag"] = json!("tuic");
-    assert!(mac_xray_catalog_only(pinned, "auto").is_err());
-    if let Ok(engine) = std::env::var("BEZ_TEST_XRAY") {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let mut child = Command::new(engine)
-            .args(["run", "-test", "-config", "stdin:"])
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(clean.to_string().as_bytes())
-            .unwrap();
-        assert!(child.wait().unwrap().success());
-    }
-}
-
 // Match the installer receipt bound for binary engine assets. JSON and other
 // desktop state continue to use the separate 8 MiB MAX_FILE limit.
 const MAX_GEO_ASSET: u64 = 256 * 1024 * 1024;
@@ -593,32 +478,12 @@ pub(super) fn materialize(
             return Err("Claude Voice requires an enabled sticky claude.ai group".into());
         }
     }
-    if cfg!(target_os = "macos") {
-        return mac_xray_catalog_only(config, endpoint);
-    }
     Ok(config)
 }
 pub(super) fn validate_config(root: &Path, value: &Value) -> Result<()> {
     let engine = engine_binary(root);
     let read = bez_domain::xray_settings::for_engine(value.clone());
-    accepted(root, &engine, &["run", "-test", "-config"], &read)?;
-    if cfg!(target_os = "macos") {
-        if value["outbounds"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|o| o.get("bezBeyond").is_some()))
-        {
-            return Err("macOS requires an Xray-only runtime configuration".into());
-        }
-        return Ok(());
-    }
-    match bez_domain::second_engine::config(value, None) {
-        Some(second) => {
-            let program = bez_platform::release_files::sing_box_beside(&engine)
-                .ok_or("в этой установке нет sing-box, без него серверы TUIC не работают")?;
-            accepted(root, &program, &["check", "-c"], &second)
-        }
-        None => Ok(()),
-    }
+    accepted(root, &engine, &["run", "-test", "-config"], &read)
 }
 /// Asks a program about settings without running with them.
 fn accepted(root: &Path, program: &Path, question: &[&str], value: &Value) -> Result<()> {

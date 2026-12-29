@@ -11,8 +11,8 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name/engine" "$out"
 cp -R "$runtime" "$stage/$name/client"
-install -m 755 "$engine/xray" "$engine/sing-box" "$stage/$name/engine/"
-install -m 644 "$engine/geoip.dat" "$engine/geosite.dat" "$engine/LICENSE" "$engine/LICENSE-sing-box" "$stage/$name/engine/"
+install -m 755 "$engine/xray" "$stage/$name/engine/"
+install -m 644 "$engine/geoip.dat" "$engine/geosite.dat" "$engine/LICENSE" "$stage/$name/engine/"
 install -m 644 "$source/rust/bez-autoheal/assets/icon/app-256.png" "$stage/$name/bezvpn.png"
 cat > "$stage/$name/setup" <<'SETUP'
 #!/bin/sh

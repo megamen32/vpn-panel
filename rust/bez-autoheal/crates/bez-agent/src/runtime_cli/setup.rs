@@ -13,15 +13,6 @@ const ENGINE: [&str; 3] = if cfg!(windows) {
 } else {
     ["xray", "geoip.dat", "geosite.dat"]
 };
-/// Carries the full VPN. A package without it still gives a proxy. On macOS the
-/// administrator's part has it already.
-const TUNNEL: Option<&str> = if cfg!(windows) {
-    Some("sing-box.exe")
-} else if cfg!(target_os = "macos") {
-    None
-} else {
-    Some("sing-box")
-};
 /// What a new installation starts with.
 const FIRST_SETTINGS: [(&str, &str); 5] = [
     ("auto-update", "enabled=1\n"),
@@ -79,8 +70,6 @@ fn new_engine(engine: &Path, bin: &Path) -> Result<Vec<String>> {
     };
     ENGINE
         .into_iter()
-        .chain(TUNNEL)
-        .filter(|name| engine.join(name).is_file())
         .filter_map(|name| match same(name) {
             Ok(true) => None,
             Ok(false) => Some(Ok(name.to_owned())),

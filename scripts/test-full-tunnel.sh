@@ -4,7 +4,7 @@
 # Protects: names of sites never reach the home network, the internet returns
 # after every kind of crash, the kill switch does not open it silently.
 # Usage (root): test-full-tunnel.sh BEZ_NATIVE_XRAY XRAY SING_BOX [USER]
-# sing-box is only the other end of TUIC and what an earlier version has left.
+# sing-box is only what an earlier version has left.
 set -euo pipefail
 export LC_ALL=C.UTF-8
 own=$1 xray=$2 sing_box=$3 user=${4:-nobody}
@@ -179,37 +179,28 @@ within 10 opens blocked.example site || fail "a site does not open through Hyste
 at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through Hysteria 2"
 stop; end "$own"; sleep 0.5
 
-say "TUIC, which sing-box carries beside the engine"
-beside="$(dirname "$xray")/sing-box"
-python3 -I - "$work" "$folder/config.json" "$id" <<'PY'
-import json, pathlib, sys
-work, path, id = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-pem = str(work / "world.pem")
-(work / "tuic.json").write_text(json.dumps({
-    "log": {"level": "warn"},
-    "inbounds": [{"type": "tuic", "listen": "93.184.0.5", "listen_port": 4450,
-        "users": [{"uuid": id, "password": "secret"}],
-        "tls": {"enabled": True, "alpn": ["h3"], "certificate_path": pem, "key_path": str(work / "world.key")}}],
-    "dns": {"servers": [{"type": "udp", "tag": "names", "server": "1.1.1.1"}]},
-    "outbounds": [{"type": "direct"}], "route": {"default_domain_resolver": "names"}}))
-settings = json.load(open(work / "vless.json"))
-settings["outbounds"][0] = {
-    "tag": "server", "protocol": "vless",
-    "settings": {"vnext": [{"address": "127.0.0.1", "port": 28114, "users": [{"id": id, "encryption": "none"}]}]},
-    "bezBeyond": {"type": "tuic", "tag": "server", "server": "server.example", "server_port": 4450,
-        "uuid": id, "password": "secret", "tls": {"enabled": True, "server_name": "server.example",
-            "alpn": ["h3"], "certificate": open(pem).read().splitlines()}}}
-json.dump(settings, open(path, "w"))
+say "The reserve, another program of this computer, never goes round for ever"
+# With the full VPN its own traffic would come back to it.
+python3 -I - "$work/vless.json" "$folder/config.json" <<'PY'
+import json, sys
+settings = json.load(open(sys.argv[1]))
+settings["outbounds"][0] = {"tag": "reserve-socks-1080", "protocol": "socks",
+    "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]}}
+settings["routing"]["rules"][-1]["outboundTag"] = "reserve-socks-1080"
+json.dump(settings, open(sys.argv[2], "w"))
 PY
-outside "$beside" run -c "$work/tuic.json" > "$work/tuic.log" 2>&1 &
+ip netns exec bvhome python3 -I - "$work/visits" <<'PY' &
+import socket, sys
+with socket.create_server(("127.0.0.1", 1080)) as door:
+    while True:
+        guest, _ = door.accept(); open(sys.argv[1], "a").write("x"); guest.close()
+PY
+reserve=$!
 engine; tunnel
-within 15 opens blocked.example site || fail "a site does not open through TUIC"
-at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through TUIC"
-strike "$beside" -9
-within 20 opens blocked.example site || fail "the VPN did not return after sing-box was killed"
-strike "$own" -9; sleep 0.5
-[[ -z $(of_ours "$beside") ]] || fail "sing-box outlived the client"
-stop
+within 10 opens direct.example direct || fail "the internet stands still beside the reserve"
+opens blocked.example site && fail "a site opens through a reserve that leads nowhere"
+[[ ! -e $work/visits ]] || fail "the reserve is used in the full VPN"
+kill "$reserve"; stop; end "$own"; sleep 0.5
 cat "$work/vless.json" > "$folder/config.json"; engine
 
 say "The kill switch"

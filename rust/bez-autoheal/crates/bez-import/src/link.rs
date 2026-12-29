@@ -1,5 +1,5 @@
-//! Share links: `vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`,
-//! `tuic://`.
+//! Share links: `vless://`, `vmess://`, `trojan://`, `ss://` and
+//! `hysteria2://`.
 use crate::fields::{server, skipped, Fields};
 use crate::{decode_base64, Entry};
 use serde_json::Value;
@@ -23,7 +23,7 @@ pub fn entry(line: &str) -> Option<Entry> {
     Some(match scheme.as_str() {
         "vmess" => vmess(rest),
         "ss" => shadowsocks(rest),
-        "vless" | "trojan" | "hysteria2" | "hy2" | "tuic" => plain(&scheme, rest),
+        "vless" | "trojan" | "hysteria2" | "hy2" => plain(&scheme, rest),
         "http" | "https" => return None,
         other => Err(skipped(
             &fragment(rest).1,
@@ -40,10 +40,6 @@ fn plain(scheme: &str, rest: &str) -> Entry {
         value if value.is_empty() => query(second),
         value => value,
     };
-    let (id, password) = match parts.user.split_once(':') {
-        Some((id, password)) if scheme == "tuic" => (id.to_owned(), password.to_owned()),
-        _ => (parts.user.clone(), parts.user.clone()),
-    };
     server(
         &Fields::default()
             .set(
@@ -53,8 +49,8 @@ fn plain(scheme: &str, rest: &str) -> Entry {
             .set("name", parts.name.as_str())
             .set("address", parts.address.as_str())
             .set("port", parts.port.as_str())
-            .set("id", id)
-            .set("password", password)
+            .set("id", parts.user.as_str())
+            .set("password", parts.user.as_str())
             .set("encryption", query("encryption"))
             .set("flow", query("flow"))
             .set("network", query("type"))
@@ -72,8 +68,7 @@ fn plain(scheme: &str, rest: &str) -> Entry {
             .set("spider", query("spx"))
             .set("insecure", either("allowInsecure", "insecure"))
             .set("obfs", query("obfs"))
-            .set("obfs_password", query("obfs-password"))
-            .set("congestion", query("congestion_control")),
+            .set("obfs_password", query("obfs-password")),
     )
 }
 

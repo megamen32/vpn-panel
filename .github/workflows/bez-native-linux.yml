@@ -96,12 +96,12 @@ jobs:
           }
           fetch xray "$RUNNER_TEMP/xray.zip"
           unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
+          # Only what 1.5 has left, and what it demands of a new version.
           fetch singbox "$RUNNER_TEMP/sing-box.tar.gz"
           mkdir "$RUNNER_TEMP/sing-box"
           tar --extract --gzip --strip-components 1 --file "$RUNNER_TEMP/sing-box.tar.gz" --directory "$RUNNER_TEMP/sing-box"
           cp "$RUNNER_TEMP/sing-box/sing-box" "$RUNNER_TEMP/xray/sing-box"
-          cp "$RUNNER_TEMP/sing-box/LICENSE" "$RUNNER_TEMP/xray/LICENSE-sing-box"
-          export BEZ_XRAY="$RUNNER_TEMP/xray/xray" BEZ_SING_BOX="$RUNNER_TEMP/xray/sing-box"
+          export BEZ_XRAY="$RUNNER_TEMP/xray/xray"
           cd rust/bez-autoheal
           cargo test --locked -p bez-import --test real_engine -- --ignored
           cargo test --locked -p bez-agent --bin bezvpn the_engine_accepts -- --ignored
@@ -146,6 +146,7 @@ jobs:
         run: |
           scripts/build-test-update.sh "$RUNNER_TEMP/xray" "$RUNNER_TEMP/update"
           sudo xray="$RUNNER_TEMP/xray/xray" scripts/test-linux-update.sh "$RUNNER_TEMP/update" "$USER"
+          sudo xray="$RUNNER_TEMP/xray/xray" scripts/test-linux-update-from-1.5.sh "$RUNNER_TEMP/update" "$USER"
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
 
