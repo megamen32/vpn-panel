@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      review_public_parity_capture:
+        description: "Review only: capture 57 synthetic reference answers; no artifact"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,7 +22,7 @@ concurrency:
 jobs:
   node:
     name: Node 22 tests and build
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && !(github.event_name == 'workflow_dispatch' && inputs.review_public_parity_capture && startsWith(github.ref, 'refs/heads/acceptance/')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -63,3 +68,27 @@ jobs:
 
       - name: Build and typecheck
         run: npm run build
+
+  public-parity-review:
+    name: Review public parity capture (not a release gate)
+    if: ${{ github.event.repository.private == false && github.event_name == 'workflow_dispatch' && inputs.review_public_parity_capture && startsWith(github.ref, 'refs/heads/acceptance/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out review tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: tooling
+      - name: Check out exact immutable public reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: da18006207065ae154a26cef993ba8ee720e2dc3
+          persist-credentials: false
+          path: reference
+      - name: Verify existing hosted Docker capability
+        run: docker version --format '{{.Server.Version}}'
+      - name: Run report-only synthetic capture
+        run: bash tooling/scripts/review-public-panel-capture.sh "$GITHUB_WORKSPACE/reference"
