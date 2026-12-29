@@ -53,6 +53,8 @@ def verdict(packet, identifier):
     reply_id, flags, qd, an, _, _ = struct.unpack_from("!6H", packet)
     if reply_id != identifier or not flags & 0x8000:
         raise ValueError("not the response to this synthetic query")
+    if flags & Z:
+        raise ValueError("response echoed the reserved DNS header bit")
     if flags & 0xF:
         return False
     if qd != 1 or packet[12:12 + len(QUESTION)] != QUESTION:
@@ -131,12 +133,13 @@ def isolated_config(source, port):
     }
     if probes != [expected_probe]:
         raise ValueError("installed compiler's predefined probe changed")
-    # fakeip has no network transport; fallback cannot reach real upstream DNS.
+    # The predefined probe rule answers locally; the local server is only a
+    # network-free fallback and is not used by this witness.
     return {
         "log": {"level": "error"},
         "inbounds": [{"type": "direct", "tag": "dns", "listen": HOST, "listen_port": port}],
         "dns": {
-            "servers": [{"type": "fakeip", "tag": "isolated", "inet4_range": "198.18.0.0/15"}],
+            "servers": [{"type": "local", "tag": "isolated"}],
             "rules": probes, "final": "isolated",
         },
         "outbounds": [{"type": "direct", "tag": "unused"}],
@@ -175,19 +178,14 @@ def run(binary, source):
                                 raise AssertionError(f"{protocol} flags={flags:04x} edns={edns}: DNS error")
                             print(f"PASS {protocol} flags={flags:04x} edns={edns}", flush=True)
                     # The reserved Z flag is a distinct bit, not AD or CD.
-                    # Require rejection by timeout, EOF or nonzero RCODE.
+                    # A conforming resolver answers normally without echoing it.
                     identifier += 1
-                    try:
-                        accepted = verdict(exchange(port, protocol, query(identifier, RD | Z, False), 0.7), identifier)
-                    except (socket.timeout, EOFError, ConnectionResetError, BrokenPipeError):
-                        accepted = False
-                    if accepted:
-                        raise AssertionError(f"{protocol}: reserved DNS header bit was accepted")
-                    # A dead service is not proof of reserved-bit rejection.
+                    if not verdict(exchange(port, protocol, query(identifier, RD | Z, False), 2), identifier):
+                        raise AssertionError(f"{protocol}: reserved DNS header bit changed probe behavior")
                     identifier += 1
                     if not verdict(exchange(port, protocol, query(identifier, RD | AD, False), 2), identifier):
                         raise AssertionError(f"{protocol}: listener stopped after malformed query")
-                    print(f"PASS {protocol} reserved-bit rejection + liveness", flush=True)
+                    print(f"PASS {protocol} reserved-bit interoperability + liveness", flush=True)
             except Exception:
                 # Logs contain only this local synthetic configuration.
                 log.flush()
