@@ -3296,7 +3296,7 @@ const shortTime=ms=>new Date(ms).toLocaleString("ru-RU",{day:"numeric",month:"lo
 function friendsNotice(data){
   if(data.error)return "Не получилось связаться с сайтом, BezVPN повторит сам: "+data.error;
   if(!data.enabled&&data.active&&data.sentAtMs)return "Сайт перестанет отдавать ваши правила при следующей проверке.";
-  if(!data.enabled)return data.active?"Ваши правила отдаёт другое ваше устройство.":"Сейчас ваши правила никому не отдаются.";
+  if(!data.enabled)return data.active?"Сайт ещё отдаёт ваши правила. Возможно, их отправило другое ваше устройство.":"Сейчас ваши правила никому не отдаются.";
   if(!data.sentAtMs)return "Правила отправятся при следующей проверке.";
   return "Отправлено "+shortTime(data.sentAtMs)+". Новые изменения уходят сами, обычно в течение 15 минут.";
 }
