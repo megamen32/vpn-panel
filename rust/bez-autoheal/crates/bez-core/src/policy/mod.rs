@@ -11,6 +11,7 @@ pub mod doors;
 pub mod egress;
 pub mod exit_country;
 pub mod first_choice;
+pub mod follow;
 pub mod full_tunnel;
 pub mod home_gateway;
 pub mod hosts;
