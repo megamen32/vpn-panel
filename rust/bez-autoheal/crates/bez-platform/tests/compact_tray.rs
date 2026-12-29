@@ -840,6 +840,12 @@ fn lan_discovery_is_advisory_and_expires() {
     assert!(find(&current.menu, "lan-smartdns")
         .label
         .contains("подтверждён"));
+    state["autoHeal"]["state"]["homeGateway"] =
+        json!({"groups":{"main":{"carrier":"router"},"work":{"carrier":"own"}}});
+    let label = find(&view(state.clone()).menu, "lan-smartdns")
+        .label
+        .clone();
+    assert!(label.contains("держит роутер"));
     state["network"]["key"] = json!("guest");
     assert!(find_optional(&view(state.clone()).menu, "lan-smartdns").is_none());
     state["network"]["key"] = json!("home");

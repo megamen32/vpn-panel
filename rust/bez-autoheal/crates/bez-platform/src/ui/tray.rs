@@ -191,6 +191,9 @@ pub struct DesktopTraySnapshot {
     protection: Vec<protection::Group>,
     #[serde(skip)]
     lan_discovery: Option<(u64, bool)>,
+    /// The router carries the VPN for some sites of this computer.
+    #[serde(skip)]
+    router_carries: bool,
     pub schema: String,
     pub contract_version: u32,
     pub client_version: String,
@@ -232,6 +235,9 @@ impl DesktopTraySnapshot {
             })
             .then(|| marker["at"].as_u64().zip(marker["verified"].as_bool()))
             .flatten();
+        let router_carries = value["autoHeal"]["state"]["homeGateway"]["groups"]
+            .as_object()
+            .is_some_and(|rows| rows.values().any(|row| row["carrier"] == "router"));
         let state: Self = serde_json::from_value(value)
             .map_err(|error| format!("Некорректное состояние BezVPN: {error}"))?;
         if state.schema != "bez.desktop.state.v1" || state.contract_version != 1 {
@@ -266,6 +272,7 @@ impl DesktopTraySnapshot {
         Ok(Self {
             protection,
             lan_discovery,
+            router_carries,
             ..state
         })
     }

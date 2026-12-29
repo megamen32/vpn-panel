@@ -156,6 +156,7 @@ pub(super) fn record(mut receipt: Value) {
             receipt["egressGuard"] = value["egressGuard"].clone();
         }
         receipt["lanDiscovery"] = value["lanDiscovery"].clone();
+        receipt["homeGateway"] = value["homeGateway"].clone();
         receipt["schedulerRunning"] = value["schedulerRunning"].clone();
         receipt["checkSchedule"] = value["checkSchedule"].clone();
         *value = receipt.clone();
@@ -364,11 +365,25 @@ async fn discovery_loop() {
             .await
             .ok()
             .flatten();
+        let found = observation
+            .as_ref()
+            .map(|seen| (seen.door.clone(), seen.verified));
+        let carried = tokio::task::spawn_blocking(move || {
+            let (door, verified) = found.map_or((None, false), |(door, ok)| (Some(door), ok));
+            crate::native_cli::home_gateway_tick(door.as_ref(), verified)
+        })
+        .await;
         update(|state| {
-            state["lanDiscovery"] = observation.map_or(Value::Null, |mut value| {
+            state["lanDiscovery"] = observation.map_or(Value::Null, |seen| {
+                let mut value = seen.shown;
                 value["at"] = json!(wall_clock_ms());
                 value
             });
+            state["homeGateway"] = match carried {
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => json!({"error":error.to_string()}),
+                Err(error) => json!({"error":error.to_string()}),
+            };
         });
         tokio::time::sleep(Duration::from_secs(30)).await;
     }

@@ -498,7 +498,9 @@ pub fn compact_mac_tray_view(
                 .checked_sub(*at)
                 .is_some_and(|age| age < 60_000)
     }) {
-        let message = if verified {
+        let message = if snapshot.is_some_and(|s| s.router_carries) {
+            "VPN держит роутер, компьютер ему уступает"
+        } else if verified {
             "Smart DNS роутера · подтверждён"
         } else {
             "Smart DNS роутера · подпись не проверена"

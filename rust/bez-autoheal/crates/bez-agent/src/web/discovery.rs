@@ -1,7 +1,15 @@
 //! Ask the physical LAN router itself, never the active VPN's resolver.
+use crate::native_cli::RouterDoor;
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
+
+#[cfg_attr(test, allow(dead_code))]
+pub(super) struct Observation {
+    pub(super) verified: bool,
+    pub(super) shown: Value,
+    pub(super) door: RouterDoor,
+}
 
 const HOST: &str = "check.bezvpn.home.arpa";
 
@@ -62,7 +70,7 @@ fn probe(
     nonce: &str,
     pins: &str,
     read: impl Fn(&str, &[&str]) -> String,
-) -> Option<bool> {
+) -> Option<(bool, RouterDoor)> {
     let iface = network["interface"].as_str()?;
     if !iface.starts_with("en")
         || !iface[2..].bytes().all(|b| b.is_ascii_digit())
@@ -113,11 +121,19 @@ fn probe(
             "+noedns",
         ],
     );
-    verify(&answer, nonce, pins)
+    let verified = verify(&answer, nonce, pins)?;
+    Some((
+        verified,
+        RouterDoor {
+            interface: iface.into(),
+            router: router.into(),
+            source: ip.trim().into(),
+        },
+    ))
 }
 
 #[cfg_attr(test, allow(dead_code))]
-pub(super) fn observe() -> Option<Value> {
+pub(super) fn observe() -> Option<Observation> {
     let network = super::current_network_context();
     let file = crate::native_cli::state_dir()
         .ok()?
@@ -128,10 +144,14 @@ pub(super) fn observe() -> Option<Value> {
         _ => return None,
     };
     let random = crate::native_cli::secure_token().ok()?;
-    let verified = probe(&network, &random[..32], &pins, |program, args| {
+    let (verified, door) = probe(&network, &random[..32], &pins, |program, args| {
         super::operations::run(program, args, None)
     })?;
-    Some(json!({"verified":verified,"key":network["key"],"path":network["path"]}))
+    Some(Observation {
+        verified,
+        shown: json!({"verified":verified,"key":network["key"],"path":network["path"]}),
+        door,
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -188,7 +208,17 @@ fn discovery_uses_only_the_physical_router() {
         }
         _ => panic!("unexpected discovery command: {program} {args:?}"),
     };
-    assert_eq!(probe(&network, &nonce, "", read), Some(false));
+    assert_eq!(
+        probe(&network, &nonce, "", read),
+        Some((
+            false,
+            RouterDoor {
+                interface: "en0".into(),
+                router: "10.77.1.49".into(),
+                source: "192.168.10.42".into()
+            }
+        ))
+    );
     assert_eq!(
         probe(&network, &nonce, "", |p, args| if p == "/sbin/route" {
             "interface: utun3".into()
@@ -221,6 +251,7 @@ fn manual_address_requires_one_confirmed_physical_default() {
             }
             _ => panic!("unexpected command {program}"),
         })
+        .map(|(verified, _)| verified)
     };
     let other = "default 10.1.1.1 UGSc utun3\ndefault 10.0.0.1 UGSc en01";
     let table = format!("{other}\ndefault 10.77.1.49 UGScg en0");

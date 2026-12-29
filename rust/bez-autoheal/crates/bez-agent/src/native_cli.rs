@@ -205,6 +205,13 @@ pub use codex::*;
 pub(crate) fn egress_status() -> Result<Value> {
     egress::status(&state_dir()?)
 }
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use autoheal::home_gateway::RouterDoor;
+/// One look at the router above: does it carry the VPN for this computer?
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn home_gateway_tick(door: Option<&RouterDoor>, verified: bool) -> Result<Value> {
+    autoheal::home_gateway::tick(door, verified)
+}
 pub(crate) fn egress_guard_tick() -> Result<Value> {
     let root = state_dir()?;
     if !root.join("config.json").is_file() {

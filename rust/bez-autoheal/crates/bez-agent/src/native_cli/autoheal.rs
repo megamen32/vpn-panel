@@ -17,6 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod decisions;
 mod engine;
 mod first_pick;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) mod home_gateway;
 pub(super) use first_pick::choices;
 pub(super) use first_pick::pick as first_pick;
 #[cfg(target_os = "android")]

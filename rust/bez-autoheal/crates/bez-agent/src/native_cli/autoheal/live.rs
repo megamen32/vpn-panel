@@ -8,6 +8,7 @@ use super::speed::{
     vpn_throughput_candidate,
 };
 use super::*;
+use bez_core::policy::home_gateway::TAG as HOME_GATEWAY;
 use bez_probes::SocksProbeExecutor;
 use std::sync::{Mutex, OnceLock};
 
@@ -25,7 +26,7 @@ pub(super) fn quick_group_probe_plan() -> Result<Value> {
             .as_ref()
             .ok()
             .and_then(|v| v.effective_tag(None))
-            .filter(|value| allowed.contains(value));
+            .filter(|value| allowed.contains(value) || value == HOME_GATEWAY);
         let port = ctx.group_sockets.get(group).map(SocketAddr::port);
         let mut error = if active.is_none() {
             Some(
@@ -451,6 +452,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         .map(|offset| names[(memory.turn + offset) % names.len()].clone())
         .collect::<Vec<_>>();
     let mut groups = Vec::new();
+    let mut at_router = 0;
     let mut decisions = serde_json::Map::new();
     let known = asks_memory(round, memory.turn).then(|| {
         (
@@ -463,6 +465,14 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
             break;
         }
         match observe(&root, &group) {
+            // The router carries this group: there is nothing to choose here.
+            Ok(observed) if observed.override_tag.as_deref() == Some(HOME_GATEWAY) => {
+                at_router += 1;
+                decisions.insert(
+                    group,
+                    json!({"status":"home-gateway","active":HOME_GATEWAY,"reason":"VPN для этих сайтов держит роутер"}),
+                );
+            }
             Ok(observed) => {
                 let vote = memory
                     .decisions
@@ -630,7 +640,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         0,
     )?;
     let mut degraded = false;
-    let mut limited = names.len() > groups.len();
+    let mut limited = names.len() > groups.len() + at_router;
     for group in &groups {
         let active = decisions
             .get(&group.group)
@@ -683,7 +693,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     };
     let status = if rollback_error.is_some() {
         "rollback-failed"
-    } else if checks.is_empty() {
+    } else if checks.is_empty() && at_router == 0 {
         "unknown"
     } else if degraded {
         "degraded"
