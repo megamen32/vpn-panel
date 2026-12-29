@@ -5,7 +5,7 @@ use ring::digest::{Context, SHA256};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -13,20 +13,6 @@ pub const LIST: &str = "release.json";
 pub const SIGNATURE: &str = "release.sig";
 /// Whose versions this client takes: one key in a line, `#` starts a remark.
 const KEYS: &str = include_str!("../../../assets/release-keys.txt");
-
-/// The sing-box of this installation: beside the engine, on the Mac in the
-/// package.
-pub fn sing_box_beside(engine: &Path) -> Option<PathBuf> {
-    let beside = engine.with_file_name(if cfg!(windows) {
-        "sing-box.exe"
-    } else {
-        "sing-box"
-    });
-    let package = Path::new("/Library/Application Support/BezVPN/sing-box");
-    [beside, package.to_owned()]
-        .into_iter()
-        .find(|program| program.is_file())
-}
 
 fn bytes(hex: &str) -> Option<Vec<u8>> {
     (hex.is_ascii() && hex.len() % 2 == 0)
@@ -223,7 +209,7 @@ pub fn complete(release: &Release, folder: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bez_core::policy::release::{parts, Part, SCHEMA};
+    use bez_core::policy::release::{parts, Part, PLATFORMS, SCHEMA, SING_BOX};
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     fn signed(seed: u8, platform: &str) -> (Vec<u8>, String, Vec<u8>) {
@@ -275,6 +261,27 @@ mod tests {
         let key = "ab".repeat(32);
         let text = format!("# {key}\n{key} # first\n{}\nshort\n\n", &key[2..]);
         assert_eq!(keys(&text), [vec![0xab; 32]]);
+    }
+    // Protects: a system that does not take the file kept for clients of 1.5 is
+    // whole without it, and is not asked for the same update for ever.
+    #[test]
+    fn a_version_is_whole_without_the_file_of_earlier_clients() {
+        let folder = std::env::temp_dir().join(format!("bezvpn-whole-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for platform in PLATFORMS {
+            let mut published: Release = serde_json::from_slice(&signed(1, platform).0).unwrap();
+            for (name, part) in &mut published.parts {
+                let file = folder.join(file_name(platform, name));
+                fs::write(&file, name).unwrap();
+                let (bytes, sha256) = hash(&file).unwrap();
+                *part = Part { sha256, bytes };
+            }
+            let part = published.parts["xray"].clone();
+            published.parts.insert(SING_BOX.into(), part);
+            let list = serde_json::to_vec(&published).unwrap();
+            complete(&Release::read(&list, platform).unwrap(), &folder).unwrap();
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
     #[test]
     fn a_damaged_file_is_noticed() {

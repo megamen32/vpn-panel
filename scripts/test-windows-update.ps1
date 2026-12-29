@@ -3,9 +3,11 @@
 # Protects: only a signed list and exactly its files are installed, an older
 # version is never taken, the page and the tray come back as the new version,
 # settings stay, and an update that was cut off is finished or taken back. The
-# published 1.4.4, as people have it, becomes this version without them.
+# published 1.4.4, as people have it, becomes this version without them, and so
+# does the source of 1.5.2, whose second engine goes from the computer.
 param(
- [Parameter(Mandatory)][string]$Engine, # the files of the installer: programs, engine, sing-box.exe
+ [Parameter(Mandatory)][string]$Engine, # the files of the installer: programs and engine
+ [Parameter(Mandatory)][string]$SingBox, # sing-box.exe, which clients of 1.5 ask for
  [Parameter(Mandatory)][string]$Target, # the Rust target of this computer
  [Parameter(Mandatory)][ValidateSet('windows-x64','windows-arm64')][string]$Platform,
  [Parameter(Mandatory)][string]$Version, # of this source, for the report
@@ -19,7 +21,8 @@ $Utf8=[Text.UTF8Encoding]::new($false)
 $Work=Join-Path ([IO.Path]::GetTempPath()) ('bezvpn-update-'+[Guid]::NewGuid().ToString('N'))
 $App=Join-Path $Work 'компьютер\BezVPN'
 $Cargo=Join-Path $PSScriptRoot '..\rust\bez-autoheal\Cargo.toml'
-$Built=Join-Path $(if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{Join-Path (Split-Path -Parent $Cargo) 'target'}) "$Target\release"
+$TargetDir=if($env:CARGO_TARGET_DIR){$env:CARGO_TARGET_DIR}else{Join-Path (Split-Path -Parent $Cargo) 'target'}
+$Built=Join-Path $TargetDir "$Target\release"
 $OldCommit='1'*40;$NewCommit='2'*40
 [void][IO.Directory]::CreateDirectory($Work)
 
@@ -34,10 +37,10 @@ function Program([string]$Folder,[string]$Name){
  if(Test-Path -LiteralPath $path){return $path}
  return Join-Path $Folder ($Name+'.exe')
 }
-function Build([string]$Version,[string]$Commit,[string]$Name){
+function Build([string]$Version,[string]$Commit,[string]$Name,[string]$From=$Cargo){
  $folder=Join-Path $Work $Name;[void][IO.Directory]::CreateDirectory($folder)
  $env:BEZ_RELEASE_VERSION=$Version;$env:BEZ_SOURCE_COMMIT=$Commit
- Must {cargo build --locked --release --quiet --target $Target --manifest-path $Cargo -p bez-agent|Out-Host}
+ Must {cargo build --locked --release --quiet --target $Target --target-dir $TargetDir --manifest-path $From -p bez-agent|Out-Host}
  $artifacts=[ordered]@{}
  foreach($program in $Programs.Keys){
   $file=Join-Path $folder $Programs[$program]
@@ -46,7 +49,8 @@ function Build([string]$Version,[string]$Commit,[string]$Name){
  }
  $manifest=[ordered]@{schema='bez.runtime.v1';sourceCommit=$Commit;version=$Version;platform=$Platform;artifacts=$artifacts}
  [IO.File]::WriteAllText((Join-Path $folder 'runtime-manifest.json'),($manifest|ConvertTo-Json -Depth 5),$Utf8)
- foreach($part in @('xray.exe','geoip.dat','geosite.dat','sing-box.exe')){Copy-Item -LiteralPath (Join-Path $Engine $part) -Destination $folder}
+ foreach($part in @('xray.exe','geoip.dat','geosite.dat')){Copy-Item -LiteralPath (Join-Path $Engine $part) -Destination $folder}
+ Copy-Item -LiteralPath $SingBox -Destination (Join-Path $folder 'sing-box.exe')
  return $folder
 }
 function Publish([string]$Key,[string]$Version,[string]$Commit){
@@ -132,6 +136,7 @@ try{
   [IO.File]::WriteAllText((Join-Path $App $pair[0]),$pair[1],$Utf8)
  }
  $settings=Settings;$engineBefore=Sum (Join-Path $App 'bin\xray.exe')
+ if(Test-Path -LiteralPath (Join-Path $App 'bin\sing-box.exe')){throw 'a second engine came along'}
  [void](Client @('runtime','start'))
  Within 15 {(Page-Is $OldCommit) -and (Tray-Is $OldCommit)} 'the old version does not start'
 
@@ -175,6 +180,30 @@ try{
  [void](Client @('runtime','start'))
  Within 15 {(Page-Is $NewCommit) -and (Tray-Is $NewCommit)} 'the page and the tray did not return'
  if((Settings) -cne $settings){throw 'the recovery changed the settings'}
+ [void](Client @('runtime','stop'))
+
+ # REMOVE_AFTER(2027-06-30): nobody updates from 1.5 any more.
+ Say '1.5.2 becomes this version by itself'
+ $source=Join-Path $Work 'source';$repository=Join-Path $PSScriptRoot '..'
+ Must {git -C $repository worktree add --quiet --detach $source v1.5.2|Out-Host}
+ $OldCommit='5'*40;$OldFolder=Build '0.9.1' $OldCommit 'published' (Join-Path $source 'rust\bez-autoheal\Cargo.toml')
+ Must {git -C $repository worktree remove --force $source|Out-Host}
+ Point-To (Join-Path $Work 'версия 1.5\BezVPN');$bez=Program $OldFolder 'bez'
+ [void](Client @('setup','--no-desktop'))
+ foreach($pair in @(@('native-client.json',(@{schema='bez.native.client.v1';baseUrl=$origin;configToken='a-key';version='0.9.1'}|ConvertTo-Json -Compress)),@('auto-update',"enabled=0`n"))){
+  [IO.File]::WriteAllText((Join-Path $App $pair[0]),$pair[1],$Utf8)
+ }
+ $second=Join-Path $App 'bin\sing-box.exe'
+ if(-not (Test-Path -LiteralPath $second)){throw 'this is not 1.5'}
+ [void](Client @('runtime','start'))
+ Within 15 {(Page-Is $OldCommit) -and (Tray-Is $OldCommit)} '1.5.2 does not start'
+ [void](Client @('auto-update','now'))
+ Within 120 {(Page-Is $NewCommit) -and (Tray-Is $NewCommit)} '1.5.2 did not become this version'
+ Within 60 {-not (Test-Path -LiteralPath (Join-Path $App 'auto-update-request'))} 'the update from 1.5.2 does not end'
+ $bez=Program $NewFolder 'bez'
+ [void](Client @('upgrade'))
+ if((Installed) -cne $NewCommit){throw 'the programs of 1.5.2 are still here'}
+ if(Test-Path -LiteralPath $second){throw 'the second engine is left'}
  [void](Client @('runtime','stop'))
 
  Say '1.4.4, as it was published'

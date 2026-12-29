@@ -16,7 +16,7 @@ mod yaml;
 use base64::Engine as _;
 use std::collections::BTreeSet;
 
-pub use render::{is_imported, outbound, sing_box_outbound, tag, xray_outbound};
+pub use render::{is_imported, outbound, tag};
 
 const MAX_TEXT: usize = 4 * 1024 * 1024;
 const MAX_SERVERS: usize = 2_000;
@@ -42,11 +42,6 @@ pub enum Login {
         password: String,
         obfs: Option<String>,
     },
-    Tuic {
-        id: String,
-        password: String,
-        congestion: String,
-    },
 }
 
 impl Login {
@@ -57,7 +52,6 @@ impl Login {
             Self::Trojan { .. } => "Trojan",
             Self::Shadowsocks { .. } => "Shadowsocks",
             Self::Hysteria2 { .. } => "Hysteria2",
-            Self::Tuic { .. } => "TUIC",
         }
     }
 }
@@ -218,7 +212,6 @@ fn checked(server: Server) -> Entry {
     }
     let secret = match &server.login {
         Login::Vless { id, .. } | Login::Vmess { id, .. } => id,
-        Login::Tuic { id, .. } => id,
         Login::Trojan { password }
         | Login::Shadowsocks { password, .. }
         | Login::Hysteria2 { password, .. } => password,

@@ -14,7 +14,7 @@ export async function verifyWindowsInstallerCompiler(makensis){
  const root=await mkdtemp(path.join(tmpdir(),"bez-nsis space Ω $TEMP $$-"));
  const cases=[];
  try{
-  const names=["bezvpn.exe","bezvpn-tray.exe","bezvpn-engine.exe","bezvpn-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json","third-party-notices.txt","LICENSE.sing-box.txt","LICENSE.Wintun.txt","LICENSE.Xray.txt"];
+  const names=["bezvpn.exe","bezvpn-tray.exe","bezvpn-engine.exe","bezvpn-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json","third-party-notices.txt","LICENSE.Wintun.txt","LICENSE.Xray.txt"];
   const folders=["native space Ω $0 $$"];
   // Quotes are valid POSIX filename bytes, but Windows rejects them before NSIS.
   if(process.platform!=="win32")folders.push('native "quoted" Ω $0 $$');
