@@ -305,10 +305,10 @@ test("healthy unchanged target repairs recreated dynamic fields once, then avoid
 test("DNS health requires a real A answer even when the edge listener is reachable", async (t) => {
   const f = await fixture(t);
   const server = "Server:\t192.168.2.254:2053\nAddress:\t192.168.2.254:2053\n";
-  await f.realProbes(`${server}\nName:\texample.com\nAddress: 104.20.23.154\n`);
+  await f.realProbes(`${server}\nName:\texample.org\nAddress: 104.20.23.154\n`);
   f.success("--force", "backup", "--dry-run");
   assert.ok((await f.calls()).some((call) => call[0] === "nc"));
-  for (const failed of [server, ...["NXDOMAIN", "SERVFAIL", "REFUSED"].map((status) => `${server}\n** server can't find example.com: ${status}\n`)]) {
+  for (const failed of [server, ...["NXDOMAIN", "SERVFAIL", "REFUSED"].map((status) => `${server}\n** server can't find example.org: ${status}\n`)]) {
     await f.realProbes(failed);
     assert.equal(f.run("--force", "backup", "--dry-run").status, 1);
   }

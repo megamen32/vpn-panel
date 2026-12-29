@@ -3,14 +3,13 @@
 #
 # Usage:  ./smoke.sh 18053 [127.0.0.1]
 #
-# Reads SMART_DNS_CID from env (defaults to a test cid that exists in the
-# shipped test-config.json).
+# Needs SMART_DNS_CID: a client id that exists in the tested configuration.
 set -euo pipefail
 
 DOH_PORT="${1:-18053}"
 HOST="${2:-127.0.0.1}"
 UDP_PORT="${3:-15353}"
-CID="${SMART_DNS_CID:-f478b9a8a7759c4879ae98c4af41c402eb20c1a1d1b7ab75}"
+CID="${SMART_DNS_CID:?set SMART_DNS_CID}"
 
 python3 - "$HOST" "$DOH_PORT" "$UDP_PORT" "$CID" <<'PY'
 import socket, struct, sys, urllib.request, json

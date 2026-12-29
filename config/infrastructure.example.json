@@ -460,6 +460,7 @@
       "username": "vpnuser"
     },
     "portableHaosIntel": {
+      "haosSshUser": "operator",
       "lanIp": "10.77.1.44",
       "panelPublicHost": "192.0.2.17",
       "panelPublicSni": "smart-us.runet.example.com",

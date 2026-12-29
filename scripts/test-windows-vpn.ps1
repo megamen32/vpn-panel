@@ -40,7 +40,7 @@ function Internet-Opens{@('https://www.gstatic.com/generate_204','https://cp.clo
 # Whether the resolver itself was reached: the tunnel answers by itself, with addresses
 # of 198.18.0.0/15. The name is a real one, an unknown name would look like silence.
 function Heard-By([string]$Resolver){
- $answer=@(Resolve-DnsName -Name 'example.com' -Type A -Server $Resolver -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object {$_.Type -eq 'A'}|ForEach-Object {$_.IPAddress})
+ $answer=@(Resolve-DnsName -Name 'example.org' -Type A -Server $Resolver -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object {$_.Type -eq 'A'}|ForEach-Object {$_.IPAddress})
  Write-Host ($Resolver+' -> '+($answer -join ','))
  return @($answer|Where-Object {$_ -notmatch '^198\.1[89]\.'}).Count -gt 0
 }

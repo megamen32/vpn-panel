@@ -37,7 +37,7 @@
 # Env:
 #   SMARTDNS_HOST  IP/host of smartdns-go (default: 10.77.0.40)
 #   SMARTDNS_PUB   base DNS name for SNI (default: dns.example.com)
-#   CID            client id to authenticate as (default below)
+#   CID            client id to authenticate as (required)
 #   TARGET_URL     URL to fetch (default: https://t.me/bezrabotnyi/1269)
 #   SKIP_DOCKER    if set, run on the host directly
 #   DOCKER_IMAGE   image to use (default: alpine:latest)
@@ -46,7 +46,7 @@ set -uo pipefail  # No -e; we propagate failures explicitly via bad().
 
 SMARTDNS_HOST="${SMARTDNS_HOST:-10.77.0.40}"
 SMARTDNS_PUB="${SMARTDNS_PUB:-dns.example.com}"
-CID="${SMARTDNS_CID:-${CID:-4cdywvixjwy4v5vzwns366ouzvufazd24hx4j6i}}"
+CID="${SMARTDNS_CID:-${CID:?set CID}}"
 TARGET_URL="${TARGET_URL:-https://t.me/bezrabotnyi/1269}"
 DOCKER_IMAGE="${DOCKER_IMAGE:-alpine:latest}"
 SMART_EDGE_IPS_REGEX='^(192\.0\.2\.15|192\.0\.2\.10)$'

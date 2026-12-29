@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix="regional-hy2-canary-") as tmp:
                 result["https_ok"] = request.returncode == 0 and fields.get("ip") == expected
                 if direct_vpn2:
                     sites = [{"label": "Cloudflare trace", "code": "200" if request.returncode == 0 else "000", "ms": round((time.monotonic()-started)*1000), "ok": result["https_ok"]}]
-                    for url in ["https://example.com/", "https://api.ipify.org/"]:
+                    for url in ["https://example.org/", "https://api.ipify.org/"]:
                         started = time.monotonic()
                         check = subprocess.run(["curl", "--noproxy", "", "--socks5-hostname", f"127.0.0.1:{port}", "--fail", "--silent", "--show-error", "--max-time", "12", "-o", "/dev/null", "-w", "%{http_code}", url], capture_output=True, text=True, timeout=15)
                         sites.append({"label": url, "code": check.stdout.strip(), "ms": round((time.monotonic()-started)*1000), "ok": check.returncode == 0 and check.stdout.strip() == "200"})

@@ -1697,8 +1697,8 @@ func selfTest() throws {
     let (restored, count, _) = restoredProxy(current, [["original": before, "applied": applied]])
     assert(restored["HTTPEnable"] as? Int == 0 && count == 1)
     assert(restored["ProxyAutoConfigEnable"] as? Int == 1 && restored["ProxyAutoConfigURLString"] as? String == "https://changed.invalid/pac")
-    var foreign = applied; foreign["HTTPProxy"] = "192.0.2.10"
-    assert((restoredProxy(foreign, [["original": before, "applied": applied]]).0)["HTTPProxy"] as? String == "192.0.2.10")
+    var foreign = applied; foreign["HTTPProxy"] = "198.51.100.7"
+    assert((restoredProxy(foreign, [["original": before, "applied": applied]]).0)["HTTPProxy"] as? String == "198.51.100.7")
 
     // Corrupt/missing mutable state must recover the old enrollment as expired.
     let directory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("fixture-" + UUID().uuidString)
@@ -1749,7 +1749,7 @@ func selfTest() throws {
     }
     assert(noop["writeSkipped"] as? Bool == true && writeCalls == 0)
     var foreignNetwork = before
-    foreignNetwork["HTTPEnable"] = 1; foreignNetwork["HTTPProxy"] = "192.0.2.10"; foreignNetwork["HTTPPort"] = 28109
+    foreignNetwork["HTTPEnable"] = 1; foreignNetwork["HTTPProxy"] = "198.51.100.7"; foreignNetwork["HTTPPort"] = 28109
     let foreignOnly = try restoreIfNeeded(inputs, dnsOwned: false, read: { ["service": ["proxy": foreignNetwork]] }) { _ in
         writeCalls += 1; throw Failure("Foreign network settings must not be written")
     }

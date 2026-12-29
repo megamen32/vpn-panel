@@ -57,7 +57,7 @@ smart_dns_pool_lock
 cp -p /etc/config/dhcp "$backup/dhcp"
 for target in '10.77.0.12' '192.168.2.254:2053'; do
     nslookup chatgpt.com "$target" | grep -q '203.0.113.1' || { echo "DNS probe failed: $target" >&2; exit 1; }
-    nslookup example.com "$target" >/dev/null 2>&1 || { echo "Direct DNS probe failed: $target" >&2; exit 1; }
+    nslookup example.org "$target" >/dev/null 2>&1 || { echo "Direct DNS probe failed: $target" >&2; exit 1; }
 done
 changed_dns=0
 installed=0

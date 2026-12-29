@@ -114,7 +114,7 @@ run_controlled_load() {
       wait -n || true
     done
     (
-      controlled_code=\$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 12 --resolve example.com:443:127.0.0.1 https://example.com/) || controlled_code=000
+      controlled_code=\$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 12 --resolve example.org:443:127.0.0.1 https://example.org/) || controlled_code=000
       printf '%s\n' \"\$controlled_code\" >>\"\$controlled_output\"
     ) &
     if test \"\$((controlled_index % 10))\" = 0; then sleep 1; fi
@@ -199,7 +199,7 @@ connect_before=\$(cat \"\$pending/connect.before.60s\")
 test \"\$connect_before\" -ge 0
 https_ok=0
 for canary_index in \$(seq 1 \"\$https_attempts\"); do
-  code=\$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 12 --resolve example.com:443:127.0.0.1 https://example.com/) || code=000
+  code=\$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 12 --resolve example.org:443:127.0.0.1 https://example.org/) || code=000
   if test \"\$code\" = 200; then https_ok=\$((https_ok + 1)); fi
 done
 test \"\$https_ok\" -ge \"\$https_required\"
@@ -286,7 +286,7 @@ systemctl is-active --quiet smart-edge.service
 pid=\$(systemctl show -p MainPID --value smart-edge.service)
 test \"\$(readlink -f /proc/\$pid/exe | sed 's/ (deleted)$//')\" = \"\$(cat \"\$source_receipt/runtime.before\")\"
 ss -Hln sport = :9443 | grep -q .
-code=\$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 12 --resolve example.com:443:127.0.0.1 https://example.com/)
+code=\$(curl --noproxy '*' -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 12 --resolve example.org:443:127.0.0.1 https://example.org/)
 test \"\$code\" = 200
 printf 'rolled-back\n' >\"\$source_receipt/state\"
 printf 'target=$id rollback=ok http=%s runtime=' \"\$code\"

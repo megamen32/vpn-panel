@@ -11,7 +11,7 @@ device joins (Wi-Fi, Ethernet, Personal Hotspot, USB tethering).
 usage:
   ./gen-mobileconfig.py <client-id>                            # → stdout
   ./gen-mobileconfig.py <client-id> > SmartDNS.mobileconfig    # → file
-  ./gen-mobileconfig.py --server https://dns.example.com <cid>  # custom base
+  ./gen-mobileconfig.py --server https://dns.example.org <cid>  # custom base
   ./gen-mobileconfig.py --fallback <cid>                       # allow plaintext
                                                               # fallback (helpful on 4G)
 

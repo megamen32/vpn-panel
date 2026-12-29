@@ -18,6 +18,23 @@ Edit the file before starting the service. Missing files, invalid JSON, duplicat
 
 Git stores regular files as 0644. After checking out a private configuration, apply `chmod 600` before starting a service. Never include private configuration or plaintext replacement rules in a public export.
 
+## Build the deployment files
+
+`deploy/`, `infra/`, `scripts/` and `src/` carry documentation addresses such as `10.77.0.10` and `vpn2.example.com`. A second private file says what they are in the real installation:
+
+```json
+{"version": 1, "values": {"10.77.0.10": "172.20.0.1", "example.com": "your-domain.test"}}
+```
+
+`scripts/render-operator.py` writes a separate tree with the real values, and deployment runs from that tree:
+
+```sh
+scripts/render-operator.py --values /your/private/location/operator-values.json \
+  --overlay /your/private/location/files --output /srv/vpn-release
+```
+
+One entry covers the plain value, its escaped forms in regular expressions and its form with dashes. `--overlay` is optional and lays installation-only files, such as the list of servers, over the tree with their permissions. Files under `private/` are never copied from the checkout. Keep both private. In these folders use `example.org` when a script really means the public example site, because `example.com` stands for the operator's domain.
+
 ## Fields
 
 | Field | Purpose |

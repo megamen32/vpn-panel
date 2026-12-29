@@ -1497,7 +1497,7 @@ export function vpsPage(input: {
           </div>
           <div class="form-group">
             <label>Host</label>
-            <input class="input" id="vps-host" placeholder="e.g. vpn.example.com">
+            <input class="input" id="vps-host" placeholder="e.g. vpn.example.org">
           </div>
           <div class="form-group">
             <label>Port</label>
@@ -1893,7 +1893,7 @@ export function vpsPage(input: {
           </div>
           <div class="form-group">
             <label>Host</label>
-            <input class="input" id="vps-host" placeholder="e.g. vpn.example.com">
+            <input class="input" id="vps-host" placeholder="e.g. vpn.example.org">
           </div>
           <div class="form-group">
             <label>Port</label>

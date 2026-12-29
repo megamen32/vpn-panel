@@ -112,7 +112,7 @@ def https_status(url, *options):
 
 def verify_site_route():
     # Test the TLS route, not whether the site's WAF accepts the HTTP request.
-    if not any(re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+", item) and item != LOCAL for item in dig("example.com")):
+    if not any(re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+", item) and item != LOCAL for item in dig("example.org")):
         raise RuntimeError("Smart DNS не разрешает публичные домены")
     answers = dig("chatgpt.com")
     network = ipaddress.IPv4Network(VIRTUAL_NET)

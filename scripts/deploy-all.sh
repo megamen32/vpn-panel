@@ -613,7 +613,7 @@ deploy_router_dns() {
   retire_router_watchdogs
   log "  Smoke tests (router DNS path)..."
   ssh -o BatchMode=yes "$REMOTE" \
-    "set -eu; . /usr/lib/vpn-panel-smart-dns-pool.sh; smart_dns_pool_check; uci -q show dhcp.lan | grep -F '6,10.77.0.10' >/dev/null; nslookup chatgpt.com 127.0.0.1 2>/dev/null | grep -F 'Address: $ROUTER_FAKE_IP' >/dev/null; nslookup example.com 127.0.0.1 >/dev/null"
+    "set -eu; . /usr/lib/vpn-panel-smart-dns-pool.sh; smart_dns_pool_check; uci -q show dhcp.lan | grep -F '6,10.77.0.10' >/dev/null; nslookup chatgpt.com 127.0.0.1 2>/dev/null | grep -F 'Address: $ROUTER_FAKE_IP' >/dev/null; nslookup example.org 127.0.0.1 >/dev/null"
   dig @10.77.0.10 instagram.com A +short +time=3 +tries=1 | grep -Fx "$ROUTER_FAKE_IP" >/dev/null
   log "  router-dns: done"
 }

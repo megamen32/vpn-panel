@@ -62,7 +62,8 @@ def fetch_haos_transport():
     inner=['ssh','-o','BatchMode=yes','-o','ConnectTimeout=6','haos',
            'docker','exec','app_00000000_bezrabotnyi_transparent_smart_edge',
            'cat','/data/singbox.json']
-    command=['/usr/bin/sudo','-n','-H','-u','vpnuser','/usr/bin/ssh',
+    user=render_configs.operator_text("portableHaosIntel.haosSshUser", env="BEZ_PORTABLE_HAOS_SSH_USER", required=True)
+    command=['/usr/bin/sudo','-n','-H','-u',user,'/usr/bin/ssh',
              '-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=7',
              'example.com']+inner
     p=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=18,check=True)
