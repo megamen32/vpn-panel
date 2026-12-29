@@ -1,5 +1,7 @@
 //! Takes the tunnel from the application, which alone may open one, and hands
 //! it over to the engine as an open file.
+use bez_core::policy::{android_tunnel, own_entrances};
+use serde_json::Value;
 use std::io::Write;
 use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -49,6 +51,27 @@ fn receive(socket: &UnixStream) -> Result<(String, Option<OwnedFd>), String> {
         let text = String::from_utf8_lossy(&words[..length as usize]);
         Ok((text.trim().to_owned(), file))
     }
+}
+/// What the engine reads: with the tunnel when it is asked for, and closed to
+/// the other programs of the phone.
+pub(super) fn engine(root: &Path, source: &Value, tunnel: bool) -> Result<Value, String> {
+    let password = std::env::var(bez_probes::PASSWORD).map_err(|_| "the engine has no password")?;
+    let control = root.join(own_entrances::CONTROL);
+    // The engine refuses a file that the previous one has left behind.
+    match std::fs::remove_file(&control) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
+        _ => {}
+    }
+    let wanted = if tunnel {
+        android_tunnel::engine(source)?
+    } else {
+        source.clone()
+    };
+    Ok(own_entrances::closed(
+        &wanted,
+        &password,
+        &control.to_string_lossy(),
+    ))
 }
 fn open(root: &Path) -> Result<OwnedFd, String> {
     let mut socket = UnixStream::connect(root.join(APPLICATION))

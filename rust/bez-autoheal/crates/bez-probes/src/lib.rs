@@ -55,6 +55,10 @@ pub trait ProbeExecutor: Send + Sync {
     async fn execute(&self, request: ProbeRequest) -> Result<ProbeObservation, ProbeError>;
 }
 
+/// Where the client leaves the password of the engine's proxies for the
+/// programs it starts. Only Android has one.
+pub const PASSWORD: &str = "BEZ_PROXY_PASSWORD";
+
 /// A real bounded probe adapter for the local Xray SOCKS inputs.
 ///
 /// The map is supplied by the owning runtime because candidate names and
@@ -64,6 +68,7 @@ pub trait ProbeExecutor: Send + Sync {
 pub struct SocksProbeExecutor {
     endpoints: Arc<BTreeMap<CandidateId, SocketAddr>>,
     xray_config: Option<std::path::PathBuf>,
+    password: Option<Arc<str>>,
     tls: TlsConnector,
 }
 
@@ -109,6 +114,7 @@ impl SocksProbeExecutor {
         Ok(Self {
             endpoints: Arc::new(endpoints),
             xray_config: None,
+            password: std::env::var(PASSWORD).ok().map(Arc::from),
             tls: TlsConnector::from(Arc::new(config)),
         })
     }
@@ -174,9 +180,10 @@ impl SocksProbeExecutor {
         candidate: &str,
         timeout_ms: u64,
     ) -> Result<u32, ProbeError> {
-        telegram_mtproto::probe_proxy(
+        telegram_mtproto::probe_closed_proxy(
             self.candidate_endpoint(candidate)?,
             telegram_mtproto::ProxyProtocol::Socks5,
+            self.password.as_deref(),
             timeout_ms,
         )
         .await
@@ -191,7 +198,7 @@ impl SocksProbeExecutor {
         let port = target
             .port_or_known_default()
             .ok_or(ProbeError::Failed(ErrorClass::Protocol))?;
-        socks5_connect(stream, host, port).await
+        socks5_connect(stream, host, port, self.password.as_deref()).await
     }
 
     async fn http_request(&self, request: &ProbeRequest) -> Result<(u16, u32), ProbeError> {
@@ -269,22 +276,40 @@ impl ProbeExecutor for SocksProbeExecutor {
     }
 }
 
+/// The name and the password as a SOCKS server wants them.
+fn socks5_account(user: &str, password: &str) -> Option<Vec<u8>> {
+    let field = |text: &str| Some([&[u8::try_from(text.len()).ok()?], text.as_bytes()].concat());
+    Some([vec![1], field(user)?, field(password)?].concat())
+}
+/// Sends the words and accepts only this answer.
+async fn socks5_say(
+    stream: &mut TcpStream,
+    words: &[u8],
+    expected: [u8; 2],
+) -> Result<(), ProbeError> {
+    stream.write_all(words).await.map_err(classify_io_error)?;
+    let mut answer = [0_u8; 2];
+    stream
+        .read_exact(&mut answer)
+        .await
+        .map_err(classify_io_error)?;
+    (answer == expected)
+        .then_some(())
+        .ok_or(ProbeError::Failed(ErrorClass::Protocol))
+}
 async fn socks5_connect(
     mut stream: TcpStream,
     host: &str,
     port: u16,
+    password: Option<&str>,
 ) -> Result<TcpStream, ProbeError> {
-    stream
-        .write_all(&[5, 1, 0])
-        .await
-        .map_err(classify_io_error)?;
-    let mut method = [0_u8; 2];
-    stream
-        .read_exact(&mut method)
-        .await
-        .map_err(classify_io_error)?;
-    if method != [5, 0] {
-        return Err(ProbeError::Failed(ErrorClass::Protocol));
+    if let Some(password) = password {
+        let account = socks5_account(bez_core::policy::own_entrances::USER, password)
+            .ok_or(ProbeError::Failed(ErrorClass::Protocol))?;
+        socks5_say(&mut stream, &[5, 1, 2], [5, 2]).await?;
+        socks5_say(&mut stream, &account, [1, 0]).await?;
+    } else {
+        socks5_say(&mut stream, &[5, 1, 0], [5, 0]).await?;
     }
     let host_bytes = host.as_bytes();
     if host_bytes.len() > u8::MAX as usize {
@@ -547,6 +572,34 @@ mod tests {
         assert!(observation.ok);
         assert_eq!(observation.generation, 3);
         server.await.expect("mock socks server");
+    }
+
+    #[tokio::test]
+    async fn a_closed_proxy_gets_the_name_and_the_password() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut greeting = [0_u8; 3];
+            stream.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, 2]);
+            stream.write_all(&[5, 2]).await.unwrap();
+            let mut account = [0_u8; 12];
+            stream.read_exact(&mut account).await.unwrap();
+            assert_eq!(&account, b"\x01\x03bez\x06secret");
+            stream.write_all(&[1, 0]).await.unwrap();
+            let mut request = [0_u8; 16];
+            stream.read_exact(&mut request).await.unwrap();
+            stream
+                .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 1])
+                .await
+                .unwrap();
+        });
+        let stream = TcpStream::connect(address).await.unwrap();
+        socks5_connect(stream, "a.example", 443, Some("secret"))
+            .await
+            .unwrap();
+        server.await.unwrap();
     }
 }
 

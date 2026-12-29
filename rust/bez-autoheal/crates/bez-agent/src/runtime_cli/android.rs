@@ -68,7 +68,17 @@ pub(crate) fn prepare() -> Result<()> {
     let trusted = root.join("authorities.pem");
     write_private(&trusted, authorities().as_bytes())?;
     std::env::set_var("CURL_CA_BUNDLE", trusted);
+    // Our own programs inherit it, and nobody else can read it.
+    if std::env::var_os(bez_probes::PASSWORD).is_none() {
+        std::env::set_var(bez_probes::PASSWORD, password()?);
+    }
     Ok(())
+}
+/// A new password of the engine's proxies for every start of the client.
+fn password() -> Result<String> {
+    let mut bytes = [0u8; 24];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// What still has a meaning here.

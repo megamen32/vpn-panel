@@ -155,13 +155,14 @@ async fn connect_http(mut stream: TcpStream, target: &str) -> Result<TcpStream, 
 async fn probe_target(
     endpoint: SocketAddr,
     protocol: ProxyProtocol,
+    password: Option<&str>,
     target: &str,
 ) -> Result<(), ProbeError> {
     let stream = TcpStream::connect(endpoint)
         .await
         .map_err(classify_io_error)?;
     let mut stream = match protocol {
-        ProxyProtocol::Socks5 => socks5_connect(stream, target, 443).await?,
+        ProxyProtocol::Socks5 => socks5_connect(stream, target, 443, password).await?,
         ProxyProtocol::HttpConnect => connect_http(stream, target).await?,
     };
     let (request, nonce) = fresh_request()?;
@@ -199,6 +200,15 @@ pub async fn probe_proxy(
     protocol: ProxyProtocol,
     timeout_ms: u64,
 ) -> Result<u32, ProbeError> {
+    probe_closed_proxy(endpoint, protocol, None, timeout_ms).await
+}
+/// The same through a SOCKS proxy that may ask for a password.
+pub(crate) async fn probe_closed_proxy(
+    endpoint: SocketAddr,
+    protocol: ProxyProtocol,
+    password: Option<&str>,
+    timeout_ms: u64,
+) -> Result<u32, ProbeError> {
     if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
         return Err(protocol_error());
     }
@@ -206,8 +216,8 @@ pub async fn probe_proxy(
     let deadline = started + Duration::from_millis(timeout_ms);
     tokio::time::timeout_at(deadline, async {
         tokio::try_join!(
-            probe_target(endpoint, protocol, TARGETS[0]),
-            probe_target(endpoint, protocol, TARGETS[1]),
+            probe_target(endpoint, protocol, password, TARGETS[0]),
+            probe_target(endpoint, protocol, password, TARGETS[1]),
         )?;
         Ok::<(), ProbeError>(())
     })
