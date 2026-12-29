@@ -600,7 +600,8 @@ pub(super) fn materialize(
 }
 pub(super) fn validate_config(root: &Path, value: &Value) -> Result<()> {
     let engine = engine_binary(root);
-    accepted(root, &engine, &["run", "-test", "-config"], value)?;
+    let read = bez_domain::xray_settings::for_engine(value.clone());
+    accepted(root, &engine, &["run", "-test", "-config"], &read)?;
     if cfg!(target_os = "macos") {
         if value["outbounds"]
             .as_array()
