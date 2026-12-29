@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+# Published checksums of downloaded programs look like tokens to this rule.
+[[rules]]
+id = "jfrog-identity-token"
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = ['''_SHA(?:256)?=[0-9a-f]{64}\b''']
