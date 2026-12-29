@@ -559,13 +559,14 @@
 
   .friend-rule{display:flex;align-items:flex-start;gap:10px;padding:6px 0;overflow-wrap:anywhere}
 .friend-rule input{flex:none;margin-top:4px}
+/* __BEZ_TUTORIAL_CSS__ */
 </style>
 </head>
 <body>
 <div class="shell">
   <aside>
     <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BezVPN</div></a><div class="local">На этом компьютере</div></div>
-    <nav class="primary-nav" aria-label="Разделы BezVPN"><a id="dashboard-link" href="#dashboard" aria-current="page">Главная</a><a id="settings-link" href="#settings">Настройки</a></nav>
+    <nav class="primary-nav" aria-label="Разделы BezVPN"><a id="dashboard-link" href="#dashboard" aria-current="page">Главная</a><a id="settings-link" href="#settings">Настройки</a><a id="tutorial-link" href="#site-check">Обучение</a></nav>
   </aside>
   <main>
     <header>
@@ -587,6 +588,7 @@
         <div class="fact"><span class="label">Сервер</span><span class="value" id="fact-endpoint">—</span></div>
       </div>
     </section>
+    <div id="tutorial" role="region" aria-label="Обучение" hidden><div aria-live="polite"><span class="mini-label" id="tutorial-count"></span><strong id="tutorial-title"></strong><p id="tutorial-text"></p></div><div class="controls"><button type="button" class="primary" id="tutorial-next">Дальше</button><button type="button" class="secondary" id="tutorial-close">Закрыть обучение</button></div></div>
     <section id="site-check"><h2>Как открывается сайт?</h2>
 <form id="site-form"><label for="site-address">Адрес сайта</label><div class="controls"><input type="text" inputmode="url" id="site-address" placeholder="youtube.com" autocomplete="off" autocapitalize="off" spellcheck="false" required><button class="secondary" type="submit">Проверить</button></div></form>
 <div id="site-answer" role="status" aria-live="polite"><strong id="site-route"></strong><p id="site-result" class="notice"></p></div>
@@ -3832,6 +3834,7 @@ setInterval(()=>{if (activePage === "advanced" && !document.hidden) refreshDiagn
 setInterval(()=>{if ((activePage === "advanced" || quickCheckAt) && !document.hidden) refreshAutoHeal();}, 5000);
 setInterval(()=>{if (activePage === "advanced" && !document.hidden) renewDesktopState();}, 5000);
 setInterval(()=>{if (updateView && activePage === "advanced" && !document.hidden) refreshUpdate();}, 5000);
+/* __BEZ_TUTORIAL_JS__ */
 </script>
 </body>
 </html>

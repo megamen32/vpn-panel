@@ -116,6 +116,15 @@ fn native_server_persists_real_settings_and_needs_no_engine_or_legacy_owner() {
     let session: Value = serde_json::from_str(&session).unwrap();
     let token = session["csrfToken"].as_str().unwrap();
     assert!(token.len() >= 32);
+    // The tutorial opens by itself once, whichever browser asks.
+    let tutorial = |server: &Server| server.request("GET", "/api/tutorial", None, &[]);
+    let done = Some(json!({"seen":true}));
+    assert_eq!(tutorial(&server), (200, "{\"seen\":false}".to_owned()));
+    let (status, _) = server.request("POST", "/api/tutorial", done.clone(), &[]);
+    assert_eq!(status, 403);
+    let (status, _) = server.request("POST", "/api/tutorial", done, &[("X-Bez-CSRF", token)]);
+    assert_eq!(status, 200);
+    assert_eq!(tutorial(&server), (200, "{\"seen\":true}".to_owned()));
     assert_ne!(token, "bootstrap-csrf");
     let (status, state) = server.request("GET", "/api/v1/state", None, &[]);
     assert_eq!(status, 200, "{state}");
