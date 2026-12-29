@@ -169,6 +169,12 @@ fn a_domain_in_an_own_group_is_not_taken_by_a_site_rule_of_the_author() {
         "site-routing.json",
         &json!({"schema":2,"siteOverrides":{},"groupOverrides":{"work":{"owned":true,"values":group}}}),
     );
+    // The panel has a group with the same ID and domain: that changes nothing.
+    write(
+        &root,
+        "recommended-policy.json",
+        &json!({"schema":2,"revision":"2026-12-01.1","sites":{"panel.example":"direct"},"groups":[group]}),
+    );
     let rules = json!({"work.example":"direct","new.example":"direct"});
     start_with(&root, author(), says(rules), fine).unwrap();
     assert_eq!(

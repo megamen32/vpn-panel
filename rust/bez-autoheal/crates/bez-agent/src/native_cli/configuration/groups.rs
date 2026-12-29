@@ -380,8 +380,10 @@ fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
             continue;
         }
         let values = entry["values"].as_object().ok_or("invalid group patch")?;
+        // Everything in a group that is theirs was put there by this person.
         let inherited = groups
             .get(id)
+            .filter(|_| entry["owned"] != true)
             .and_then(|group| group["domains"].as_array().cloned())
             .unwrap_or_default();
         if entry["owned"] == true {
