@@ -183,10 +183,10 @@ fn a_long_greeting_is_put_together_from_its_packets() {
 #[test]
 fn home_and_slot_addresses_are_never_watched() {
     for site in [
-        "192.168.1.5:443",
+        "10.77.0.20:443",
         "198.18.0.7:443",
         "203.0.113.1:443",
-        "100.100.1.1:443",
+        "100.64.77.20:443",
     ] {
         let mut play = Play::new().alive(0);
         for port in [5001, 5002] {
