@@ -37,6 +37,10 @@ fn author(decision: &Value) -> Author {
         Author::Default
     }
 }
+/// Whether the server of this group is left to the automatic choice.
+fn chosen_automatically(by_groups: bool, picked: &BTreeMap<String, String>, group: &str) -> bool {
+    by_groups && !picked.contains_key(group)
+}
 /// Everything about the site that the saved files tell.
 fn known(
     host: &SiteHost,
@@ -147,9 +151,13 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
     let policy = configuration::merged_site_policy(root)?;
     let target = decision["target"].as_str().unwrap_or_default();
     let group = group_tag(target, &policy);
-    let automatic = desktop.selected_endpoint.starts_with("auto");
+    // One pick for everything is in the configuration, a pick for a group is
+    // told to the engine, so only the first one replaces the question to it.
+    let by_groups = group_exits::automatic(&desktop.selected_endpoint);
+    let picked = group_exits::in_force(root, &config, &policy)?;
+    let automatic = chosen_automatically(by_groups, &picked, &group);
     let entrances = bez_probes::xray_config::probe_map(&config).unwrap_or_default();
-    let mut members = if automatic {
+    let mut members = if by_groups {
         autoheal::members_of(&config, &group)
     } else {
         // Chosen by hand, it still may be worth knowing that another is faster.
@@ -163,7 +171,7 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
     // The engine itself says where the site goes now.
     let selected = if !running || way(&decision) != Way::Vpn {
         None
-    } else if automatic {
+    } else if by_groups {
         autoheal::selected_route(root, target).ok().flatten()
     } else {
         Some(desktop.selected_endpoint.clone())
@@ -255,6 +263,14 @@ mod tests {
         let tag = group_tag("bez-egress-guard-claude", &policy);
         assert_eq!(tag, site_group_tag(&policy.groups[0]));
         assert_eq!(group_tag("bez-de", &policy), "bez-de");
+    }
+
+    #[test]
+    fn a_server_picked_for_the_group_is_the_choice_of_the_person() {
+        let picked = BTreeMap::from([("bez-user-claude".to_owned(), "fi".to_owned())]);
+        assert!(!chosen_automatically(true, &picked, "bez-user-claude"));
+        assert!(chosen_automatically(true, &picked, "bez-de"));
+        assert!(!chosen_automatically(false, &BTreeMap::new(), "bez-de"));
     }
 
     /// On the slow evening the rules named only the guard, never the group.
