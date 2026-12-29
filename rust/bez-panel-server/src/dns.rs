@@ -1,11 +1,12 @@
 use super::{health::valid_key, Store, UNAVAILABLE};
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use bez_platform::{
+    policy::follow::AuthorId,
     routing::*,
     smart_dns::{default_smart_dns_policy, smart_dns_mode_clients, SmartDnsClientInput},
 };
@@ -16,6 +17,8 @@ use sha2::{Digest, Sha256};
 mod admin;
 pub(crate) use admin::export;
 pub(super) use admin::{check, delivery, delivery_status, route};
+#[path = "dns_author.rs"]
+mod author;
 #[path = "dns_delivery.rs"]
 mod worker;
 pub(super) use worker::{lock, resume, save, write};
@@ -43,6 +46,9 @@ struct Protected {
     suffixes: Vec<String>,
 }
 
+fn revision(rules: &[RoutingRule]) -> Option<String> {
+    Some(hex::encode(Sha256::digest(serde_json::to_vec(rules).ok()?)))
+}
 fn normalized(input: Value, protected: &[String], lan: &OpenAiLanPolicy) -> Option<Policy> {
     let updated = input["updatedAt"].as_str().map(String::from);
     let source = match input.get("rules") {
@@ -73,7 +79,7 @@ fn normalized(input: Value, protected: &[String], lan: &OpenAiLanPolicy) -> Opti
     });
     let combined: Vec<_> = defaults.chain(kept).collect();
     let rules = normalize_routing_rules(&apply_open_ai_lan_policy(&combined, lan)).ok()?;
-    let revision = hex::encode(Sha256::digest(serde_json::to_vec(&rules).ok()?));
+    let revision = revision(&rules)?;
     Some(Policy {
         rules,
         revision,
@@ -109,8 +115,34 @@ pub(super) async fn read_policy(path: &std::path::Path) -> Result<Policy, Status
     Err(UNAVAILABLE)
 }
 
+/// Whose rules a home gateway puts above the common ones.
+#[derive(Deserialize)]
+pub(super) struct Home {
+    author: Option<String>,
+}
+/// Without shared rules the common ones stay. A question that failed is an
+/// error: the gateway then keeps the rules it has.
+async fn for_home(store: &Store, home: &Home, policy: Policy) -> Result<Policy, StatusCode> {
+    let Some(text) = &home.author else {
+        return Ok(policy);
+    };
+    let id = AuthorId::read(text).ok_or(StatusCode::BAD_REQUEST)?;
+    let shared = super::shared_policies::read(&store.db, &id).await?;
+    let Some(own) = shared.and_then(|publication| publication.policy) else {
+        return Ok(policy);
+    };
+    let rules =
+        normalize_routing_rules(&author::overlay(&policy.rules, &own)).map_err(|_| UNAVAILABLE)?;
+    Ok(Policy {
+        revision: revision(&rules).ok_or(UNAVAILABLE)?,
+        rules,
+        ..policy
+    })
+}
+
 pub(super) async fn sync(
     State(store): State<Store>,
+    Query(home): Query<Home>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     if !valid_key(&headers, store.health_key.as_deref()) {
@@ -120,7 +152,7 @@ pub(super) async fn sync(
         )
             .into_response());
     }
-    let policy = read_policy(&store.policy).await?;
+    let policy = for_home(&store, &home, read_policy(&store.policy).await?).await?;
     let rows = sqlx::query_as::<_, (String, String, String, String)>(
         "SELECT a.id::text,a.login,a.display_name,d.client_id FROM smart_dns_clients d
         JOIN accounts a ON a.id=d.account_id JOIN vpn_clients v ON v.account_id=a.id
