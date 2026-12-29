@@ -176,6 +176,10 @@ fn start(root: &Path) -> Result<()> {
     atomic_write(&root.join(ENGINE), format!("{pid}\n").as_bytes())
 }
 pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
+    ensure_remembering(root, &autoheal::Choices::new())
+}
+/// `before`: the servers of the engine that was stopped for this start.
+pub(super) fn ensure_remembering(root: &Path, before: &autoheal::Choices) -> Result<()> {
     progress::step(root, ProgressStage::Connecting);
     check_stop()?;
     let desktop = DesktopSnapshot::read(root)?;
@@ -196,7 +200,7 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
     }
     if fresh {
         // A server picked by hand needs no choice, and a round comes anyway.
-        let _ = autoheal::first_pick(root, &autoheal::Choices::new());
+        let _ = autoheal::first_pick(root, before);
     }
     Ok(())
 }
