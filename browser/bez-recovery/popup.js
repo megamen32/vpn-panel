@@ -1,9 +1,14 @@
+import { automaticNote, browserCard, linkProblem, repairMessage } from './popup-core.js';
+import { createHostsPanel } from './page-hosts-panel.js';
 import { siteMessage, siteModel } from './site-core.js';
 
 const automatic = document.querySelector('#automatic');
 const voice = document.querySelector('#voice');
+const more = document.querySelector('#more');
 chrome.scripting.getRegisteredContentScripts({ids:['voice']}).then(scripts => {
   voice.checked = scripts.length === 1;
+  // Only the Mac client can use it; elsewhere it is shown to be switched off.
+  void chrome.runtime.getPlatformInfo().then(({ os }) => { more.hidden = os !== 'mac' && !voice.checked; });
   voice.disabled = false;
   voice.onchange = async () => {
     voice.disabled = true;
@@ -19,8 +24,14 @@ const status = document.querySelector('#status');
 const connection = document.querySelector('#connection');
 const browserProxy = document.querySelector('#browser-proxy');
 const browserProxyStatus = document.querySelector('#browser-proxy-status');
-const siteNow = document.querySelector('#site-now');
-const siteButtons = document.querySelector('#site-buttons');
+const browserSection = document.querySelector('#browser-card');
+const browserTitle = document.querySelector('#browser-title');
+const automaticHint = document.querySelector('#automatic-note');
+const connectionRow = document.querySelector('#connection-row');
+const siteLabel = document.querySelector('#site-label');
+const siteWay = document.querySelector('#site-way');
+const siteDetail = document.querySelector('#site-detail');
+const siteChoice = document.querySelector('#site-choice');
 const siteCountryRow = document.querySelector('#site-country-row');
 const siteCountry = document.querySelector('#site-country');
 const siteNote = document.querySelector('#site-message');
@@ -29,77 +40,36 @@ let siteAnswer = null;
 let siteBusy = false;
 let tabId = -1;
 let busy = false;
-let canDisableProxy = false;
+let enableProxy = false;
+let bypass = false;
+let hosts = null;
 
-const messages = {
-  unobserved: 'Пока нет подходящей ошибки. После установки расширения откройте нужную страницу заново.',
-  loading: 'Страница загружается. При сетевой ошибке проверим доступ через VPN.',
-  loaded: 'Основной запрос страницы завершён. Восстановление не требуется.',
-  failed: 'Не удалось загрузить страницу. Можно проверить доступ через VPN.',
-  probing: 'BezVPN сравнивает доступ напрямую и через VPN…',
-  checking: 'VPN помог. Проверяем, что вкладка всё ещё открыта на этой странице…',
-  retrying: 'Временное правило сохранено. Повторяем загрузку один раз…',
-  recovered: 'Повторный запрос завершён. Домен использует временное правило BezVPN.',
-  ready_to_retry: 'VPN помог, правило сохранено. Можно обновить эту страницу.',
-  direct_available: 'Сайт отвечает напрямую. Добавлять правило VPN не нужно.',
-  proxy_failed: 'Проверка через VPN тоже не прошла. Правило не добавлено.',
-  disabled: 'BezVPN не разрешил автоматическое правило. Включите профиль Smart и «Пробовать недоступные сайты через VPN»; проверьте свои правила «Напрямую» и «Блокировать».',
-  disconnected: 'Для режима «Локальный прокси» подключите Chrome к BezVPN кнопкой выше. В клиенте должны быть включены профиль Smart и «Пробовать недоступные сайты через VPN».',
-  browser_proxy_unavailable: 'Подключение Chrome к BezVPN не подтверждено. Проверьте состояние подключения выше; автоматический повтор остановлен.',
-  browser_proxy_changed: 'Настройка подключения Chrome изменилась. Автоматический повтор отменён; после проверки подключения откройте страницу заново.',
-  busy: 'Клиент занят другой проверкой. Попробуйте чуть позже.',
-  unsupported: 'Эту ошибку или адрес автоматическое восстановление не обрабатывает.',
-  invalid_request: 'Клиент отклонил запрос. Проверьте версии BezVPN и расширения.',
-  invalid_reply: 'Ответ клиента не прошёл проверку. Страница не перезагружена.',
-  error: 'Клиент не смог завершить проверку. Страница не перезагружена.',
-  native_unavailable: 'Нет связи с BezVPN. Включите интеграцию с браузером в клиенте.',
-  interrupted: 'Предыдущая проверка была прервана. Откройте страницу заново для новой попытки.',
-  background_pending: 'Проверка продолжается в клиенте. Автоперезагрузка этой вкладки отменена; дождитесь результата.',
-  finished_no_retry: 'Клиент ответил после тайм-аута. Автоперезагрузка отменена; откройте страницу самостоятельно.',
-  cooldown: 'Этот домен недавно проверяли. Следующая проверка доступна через несколько минут.',
-  rate_limited: 'Много проверок подряд. Подождите минуту и попробуйте снова.',
-  page_changed: 'Состояние вкладки изменилось. Автоматическая перезагрузка отменена.',
-  retry_failed: 'Повторная загрузка не удалась. Автоматических повторов больше не будет.',
-  route_expired: 'Срок временного правила истёк. Откройте страницу заново для новой проверки.',
-  storage_unavailable: 'Не удалось сохранить состояние расширения. Автоматические действия остановлены.',
-};
-
-const proxyMessages = {
-  off: 'Выключено. В режиме «Локальный прокси» эта кнопка подключает браузер к BezVPN.',
-  enabling: 'Подключаем этот профиль Chrome и проверяем применённую настройку…',
-  disabling: 'Убираем настройку BezVPN из этого профиля Chrome…',
-  checking: 'Проверяем подключение Chrome и доступность клиента…',
-  ready: 'Chrome подключён к BezVPN. Для сайтов действуют правила профиля Smart.',
-  blocked: 'Прокси управляется другим расширением или политикой Chrome. Подключение BezVPN не подтверждено.',
-  changed: 'Настройка Chrome отличается от проверенной. Отключите настройку BezVPN, затем подключите снова, если хотите её восстановить.',
-  unavailable: 'Локальный клиент недоступен или не готов. Если настройка Chrome уже включена, она сохранена. «Отключить» вернёт обычную настройку подключения.',
-  storage_unavailable: 'Не удалось сохранить состояние. Подключение не подтверждено; кнопкой «Отключить» можно убрать настройку этого расширения.',
-};
-
-const QUIET = new Set(['unobserved', 'loading', 'loaded']);
+function say(element, text) {
+  element.textContent = text;
+  element.hidden = !text;
+}
 
 function renderSite() {
   const { site, status: result, host: name } = siteAnswer;
-  const model = siteModel(site);
+  const model = siteModel(site, bypass);
+  const usable = result !== 'no_site';
   if (name) host.textContent = name;
-  siteNow.textContent = siteBusy ? 'Меняем маршрут и обновляем страницу…' : result === 'no_site' ? 'Для этой страницы маршрут не выбирается.' : model.now;
-  siteNow.hidden = !siteNow.textContent;
-  siteButtons.replaceChildren(...model.buttons.map(({ choice, label }) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = label;
-    button.dataset.choice = choice;
-    button.disabled = siteBusy;
-    return button;
-  }));
+  siteLabel.hidden = !usable || !model.way || site?.running === false || siteBusy;
+  say(siteWay, siteBusy ? 'Меняем путь…' : model.way);
+  siteWay.dataset.way = siteBusy || bypass || !site?.running ? '' : site.route;
+  say(siteDetail, siteBusy ? '' : usable ? model.detail : 'Для этой страницы путь не выбирается.');
+  siteChoice.hidden = !model.button;
+  siteChoice.disabled = siteBusy;
+  siteChoice.textContent = model.button?.label ?? '';
+  siteChoice.dataset.choice = model.button?.choice ?? '';
+  hosts.site(name, site?.route);
   siteCountryRow.hidden = model.countries.length === 0;
   siteCountry.disabled = siteBusy;
-  siteCountry.replaceChildren(new Option('Любая', ''), ...model.countries.map(row => new Option(`Только ${row.label}`, row.code)));
+  siteCountry.replaceChildren(new Option(site?.route === 'direct' ? 'Своя, без VPN' : 'Любая', ''), ...model.countries.map(row => new Option(`Только ${row.label}`, row.code)));
   siteCountry.value = model.country;
   siteReset.hidden = !model.canReset;
   siteReset.disabled = siteBusy;
-  siteNote.textContent = siteBusy || result === 'no_site' ? '' : siteMessage(result, site);
-  siteNote.hidden = !siteNote.textContent;
+  say(siteNote, siteBusy || !usable ? '' : siteMessage(result, site, siteAnswer.choice));
 }
 
 async function loadSite() {
@@ -120,8 +90,9 @@ async function chooseSite(choice) {
   try { answer = await send({ type: 'choose_site', host: siteAnswer.host, choice }); }
   catch { answer = { ...siteAnswer, status: 'error' }; }
   // A refusal without a view leaves the last known route on the screen.
-  siteAnswer = { ...answer, site: answer.site ?? siteAnswer.site };
+  siteAnswer = { ...answer, site: answer.site ?? siteAnswer.site, choice: answer.status === 'ready' ? choice : undefined };
   siteBusy = false;
+  if (answer.status === 'ready') hosts.forget();
   renderSite();
 }
 
@@ -130,25 +101,26 @@ function render(view) {
   automatic.checked = view.automatic === true;
   automatic.disabled = busy;
   if (!siteAnswer?.host) host.textContent = view.host || 'Текущая вкладка';
-  // The route above says enough about a page that simply opened.
-  status.hidden = QUIET.has(view.status);
-  status.textContent = messages[view.status] || 'Проверка не завершена. Откройте страницу заново.';
+  say(status, repairMessage(view.status));
   repair.disabled = busy || !view.canRepair;
   // A chosen route does the same and for good, so one button is enough.
   repair.hidden = !view.canRepair || (Boolean(siteAnswer?.site) && view.status !== 'ready_to_retry');
-  const proxy = view.browserProxy;
-  canDisableProxy = proxy?.canDisable === true || proxy?.enabled === true;
-  browserProxy.textContent = canDisableProxy ? 'Отключить Chrome от BezVPN' : 'Подключить Chrome к BezVPN';
-  browserProxy.disabled = busy;
-  browserProxyStatus.textContent = proxyMessages[proxy?.status] || 'Не удалось проверить настройку Chrome. Нажмите «Проверить».';
-  const client = view.connection;
-  if (client?.status === 'unsupported') {
-    connection.textContent = 'Восстановление браузера в этой версии BezVPN доступно на macOS.';
-  } else if (['ready', 'disabled', 'disconnected'].includes(client?.status)) {
-    connection.textContent = !client.enabled ? 'BezVPN доступен. Включите в клиенте профиль Smart и «Пробовать недоступные сайты через VPN».' : !client.connected ? 'Подключение браузера не подтверждено. Проверьте «Chrome через BezVPN» выше или выбранный режим клиента.' : 'BezVPN подключён';
-  } else {
-    connection.textContent = 'В BezVPN включите интеграцию с браузером, затем нажмите «Проверить».';
+  const running = siteAnswer?.site?.running;
+  const card = browserCard(view.browserProxy, view.connection, running);
+  browserSection.hidden = !card;
+  if (bypass !== (card?.bypass === true)) {
+    bypass = !bypass;
+    if (siteAnswer && !siteBusy) renderSite();
   }
+  browserTitle.textContent = card?.title ?? '';
+  browserProxyStatus.textContent = card?.text ?? '';
+  browserProxy.hidden = !card?.button;
+  browserProxy.textContent = card?.button?.label ?? '';
+  browserProxy.disabled = busy;
+  enableProxy = card?.button?.enable === true;
+  say(automaticHint, automaticNote(view.connection));
+  say(connection, linkProblem(view.connection));
+  connectionRow.hidden = connection.hidden;
 }
 
 const send = message => chrome.runtime.sendMessage({ ...message, tabId });
@@ -161,27 +133,25 @@ async function action(message) {
   refresh.disabled = true;
   browserProxy.disabled = true;
   try { const view = await send(message); busy = false; render(view); }
-  catch { status.textContent = 'Расширение недоступно. Закройте и снова откройте эту панель.'; }
+  catch { say(status, 'Расширение не отвечает. Закройте и снова откройте это окно.'); }
   finally { busy = false; automatic.disabled = false; refresh.disabled = false; browserProxy.disabled = false; }
 }
 
 automatic.addEventListener('change', () => { void action({ type: 'set_automatic', value: automatic.checked }); });
 repair.addEventListener('click', () => { void action({ type: 'repair_tab' }); });
 refresh.addEventListener('click', () => { void action({ type: 'connection' }); });
-browserProxy.addEventListener('click', () => { void action({ type: 'set_browser_proxy', value: !canDisableProxy }); });
+browserProxy.addEventListener('click', () => { void action({ type: 'set_browser_proxy', value: enableProxy }); });
 
-siteButtons.addEventListener('click', event => {
-  const choice = event.target.closest('[data-choice]')?.dataset.choice;
-  if (choice) void chooseSite(choice);
-});
+siteChoice.addEventListener('click', () => { if (siteChoice.dataset.choice) void chooseSite(siteChoice.dataset.choice); });
 siteCountry.addEventListener('change', () => { void chooseSite(siteCountry.value ? `only-${siteCountry.value}` : 'proxy'); });
 siteReset.addEventListener('click', () => { void chooseSite('default'); });
 
 async function start() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tabs[0]?.id ?? -1;
+  hosts = createHostsPanel(tabId, send);
   render(await send({ type: 'get_view' }));
-  void loadSite().catch(() => { siteNow.textContent = 'Не удалось узнать маршрут сайта.'; });
+  void loadSite().catch(() => { say(siteWay, ''); say(siteDetail, 'Не удалось узнать маршрут сайта.'); });
   const siteTimer = setInterval(() => {
     // Waiting for another change or for the country to be seen from outside.
     if (siteAnswer?.changing || siteAnswer?.site?.exitConfirmed === false) void loadSite().catch(() => {});
@@ -194,4 +164,4 @@ async function start() {
   window.addEventListener('pagehide', () => clearInterval(timer), { once: true });
 }
 
-void start().catch(() => { status.textContent = 'Не удалось прочитать состояние вкладки. Откройте панель снова.'; });
+void start().catch(() => { say(status, 'Не удалось прочитать вкладку. Откройте окно снова.'); });

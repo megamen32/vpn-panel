@@ -457,17 +457,20 @@ pub(super) fn enabled(config: &Value) -> bool {
                 .is_some_and(|tag| tag.starts_with(GUARD_PREFIX))
         })
 }
+/// The person's direct sites that a guarded group would otherwise hold.
+pub(super) const GUARDED_DIRECT: &str = "bez-site-direct-guarded";
 pub(super) fn materialize_guards(
     config: &mut Value,
     policy: &bez_platform::policy::site_rules::SitePolicy,
 ) -> Result<()> {
+    use bez_platform::policy::site_rules::{domain_in_scope, SiteRoute};
     let rules = config["routing"]["rules"]
         .as_array_mut()
         .ok_or("missing rules")?;
     rules.retain(|rule| {
         !rule["ruleTag"]
             .as_str()
-            .is_some_and(|tag| tag.starts_with(GUARD_PREFIX))
+            .is_some_and(|tag| tag.starts_with(GUARD_PREFIX) || tag == GUARDED_DIRECT)
     });
     let balancers = config["routing"]["balancers"]
         .as_array_mut()
@@ -511,7 +514,26 @@ pub(super) fn materialize_guards(
                 && tag != "bez-dns-no-host"
         })
         .unwrap_or(rules.len());
+    // A site the person sends directly leaves its group. The rule for direct
+    // sites stands lower, where the guard would have taken the site already.
+    // Its tag is another one: the engine refuses rules with equal tags.
+    let own = policy
+        .sites
+        .iter()
+        .filter(|(host, route)| {
+            **route == SiteRoute::Direct
+                && groups
+                    .iter()
+                    .any(|g| g.domains.iter().any(|d| domain_in_scope(host, d)))
+        })
+        .map(|(host, _)| format!("full:{}", host.as_str()))
+        .collect::<Vec<_>>();
     let mut guards = Vec::new();
+    if !own.is_empty() {
+        guards.push(
+            json!({"ruleTag":GUARDED_DIRECT,"type":"field","domain":own,"outboundTag":"direct"}),
+        );
+    }
     for group in groups {
         let tag = format!("{GUARD_PREFIX}{}", group.id);
         let domains = group

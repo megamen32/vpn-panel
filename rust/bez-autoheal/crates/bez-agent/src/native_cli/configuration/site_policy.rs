@@ -492,9 +492,21 @@ pub(super) fn apply_recommendations(
 }
 pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<Value> {
     let host = sites::site_host(address)?;
-    let config: Value =
-        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
-    let policy = merged_site_policy(root)?;
+    route_of(&running_config(root)?, &merged_site_policy(root)?, &host)
+}
+pub(in crate::native_cli) fn running_config(root: &Path) -> Result<Value> {
+    Ok(serde_json::from_slice(&read_file(
+        &root.join("config.json"),
+        MAX_FILE,
+        false,
+    )?)?)
+}
+/// The way of one site through a compiled configuration.
+pub(in crate::native_cli) fn route_of(
+    config: &Value,
+    policy: &sites::SitePolicy,
+    host: &sites::SiteHost,
+) -> Result<Value> {
     let mut rules = Vec::new();
     let mut evidence = Vec::new();
     for (index, row) in config["routing"]["rules"]
@@ -577,7 +589,7 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
             group: target
                 .and_then(|tag| match guarded {
                     Some(id) => policy.groups.iter().find(|group| group.id == id),
-                    None => sites::site_group_preferences(&policy, tag),
+                    None => sites::site_group_preferences(policy, tag),
                 })
                 .map(|group| group.name.clone()),
             has_unsupported_conditions: row
@@ -599,12 +611,15 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
         },
         rules,
     };
-    let result = sites::site_decision(&host, &sites::SitePolicy::default(), &profile);
+    let result = sites::site_decision(host, &sites::SitePolicy::default(), &profile);
     let mut decision = serde_json::to_value(&result)?;
     if let Some((number, tag, selector)) = result.matched_index.map(|i| evidence[i]) {
         decision["matchedRule"] =
             json!({"number":number,"selector":selector,"fallback":selector.is_none(),"tag":tag});
-        if matches!(tag, "bez-site-direct" | "bez-site-proxy") {
+        if matches!(
+            tag,
+            "bez-site-direct" | "bez-site-proxy" | egress::GUARDED_DIRECT
+        ) {
             decision["source"] = json!("site");
             decision["overrideRoute"] = decision["mode"].clone();
         }

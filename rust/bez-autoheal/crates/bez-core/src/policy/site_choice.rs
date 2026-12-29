@@ -23,7 +23,7 @@ pub enum SiteChoice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChoiceError {
-    /// Another group decides about this site; it is changed in the client.
+    /// The country of this site belongs to a group; it is changed in the client.
     Held(String),
     NotACountry,
 }
@@ -78,8 +78,8 @@ pub fn chosen_country(policy: &SitePolicy, host: &SiteHost) -> Option<ExitCountr
     })
 }
 
-/// A group whose exit check stands before every other rule for this site, so a
-/// choice for the site alone would be saved and change nothing.
+/// A group that lets this site out only through a checked country. The person
+/// can still send the site directly; another country is chosen for the group.
 pub fn held_by<'a>(policy: &'a SitePolicy, host: &SiteHost) -> Option<&'a SiteGroup> {
     policy
         .groups
@@ -99,8 +99,9 @@ pub fn choose(
     host: &SiteHost,
     choice: SiteChoice,
 ) -> Result<SitePolicy, ChoiceError> {
-    if let Some(group) = held_by(policy, host) {
-        return Err(ChoiceError::Held(group.name.clone()));
+    let held = held_by(policy, host).map(|group| group.name.clone());
+    if let (Some(name), SiteChoice::Only(_)) = (&held, choice) {
+        return Err(ChoiceError::Held(name.clone()));
     }
     let mut next = policy.clone();
     for group in &mut next.groups {
@@ -113,6 +114,8 @@ pub fn choose(
         SiteChoice::Direct => {
             next.sites.insert(host.clone(), SiteRoute::Direct);
         }
+        // The group already leads through the VPN and checks the exit.
+        SiteChoice::Proxy if held.is_some() => {}
         SiteChoice::Proxy => {
             next.sites.insert(host.clone(), SiteRoute::Proxy);
         }
@@ -148,6 +151,18 @@ pub fn choose(
     Ok(next)
 }
 
+/// One choice for several sites, saved together or not at all.
+pub fn choose_all(
+    policy: &SitePolicy,
+    recommended: &SitePolicy,
+    hosts: &[SiteHost],
+    choice: SiteChoice,
+) -> Result<SitePolicy, ChoiceError> {
+    hosts.iter().try_fold(policy.clone(), |next, host| {
+        choose(&next, recommended, host, choice)
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Country {
     pub code: &'static str,
@@ -166,7 +181,7 @@ pub struct SiteView {
     pub country: Option<&'static str>,
     /// The choice was made by the person and can be taken back.
     pub chosen: bool,
-    /// The name of the group that alone decides about this site.
+    /// The group that checks the country of this site on its way through the VPN.
     pub held: Option<String>,
     /// Whether the chosen country has been seen from outside.
     pub exit_confirmed: Option<bool>,
@@ -281,7 +296,26 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_that_would_change_nothing_is_refused() {
+    fn a_checked_site_goes_directly_or_back_to_its_group() {
+        let none = SitePolicy::default();
+        let american = after(&none, "a.org", SiteChoice::Only(ExitCountry::Us));
+        let direct = after(&american, "mail.a.org", SiteChoice::Direct);
+        assert_eq!(direct.sites[&host("mail.a.org")], SiteRoute::Direct);
+        assert_eq!(direct.groups, american.groups);
+        assert_eq!(after(&direct, "mail.a.org", SiteChoice::Proxy), american);
+        assert_eq!(after(&direct, "mail.a.org", SiteChoice::Default), american);
+    }
+
+    #[test]
+    fn many_sites_get_one_choice() {
+        let none = SitePolicy::default();
+        let hosts = [host("a.org"), host("b.org")];
+        let next = choose_all(&none, &none, &hosts, SiteChoice::Proxy).unwrap();
+        assert!(hosts.iter().all(|h| next.sites[h] == SiteRoute::Proxy));
+    }
+
+    #[test]
+    fn a_country_of_another_group_is_refused() {
         let american = after(
             &SitePolicy::default(),
             "a.org",
@@ -291,7 +325,7 @@ mod tests {
             &american,
             &SitePolicy::default(),
             &host("mail.a.org"),
-            SiteChoice::Direct,
+            SiteChoice::Only(ExitCountry::De),
         );
         assert_eq!(refused, Err(ChoiceError::Held("Только США".into())));
 

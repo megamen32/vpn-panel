@@ -3726,7 +3726,7 @@ function browserHealStatus(data, host, enabled) {
   if (!enabled) return "Выключено: BezVPN не добавляет правила для недоступных сайтов.";
   if (!data.running) return "Начнёт работать, когда BezVPN подключится.";
   if (data.routing?.mode !== "smart") return "Работает только в профиле Smart, а сейчас выбран другой. Поменять его можно в расширенных настройках.";
-  if (data.connection === "local") return "Сейчас браузер идёт мимо BezVPN. Нажмите на значок расширения в Chrome и выберите «Подключить Chrome к BezVPN».";
+  if (data.connection === "local") return "Сейчас браузер идёт мимо BezVPN. Нажмите на значок расширения в Chrome и выберите «Подключить этот Chrome».";
   return "Работает при любом способе подключения, пока выбран профиль Smart.";
 }
 /** Pure: the steps are open while the extension is missing, later only if asked for. */

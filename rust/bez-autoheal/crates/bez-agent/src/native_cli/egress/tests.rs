@@ -1,4 +1,5 @@
 use super::*;
+use bez_platform::policy::site_rules::{SiteHost, SiteRoute};
 fn policy() -> bez_platform::policy::site_rules::SitePolicy {
     serde_json::from_value(json!({"sites":{},"groups":[{"id":"claude","enabled":true,"name":"Claude","domains":["claude.ai"],"country":"any","strategy":"leastping","egressGuard":{"denyCountries":["RU"],"unknown":"block"}}]})).unwrap()
 }
@@ -25,6 +26,28 @@ fn guards_precede_direct_but_allow_private_canary_and_start_blocked() {
     )
     .unwrap();
     assert!(!enabled(&config));
+}
+#[test]
+fn a_site_the_person_sends_directly_leaves_its_guarded_group() {
+    let mut policy = policy();
+    for (site, route) in [
+        ("cdn.claude.ai", SiteRoute::Direct),
+        ("claude.ai", SiteRoute::Proxy),
+        ("example.org", SiteRoute::Direct),
+    ] {
+        policy.sites.insert(SiteHost::parse(site).unwrap(), route);
+    }
+    let mut config = json!({"outbounds":[{"tag":"direct","protocol":"freedom"}],
+        "routing":{"balancers":[],"rules":[{"ruleTag":"bez-api","outboundTag":"api"}]}});
+    // Twice: a second build must not add the rule again.
+    materialize_guards(&mut config, &policy).unwrap();
+    materialize_guards(&mut config, &policy).unwrap();
+    let rules = config["routing"]["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 4);
+    assert_eq!(rules[1]["ruleTag"], GUARDED_DIRECT);
+    assert_eq!(rules[1]["domain"], json!(["full:cdn.claude.ai"]));
+    assert_eq!(rules[1]["outboundTag"], "direct");
+    assert_eq!(rules[2]["network"], "udp");
 }
 #[test]
 fn materializer_rejects_reserved_blocker_collision_and_duplicate() {

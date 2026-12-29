@@ -12,25 +12,42 @@
     <main>
       <section class="card" aria-labelledby="host">
         <h2 id="host">Текущая вкладка</h2>
-        <p id="site-now" role="status" aria-live="polite">Узнаём маршрут сайта…</p>
-        <div id="site-buttons"></div>
+        <div role="status" aria-live="polite">
+          <p id="site-label" class="hint">Сейчас сайт открывается</p>
+          <p id="site-way">Узнаём…</p>
+          <p id="site-detail" hidden></p>
+        </div>
+        <button id="site-choice" type="button" class="main" hidden></button>
         <label id="site-country-row" class="setting" hidden><span>Страна выхода</span><select id="site-country"></select></label>
         <p id="site-message" class="hint" role="status" aria-live="polite" hidden></p>
         <button id="site-reset" type="button" class="link" hidden>Убрать моё правило</button>
-        <p id="status" role="status" aria-live="polite">Проверяем состояние…</p>
-        <button id="repair" type="button" disabled hidden>Попробовать через VPN</button>
+        <p id="status" role="status" aria-live="polite" hidden></p>
+        <button id="repair" type="button" class="main" disabled hidden>Попробовать через VPN</button>
       </section>
-      <section class="card" aria-labelledby="browser-title">
-        <h2 id="browser-title">Chrome через BezVPN</h2>
-        <p id="browser-proxy-status" role="status" aria-live="polite">Проверяем настройку Chrome…</p>
-        <button id="browser-proxy" type="button" disabled>Подключить Chrome к BezVPN</button>
-        <p class="hint">Подключает этот профиль Chrome к локальному клиенту. Маршруты выбирает профиль Smart.</p>
+      <section id="browser-card" class="card" aria-labelledby="browser-title" hidden>
+        <h2 id="browser-title"></h2>
+        <p id="browser-proxy-status" role="status" aria-live="polite"></p>
+        <button id="browser-proxy" type="button" class="plain" hidden></button>
       </section>
-      <label class="setting" for="automatic"><span>Пробовать VPN автоматически</span><input id="automatic" type="checkbox" role="switch" disabled></label>
-      <p class="hint">Если VPN помогает, BezVPN один раз обновит страницу и сохранит временное правило.</p>
-      <div class="connection"><span id="connection" role="status">Проверяем связь с BezVPN…</span><button id="refresh" type="button" class="link">Проверить</button></div>
-      <label class="setting"><span>Claude Voice (Mac)</span><input id="voice" type="checkbox" disabled></label>
-      <p class="privacy">Разрешить на claude.ai передачу адресов звонка и временного ключа ICE в BezVPN. После изменения перезагрузите вкладку. Cookies и данные форм остаются в браузере.</p>
+      <section id="hosts-card" class="card" aria-labelledby="hosts-title" hidden>
+        <h2 id="hosts-title">Другие домены страницы</h2>
+        <p class="hint">Страница берёт с них картинки, видео и скрипты. Если что-то не грузится, смените путь и здесь.</p>
+        <button id="hosts-open" type="button" class="plain">Показать домены</button>
+        <div id="hosts-panel" hidden>
+          <ul id="hosts-list"></ul>
+          <p id="hosts-message" class="hint" role="status" aria-live="polite" hidden></p>
+          <button id="hosts-follow" type="button" class="plain" hidden></button>
+          <button id="hosts-reload" type="button" class="link">Обновить страницу и посмотреть заново</button>
+        </div>
+      </section>
+      <div id="connection-row" class="connection" hidden><span id="connection" role="status"></span><button id="refresh" type="button" class="link">Проверить</button></div>
+      <label class="setting" for="automatic"><span>Если сайт не открылся, пробовать VPN</span><input id="automatic" type="checkbox" role="switch" disabled></label>
+      <p id="automatic-note" class="hint" hidden></p>
+      <details id="more" hidden>
+        <summary>Дополнительно</summary>
+        <label class="setting"><span>Голос Claude через VPN</span><input id="voice" type="checkbox" role="switch" disabled></label>
+        <p class="hint">Включите, если на claude.ai не соединяется голосовой разговор, и обновите вкладку. Расширение передаст BezVPN адреса звонка и его временный ключ.</p>
+      </details>
     </main>
   </body>
 </html>

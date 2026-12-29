@@ -1,7 +1,8 @@
-//! The route of the site in front of the person, read and changed from Chrome.
+//! The routes of the site in front of the person and of the names its page asks,
+//! read and changed from Chrome.
 use super::*;
 use bez_core::policy::site_choice::{
-    choose, site_view, ChoiceError, CurrentRoute, SiteChoice, SiteView,
+    choose_all, site_view, ChoiceError, CurrentRoute, SiteChoice, SiteView,
 };
 
 fn exit_confirmed(root: &Path, group: &str) -> bool {
@@ -13,43 +14,54 @@ fn exit_confirmed(root: &Path, group: &str) -> bool {
             .any(|row| row["id"] == group && row["state"] == "allowed")
     })
 }
-fn view(root: &Path, host: &SiteHost) -> Result<SiteView> {
-    let decision = configuration::route_check(root, host.as_str())?;
-    Ok(site_view(
-        &configuration::merged_site_policy(root)?,
-        &configuration::recommended_site_policy(root)?,
-        host,
-        CurrentRoute {
-            route: decision["route"].as_str().unwrap_or("conditional"),
-            group: decision["group"].as_str(),
-            running: snapshot_at(root)?["running"] == true,
-        },
-        &exit_countries(&route_catalog::status(root)?),
-        |group| exit_confirmed(root, group),
-    ))
+/// The files are read once for all the names.
+fn views(root: &Path, hosts: &[SiteHost]) -> Result<Vec<SiteView>> {
+    let config = configuration::running_config(root)?;
+    let policy = configuration::merged_site_policy(root)?;
+    let recommended = configuration::recommended_site_policy(root)?;
+    let running = snapshot_at(root)?["running"] == true;
+    let exits = exit_countries(&route_catalog::status(root)?);
+    hosts
+        .iter()
+        .map(|host| {
+            let decision = configuration::route_of(&config, &policy, host)?;
+            Ok(site_view(
+                &policy,
+                &recommended,
+                host,
+                CurrentRoute {
+                    route: decision["route"].as_str().unwrap_or("conditional"),
+                    group: decision["group"].as_str(),
+                    running,
+                },
+                &exits,
+                |group| exit_confirmed(root, group),
+            ))
+        })
+        .collect()
 }
-pub(super) fn apply(root: &Path, host: &str, choice: Option<SiteChoice>) -> Result<Reply> {
-    let host = SiteHost::parse(host)?;
+/// Saves the choice, if there is one, and tells how it went.
+fn change(root: &Path, hosts: &[SiteHost], choice: Option<SiteChoice>) -> Result<Status> {
     let Some(choice) = choice else {
-        return Ok(Reply::new(Status::Ready).with_site(view(root, &host)?));
+        return Ok(Status::Ready);
     };
     if check_stop().is_err() {
-        return Ok(Reply::new(Status::Disabled).with_site(view(root, &host)?));
+        return Ok(Status::Disabled);
     }
     {
         let Some(_lock) = RuntimeLock::try_acquire(root)? else {
-            return Ok(Reply::new(Status::Busy));
+            return Ok(Status::Busy);
         };
         configuration::recover_heal_transaction(root, true)?;
         let policy = configuration::merged_site_policy(root)?;
         let recommended = configuration::recommended_site_policy(root)?;
-        match choose(&policy, &recommended, &host, choice) {
+        match choose_all(&policy, &recommended, hosts, choice) {
             Ok(next) => {
                 configuration::write_site_policy(root, &serde_json::to_value(next)?)?;
             }
             // The view names the group that decides.
             Err(ChoiceError::Held(_) | ChoiceError::NotACountry) => {
-                return Ok(Reply::new(Status::Unsupported).with_site(view(root, &host)?));
+                return Ok(Status::Unsupported);
             }
         }
     }
@@ -58,7 +70,24 @@ pub(super) fn apply(root: &Path, host: &str, choice: Option<SiteChoice>) -> Resu
         // the next tick; an answer that is late is told as "not confirmed yet".
         let _ = egress::reconcile_committing_under_runtime_lock(root);
     }
-    Ok(Reply::new(Status::Ready).with_site(view(root, &host)?))
+    Ok(Status::Ready)
+}
+pub(super) fn apply_all(
+    root: &Path,
+    hosts: &[SiteHost],
+    choice: Option<SiteChoice>,
+) -> Result<Reply> {
+    Ok(match change(root, hosts, choice)? {
+        Status::Busy => Reply::new(Status::Busy),
+        status => Reply::new(status).with_sites(views(root, hosts)?),
+    })
+}
+pub(super) fn apply(root: &Path, host: &str, choice: Option<SiteChoice>) -> Result<Reply> {
+    let hosts = [SiteHost::parse(host)?];
+    Ok(match change(root, &hosts, choice)? {
+        Status::Busy => Reply::new(Status::Busy),
+        status => Reply::new(status).with_site(views(root, &hosts)?.remove(0)),
+    })
 }
 
 #[cfg(test)]
