@@ -12,6 +12,7 @@ test("support shares only the bounded product vocabulary and minimized status",(
   assert.ok(!Object.keys(BEZ_SUPPORT).some(k=>/^(shell|exec|script|upgrade|hosts|file)(-|$)/.test(k)));
   const state={platform:"macos",version:"1.2.3",running:true,profile:"smart",connection:"http",strategy:"maxspeed"};
   assert.ok(deviceStateSchema.safeParse(state).success);
+  assert.ok(deviceStateSchema.safeParse({...state,platform:"android",connection:"vpn"}).success);
   assert.ok(!deviceStateSchema.safeParse({...state,token:"sensitive"}).success);
   assert.ok(!deviceStateSchema.safeParse({...state,history:["example.com"]}).success);
   const key="a".repeat(64);

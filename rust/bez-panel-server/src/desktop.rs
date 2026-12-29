@@ -6,7 +6,7 @@ use axum::{
     extract::{Query, State},
     http::{HeaderMap, Uri},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use sha2::{Digest, Sha256};
@@ -14,10 +14,13 @@ use std::sync::Arc;
 use subtle::ConstantTimeEq;
 #[path = "recommendations.rs"]
 mod recommendations;
+#[path = "shared_policy.rs"]
+mod shared_policy;
 
 pub(super) fn routes() -> Router<Arc<Context>> {
     Router::new()
         .route("/api/user/client-policy", get(read))
+        .route("/api/user/shared-policy", post(shared_policy::submit))
         .route("/api/user/macos-config", get(read))
         .route("/api/user/macos-policy", get(read))
         .route("/api/user/client-xray-config", get(read))
@@ -425,7 +428,7 @@ async fn read(
     else {
         return Ok((
             StatusCode::UNAUTHORIZED,
-            [("www-authenticate", "Bearer realm=\"BezVPN bootstrap\"")],
+            [("www-authenticate", "Bearer realm=\"BezVPN\"")],
             Json(json!({"error":"unauthorized"})),
         )
             .into_response());
@@ -447,9 +450,8 @@ async fn read(
         return Ok(Json(doc).into_response());
     }
     let (routes, revision) = catalog(c, &assigned).ok_or(UNAVAILABLE)?;
-    let publication = recommendations::load(&c.publication)
-        .await
-        .unwrap_or(Value::Null);
+    let current = recommendations::load(&c.publication).await;
+    let publication = current.publication.unwrap_or(Value::Null);
     let doc = if policy {
         let mut doc = serde_json::to_value(&p).map_err(|_| UNAVAILABLE)?;
         if let Some(time) = p.updated {
@@ -470,17 +472,23 @@ async fn read(
                 })
                 .collect::<serde_json::Map<_, _>>();
             doc["endpointLabels"] = Value::Object(labels);
+            if shared_policy::allowed(&ctx.store, token).await? {
+                doc["sharedPolicy"] = json!({"allowed":true,"active":current.shared});
+            }
             publication
         } else {
+            // A client that cannot enforce a guard keeps its previous
+            // recommendations; the rest of the policy still reaches it.
             if publication["groups"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .any(|g| g["enabled"] == true && !g["egressGuard"].is_null())
             {
-                return Ok((StatusCode::CONFLICT,Json(json!({"error":"This policy requires a schema 2 client","code":"unsupported_policy_capability"}))).into_response());
+                Value::Null
+            } else {
+                recommendations::legacy(&publication).unwrap_or(Value::Null)
             }
-            recommendations::legacy(&publication).unwrap_or(Value::Null)
         };
         doc
     } else {

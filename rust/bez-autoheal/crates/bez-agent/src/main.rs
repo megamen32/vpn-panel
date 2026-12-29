@@ -2,6 +2,8 @@ mod browser_recovery;
 mod commands;
 mod gateway_cli;
 mod native_cli;
+mod network_hints;
+mod network_memory;
 mod runtime_cli;
 mod web;
 
@@ -564,6 +566,8 @@ fn print_web_preview() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "android")]
+    runtime_cli::prepare().map_err(|error| -> Box<dyn std::error::Error> { error })?;
     // Capture the previous updater before binding: its wait_web cannot finish
     // before this read. Adoption itself runs after that worker has exited.
     #[cfg(target_os = "macos")]
@@ -576,6 +580,15 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(native_cli::secure_token().map_err(|e| -> Box<dyn std::error::Error> { e })?);
     let server = web::WebServer::bind(("127.0.0.1", port), state, sender, csrf).await?;
     println!("local desktop API bound to {}", server.local_addr()?);
+    #[cfg(target_os = "android")]
+    std::thread::spawn(|| {
+        // Without the application nobody could switch this program off.
+        let application = std::os::unix::process::parent_id();
+        while std::os::unix::process::parent_id() == application {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        std::process::exit(0);
+    });
     let (_shutdown, receiver) = tokio::sync::oneshot::channel();
     #[cfg(windows)]
     let maintenance = tokio::spawn(async {
@@ -631,7 +644,7 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     let watch = (port == web::DEFAULT_WEB_PORT).then(|| {
         tokio::spawn(async {
             let _ = tokio::task::spawn_blocking(native_cli::begin_connection_watch).await;
-            #[cfg(unix)]
+            #[cfg(all(unix, not(target_os = "android")))]
             if let Ok(Err(error)) = tokio::task::spawn_blocking(runtime_cli::keep_command).await {
                 eprintln!("the command `bezvpn` is not there: {error}");
             }
@@ -646,6 +659,10 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             loop {
                 interval.tick().await;
                 let tick = tokio::task::spawn_blocking(move || {
+                    #[cfg(target_os = "android")]
+                    if let Err(error) = native_cli::keep_engine() {
+                        eprintln!("the engine does not come back: {error}");
+                    }
                     if let Err(error) = native_cli::watch_connection(&mut watcher) {
                         eprintln!("connection check failed: {error}");
                     }

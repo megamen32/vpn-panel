@@ -118,7 +118,9 @@ pub(super) fn append_history_run(run: Value) -> Result<(), String> {
     append_history_at(&root()?, run)
 }
 fn append_history_at(root: &Path, run: Value) -> Result<(), String> {
-    history_store::append(root, run)
+    history_store::append(root, run.clone())?;
+    let _ = crate::network_memory::learn(root, &run, write_json);
+    Ok(())
 }
 
 fn rollup_history_run(days: &mut Value, run: &Value) -> Result<(), String> {
@@ -552,8 +554,9 @@ pub(super) async fn quick_setup(
     state: Arc<RwLock<State>>,
     csrf_token: &str,
     consent_key: Option<String>,
+    improve: bool,
 ) -> WebResponse {
-    super::quick::run(state, csrf_token, consent_key).await
+    super::quick::run(state, csrf_token, consent_key, improve).await
 }
 pub(super) async fn run_diagnostics(
     path: &str,
@@ -562,7 +565,7 @@ pub(super) async fn run_diagnostics(
     csrf_token: &str,
 ) -> WebResponse {
     if path == "/api/quick-setup" {
-        return quick_setup(state, csrf_token, None).await;
+        return quick_setup(state, csrf_token, None, payload["improve"] == true).await;
     }
     let response = diagnostic_round(path, payload, Arc::clone(&state), csrf_token).await;
     if path != "/api/auto-heal/run" || response.status != StatusCode::Ok {

@@ -16,6 +16,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod decisions;
 mod engine;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod first_pick;
+#[cfg(target_os = "android")]
+pub(super) use first_pick::pick as first_pick;
 pub(super) mod live;
 mod probing;
 mod speed;

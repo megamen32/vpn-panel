@@ -1,6 +1,7 @@
+use bez_panel_server::private_json;
 use bez_platform::site_rules::{SiteEgressGuard, SiteGroupSelection};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::{collections::HashSet, path::PathBuf};
 use tokio::io::AsyncReadExt;
 
 fn host(s: &str) -> bool {
@@ -204,25 +205,112 @@ fn parse(base: &Value, mut v: Value) -> Option<Value> {
     v["groups"] = Value::Array(groups);
     (!same || v == *base).then_some(v)
 }
-pub(super) async fn load(base: &Value) -> Option<Value> {
-    let path = std::env::var_os("VPN_PANEL_BEZ_RECOMMENDATIONS_PATH")
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| "/etc/vpn-panel/bez-recommendations.json".into());
+const MAX: usize = 256 * 1024;
+/// A missing file is `Ok(None)`, an unusable one is an error.
+async fn stored(base: &Value, path: PathBuf) -> Result<Option<Value>, ()> {
     let file = match tokio::fs::File::open(path).await {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(base.clone()),
-        Err(_) => return None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
     };
     let mut data = Vec::new();
-    const MAX: usize = 256 * 1024;
     file.take(MAX as u64 + 1)
         .read_to_end(&mut data)
         .await
-        .ok()?;
+        .map_err(|_| ())?;
     if data.len() > MAX {
+        return Err(());
+    }
+    serde_json::from_slice(&data)
+        .ok()
+        .and_then(|doc| parse(base, doc))
+        .map(Some)
+        .ok_or(())
+}
+fn path(name: &str, default: &str) -> PathBuf {
+    std::env::var_os(name)
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| default.into())
+        .into()
+}
+fn shared_path() -> PathBuf {
+    path(
+        "VPN_PANEL_SHARED_POLICY_PATH",
+        "data/bez-shared-policy.json",
+    )
+}
+/// The recommendations in force and whether they came from the owner's computer.
+pub(super) struct Current {
+    pub(super) publication: Option<Value>,
+    pub(super) shared: bool,
+}
+/// The newer of the operator's file and the owner's settings.
+fn newest(operator: Option<Value>, shared: Option<Value>) -> Current {
+    let version = |v: &Value| {
+        v["revision"]
+            .as_str()
+            .and_then(revision)
+            .map(|(date, n)| (date.to_owned(), n))
+    };
+    let wins = shared
+        .as_ref()
+        .is_some_and(|s| operator.as_ref().is_none_or(|o| version(s) > version(o)));
+    Current {
+        publication: if wins { shared } else { operator },
+        shared: wins,
+    }
+}
+pub(super) async fn load(base: &Value) -> Current {
+    let operator = path(
+        "VPN_PANEL_BEZ_RECOMMENDATIONS_PATH",
+        "/etc/vpn-panel/bez-recommendations.json",
+    );
+    let operator = match stored(base, operator).await {
+        Ok(None) => Some(base.clone()),
+        Ok(found) => found,
+        Err(()) => None,
+    };
+    newest(operator, stored(base, shared_path()).await.ok().flatten())
+}
+/// The owner's sites and groups as the next revision, or nothing if invalid.
+fn next(base: &Value, current: &Value, today: &str, body: &Value) -> Option<Value> {
+    if !only(body, &["sites", "groups"]) {
         return None;
     }
-    parse(base, serde_json::from_slice(&data).ok()?)
+    let (date, n) = revision(current["revision"].as_str()?)?;
+    let revision = if today > date {
+        format!("{today}.1")
+    } else {
+        format!("{date}.{}", n.checked_add(1)?)
+    };
+    parse(
+        base,
+        json!({"schema":2,"revision":revision,"sites":body["sites"],"groups":body["groups"]}),
+    )
+}
+pub(super) enum Shared {
+    Saved(String),
+    Unchanged(String),
+    Invalid,
+}
+pub(super) async fn share(base: &Value, today: &str, body: &Value) -> std::io::Result<Shared> {
+    let path = shared_path();
+    let _guard = private_json::lock(path.clone()).await?;
+    let now = load(base).await;
+    let current = now.publication.as_ref().unwrap_or(base);
+    let Some(doc) = next(base, current, today, body) else {
+        return Ok(Shared::Invalid);
+    };
+    if now.shared && doc["sites"] == current["sites"] && doc["groups"] == current["groups"] {
+        return Ok(Shared::Unchanged(
+            current["revision"].as_str().unwrap_or_default().into(),
+        ));
+    }
+    let revision = doc["revision"].as_str().unwrap_or_default().to_owned();
+    tokio::task::spawn_blocking(move || private_json::atomic(&path, &doc))
+        .await
+        .map_err(std::io::Error::other)??;
+    Ok(Shared::Saved(revision))
 }
 pub(super) fn legacy(v: &Value) -> Option<Value> {
     let groups = v["groups"].as_array()?;
@@ -257,3 +345,7 @@ pub(super) fn legacy(v: &Value) -> Option<Value> {
         .collect::<Vec<_>>();
     Some(json!({"schema":1,"revision":v["revision"],"sites":v["sites"],"groups":custom,"ai":ai}))
 }
+
+#[cfg(test)]
+#[path = "recommendations_tests.rs"]
+mod tests;

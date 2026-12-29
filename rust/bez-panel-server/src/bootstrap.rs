@@ -32,6 +32,8 @@ mod connect;
 mod device_report;
 #[path = "invites.rs"]
 mod invites;
+#[path = "network_hints.rs"]
+mod network_hints;
 #[path = "profiles.rs"]
 mod profiles;
 
@@ -104,6 +106,10 @@ pub(super) fn routes(store: Store, geo: PathBuf, base: String) -> std::io::Resul
         .route(
             "/api/user/bez-endpoint-health",
             post(device_report::submit).layer(DefaultBodyLimit::max(16384)),
+        )
+        .route(
+            "/api/user/bez-network-hints",
+            post(network_hints::exchange).layer(DefaultBodyLimit::max(32768)),
         )
         .route("/install/bez/version", get(install))
         .route("/install/bez", get(install))

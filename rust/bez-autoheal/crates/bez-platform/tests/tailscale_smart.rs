@@ -15,7 +15,7 @@ fn observation() -> Observation {
     Observation::from_json(
         &json!({
             "BackendState":"Running",
-            "Self":{"ID":"self-id","TailscaleIPs":["100.84.94.127"]},
+            "Self":{"ID":"self-id","TailscaleIPs":["100.64.77.16"]},
             "Peer":{"key":{"ID":"gateway-id","Online":true,"Active":true,
                 "TailscaleIPs":["100.64.77.10"],
                 "PrimaryRoutes":["203.0.113.1/32"],

@@ -11,7 +11,7 @@ const connectionModes = ["local","http","socks","vpn","smart-dns","off","global"
 /** The client names a failure only by these codes, never by a site or an address. */
 const problemCodes = ["no-internet","no-exit","chosen-exit","path","engine","mode-failed"] as const;
 export const deviceStateSchema = z.object({
-  platform:z.enum(["macos","windows","linux"]),
+  platform:z.enum(["macos","windows","linux","android"]),
   arch:z.enum(["arm64","x64"]).optional(),
   lastError:z.object({code:z.enum(problemCodes),mode:z.enum(connectionModes),at:z.string().datetime()}).strict().optional(),
   version:z.string().regex(/^\d+(?:\.\d+){1,3}$/),
@@ -36,7 +36,7 @@ export function supportDeviceId(key:string):string {
 
 const deviceText = {
   ru: {
-    architecture: {arm64:"ARM64",x64:"x64"}, platform: {macos:"macOS",windows:"Windows",linux:"Linux"},
+    architecture: {arm64:"ARM64",x64:"x64"}, platform: {macos:"macOS",windows:"Windows",linux:"Linux",android:"Android"},
     version: "Версия", outdated: "отстаёт, вышла", seen: "Последняя связь", error: "Последняя ошибка", noError: "Ошибок не было", noErrorReports: "Об ошибках эта версия не сообщает", mode: "режим",
     problems: {
       "no-internet":"не было интернета","no-exit":"серверы VPN не отвечали","chosen-exit":"выбранный сервер не отвечал",
@@ -45,7 +45,7 @@ const deviceText = {
     time: (value: Date) => value.toLocaleString("ru-RU",{timeZone:"Europe/Moscow",dateStyle:"short",timeStyle:"short"})+" МСК",
   },
   en: {
-    architecture: {arm64:"ARM64",x64:"x64"}, platform: {macos:"macOS",windows:"Windows",linux:"Linux"},
+    architecture: {arm64:"ARM64",x64:"x64"}, platform: {macos:"macOS",windows:"Windows",linux:"Linux",android:"Android"},
     version: "Version", outdated: "outdated, latest is", seen: "Last seen", error: "Last error", noError: "No errors", noErrorReports: "This version does not report errors", mode: "mode",
     problems: {
       "no-internet":"there was no internet","no-exit":"VPN servers did not answer","chosen-exit":"the chosen server did not answer",
@@ -146,7 +146,7 @@ export function bezDeviceReportsCard(accountId:string,data?:BezDeviceReports,loc
     const s=state.success?state.data:null;
     const last=row.last_request;
     const form=row.available===true&&/^[a-f0-9]{64}$/.test(row.device_id)&&accountSchema.safeParse(accountId).success?
-      '<form method="post" action="/api/admin/users/'+esc(accountId)+'/bez-support/'+esc(row.device_id)+'"><select name="action">'+(s&&s.platform!=="linux"?supportActionsFor(s.platform):[]).map(a=>'<option value="'+a+'">'+esc(locale === "en" ? englishActions[a] : BEZ_SUPPORT[a].label)+'</option>').join("")+'</select> <button class="btn btn-primary btn-sm" type="submit">'+text.send+'</button></form>':'';
+      '<form method="post" action="/api/admin/users/'+esc(accountId)+'/bez-support/'+esc(row.device_id)+'"><select name="action">'+(s&&(s.platform==="macos"||s.platform==="windows")?supportActionsFor(s.platform):[]).map(a=>'<option value="'+a+'">'+esc(locale === "en" ? englishActions[a] : BEZ_SUPPORT[a].label)+'</option>').join("")+'</select> <button class="btn btn-primary btn-sm" type="submit">'+text.send+'</button></form>':'';
     return '<div class="link-item"><strong>'+text.device+' '+esc(String(row.installation).slice(0,8))+'</strong><p>'+esc(s?.platform)+' · '+esc(s?.version)+' · '+esc(s?.profile)+' / '+esc(s?.connection)+'</p><p>'+
       (row.available===true?text.supportUntil+' '+esc(new Date(row.consent_until).toISOString()):text.supportUnavailable)+'</p>'+
       (last?'<p>'+text.lastAction+': '+esc(last.action)+' · '+esc(last.result||(last.expired?text.expired:last.claimed?text.claimed:text.pending))+'</p>':'')+form+'</div>';

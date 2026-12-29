@@ -147,6 +147,7 @@ pub(super) fn record(mut receipt: Value) {
         }
     }
     super::support::report_measurements(&receipt);
+    super::support::exchange_network_hints();
     receipt["running"] = json!(false);
     receipt["healing"] = json!(false);
     receipt["lastCheck"] = json!(operations::utc_stamp());
@@ -348,6 +349,8 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
     let schedule = async {
         tokio::join!(guard_loop(), quality_loop(state, csrf_token));
     };
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(crate::native_cli::watch_direct_sites);
     #[cfg(target_os = "macos")]
     tokio::join!(schedule, discovery_loop());
     #[cfg(not(target_os = "macos"))]

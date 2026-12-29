@@ -1362,7 +1362,7 @@
     "sshHost": "root@10.77.0.10",
     "k3sPilot": {
       "sni": "k3s-pilot.example.com",
-      "address": "192.168.2.252",
+      "address": "10.77.0.52",
       "httpGatePort": 19080,
       "httpPort": 80,
       "migratedHosts": [

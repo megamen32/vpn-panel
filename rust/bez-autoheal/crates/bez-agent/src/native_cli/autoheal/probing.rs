@@ -2,6 +2,7 @@
 
 use super::engine::*;
 use super::live::block_on;
+use super::speed::vpn_throughput_candidate;
 use super::*;
 use bez_core::route_choice::{ProbeFailure, ProbeFailureReason as Reason};
 use bez_domain::ErrorClass;
@@ -545,6 +546,48 @@ pub(super) fn shortlist(
     endpoints
 }
 
+/// The person's button asks the memory at once. In the background it speaks in
+/// every fifth round: the rotation over at most four candidates still reaches
+/// each of them in the other rounds.
+pub(super) fn asks_memory(round: &Value, turn: usize) -> bool {
+    round["askMemory"] == true || turn % 5 == 0
+}
+
+/// The server that was best in this network, except the one already in use. A
+/// group that keeps its exit is not compared for the sake of speed.
+pub(super) fn advised(
+    known: &(
+        bez_core::network_memory::NetworkMemory,
+        bez_core::network_memory::Waits,
+    ),
+    ctx: &Context,
+    group: &str,
+    observed: &SelectorObservation,
+) -> Option<String> {
+    if group_policy(&ctx.policy, group, &ctx.identity.endpoint)
+        .ok()?
+        .sticky
+    {
+        return None;
+    }
+    let active = observed.effective_tag(None);
+    let candidates = ctx
+        .groups
+        .get(group)?
+        .iter()
+        .filter(|id| Some(*id) != active.as_ref() && vpn_throughput_candidate(id))
+        .cloned()
+        .collect::<Vec<_>>();
+    bez_core::network_memory::advise(
+        &known.0,
+        &known.1,
+        &ctx.identity.network_key,
+        ctx.network["kind"].as_str().unwrap_or(""),
+        &candidates,
+    )
+    .map(|advice| advice.endpoint)
+}
+
 pub(super) fn prepare_group_round(
     ctx: &Context,
     round: &Value,
@@ -705,6 +748,93 @@ mod tests {
         assert_eq!(picks[0], active);
         assert!(picks.contains(&"fi-helsinki-relay".to_owned()));
         assert!(picks.contains(&"full-us-relay".to_owned()));
+    }
+
+    #[test]
+    fn the_best_server_of_this_network_is_the_next_rival() {
+        let network = |key: &str| json!({"key":key,"kind":"wifi"});
+        let known = [("home", "de-tcp"), ("cafe", "fi-tcp")].into_iter().fold(
+            bez_core::network_memory::NetworkMemory::default(),
+            |known, (key, best)| {
+                let rows = ["de-tcp", "fi-tcp", "us-tcp"].map(|id| {
+                    json!({"endpoint":id,"reachable":true,"latencyMs":80,
+                        "speedMbps":if id == best { 50.0 } else { 1.0 }})
+                });
+                bez_core::network_memory::learn(
+                    &known,
+                    &json!({"network":network(key),"finishedAtUnixMs":1,"results":rows}),
+                )
+            },
+        );
+        let known = (known, Default::default());
+        let ctx = |key: &str, sticky: bool| Context {
+            identity: Identity {
+                config_revision: "c".into(),
+                policy_revision: "p".into(),
+                network_key: key.into(),
+                network_path: "en0".into(),
+                profile: "smart".into(),
+                endpoint: "auto-balanced".into(),
+                process_id: 1,
+            },
+            network: network(key),
+            config: json!({}),
+            catalog: None,
+            policy: if sticky {
+                json!({"sites":{"groups":[{"id":"g","name":"G","domains":["example.org"],"country":"auto",
+                    "strategy":"balanced","selection":{"mode":"sticky","affinity":"egress-ip"}}]}})
+            } else {
+                json!({})
+            },
+            settings: Settings {
+                enabled: true,
+                interval_seconds: 300,
+                speed_limit_mib_per_hour: 0,
+            },
+            groups: BTreeMap::from([(
+                "bez-user-g".into(),
+                ["us-tcp", "de-tcp", "fi-tcp"].map(str::to_owned).to_vec(),
+            )]),
+            nodes: BTreeMap::new(),
+            group_sockets: BTreeMap::new(),
+        };
+        let using = |id: &str| SelectorObservation {
+            override_tag: Some(id.into()),
+            selected_tag: None,
+        };
+        let rival = |key: &str, sticky, active| {
+            advised(&known, &ctx(key, sticky), "bez-user-g", &using(active))
+        };
+        assert_eq!(rival("home", false, "us-tcp").as_deref(), Some("de-tcp"));
+        assert_eq!(rival("cafe", false, "us-tcp").as_deref(), Some("fi-tcp"));
+        assert_ne!(rival("home", false, "de-tcp").as_deref(), Some("de-tcp"));
+        assert_eq!(rival("home", true, "us-tcp"), None);
+
+        let context = ctx("cafe", false);
+        let round = prepare_group_round(
+            &context,
+            &json!({}),
+            "bez-user-g",
+            using("us-tcp"),
+            None,
+            rival("cafe", false, "us-tcp"),
+            0,
+        )
+        .unwrap();
+        assert_eq!(round.pending_candidate.as_deref(), Some("fi-tcp"));
+        assert_eq!(round.endpoints[..2], ["us-tcp", "fi-tcp"]);
+    }
+
+    #[test]
+    fn the_background_still_reaches_every_rival() {
+        for rivals in 1..=4 {
+            let met = (0..40)
+                .filter(|turn| !asks_memory(&json!({}), *turn))
+                .map(|turn| turn % rivals)
+                .collect::<BTreeSet<_>>();
+            assert_eq!(met.len(), rivals);
+        }
+        assert!(asks_memory(&json!({"askMemory":true}), 1));
     }
 
     #[test]

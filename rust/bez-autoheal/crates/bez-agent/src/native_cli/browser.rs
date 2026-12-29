@@ -137,7 +137,20 @@ fn host_protection(root: &Path, host: &str) -> Result<Protection> {
     ))
 }
 
-fn repair(root: &Path, host: &str, browser_ingress: Option<&BrowserIngress>) -> Result<Reply> {
+/// Whether a site may be moved to the VPN without asking: the repair is on,
+/// the traffic goes by its rules, and nobody has decided about this site.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn may_repair(root: &Path, host: &str) -> Result<bool> {
+    let (state, _) = readiness(root, None)?;
+    Ok(eligibility(state) == Status::Ready && host_protection(root, host)? == Protection::Allowed)
+}
+
+pub(super) fn repair(
+    root: &Path,
+    host: &str,
+    browser_ingress: Option<&BrowserIngress>,
+    proof: healing::Proof,
+) -> Result<Reply> {
     if check_stop().is_err() && !configuration::heal_transaction_pending(root) {
         return Ok(Reply::new(Status::Disabled).with_readiness(false, false));
     }
@@ -166,7 +179,7 @@ fn repair(root: &Path, host: &str, browser_ingress: Option<&BrowserIngress>) -> 
         }
         Ok(())
     };
-    let result = healing::browser_test(root, host, &mut guard);
+    let result = healing::browser_test(root, host, proof, &mut guard);
     let (current, proxy) = readiness(root, browser_ingress)?;
     if eligibility(current) != Status::Ready {
         return Ok(readiness_reply(current, eligibility(current), proxy));
@@ -215,7 +228,7 @@ pub(super) fn request(action: &Action) -> Reply {
             Action::Repair {
                 host,
                 browser_ingress,
-            } => repair(&root, host, browser_ingress.as_ref()),
+            } => repair(&root, host, browser_ingress.as_ref(), healing::Proof::Page),
             // Answered above on every system.
             Action::Hello { .. } => Ok(Reply::new(Status::InvalidRequest)),
         }

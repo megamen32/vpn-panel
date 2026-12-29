@@ -87,6 +87,16 @@ create table if not exists bez_endpoint_reports (
   primary key (account_id, installation)
 );
 
+-- Nobody's: a sum over all who took part that day, without an account or a device.
+create table if not exists bez_network_hints (
+  day date not null,
+  kind text not null check (kind in ('wifi', 'cellular', 'ethernet')),
+  endpoint_id text not null references endpoints(id) on delete cascade,
+  voices integer not null,
+  log_wait double precision not null,
+  primary key (day, kind, endpoint_id)
+);
+
 create table if not exists bez_device_status (
   account_id bigint not null references accounts(id) on delete cascade,
   installation uuid not null,

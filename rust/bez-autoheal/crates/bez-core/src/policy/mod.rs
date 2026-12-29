@@ -1,16 +1,19 @@
 //! Pure policy and route planning modules.
 
+pub mod android_tunnel;
 pub mod browser_extension;
 pub mod choice_status;
 pub mod connection_check;
 pub mod connection_history;
 pub mod connection_pulse;
+pub mod direct_watch;
 pub mod doors;
 pub mod egress;
 pub mod exit_country;
 pub mod first_choice;
 pub mod full_tunnel;
 pub mod hosts;
+pub mod improvement;
 pub mod join_link;
 pub mod log_limits;
 pub mod mac_proxy;
@@ -19,6 +22,7 @@ pub mod release;
 pub mod routing;
 pub mod search_path;
 pub mod server_name;
+pub mod shared_policy;
 pub mod site_choice;
 pub mod site_rules;
 pub mod smart_dns;

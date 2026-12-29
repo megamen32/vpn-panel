@@ -69,7 +69,7 @@ pub(super) fn stamp() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn audit(root: &Path, host: &str, outcome: &str) -> Result<()> {
+pub(super) fn audit(root: &Path, host: &str, outcome: &str) -> Result<()> {
     let path = root.join("heal-audit.log");
     let mut bytes = match read_file(&path, 262_144, false) {
         Ok(bytes) => bytes,
@@ -88,7 +88,16 @@ fn audit(root: &Path, host: &str, outcome: &str) -> Result<()> {
     bytes.extend_from_slice(format!("{}\t{host}\t{outcome}\n", stamp()).as_bytes());
     atomic_write(&path, &bytes)
 }
-fn probe(root: &Path, url: &str, proxy: bool) -> bool {
+/// Where a check of a site goes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) enum Way {
+    Direct,
+    Engine,
+    /// A listener of the engine that always leads to one server.
+    Server(u16),
+}
+/// The HTTP status of the site; `None` when it did not answer.
+pub(super) fn reply(root: &Path, url: &str, way: Way) -> Option<u16> {
     let mut args = vec![
         "-q",
         "-4",
@@ -104,21 +113,40 @@ fn probe(root: &Path, url: &str, proxy: bool) -> bool {
         "--write-out",
         "%{http_code}",
     ];
-    let proxy_url;
-    if proxy {
-        let Ok(d) = DesktopSnapshot::read(root) else {
-            return false;
-        };
-        proxy_url = format!("http://127.0.0.1:{}", d.http_port);
-        args.extend(["--noproxy", "", "--proxy", proxy_url.as_str()]);
-    } else {
-        args.extend(["--noproxy", "*"]);
+    let proxy = match way {
+        Way::Direct => None,
+        Way::Engine => {
+            let port = DesktopSnapshot::read(root).ok()?.http_port;
+            Some(format!("http://127.0.0.1:{port}"))
+        }
+        Way::Server(port) => Some(format!("socks5h://127.0.0.1:{port}")),
+    };
+    match &proxy {
+        Some(proxy) => args.extend(["--noproxy", "", "--proxy", proxy.as_str()]),
+        None => args.extend(["--noproxy", "*"]),
     }
     args.push(url);
     run(Path::new("/usr/bin/curl"), &args, None, 6)
         .ok()
         .and_then(|r| r.stdout.trim().parse::<u16>().ok())
-        .is_some_and(|code| (200..400).contains(&code) || matches!(code, 401 | 403))
+        .filter(|code| *code != 0)
+}
+/// What proves that a way to a site works.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy)]
+pub(super) enum Proof {
+    /// A page that a browser can show.
+    Page,
+    /// Any answer: the first page of an API is often an error 404.
+    AnyReply,
+}
+impl Proof {
+    fn accepts(self, code: u16) -> bool {
+        match self {
+            Self::Page => (200..400).contains(&code) || matches!(code, 401 | 403),
+            Self::AnyReply => true,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RepairOutcome {
@@ -262,6 +290,7 @@ struct LocalRepair<'a> {
     root: &'a Path,
     url: String,
     browser: bool,
+    proof: Proof,
     guard: Option<&'a mut dyn FnMut() -> Result<()>>,
     transaction: Option<configuration::HealTransaction>,
 }
@@ -271,7 +300,8 @@ impl RepairIo for LocalRepair<'_> {
         state(self.root)
     }
     fn probe(&mut self, proxy: bool) -> bool {
-        probe(self.root, &self.url, proxy)
+        let way = if proxy { Way::Engine } else { Way::Direct };
+        reply(self.root, &self.url, way).is_some_and(|code| self.proof.accepts(code))
     }
     fn ready(&mut self) -> Result<()> {
         if !DesktopSnapshot::read(self.root)?.socks_listening {
@@ -337,6 +367,7 @@ fn test(root: &Path, value: &str) -> Result<String> {
         root,
         url,
         browser: false,
+        proof: Proof::Page,
         guard: None,
         transaction: None,
     };
@@ -346,6 +377,7 @@ fn test(root: &Path, value: &str) -> Result<String> {
 pub(super) fn browser_test(
     root: &Path,
     host: &str,
+    proof: Proof,
     guard: &mut dyn FnMut() -> Result<()>,
 ) -> Result<RepairOutcome> {
     let (host, url) = target(host)?;
@@ -353,6 +385,7 @@ pub(super) fn browser_test(
         root,
         url,
         browser: true,
+        proof,
         guard: Some(guard),
         transaction: None,
     };

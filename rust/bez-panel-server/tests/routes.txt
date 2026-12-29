@@ -119,8 +119,10 @@ GET /geo/:name
 GET /api/user/client-xray-config
 GET /api/user/macos-xray-config
 POST /api/user/bez-endpoint-health
+POST /api/user/bez-network-hints
 GET /api/user/client-geo/:name
 GET /api/user/client-policy
+POST /api/user/shared-policy
 GET /api/user/macos-policy
 GET /install/bez/runtime/:platform/manifest.json
 GET /install/bez/runtime/:platform/:commit/:artifact

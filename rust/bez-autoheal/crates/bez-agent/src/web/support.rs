@@ -95,6 +95,7 @@ fn post(path: &str, payload: &Value) -> crate::native_cli::Result<Value> {
             | "/api/user/bez-support/revoke"
             | "/api/user/bez-device-status"
             | "/api/user/bez-endpoint-health"
+            | "/api/user/bez-network-hints"
     ) {
         return Err("unsupported support path".into());
     }
@@ -250,6 +251,25 @@ fn measurement_batches(receipt: &Value) -> std::collections::BTreeMap<String, Ve
     }
     groups
 }
+/// Trades what this device learned about kinds of networks for what the others
+/// did. Without the consent it sends nothing and still receives.
+pub(super) fn exchange_network_hints() {
+    tokio::task::spawn_blocking(|| {
+        let Ok(root) = crate::native_cli::state_dir() else {
+            return;
+        };
+        crate::network_hints::exchange(
+            &root,
+            now() * 1000,
+            || {
+                crate::native_cli::execute(&["telemetry".into(), "status".into()])
+                    .is_ok_and(|value| value.trim() == "on")
+            },
+            |body| post("/api/user/bez-network-hints", body).map_err(|error| error.to_string()),
+            operations::write_json,
+        );
+    });
+}
 pub(super) fn report_measurements(receipt: &Value) {
     let batches = measurement_batches(receipt);
     if batches.is_empty() {
@@ -297,6 +317,8 @@ pub(super) fn report_measurements(receipt: &Value) {
 /// Names the panel accepts, see `deviceStateSchema` in `src/bez-support.ts`.
 const PLATFORM: &str = if cfg!(target_os = "macos") {
     "macos"
+} else if cfg!(target_os = "android") {
+    "android"
 } else if cfg!(windows) {
     "windows"
 } else {
@@ -498,7 +520,7 @@ async fn accept(key: &str, offer: &Value, runtime: Arc<RwLock<State>>, csrf_toke
         return;
     }
     let response = if payload["action"] == "quick-setup" {
-        operations::quick_setup(runtime, csrf_token, Some(key.to_owned())).await
+        operations::quick_setup(runtime, csrf_token, Some(key.to_owned()), false).await
     } else {
         super::perform_desktop_action_guarded(payload, runtime, csrf_token, Some(key.to_owned()))
             .await

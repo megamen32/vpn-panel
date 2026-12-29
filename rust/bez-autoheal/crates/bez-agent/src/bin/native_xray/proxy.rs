@@ -176,6 +176,17 @@ fn stop_latch(root: &Path) -> bool {
         !fs::symlink_metadata(mark).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     })
 }
+/// Android has no services: the supervisor belongs to the program that has
+/// started it and must not outlive it.
+fn left_alone(parent: Option<u32>) -> bool {
+    parent != self::parent()
+}
+fn parent() -> Option<u32> {
+    #[cfg(target_os = "android")]
+    return Some(std::os::unix::process::parent_id());
+    #[cfg(not(target_os = "android"))]
+    None
+}
 /// The network card with the internet, not counting anybody's tunnel.
 #[cfg(target_os = "linux")]
 fn card() -> Option<String> {
@@ -186,10 +197,11 @@ fn card() -> Option<String> {
 fn card() -> Option<String> {
     bez_platform::adapters::windows_network::card()
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "android"))]
 fn card() -> Option<String> {
     None
 }
+#[cfg(not(target_os = "android"))]
 /// Waits for the internet: without a card the engine's traffic would return
 /// into the tunnel it carries.
 fn wait_for_card(root: &Path) -> Option<String> {
@@ -204,10 +216,9 @@ fn wait_for_card(root: &Path) -> Option<String> {
     }
 }
 /// The copy the engine reads while the full VPN is on.
-fn tunnel_copy(root: &Path, source: &Value, card: &str) -> Result<PathBuf, String> {
+fn tunnel_copy(root: &Path, engine: &Value) -> Result<PathBuf, String> {
     let path = root.join("config-tunnel.json");
-    let bytes = serde_json::to_vec(&bez_core::policy::full_tunnel::engine(source, card)?)
-        .map_err(|error| error.to_string())?;
+    let bytes = serde_json::to_vec(engine).map_err(|error| error.to_string())?;
     write_private(&path, &bytes)?;
     Ok(path)
 }
@@ -219,7 +230,7 @@ pub(super) fn tie(command: &mut Command) {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::os::unix::process::CommandExt;
         let parent = unsafe { libc::getpid() };
@@ -272,15 +283,25 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
     let source = read_source(config)?;
     let revision = hash_bytes(&source);
     let runtime: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
+    #[cfg_attr(target_os = "android", allow(unused_mut))]
     let mut bound = None;
     let mut effective = config.to_owned();
+    #[cfg(not(target_os = "android"))]
     if past_tunnels {
         let Some(card) = wait_for_card(root) else {
             return Ok(Some(0));
         };
-        effective = tunnel_copy(root, &runtime, &card)?;
+        effective = tunnel_copy(
+            root,
+            &bez_core::policy::full_tunnel::engine(&runtime, &card)?,
+        )?;
         bound = Some(card);
     }
+    #[cfg(target_os = "android")]
+    if past_tunnels {
+        effective = tunnel_copy(root, &bez_core::policy::android_tunnel::engine(&runtime)?)?;
+    }
+    let parent = parent();
     let mut second = Second::beside(binary, root, &runtime, bound.as_deref());
     let mut command = Command::new(binary);
     command
@@ -290,6 +311,10 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     tie(&mut command);
+    #[cfg(target_os = "android")]
+    let _tunnel = past_tunnels
+        .then(|| super::android_tun::hand_over(root, &mut command))
+        .transpose()?;
     let mut owned = RunningProxy {
         child: command.spawn().map_err(|error| error.to_string())?,
         state_path: root.join("native-xray-proxy-state.json"),
@@ -306,7 +331,7 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
         .checked_sub(Duration::from_secs(1))
         .unwrap_or_else(Instant::now);
     loop {
-        if STOP.load(Ordering::Relaxed) || stop_latch(root) {
+        if STOP.load(Ordering::Relaxed) || stop_latch(root) || left_alone(parent) {
             owned.stop()?;
             return Ok(Some(0));
         }

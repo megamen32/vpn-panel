@@ -1,5 +1,6 @@
 //! Platform side effects behind typed plans.
 
+pub mod android_network;
 pub mod macos_live;
 pub mod macos_smart_dns;
 pub mod macos_user_cli;
@@ -18,6 +19,8 @@ pub mod mac_network;
 pub mod mac_proxy;
 #[cfg(target_os = "macos")]
 pub mod mac_services;
+#[cfg(target_os = "macos")]
+pub mod macos_bpf;
 
 // Their text and tables are pure and tested everywhere; the files they read
 // exist only on Linux.

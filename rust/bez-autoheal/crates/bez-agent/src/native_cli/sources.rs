@@ -79,6 +79,7 @@ fn question(url: &str, device: &str) -> std::result::Result<String, String> {
     let system = match std::env::consts::OS {
         "macos" => "macOS",
         "windows" => "Windows",
+        "android" => "Android",
         _ => "Linux",
     };
     Ok(format!(

@@ -22,6 +22,7 @@ mod policy;
 mod quick;
 mod report;
 mod scheduler;
+mod shared_policy;
 mod sources;
 mod support;
 mod tailscale;
@@ -89,10 +90,32 @@ fn interactive_page(csrf_token: &str) -> WebResponse {
     WebResponse::new(
         StatusCode::Ok,
         ContentType::Html,
-        include_str!("web/assets/advanced.html")
-            .replace("\"__BEZ_CSRF__\"", &token)
-            .replace("__BEZ_ICON__", &icon_address()),
+        for_this_device(
+            include_str!("web/assets/advanced.html"),
+            cfg!(target_os = "android"),
+        )
+        .replace("\"__BEZ_CSRF__\"", &token)
+        .replace("__BEZ_ICON__", &icon_address()),
     )
+}
+
+/// The page is one for all; only a phone does not like to be called a computer.
+fn for_this_device(page: &str, phone: bool) -> String {
+    if !phone {
+        return page.to_owned();
+    }
+    page.replace("этом компьютере", "этом телефоне")
+        .replace("же компьютере", "же телефоне")
+        .replace("этот компьютер", "этот телефон")
+}
+
+#[test]
+fn a_phone_is_called_a_phone() {
+    let page = include_str!("web/assets/advanced.html");
+    assert_eq!(for_this_device(page, false), page);
+    let phone = for_this_device(page, true);
+    assert!(phone.contains("На этом телефоне"));
+    assert!(!phone.contains("компьютер"));
 }
 
 pub(crate) fn current_network_context() -> serde_json::Value {
@@ -389,6 +412,7 @@ async fn handle_native_legacy(
             "/api/route-history/trend" => legacy::trend(&request.target),
             "/api/policy" => operations::read_state_json("custom-policy.json"),
             "/api/site-rules" | "/api/site-groups" => policy::read().await,
+            "/api/shared-policy" => shared_policy::read().await,
             "/api/sources" => sources::read().await,
             "/api/tailscale-smart" => tailscale::read().await,
             "/api/egress" => tailscale::egress().await,
@@ -458,6 +482,9 @@ async fn handle_native_legacy(
             action["confirmation"] = confirmation.clone();
         }
         return Some(perform_desktop_action(action, state, csrf_token).await);
+    }
+    if path == "/api/shared-policy" {
+        return Some(shared_policy::apply(&payload).await);
     }
     if path == "/api/sources" {
         return Some(sources::apply(&payload).await);

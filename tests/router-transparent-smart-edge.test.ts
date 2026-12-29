@@ -188,7 +188,7 @@ test("router apply is idempotent and replaces the legacy 3128 chain with symmetr
   const f = await fixture();
   try {
     await writeFile(f.uciState, [
-      "dhcp.@dnsmasq[0].server=10.77.0.12 192.168.2.254#2053",
+      "dhcp.@dnsmasq[0].server=10.77.0.12 10.77.0.54#2053",
       "dhcp.@dnsmasq[0].allservers=1",
       "dhcp.@dnsmasq[0].noresolv=1",
       "firewall.autoproxy_to_server100=redirect",
@@ -200,7 +200,7 @@ test("router apply is idempotent and replaces the legacy 3128 chain with symmetr
     const first = await execFileAsync(routerApply, ["--apply"], { env: f.env });
     await execFileAsync(routerApply, ["--apply"], { env: f.env });
     const state = parseUci(await readFile(f.uciState, "utf8"));
-    assert.equal(state.get("dhcp.@dnsmasq[0].server"), "10.77.0.12 192.168.2.254#2053");
+    assert.equal(state.get("dhcp.@dnsmasq[0].server"), "10.77.0.12 10.77.0.54#2053");
     assert.equal(state.get("dhcp.lan.dhcp_option"), "6,10.77.0.10");
     assert.equal(state.get("firewall.vpn_panel_transparent_https.src_dip"), "10.77.0.10");
     assert.equal(state.get("firewall.vpn_panel_transparent_https.dest_ip"), "10.77.0.12");
