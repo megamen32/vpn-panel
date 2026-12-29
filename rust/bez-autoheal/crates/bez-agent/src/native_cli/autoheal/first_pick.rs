@@ -12,6 +12,8 @@ use std::sync::{mpsc, Arc};
 /// How long the servers with a good past are asked alone.
 const HEAD_START: Duration = Duration::from_millis(700);
 const PATIENCE: Duration = Duration::from_secs(8);
+/// After it the remaining groups wait for the ordinary round.
+const ALTOGETHER: Duration = Duration::from_secs(16);
 const SYSTEM: &str = "bez-system";
 
 /// Who is asked and after what pause. A group tied to a country or a guarded
@@ -47,11 +49,32 @@ fn first(
     drop(sender);
     receiver.recv_timeout(PATIENCE).ok()
 }
-pub(in crate::native_cli) fn pick(root: &Path) -> Result<()> {
+/// The server of every group, as the running engine has it.
+pub(in crate::native_cli) type Choices = BTreeMap<String, String>;
+
+/// Asked before a restart, because the engine keeps its choices in memory only.
+pub(in crate::native_cli) fn choices(root: &Path) -> Result<Choices> {
+    let ctx = context(root, true)?;
+    Ok(ctx
+        .groups
+        .keys()
+        .filter_map(|group| {
+            Some((
+                group.clone(),
+                observe(root, group).ok()?.effective_tag(None)?,
+            ))
+        })
+        .collect())
+}
+pub(in crate::native_cli) fn pick(root: &Path, before: &Choices) -> Result<()> {
+    let started = Instant::now();
     let ctx = context(root, true)?;
     let executor = Arc::new(SocksProbeExecutor::new(ctx.nodes.clone())?);
     let mut winners = Vec::new();
     for (group, members) in &ctx.groups {
+        if started.elapsed() > ALTOGETHER {
+            break;
+        }
         if observe(root, group)?.override_tag.is_some() {
             continue;
         }
@@ -59,6 +82,7 @@ pub(in crate::native_cli) fn pick(root: &Path) -> Result<()> {
         let open = policy.country.is_none() && policy.egress_guard.is_none();
         let known = last_good(root, &ctx, group)
             .into_iter()
+            .chain(before.get(group).filter(|_| open).cloned())
             .chain(open.then(|| winners.clone()).into_iter().flatten())
             .collect::<Vec<_>>();
         let executor = executor.clone();
