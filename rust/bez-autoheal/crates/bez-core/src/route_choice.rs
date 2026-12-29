@@ -4,6 +4,7 @@
 //! samples at the same moment give the same answer on every system.
 
 use crate::policy::exit_country as country;
+use crate::route_gain::{keeps_the_same_limits, kept_within_limits, worth_moving};
 use crate::selector::SelectorObservation;
 use bez_domain::macos_reducer::{self as reducer, Strategy};
 use bez_domain::reserve::is_reserve;
@@ -21,6 +22,9 @@ pub struct GroupPolicy {
     pub min_speed_mbps: Option<f64>,
     pub sticky: bool,
     pub allow_system: bool,
+    /// How much better another server must be, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_gain_percent: Option<u16>,
     pub egress_guard: Option<crate::policy::site_rules::SiteEgressGuard>,
     pub witness: crate::probe_plan::ProbeWitness,
     pub service: Option<crate::probe_plan::ProbeWitness>,
@@ -70,6 +74,9 @@ pub fn group_policy(
         allow_system: prefs
             .and_then(|group| group.selection)
             .is_some_and(|selection| selection.allow_system),
+        switch_gain_percent: prefs
+            .and_then(|group| group.selection)
+            .and_then(|selection| selection.switch_gain_percent),
         egress_guard: prefs.and_then(|group| group.egress_guard.clone()),
         witness: ProbeWitness {
             url: if prefs.is_some() {
@@ -471,10 +478,6 @@ pub fn proposed_target(
             return Some(server.endpoint.clone());
         }
     }
-    // Lack of a fresh speed sample does not justify losing an accepted IP.
-    if policy.sticky && current.reachable && admitted && active_quality != Quality::Fail {
-        return None;
-    }
     let preferred = policy.country.is_none() || preferred_sample(current, policy, now);
     let mut options = samples
         .iter()
@@ -484,7 +487,11 @@ pub fn proposed_target(
         .filter(|row| {
             !current.reachable
                 || !admitted
-                || (quality(row, policy) == Quality::Pass && !is_reserve(&row.endpoint))
+                || (!is_reserve(&row.endpoint)
+                    && (quality(row, policy) == Quality::Pass
+                        || (active_quality == Quality::Fail
+                            && keeps_the_same_limits(current, row, policy)
+                            && worth_moving(current, row, policy))))
         })
         .collect::<Vec<_>>();
     let current_ip = fresh_egress_ip(current, now);
@@ -494,8 +501,10 @@ pub fn proposed_target(
         let same_ip = |row: &Sample| {
             policy.sticky && current_ip.is_some() && fresh_egress_ip(row, now) == current_ip
         };
-        same_ip(b)
-            .cmp(&same_ip(a))
+        let misses = |row: &Sample| quality(row, policy) != Quality::Pass;
+        misses(a)
+            .cmp(&misses(b))
+            .then_with(|| same_ip(b).cmp(&same_ip(a)))
             .then_with(|| compare_samples(a, b, policy, now))
     });
     for candidate in options {
@@ -506,7 +515,15 @@ pub fn proposed_target(
         {
             return Some(candidate.endpoint.clone());
         }
-        if policy.sticky || active_quality != Quality::Pass {
+        // An accepted address is given up only for a large measured gain. A
+        // missing speed sample is no reason.
+        if policy.sticky {
+            if !kept_within_limits(policy) && worth_moving(current, candidate, policy) {
+                return Some(candidate.endpoint.clone());
+            }
+            continue;
+        }
+        if active_quality != Quality::Pass {
             continue;
         }
         if policy.country.is_some()
@@ -517,31 +534,7 @@ pub fn proposed_target(
         if replaces_relay(candidate, current, policy, now) {
             return Some(candidate.endpoint.clone());
         }
-        let better = match policy.strategy {
-            Strategy::LeastPing => current
-                .service_latency_ms
-                .or(current.latency_ms)
-                .zip(candidate.service_latency_ms.or(candidate.latency_ms))
-                .is_some_and(|(before, after)| {
-                    f64::from(before.saturating_sub(after)) >= (f64::from(before) * 0.20).max(50.0)
-                }),
-            Strategy::MaxSpeed => {
-                current
-                    .speed_mbps
-                    .zip(candidate.speed_mbps)
-                    .is_some_and(|(before, after)| {
-                        before.is_finite()
-                            && after.is_finite()
-                            && before > 0.0
-                            && after - before >= (before * 0.20).max(1.0)
-                    })
-            }
-            Strategy::Balanced => bez_domain::auto_route::balanced_improves(
-                balanced_cost(current),
-                balanced_cost(candidate),
-            ),
-        };
-        if better {
+        if worth_moving(current, candidate, policy) {
             return Some(candidate.endpoint.clone());
         }
     }

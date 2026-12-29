@@ -329,16 +329,19 @@ pub(super) fn measure_speeds_with(
         }
         return Ok(());
     }
-    let candidate = if group.policy.sticky {
-        candidates[0]
-    } else {
-        // Recheck a pending vote before rotating to another challenger.
-        candidates
-            .iter()
-            .copied()
-            .find(|i| group.pending_candidate.as_deref() == Some(samples[*i].endpoint.as_str()))
-            .unwrap_or(candidates[turn % candidates.len()])
+    // Recheck a pending vote before rotating to another challenger. A kept
+    // address meets its nearest rival in every second round and the others in
+    // turn, so that a much better exit elsewhere is noticed as well.
+    let pending = candidates
+        .iter()
+        .copied()
+        .find(|i| group.pending_candidate.as_deref() == Some(samples[*i].endpoint.as_str()));
+    let next = match (group.policy.sticky, turn % 2) {
+        (true, 0) => 0,
+        (true, _) => turn / 2,
+        (false, _) => turn,
     };
+    let candidate = pending.unwrap_or(candidates[next % candidates.len()]);
     if !reserve(2)? {
         return Ok(());
     }
