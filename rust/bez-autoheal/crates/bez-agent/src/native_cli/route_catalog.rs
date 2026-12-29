@@ -235,11 +235,18 @@ pub(super) fn candidate_rows(root: &Path, config: &Value, ids: Vec<String>) -> V
     let foreign = super::sources::load(root).unwrap_or_default();
     ids.into_iter().map(|id| {
         let imported = bez_import::sources::label(&foreign, &id);
-        let label = labels.get(&id).map(String::as_str)
+        let explicit = labels.get(&id).map(String::as_str);
+        let label = explicit
             .or_else(|| inventory.as_ref().filter(|bound| bound.is_bound(&id))
                 .and_then(|bound| bound.catalog.route(&id)).map(|route| route.label.as_str()))
             .or(imported.as_deref());
-        let label = bez_platform::policy::server_name::server_name(&id, label);
+        // The validated display-only map is explicit, so do not apply the
+        // catalog/import name heuristic to a distinct one-word owner label.
+        let label = if let Some(name) = explicit.filter(|name| *name != id.as_str()) {
+            name.to_owned()
+        } else {
+            bez_platform::policy::server_name::server_name(&id, label)
+        };
         json!({"id":id,"tag":id,"label":label,"eligible":true,"latencyMs":null,"speedMbps":null})
     }).collect()
 }
@@ -405,6 +412,39 @@ mod tests {
             candidate_rows(&root, &config(), ids)[0]["label"],
             "Финляндия · через реле, Хельсинки"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn explicit_one_word_labels_keep_their_spelling_without_changing_candidates() {
+        let root = root();
+        let ids = vec![
+            "de-direct".into(),
+            "fi-helsinki-relay".into(),
+            "de-grpc".into(),
+        ];
+        sync_endpoint_labels(
+            &root,
+            &json!({"endpointLabels":{
+                "de-direct":"Home",
+                "fi-helsinki-relay":"Helsinki",
+                "de-grpc":"de-grpc",
+                "unrelated":"Other"
+            }}),
+        );
+        let rows = candidate_rows(&root, &config(), ids.clone());
+        assert_eq!(rows.len(), ids.len());
+        for (row, id) in rows.iter().zip(&ids) {
+            assert_eq!(row["id"].as_str(), Some(id.as_str()));
+            assert_eq!(row["tag"].as_str(), Some(id.as_str()));
+        }
+        assert_eq!(rows[0]["label"], "Home");
+        assert_eq!(rows[1]["label"], "Helsinki");
+        // A repeated identifier is not a user-facing name.
+        assert_eq!(rows[2]["label"], "Германия · gRPC");
+        sync_endpoint_labels(&root, &json!({}));
+        let cleared = candidate_rows(&root, &config(), ids);
+        assert_eq!(cleared[0]["label"], "Германия · прямой вход");
+        assert_eq!(cleared[1]["label"], "Финляндия · через реле, Хельсинки");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

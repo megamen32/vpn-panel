@@ -610,7 +610,7 @@ export function adminPage(input: {
     function bulkGrant(scope) {
       const msg = scope === 'all'
         ? 'Grant ALL endpoints to ALL users? This overrides the working-set filter.'
-        : 'Grant only WORKING endpoints to non-privileged users (Dasha+Nikita get all)?';
+        : 'Grant only WORKING endpoints to non-privileged users (full-access accounts get all)?';
       if (!confirm(msg)) return;
       postJson('/api/admin/clients/grant-' + scope, {}).then(r => {
         showToast('Granted ' + r.granted + ' profile rows across ' + r.users + ' users');

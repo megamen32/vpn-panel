@@ -40,6 +40,20 @@ pub fn required<'a>(infra: &'a Value, pointer: &str) -> io::Result<&'a str> {
         .ok_or_else(|| invalid(&format!("needs {pointer}")))
 }
 
+/// Accounts that keep every endpoint and whose subscription the scheduled
+/// checks use: `VPN_PANEL_FULL_ACCESS_LOGINS`, separated by commas.
+pub fn full_access_logins() -> Vec<String> {
+    logins(&std::env::var("VPN_PANEL_FULL_ACCESS_LOGINS").unwrap_or_default())
+}
+
+fn logins(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|login| !login.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The registry entry with this whole name. An alias such as `de` must not
 /// claim the server `de-relay` and hand it the routes of another machine.
 pub fn registered<'a>(infra: &'a Value, names: &[&str]) -> Option<&'a Value> {
@@ -135,6 +149,12 @@ pub fn exits(infra: &Value) -> Vec<(&'static str, Value)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_list_of_logins_has_no_empty_names() {
+        assert_eq!(logins(" owner, second ,,"), ["owner", "second"]);
+        assert!(logins("").is_empty());
+    }
 
     #[test]
     fn absent_values_are_empty_and_never_guessed() {

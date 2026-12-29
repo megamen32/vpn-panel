@@ -20,11 +20,7 @@ test('config-only HAOS deploy also retains the web owner overlay',()=>{
 test("server100 localhost bridges are explicit, unique and rendered only on remote nodes", () => {
   const topology = JSON.parse(readFileSync(new URL("../deploy/public-ingress/topology.json", import.meta.url), "utf8"));
   const bridges = topology.ingressServicePlacement.services.filter((s: any) => s.bridgePort !== undefined);
-  // The registry is intentionally extensible: do not pin the bridge count.
-  for (const id of ["all-web", "happy-web", "translate-web"]) {
-    assert.ok(bridges.some((service: any) => service.id === id), id);
-  }
-  assert.ok(bridges.length >= 3);
+  assert.ok(bridges.length >= 1);
   assert.equal(new Set(bridges.map((s: any) => s.bridgePort)).size, bridges.length);
   const from = (node: string) => readFileSync(new URL("../deploy/public-ingress/nginx-endpoints/" + node + ".conf", import.meta.url), "utf8");
   for (const s of bridges) {
@@ -40,32 +36,20 @@ test("server100 localhost bridges are explicit, unique and rendered only on remo
 test("LAN-only bound backend remains reachable by its declared LAN IP", () => {
   const source = readFileSync(new URL("../deploy/public-ingress/topology.json", import.meta.url), "utf8");
   const topology = JSON.parse(source);
-  const service = topology.ingressServicePlacement.services.find((x: any) => x.id === "crosshub-web");
+  const service = topology.ingressServicePlacement.services.find((x: any) => x.id === "chat");
   assert.equal(service.localBindMode, "lan");
   const config = (node: string) => readFileSync(new URL("../deploy/public-ingress/nginx-endpoints/" + node + ".conf", import.meta.url), "utf8");
   for (const node of ["server-44", "server-88", "server-100"]) {
-    assert.ok(config(node).includes("upstream svc_crosshub_web {\n    server 10.77.0.41:30123;"));
+    assert.ok(config(node).includes("upstream svc_chat {\n    server 10.77.0.41:8009;"));
   }
 });
 
-test("Arena uses existing direct LAN endpoint rather than a localhost bridge", () => {
+test("a service without a bridge port uses its LAN endpoint rather than a localhost bridge", () => {
   const topology = JSON.parse(readFileSync(new URL("../deploy/public-ingress/topology.json", import.meta.url), "utf8"));
-  const service = topology.ingressServicePlacement.services.find((x: any) => x.id === "arena-web");
+  const service = topology.ingressServicePlacement.services.find((x: any) => x.id === "shop");
   assert.equal(service.bridgePort, undefined);
   const config = (node: string) => readFileSync(new URL("../deploy/public-ingress/nginx-endpoints/" + node + ".conf", import.meta.url), "utf8");
-  assert.ok(config("server-44").includes("upstream svc_arena_web {\n    server 10.77.0.11:30124;"));
-  assert.ok(config("server-88").includes("upstream svc_arena_web {\n    server 10.77.0.11:30124;"));
-  assert.ok(config("server-100").includes("upstream svc_arena_web {\n    server 127.0.0.1:30124;"));
-});
-
-test("CompareAI and Bench share the existing direct-LAN application, not a TCP bridge", () => {
-  const topology = JSON.parse(readFileSync(new URL("../deploy/public-ingress/topology.json", import.meta.url), "utf8"));
-  const service = topology.ingressServicePlacement.services.find((s: any) => s.id === "compareai-web");
-  assert.deepEqual(service.hostnames, ["compareai.example.com", "bench.example.net"]);
-  assert.deepEqual(service.placements, ["server-100"]);
-  assert.equal(service.bridgePort, undefined);
-  for (const node of ["server-44", "server-88"]) {
-    const output = readFileSync(new URL("../deploy/public-ingress/nginx-endpoints/" + node + ".conf", import.meta.url), "utf8");
-    assert.ok(output.includes("upstream svc_compareai_web {\n    server 10.77.0.11:30276;"));
-  }
+  assert.ok(config("server-44").includes("upstream svc_shop {\n    server 10.77.0.11:8010;"));
+  assert.ok(config("server-88").includes("upstream svc_shop {\n    server 10.77.0.11:8010;"));
+  assert.ok(config("server-100").includes("upstream svc_shop {\n    server 127.0.0.1:8010;"));
 });

@@ -374,14 +374,7 @@ pub(super) fn snapshot_base(root: &Path) -> Result<Value> {
         .and_then(|r| r["tag"].as_str())
         .map(str::to_owned);
     let nodes = route_catalog::candidate_rows(root, &base, candidates(&base));
-    let status = match reading.connection {
-        "off" => "Выключено",
-        "local" => "Локальный прокси",
-        "global" => "Системный прокси",
-        "smart-dns" => "Smart DNS",
-        "vpn" => "VPN",
-        _ => "Требуется проверка",
-    };
+    let status = connection_label(reading.connection);
     let telemetry = match macos_user_cli::telemetry(root, TelemetryAction::Status) {
         Ok(value) => json!({"enabled":value=="on"}),
         Err(error) => json!({"enabled":null,"error":error.to_string()}),
@@ -399,8 +392,112 @@ pub(super) fn snapshot_base(root: &Path) -> Result<Value> {
         "telemetry":telemetry,"clientVersion":release_version(),"nativeRuntime":true
     }))
 }
+fn connection_label(connection: &str) -> &'static str {
+    match connection {
+        "off" => "Выключено",
+        "local" => "Локальный прокси",
+        "global" => "Системный прокси",
+        "smart-dns" => "Smart DNS",
+        "vpn" => "VPN",
+        _ => "Требуется проверка",
+    }
+}
+/// The two CLI renderers use a single observation of the installed desktop
+/// and the same system readback as the page/tray. Marker files are only facts
+/// about requested configuration, never the observed connection mode.
+fn cli_status_readback(root: &Path) -> Result<(DesktopSnapshot, Value)> {
+    let desktop = DesktopSnapshot::read(root)?;
+    let reading = system::reading(root, &desktop)?;
+    // Only connection facts are rendered here. Do not read route candidates,
+    // issue Xray route RPCs or read telemetry to print status.
+    let observed = json!({
+        "connection": reading.connection,
+        "connectionStatus": connection_label(reading.connection),
+        "running": reading.running,
+    });
+    Ok((desktop, with_transition(observed, progress::view(root))))
+}
+fn human_status_document(d: &DesktopSnapshot, observed: &Value) -> String {
+    let running = match observed["running"].as_bool() {
+        Some(true) => "запущен",
+        Some(false) => "выключен",
+        None => "не определено",
+    };
+    format!("BezVPN — текущий статус\nСостояние: {}\nПрофиль: {}\nПодключение: {}\nHTTP/HTTPS: 127.0.0.1:{}\nSOCKS: 127.0.0.1:{}\nРежим системного proxy (Global): {}\nEndpoint: {}\nWeb: http://127.0.0.1:28110\n",running,d.profile,observed["connectionStatus"].as_str().unwrap_or("не определено"),d.http_port,d.socks_port,d.proxy_mode,d.selected_endpoint)
+}
+fn json_status_document(desktop: &DesktopSnapshot, observed: &Value) -> Value {
+    json!({
+        "schema": "bez.native.status.v1",
+        "connection": observed["connection"],
+        "connectionStatus": observed["connectionStatus"],
+        "running": observed["running"],
+        "desktop": desktop,
+        "health": {
+            // Existing v1 field: the raw listener fact is not proof that the
+            // owned engine is running or that the system selected Smart DNS.
+            "source": "installed-macos-readback",
+            "socksListening": desktop.socks_listening
+        }
+    })
+}
 pub(super) fn human_status(root: &Path) -> Result<String> {
-    let s = snapshot()?;
-    let d = DesktopSnapshot::read(root)?;
-    Ok(format!("BezVPN — текущий статус\nСостояние: {}\nПрофиль: {}\nПодключение: {}\nHTTP/HTTPS: 127.0.0.1:{}\nSOCKS: 127.0.0.1:{}\nРежим системного proxy (Global): {}\nEndpoint: {}\nWeb: http://127.0.0.1:28110\n",if d.socks_listening{"запущен"}else{"выключен"},d.profile,s["connectionStatus"].as_str().unwrap_or("не определено"),d.http_port,d.socks_port,d.proxy_mode,d.selected_endpoint))
+    let (desktop, observed) = cli_status_readback(root)?;
+    Ok(human_status_document(&desktop, &observed))
+}
+pub(crate) fn json_status(root: &Path) -> Result<Value> {
+    let (desktop, observed) = cli_status_readback(root)?;
+    Ok(json_status_document(&desktop, &observed))
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn cli_renderers_use_observed_mode_not_listener_or_request_markers() {
+        let desktop = DesktopSnapshot {
+            profile: "smart".into(),
+            selected_endpoint: "auto".into(),
+            proxy_mode: "http".into(),
+            http_port: 28109,
+            socks_port: 28108,
+            socks_listening: true,
+            smart_dns_configured: false,
+            global_proxy_requested: false,
+            vpn_configured: false,
+        };
+        // This is the old JSON projection even if the operating system
+        // verifies Smart DNS. It also mistakes any listener for this engine.
+        assert_eq!(desktop.observed_connection(), "local");
+        for (connection, running, running_label) in [
+            ("smart-dns", json!(true), "запущен"),
+            ("global", json!(true), "запущен"),
+            ("vpn", json!(true), "запущен"),
+            ("local", json!(true), "запущен"),
+            ("off", json!(false), "выключен"),
+            ("unknown", json!(null), "не определено"),
+        ] {
+            let label = connection_label(connection);
+            let observed =
+                json!({"connection":connection,"connectionStatus":label,"running":running});
+            let machine = json_status_document(&desktop, &observed);
+            let human = human_status_document(&desktop, &observed);
+            assert_eq!(machine["schema"], "bez.native.status.v1");
+            assert_eq!(machine["connection"], connection);
+            assert_eq!(machine["connectionStatus"], label);
+            assert_eq!(machine["running"], running);
+            assert_eq!(machine["desktop"]["selectedEndpoint"], "auto");
+            assert_eq!(machine["health"]["socksListening"], true);
+            assert!(human.contains(&format!("Подключение: {label}\n")));
+            assert!(human.contains(&format!("Состояние: {running_label}\n")));
+        }
+        let observed = with_transition(
+            json!({"connection":"unknown","connectionStatus":connection_label("unknown"),"running":false}),
+            Some(json!({"active":true,"stage":"connecting","statusLabel":"Подключение"})),
+        );
+        let machine = json_status_document(&desktop, &observed);
+        assert_eq!(machine["connection"], "unknown");
+        assert_eq!(machine["connectionStatus"], "Подключение");
+        assert!(human_status_document(&desktop, &observed).contains("Подключение: Подключение\n"));
+    }
 }

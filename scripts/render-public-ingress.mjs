@@ -151,7 +151,7 @@ function renderRecoveryDirectBackends() {
     const statusCheck = expectedStatus.length === 1
       ? `status ${expectedStatus[0]}`
       : `rstatus ^(${expectedStatus.join("|")})$`;
-    const roleComment = route.id.startsWith("gptadmin") && expectedStatus.includes(503)
+    const roleComment = expectedStatus.includes(503)
       ? ["    # A ready Raft follower reports 503 on its physical HTTPS origin."] : [];
     return [
       `backend be_${route.id}_http`,
