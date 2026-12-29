@@ -58,7 +58,7 @@ opens blocked.example site || fail "the blocked site"
 [[ $(page direct.example) == "direct 10.50.0.2" ]] || fail "a site without a VPN does not go directly"
 [[ $(page 93.184.0.10) == site\ 93.184.* ]] || fail "an address goes past the VPN"
 opens nas.lan router || fail "a computer of the home network is out of reach"
-if [[ $six ]]; then opens '[2a00:1450::10]' six || fail "IPv6 goes past the VPN"; fi
+if [[ $six ]]; then [[ $(page '[2a00:1450::10]') == six\ 2a00:* ]] || fail "IPv6 goes past the VPN"; fi
 cat > "$work/ask.py" <<'PY'
 import socket, sys
 kind, address, port = sys.argv[1], sys.argv[2], int(sys.argv[3])

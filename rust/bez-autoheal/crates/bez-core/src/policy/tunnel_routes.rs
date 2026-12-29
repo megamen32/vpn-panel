@@ -57,10 +57,6 @@ pub fn families(ipv6: bool) -> impl Iterator<Item = Family> {
 /// Everything goes in but the home network, the servers and what is tied to a
 /// card or to an address: the engine, DHCP, answers to those who came to us.
 fn everything(request: &Request, family: Family) -> Vec<String> {
-    let (nobody, own) = match family {
-        Family::Four => ("0.0.0.0/32", "172.19.0.0/29"),
-        Family::Six => ("::/128", "fdfe:dcba:9876::/125"),
-    };
     let outside = request
         .servers
         .iter()
@@ -81,11 +77,29 @@ fn everything(request: &Request, family: Family) -> Vec<String> {
         "rule add pref 9001 not dport 53 lookup main suppress_prefixlength 0".to_owned(),
         format!("rule add pref 9002 iif {CARD} lookup main"),
         format!("rule add pref 9003 not iif lo lookup {TABLE}"),
-        format!("rule add pref 9004 from {nobody} iif lo dport 53 lookup {NAMES_TABLE}"),
-        format!("rule add pref 9005 from {nobody} iif lo lookup {TABLE}"),
-        format!("rule add pref 9006 from {own} iif lo lookup {TABLE}"),
     ])
+    .chain(from_nobody(family))
     .collect()
+}
+/// What has no address yet goes in, and so does what has got one of ours.
+/// IPv6 passes over a rule with `from` while there is no address, `from ::` as
+/// well, so there everything with a foreign address is led past the last rules.
+fn from_nobody(family: Family) -> Vec<String> {
+    match family {
+        Family::Four => vec![
+            format!("rule add pref 9004 from 0.0.0.0/32 iif lo dport 53 lookup {NAMES_TABLE}"),
+            format!("rule add pref 9005 from 0.0.0.0/32 iif lo lookup {TABLE}"),
+            format!("rule add pref 9006 from 172.19.0.0/29 iif lo lookup {TABLE}"),
+        ],
+        Family::Six => vec![
+            "rule add pref 9009 nop".to_owned(),
+            format!("rule add pref 9004 from fdfe:dcba:9876::/125 iif lo lookup {TABLE}"),
+            "rule add pref 9005 from ::/1 goto 9009".to_owned(),
+            "rule add pref 9005 from 8000::/1 goto 9009".to_owned(),
+            format!("rule add pref 9006 iif lo dport 53 lookup {NAMES_TABLE}"),
+            format!("rule add pref 9007 iif lo lookup {TABLE}"),
+        ],
+    }
 }
 /// Only stand-ins and questions to the resolvers of this computer go in.
 fn chosen(resolvers: &BTreeSet<IpAddr>, family: Family) -> Vec<String> {
@@ -222,6 +236,14 @@ mod tests {
                 assert_eq!(line.contains(" src "), line.ends_with("25210"), "{line}");
             }
         }
+    }
+    // Protects: IPv6 does not go past the VPN. The kernel never takes a packet
+    // without an address for one `from ::`.
+    #[test]
+    fn six_never_waits_for_an_empty_address() {
+        let six = lead_in(&request(false), &home(), Family::Six);
+        assert!(!six.iter().any(|line| line.contains("from ::/128")));
+        assert!(six.contains(&"rule add pref 9007 iif lo lookup 25210".to_owned()));
     }
     // Protects: the page of the home router opens with Smart DNS.
     #[test]

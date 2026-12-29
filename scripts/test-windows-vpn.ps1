@@ -98,12 +98,9 @@ try{
   routing=@{rules=@(@{type='field';domain=@('full:blocked.example');outboundTag='answer'})}
  })
  [void](New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Program (Join-Path $App 'bin\xray.exe'))
- # The server is a program of its own, tied to the network card: what it sends must not
- # come back through the tunnel.
- $ServerProgram=Join-Path $Work 'server\xray.exe'
- [void][IO.Directory]::CreateDirectory((Split-Path $ServerProgram))
- Copy-Item -LiteralPath (Join-Path $App 'bin\xray.exe') -Destination $ServerProgram
- [void](New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Program $ServerProgram)
+ # The server is tied to the network card, so what it sends does not come back through the
+ # tunnel. It runs from the file of the engine: the kill switch lets out only programs of the VPN.
+ $ServerProgram=Join-Path $App 'bin\xray.exe'
  $server=Start-Process -FilePath $ServerProgram -ArgumentList @('run','-config',('"'+$serverSettings+'"')) -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Work 'server.log') -RedirectStandardError (Join-Path $Work 'server-error.log')
  $settings=[ordered]@{
   log=@{loglevel='info'}
