@@ -215,10 +215,11 @@ fn wait_for_card(root: &Path) -> Option<String> {
         thread::sleep(Duration::from_millis(500));
     }
 }
-/// The copy the engine reads while the full VPN is on.
-fn tunnel_copy(root: &Path, engine: &Value) -> Result<PathBuf, String> {
-    let path = root.join("config-tunnel.json");
-    let bytes = serde_json::to_vec(engine).map_err(|error| error.to_string())?;
+/// The copy the engine reads: in its own words, with the full VPN added.
+fn engine_copy(root: &Path, settings: Value) -> Result<PathBuf, String> {
+    let path = root.join("config-engine.json");
+    let bytes = serde_json::to_vec(&bez_domain::xray_settings::for_engine(settings))
+        .map_err(|error| error.to_string())?;
     write_private(&path, &bytes)?;
     Ok(path)
 }
@@ -285,22 +286,20 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
     let runtime: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
     #[cfg_attr(target_os = "android", allow(unused_mut))]
     let mut bound = None;
-    let mut effective = config.to_owned();
+    let mut settings = runtime.clone();
     #[cfg(not(target_os = "android"))]
     if past_tunnels {
         let Some(card) = wait_for_card(root) else {
             return Ok(Some(0));
         };
-        effective = tunnel_copy(
-            root,
-            &bez_core::policy::full_tunnel::engine(&runtime, &card)?,
-        )?;
+        settings = bez_core::policy::full_tunnel::engine(&runtime, &card)?;
         bound = Some(card);
     }
     #[cfg(target_os = "android")]
     if past_tunnels {
-        effective = tunnel_copy(root, &bez_core::policy::android_tunnel::engine(&runtime)?)?;
+        settings = bez_core::policy::android_tunnel::engine(&runtime)?;
     }
+    let effective = engine_copy(root, settings)?;
     let parent = parent();
     let mut second = Second::beside(binary, root, &runtime, bound.as_deref());
     let mut command = Command::new(binary);

@@ -43,6 +43,8 @@ boot
 person mkdir /tmp/package
 person tar --extract --gzip --directory /tmp/package < "$(echo "$build"/BezVPN-*.tar.gz)"
 person sh -c "/tmp/package/*/setup 'vless://$id@server.example:4430?type=tcp&security=none&encryption=none#Home'" || fail "setup"
+# The usual mode, Smart, leads only the chosen sites through the VPN.
+person bezvpn profile all > /dev/null || fail "all sites through the VPN"
 person systemctl --user stop bezvpn-update.timer 2>/dev/null || true
 bezvpn connection local --unverified || fail "the client does not connect"
 within 5 works || fail "the proxy does not work"
@@ -84,26 +86,26 @@ within 10 test ! -e "$work/disk/${home#/}/up/.local/lib/bezvpn/downloads" || fai
 say "The administrator's part, without a password"
 allow=/etc/sudoers.d/password-is-entered programs=/usr/local/lib/bezvpn
 part() { inside sha256sum "$programs/$1" | cut -d' ' -f1; }
-is_from() { [[ $(part tunnel) == "$(sha256sum "$1/bezvpn-engine" | cut -d' ' -f1)" && $(part sing-box) == "$(sha256sum "$build/new/sing-box" | cut -d' ' -f1)" ]]; }
-clean_part() { [[ $(inside ls "$programs" | sort | xargs) == "protocol sing-box tunnel" ]]; }
+is_from() { [[ $(part tunnel) == "$(sha256sum "$1/bezvpn-engine" | cut -d' ' -f1)" && $(part xray) == "$(sha256sum "${2:-$1/xray}" | cut -d' ' -f1)" ]]; }
+clean_part() { [[ $(inside ls "$programs" | sort | xargs) == "protocol tunnel xray" ]]; }
 # As if it was allowed long ago, by the old version.
 inside sh -c "echo '$user ALL=(root) NOPASSWD: ALL' > $allow"
-person sudo -n "$build/old/bezvpn-engine" tunnel install "$home/.local/share/bezvpn/bin/sing-box" || fail "the installation of the part"
+person sudo -n "$build/old/bezvpn-engine" tunnel install "$xray" || fail "the installation of the part"
 inside rm "$allow"
 bezvpn connection vpn --unverified || fail "the full VPN does not come up"
 opens blocked.example site || fail "the blocked site does not open in the full VPN"
-is_from "$build/old" || fail "the old part is not the old one"
+is_from "$build/old" "$xray" || fail "the old part is not the old one"
 rights=$(inside cat "/etc/sudoers.d/zz-bezvpn-$uid")
 offer() { # WHAT REASON: gives /tmp/offer to the administrator's part
   local answer; answer=$(printf /tmp/offer | person sudo -n "$programs/tunnel" tunnel update 2>&1) && fail "the administrator's part took: $1"
   echo "$1: $answer"
   [[ $answer == *"$2"* ]] || fail "$1: the reason is not told: $answer"
-  is_from "$build/old" && clean_part && opens blocked.example site || fail "$1: something was replaced"
+  is_from "$build/old" "$xray" && clean_part && opens blocked.example site || fail "$1: something was replaced"
 }
 lay() { # FOLDER: what `publish` has just signed, with the programs of FOLDER
   person sh -c 'rm -rf /tmp/offer; mkdir /tmp/offer'
   for name in release.json release.sig; do person sh -c "cat > /tmp/offer/$name" < "$work/pack/$platform/$name"; done
-  for name in bezvpn-engine sing-box; do person sh -c "cat > /tmp/offer/$name" < "$1/$name"; done
+  for name in bezvpn-engine xray; do person sh -c "cat > /tmp/offer/$name" < "$1/$name"; done
 }
 offer "nothing at all" "не читается"
 publish stranger 0.9.2 "$(commit 2)" "$build/new"; lay "$build/new"
@@ -113,16 +115,20 @@ offer "an older version" "старше установленной"
 publish release 0.9.2 "$(commit 2)" "$build/new"; lay "$build/new"
 person sh -c 'echo >> /tmp/offer/bezvpn-engine'
 offer "a program that is not the signed one" "не тот, что подписан"
-lay "$build/new"; person sh -c 'cd /tmp/offer && mv sing-box other && ln -s other sing-box'
+lay "$build/new"; person sh -c 'cd /tmp/offer && mv xray other && ln -s other xray'
 offer "a link instead of a file" "не читается"
 person sh -c 'cd /tmp/offer && rm bezvpn-engine && mkfifo bezvpn-engine'
 offer "a pipe that never ends" "не читается"
-printf '#!/bin/sh\n[ "$1" = version ]\n' > "$work/lame/sing-box"
 cp "$build/new/bezvpn-engine" "$work/lame/"
 publish release 0.9.2 "$(commit 2)" "$work/lame"; lay "$work/lame"
 offer "a tunnel that starts and does not work" "прежняя возвращена"
 if person sudo -n true 2>/dev/null; then fail "the client got more rights than it needs"; fi
 publish release 0.9.2 "$(commit 2)" "$build/new"
+# A version before 1.6 had sing-box here and no Xray. Its own update has just
+# brought the new program, which goes on with what it finds.
+inside sh -c "cat > $programs/sing-box && chmod 755 $programs/sing-box && rm $programs/xray" < "$build/new/sing-box"
+inside systemctl restart bezvpn-tunnel.service
+within 15 opens blocked.example site || fail "the full VPN does not work with what an earlier version has left"
 bezvpn upgrade || fail "the administrator's part does not follow"
 is_from "$build/new" && clean_part || fail "the administrator's part is not the new one: $(inside ls -l "$programs")"
 opens blocked.example site || fail "the full VPN is lost after the update"

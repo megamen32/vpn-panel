@@ -22,6 +22,9 @@ person tar --extract --gzip --directory /tmp/package < "$archive"
 link="vless://$id@server.example:4430?type=tcp&security=none&encryption=none#Home"
 person sh -c "/tmp/package/*/setup '$link'" || fail "setup"
 bezvpn() { person bezvpn "$@"; }
+# The usual mode, Smart, leads only the chosen sites through the VPN.
+everything() { bezvpn profile all > /dev/null || fail "all sites through the VPN"; }
+everything
 reason=$(bezvpn connection vpn 2>&1) && fail "the full VPN came up without the administrator"
 [[ $reason == *"bezvpn vpn setup"* ]] || fail "the way to allow the full VPN is not named: $reason"
 
@@ -40,8 +43,8 @@ state() { at_home curl --silent --max-time 5 http://127.0.0.1:28110/api/v1/state
 says_vpn() { [[ $(state) == *'"connection":"vpn"'* ]]; }
 says_vpn || fail "the page does not say that the VPN is on: $(state | head -c 300)"
 
-# The other way of carrying packets is only for a firewall that refuses this one.
-inside grep -q '"stack":"mixed"' /run/bezvpn/sing-box.json || fail "the tunnel took the slower way without a reason"
+# sing-box is only for servers that Xray cannot reach.
+[[ -z $(ip netns pids bvhome | xargs -r ps -o comm= -p | grep sing-box) ]] || fail "sing-box runs without a reason"
 
 say "Never through a forbidden country"
 api() { at_home curl --silent --max-time 10 "http://127.0.0.1:28110$1" "${@:2}"; }
@@ -98,19 +101,21 @@ def ask(**words):
 state = ask(op="status")
 way = {key: state["browserProxy"][key] for key in ("port", "revision")} if "browserProxy" in state else None
 print(json.dumps(ask(op="repair", method="GET", host=sys.argv[1], browserIngress=way) if way else state, separators=(",", ":")))' "$@"; }
+bezvpn profile smart > /dev/null || fail "the usual mode"
 bezvpn connection local --unverified; bezvpn browser install > /dev/null || fail "Chrome cannot be told about the client"
 [[ $(extension blocked.example) == *'"enabled":false'* ]] || fail "a site is touched although the person has not allowed it: $(extension blocked.example)"
 bezvpn heal on > /dev/null || fail "heal on"
 [[ $(extension blocked.example) == *'"status":"repaired"'* ]] || fail "the closed site is not led through the VPN: $(extension blocked.example)"
 [[ $(bezvpn heal list) == *blocked.example* ]] || fail "nothing is written down: $(bezvpn heal list)"
 bezvpn heal off > /dev/null || fail "heal off"
-bezvpn off
+bezvpn off; everything
 
 say "Another program for the time when no server works"
 # It has a way of its own to the internet, like WhiteTransport.
 person sh -c 'cat > /tmp/program.json' <<JSON
 {"log":{"loglevel":"error"},"inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks"}],
-"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"93.184.0.5","port":4450,"users":[{"id":"$id","encryption":"none"}]}]}}]}
+"outbounds":[{"protocol":"vless","settings":{"address":"127.0.0.1","port":4450,"id":"$id","encryption":"none"},"streamSettings":{"sockopt":{"dialerProxy":"way"}}},
+{"tag":"way","protocol":"freedom","settings":{"redirect":"93.184.0.5:4450"}}]}
 JSON
 engine=$(person sh -c 'find ~/.local -type f -name xray -perm -u+x | head -n 1')
 program() { person systemctl --user stop program.service 2>/dev/null || true; [[ $1 == stop ]] || person systemd-run --quiet --user --collect --unit=program "$engine" run -config /tmp/program.json; }

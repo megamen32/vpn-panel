@@ -51,6 +51,21 @@ function Within([int]$Seconds,[scriptblock]$Test,[string]$Otherwise){
   Start-Sleep -Milliseconds 300
  }
 }
+# The Xray of the service: the client's engine and the server are others.
+function Carrier{Get-Process -Name 'xray' -ErrorAction SilentlyContinue|Where-Object {$_.Path -ceq (Join-Path $Installed 'xray.exe')}}
+# A program asks for a name from the port that has just talked to somebody else.
+function Asks-After-A-Call([string]$Resolver){
+ $question=[byte[]](0x12,0x34,1,0,0,1,0,0,0,0,0,0,7)+[Text.Encoding]::ASCII.GetBytes('example')+[byte[]](3)+[Text.Encoding]::ASCII.GetBytes('com')+[byte[]](0,0,1,0,1)
+ $socket=[Net.Sockets.UdpClient]::new(0,[Net.Sockets.AddressFamily]::InterNetwork)
+ try{
+  $socket.Client.ReceiveTimeout=2000
+  [void]$socket.Send([byte[]](1,2,3),3,'203.0.113.7',40000)
+  Start-Sleep -Milliseconds 200
+  [void]$socket.Send($question,$question.Length,$Resolver,53)
+  $from=[Net.IPEndPoint]::new([Net.IPAddress]::Any,0)
+  return $socket.Receive([ref]$from).Length -gt $question.Length
+ }catch [Net.Sockets.SocketException]{return $false}finally{$socket.Dispose()}
+}
 function Card{Get-NetAdapter -Name 'bezvpn0' -ErrorAction SilentlyContinue}
 function Network{
  $routes=Get-NetRoute -PolicyStore ActiveStore|Where-Object {$_.DestinationPrefix -in @('0.0.0.0/0','::/0')}|ForEach-Object {$_.InterfaceAlias+' '+$_.NextHop+' '+$_.RouteMetric}|Sort-Object
@@ -79,15 +94,13 @@ try{
   dns=@{servers=@('https://8.8.8.8/dns-query')}
   log=@{loglevel='warning';access=(Join-Path $Work 'server-access.log')}
   inbounds=@(@{listen=$address;port=24430;protocol='vless';settings=@{clients=@(@{id=$id});decryption='none'}})
-  outbounds=@(@{protocol='freedom';tag='internet';settings=@{domainStrategy='UseIPv4'}},@{protocol='blackhole';tag='answer';settings=@{response=@{type='http'}}})
+  outbounds=@(@{protocol='freedom';tag='internet';settings=@{domainStrategy='UseIPv4'};streamSettings=@{sockopt=@{interface=$path.InterfaceAlias}}},@{protocol='blackhole';tag='answer';settings=@{response=@{type='http'}}})
   routing=@{rules=@(@{type='field';domain=@('full:blocked.example');outboundTag='answer'})}
  })
  [void](New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Program (Join-Path $App 'bin\xray.exe'))
- # The tunnel lets every xray.exe out directly, so the server does not go in circles.
- $ServerProgram=Join-Path $Work 'server\xray.exe'
- [void][IO.Directory]::CreateDirectory((Split-Path $ServerProgram))
- Copy-Item -LiteralPath (Join-Path $App 'bin\xray.exe') -Destination $ServerProgram
- [void](New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Program $ServerProgram)
+ # The server is tied to the network card, so what it sends does not come back through the
+ # tunnel. It runs from the file of the engine: the kill switch lets out only programs of the VPN.
+ $ServerProgram=Join-Path $App 'bin\xray.exe'
  $server=Start-Process -FilePath $ServerProgram -ArgumentList @('run','-config',('"'+$serverSettings+'"')) -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Work 'server.log') -RedirectStandardError (Join-Path $Work 'server-error.log')
  $settings=[ordered]@{
   log=@{loglevel='info'}
@@ -118,14 +131,20 @@ try{
  if(-not (Internet-Opens)){throw 'the internet does not open through the VPN'}
  if(-not (Select-String -LiteralPath (Join-Path $Work 'server-access.log') -Pattern 'gstatic|cloudflare' -Quiet)){throw 'an ordinary site went past the server'}
 
+ Say 'Names and connections come from different addresses'
+ $asked=(Get-DnsClientServerAddress -InterfaceAlias 'bezvpn0' -AddressFamily IPv4).ServerAddresses[0]
+ foreach($to in @($asked,'203.0.113.7')){Write-Host ($to+' <- '+(Find-NetRoute -RemoteIPAddress $to|Select-Object -First 1).IPAddress)}
+ foreach($try in 1..5){if(-not (Asks-After-A-Call $asked)){throw 'a question from the port of an ended call gets no answer'}}
+
  Say 'No name leaves the computer'
  foreach($resolver in @('8.8.8.8')+@(Get-DnsClientServerAddress -InterfaceIndex $path.InterfaceIndex -AddressFamily IPv4|ForEach-Object {$_.ServerAddresses})){
   if(Heard-By $resolver){throw ('the resolver '+$resolver+' heard the name of a site')}
  }
 
- Say 'sing-box is killed, then the whole service'
- Get-Process -Name 'sing-box'|Stop-Process -Force
- Within 40 {Blocked-Opens} 'the tunnel did not return after sing-box was killed'
+ Say 'Xray is killed, then the whole service'
+ if(-not (Carrier)){throw 'Xray does not carry the tunnel'}
+ Carrier|Stop-Process -Force
+ Within 40 {Blocked-Opens} 'the tunnel did not return after Xray was killed'
  Get-Process -Name 'tunnel'|Stop-Process -Force
  Within 40 {Blocked-Opens} 'the tunnel did not return after the service was killed'
 
@@ -158,7 +177,7 @@ try{
  Get-Process -Name 'bezvpn-engine'|Stop-Process -Force
  Start-Sleep -Seconds 2
  if(Internet-Opens){throw 'the internet opened without the engine'}
- Get-Process -Name 'tunnel','sing-box' -ErrorAction SilentlyContinue|Stop-Process -Force
+ @(Get-Process -Name 'tunnel' -ErrorAction SilentlyContinue)+@(Carrier)|Stop-Process -Force
  foreach($look in 1..4){if(Internet-Opens){throw 'the internet opened while the service starts again'}}
  if(Heard-By '8.8.8.8'){throw 'a name left the computer past the kill switch'}
  [void](Client @('connection','vpn'))
@@ -171,6 +190,15 @@ try{
  [void](Client @('vpn','kill-switch','off'))
  [void](Client @('connection','vpn'))
  Within 10 {Blocked-Opens} 'the full VPN did not come back without the kill switch'
+
+ Say 'What 1.5 has left goes on until Xray comes'
+ [void](Client @('off'))
+ Within 15 {(Get-Service -Name $Service).Status -ceq 'Stopped'} 'the service does not stop'
+ Copy-Item -LiteralPath (Join-Path $Engine 'sing-box.exe') -Destination $Installed
+ Remove-Item -LiteralPath (Join-Path $Installed 'xray.exe')
+ [void](Client @('connection','vpn'))
+ Within 10 {(Blocked-Opens) -and (Internet-Opens)} 'the full VPN does not work with the program of 1.5'
+ if(Carrier){throw 'this is not the program of 1.5'}
 
  Say 'The service takes a signed version by itself'
  $sign=Join-Path ([IO.Path]::GetFullPath($Programs)) 'bez-release-sign.exe'
@@ -193,7 +221,7 @@ try{
   if(Test-Path -LiteralPath $folder){Remove-Item -LiteralPath $folder -Recurse -Force}
   [void][IO.Directory]::CreateDirectory($folder)
   foreach($name in @('release.json','release.sig')){Copy-Item -LiteralPath (Join-Path $pack ($platform+'\'+$name)) -Destination $folder}
-  foreach($name in @('bezvpn-engine.exe','sing-box.exe')){Copy-Item -LiteralPath (Join-Path $files $name) -Destination $folder}
+  foreach($name in @('bezvpn-engine.exe','xray.exe')){Copy-Item -LiteralPath (Join-Path $files $name) -Destination $folder}
   if($Damaged){Add-Byte (Join-Path $folder 'bezvpn-engine.exe')}
   & sc.exe start $Updater|Out-Null
   if($LASTEXITCODE -ne 0){throw 'the updater does not start'}
@@ -212,6 +240,7 @@ try{
  if($reason){throw ('the signed version is not taken: '+$reason)}
  if((Sum $tunnel) -cne (Sum (Join-Path $files 'bezvpn-engine.exe'))){throw 'the program is not the new one'}
  Within 10 {(Blocked-Opens) -and (Internet-Opens)} 'the VPN is lost after the update'
+ if(-not (Carrier) -or (Test-Path -LiteralPath (Join-Path $Installed 'sing-box.exe'))){throw 'Xray has not taken the place of sing-box'}
 
  Say 'Off leaves nothing behind'
  [void](Client @('off'))
@@ -231,7 +260,7 @@ try{
  Write-Host ('FAILED: '+$_.Exception.Message+"`n"+$_.ScriptStackTrace)
  # Everything printed here belongs to this test: no account, server or person.
  $ErrorActionPreference='Continue'
- foreach($file in @((Join-Path $Installed 'state\status.json'),(Join-Path $Installed 'state\install-error.txt'),(Join-Path $Installed 'state\update-error.txt'),(Join-Path $Installed 'state\sing-box.log'),(Join-Path $Installed 'wish\tunnel.json'),(Join-Path $Work 'server.log'),(Join-Path $Work 'server-access.log'),(Join-Path $App 'connection-check.json'),(Join-Path $App 'full-tunnel.json'))+@(Get-ChildItem -Path (Join-Path $App 'runtime-jobs\*.log')|ForEach-Object {$_.FullName})){
+ foreach($file in @((Join-Path $Installed 'state\status.json'),(Join-Path $Installed 'state\install-error.txt'),(Join-Path $Installed 'state\update-error.txt'),(Join-Path $Installed 'state\carrier.log'),(Join-Path $Installed 'wish\tunnel.json'),(Join-Path $Work 'server.log'),(Join-Path $Work 'server-access.log'),(Join-Path $App 'connection-check.json'),(Join-Path $App 'full-tunnel.json'))+@(Get-ChildItem -Path (Join-Path $App 'runtime-jobs\*.log')|ForEach-Object {$_.FullName})){
   Write-Host ('--- '+$file)
   if(Test-Path -LiteralPath $file){Get-Content -LiteralPath $file -Tail 40|Out-Host}else{Write-Host 'absent'}
  }
