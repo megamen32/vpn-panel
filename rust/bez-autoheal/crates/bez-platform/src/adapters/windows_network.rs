@@ -151,8 +151,8 @@ struct NameServer {
     address: *const u8,
     length: i32,
 }
-/// Whom Windows asks for names through this network card.
-pub fn name_servers(card: u64) -> Vec<IpAddr> {
+/// Looks at every network card that is here now.
+fn adapters<T>(look: impl Fn(&Adapter) -> T) -> Vec<T> {
     // Leave out the addresses of other kinds: they are not read.
     const FLAGS: u32 = 0x1 | 0x2 | 0x4;
     const TOO_SMALL: u32 = 111;
@@ -176,12 +176,28 @@ pub fn name_servers(card: u64) -> Vec<IpAddr> {
     let first = buffer.as_ptr().cast::<Adapter>();
     // SAFETY: Windows filled the buffer with lists that end with a null, and
     // the buffer outlives every look at them.
-    let adapter = std::iter::successors(unsafe { first.as_ref() }, |now| unsafe {
+    std::iter::successors(unsafe { first.as_ref() }, |now| unsafe {
         now.next.as_ref()
     })
-    .find(|adapter| adapter.luid == card);
-    let servers = adapter.and_then(|adapter| unsafe { adapter.name_server.as_ref() });
-    std::iter::successors(servers, |now| unsafe { now.next.as_ref() })
+    .map(look)
+    .collect()
+}
+/// Whether the card is here. Windows knows its name a little longer.
+pub fn card_is_here(name: &str) -> bool {
+    card_number(name).is_some_and(|card| adapters(|adapter| adapter.luid == card).contains(&true))
+}
+/// Whom Windows asks for names through this network card.
+pub fn name_servers(card: u64) -> Vec<IpAddr> {
+    adapters(|adapter| (adapter.luid == card).then(|| servers_of(adapter)))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect()
+}
+fn servers_of(adapter: &Adapter) -> Vec<IpAddr> {
+    // SAFETY: the list belongs to the adapter that is looked at.
+    let first = unsafe { adapter.name_server.as_ref() };
+    std::iter::successors(first, |now| unsafe { now.next.as_ref() })
         .filter_map(|server| {
             let mut found = Address { bytes: [0; 28] };
             let length = usize::try_from(server.length).ok()?.min(found.bytes.len());

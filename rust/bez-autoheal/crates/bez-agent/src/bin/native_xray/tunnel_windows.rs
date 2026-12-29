@@ -128,6 +128,9 @@ pub(super) fn card_ready() -> bool {
     windows_network::card_number(CARD)
         .is_some_and(|card| !windows_network::name_servers(card).is_empty())
 }
+pub(super) fn card_is_here() -> bool {
+    windows_network::card_is_here(CARD)
+}
 /// The card comes with its name server.
 pub(super) fn names() -> Names {
     Names::GoThrough

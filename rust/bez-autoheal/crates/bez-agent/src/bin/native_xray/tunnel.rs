@@ -104,6 +104,15 @@ fn resolvers(request: &Request, carrier: Carrier) -> BTreeSet<IpAddr> {
     rules::outer_resolvers(system::resolvers())
 }
 
+/// Windows takes the card of a carrier that was killed away a little later. A new
+/// carrier that finds it takes it for its own and loses it a moment after.
+fn wait_for_room() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while system::card_is_here() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 struct Tunnel {
     child: Child,
     carrier: Carrier,
@@ -133,6 +142,7 @@ impl Tunnel {
         }
         let folder = system::state()?;
         let carrier = Carrier::installed();
+        wait_for_room();
         let config = folder.join("carrier.json");
         let resolvers = resolvers(request, carrier);
         let way = system::way();
@@ -189,6 +199,10 @@ impl Tunnel {
             }
         }
     }
+    /// Whether nothing goes through any more: a carrier may outlive its card.
+    fn is_broken(&mut self) -> bool {
+        self.ended() || !system::card_is_here()
+    }
     /// Whether the computer has moved to another network. One that has none for
     /// a moment has moved nowhere.
     fn is_elsewhere(&self, request: &Request) -> bool {
@@ -238,7 +252,7 @@ fn serve(stop: impl Fn(Duration) -> bool) -> Result<()> {
         } else {
             silent_since.or_else(|| Some(Instant::now()))
         };
-        if tunnel.as_mut().is_some_and(Tunnel::ended) {
+        if tunnel.as_mut().is_some_and(Tunnel::is_broken) {
             tunnel = None;
             report(
                 &asked,

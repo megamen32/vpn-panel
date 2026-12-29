@@ -174,8 +174,11 @@ fn cards() -> BTreeSet<String> {
         .filter(|card| card != "lo")
         .collect()
 }
-pub(super) fn card_ready() -> bool {
+pub(super) fn card_is_here() -> bool {
     cards().contains(CARD)
+}
+pub(super) fn card_ready() -> bool {
+    card_is_here()
 }
 /// systemd-resolved learns of the card a little late. Until then a name still
 /// goes to the home network, and a site gets the address from there.
