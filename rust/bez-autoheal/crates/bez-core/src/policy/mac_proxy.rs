@@ -551,13 +551,21 @@ fn asks_us(fields: &Fields, port: u16) -> bool {
     fields.get(DNS_ADDRESSES) == Some(&json!(["127.0.0.1"]))
         && fields.get(DNS_PORT).and_then(number) == Some(i64::from(port))
 }
+/// Our address without our port. macOS and other VPN programs can drop the port
+/// when they write a service anew, and then nothing answers there. With our own
+/// record of the service this is still our change, not somebody's choice.
+fn lost_port(fields: &Fields) -> bool {
+    fields.get(DNS_ADDRESSES) == Some(&json!(["127.0.0.1"])) && !fields.contains_key(DNS_PORT)
+}
 /// Every service in `now` asks the resolver of BezVPN. `saved` remembers what it
 /// asked before and has to be on the disk before the changes are made.
 pub fn dns_on(now: &Values, saved: &mut Values, port: u16) -> Values {
     let others = now.iter().filter(|(_, fields)| !asks_us(fields, port));
     others
         .map(|(id, fields)| {
-            saved.insert(id.clone(), dns_part(fields));
+            if !(lost_port(fields) && saved.contains_key(id)) {
+                saved.insert(id.clone(), dns_part(fields));
+            }
             let mut next = fields.clone();
             next.insert(DNS_ADDRESSES.into(), json!(["127.0.0.1"]));
             next.insert(DNS_PORT.into(), json!(port));
@@ -571,7 +579,7 @@ pub fn dns_off(now: &Values, saved: &mut Values, port: u16) -> Values {
     now.iter()
         .filter_map(|(id, fields)| {
             let before = saved.remove(id)?;
-            asks_us(fields, port).then(|| {
+            (asks_us(fields, port) || lost_port(fields)).then(|| {
                 let mut next = fields.clone();
                 assign(&before, &[DNS_ADDRESSES, DNS_PORT], &mut next);
                 (id.clone(), next)
@@ -836,5 +844,25 @@ mod tests {
         let back = dns_off(&now, &mut saved, 28153);
         assert_eq!(back, [("a".to_owned(), earlier)].into());
         assert!(saved.is_empty());
+    }
+
+    #[test]
+    fn a_lost_port_does_not_leave_a_dead_resolver_behind() {
+        let earlier = fields(json!({"ServerAddresses": ["192.0.2.53"]}));
+        let lost = fields(json!({"ServerAddresses": ["127.0.0.1"]}));
+        let one = |fields: &Fields| Values::from([("vpn".to_owned(), fields.clone())]);
+        let mut saved = Values::new();
+        dns_on(&one(&earlier), &mut saved, 28153);
+        // Another program dropped the port, then Smart DNS was applied again.
+        let again = dns_on(&one(&lost), &mut saved, 28153);
+        assert_eq!(again["vpn"][DNS_PORT], json!(28153));
+        assert_eq!(saved, one(&earlier));
+        // It was dropped once more before Smart DNS was turned off.
+        assert_eq!(dns_off(&one(&lost), &mut saved, 28153), one(&earlier));
+        assert!(saved.is_empty());
+        // Without a record it is the person's own resolver and comes back as is.
+        let ours = dns_on(&one(&lost), &mut saved, 28153);
+        assert_eq!(dns_off(&ours, &mut saved, 28153), one(&lost));
+        assert!(dns_off(&one(&lost), &mut saved, 28153).is_empty());
     }
 }
