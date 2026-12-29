@@ -80,7 +80,6 @@ fn entry(proxy: &Value) -> Entry {
             .set("short_id", scalar(&reality["short-id"]))
             .set("insecure", text("skip-cert-verify"))
             .set("obfs", text("obfs"))
-            .set("obfs_password", text("obfs-password"))
-            .set("congestion", text("congestion-controller")),
+            .set("obfs_password", text("obfs-password")),
     )
 }

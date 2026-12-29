@@ -2,7 +2,7 @@
 //! once, to open or close the tunnel.
 use super::*;
 use bez_core::policy::full_tunnel::{servers, NameRule, Request, LONGEST_REQUEST};
-use bez_core::policy::release::{carrier, Release, TUNNEL_PROGRAM};
+use bez_core::policy::release::{Release, TUNNEL_PROGRAM, XRAY};
 use bez_platform::release_files;
 
 #[cfg(target_os = "linux")]
@@ -251,7 +251,7 @@ pub(crate) fn renew(release: &Release, lay: impl Fn(&Path) -> Result<()>) -> Res
         let programs = administrator::programs()?;
         let same = |part, name| release_files::is_part(release, part, &programs.join(name));
         Ok(!same(TUNNEL_PROGRAM, administrator::PROGRAM_NAME)
-            || !same(carrier(&release.platform), administrator::ENGINE_NAME))
+            || !same(XRAY, administrator::ENGINE_NAME))
     };
     let able = administrator::protocol().is_ok_and(|found| renews_itself(&found));
     if !able || !behind()? {

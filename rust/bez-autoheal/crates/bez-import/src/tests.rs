@@ -1,4 +1,4 @@
-use crate::{outbound, read, sing_box_outbound, tag, xray_outbound, Login, Security, Transport};
+use crate::{outbound, read, tag, Login, Security, Transport};
 use base64::Engine as _;
 
 const ID: &str = "11111111-2222-4333-8444-555555555555";
@@ -14,12 +14,11 @@ fn links() -> String {
         "trojan://se%23cret@tr.example.com:8443?type=grpc&serviceName=svc#Trojan".into(),
         format!("ss://{ss}@ss.example.com:8388#SS"),
         "hy2://auth@hy.example.com:443,5000-6000/?obfs=salamander&obfs-password=mask&sni=hy.example.com&insecure=1#Hy2".into(),
-        format!("tuic://{ID}:tuicpass@tu.example.com:443?congestion_control=bbr&alpn=h3#TUIC"),
     ]
     .join("\n")
 }
 
-/// Protects the promise that all six kinds of links are read.
+/// Protects the promise that all five kinds of links are read.
 #[test]
 fn every_kind_of_link_is_read_as_text_and_as_base64() {
     let plain = read(&links()).unwrap();
@@ -31,14 +30,7 @@ fn every_kind_of_link_is_read_as_text_and_as_base64() {
         .collect::<Vec<_>>();
     assert_eq!(
         kinds,
-        [
-            "VLESS",
-            "VMess",
-            "Trojan",
-            "Shadowsocks",
-            "Hysteria2",
-            "TUIC"
-        ]
+        ["VLESS", "VMess", "Trojan", "Shadowsocks", "Hysteria2"]
     );
     assert_eq!(plain.servers[0].name, "🇩🇪 VLESS");
     assert_eq!(
@@ -99,7 +91,7 @@ fn clash_keeps_quoted_numbers_and_reads_every_protocol() {
         "proxies:\n- {{name: R, type: vless, server: a.example.com, port: 443, uuid: {ID}, tls: true, servername: s.example.com, reality-opts: {{public-key: KEY, short-id: \"0012\"}}}}\n- {{name: S, type: ss, server: b.example.com, port: 1, cipher: aes-128-gcm, password: \"0123\"}}\n- {{name: H, type: hysteria2, server: c.example.com, port: 1, password: p}}\n- {{name: T, type: tuic, server: d.example.com, port: 1, uuid: {ID}, password: p}}\n- {{name: J, type: trojan, server: e.example.com, port: 1, password: p}}\n- {{name: V, type: vmess, server: f.example.com, port: 1, uuid: {ID}, alterId: 0, cipher: auto}}\n"
     );
     let found = read(&text).unwrap();
-    assert_eq!((found.servers.len(), found.skipped.len()), (6, 0));
+    assert_eq!((found.servers.len(), found.skipped.len()), (5, 1));
     assert!(
         matches!(&found.servers[0].security, Security::Reality { short_id, .. } if short_id == "0012")
     );
@@ -150,7 +142,7 @@ fn only_known_fields_reach_the_engine() {
         r#"{{"inbounds":[{{"port":1}}],"routing":{{"rules":[]}},"outbounds":[{{"protocol":"vless","tag":"block","sendThrough":"127.0.0.1","settings":{{"vnext":[{{"address":"a.example.com","port":443,"users":[{{"id":"{ID}","encryption":"none"}}]}}]}},"streamSettings":{{"security":"tls","tlsSettings":{{"allowInsecure":true,"masterKeyLog":"/tmp/keys"}},"sockopt":{{"dialerProxy":"x"}}}}}}]}}"#
     );
     let found = read(&text).unwrap();
-    let outbound = xray_outbound(&found.servers[0]).unwrap().to_string();
+    let outbound = outbound(&found.servers[0]).to_string();
     for word in ["sendThrough", "allowInsecure", "masterKeyLog", "sockopt"] {
         assert!(!outbound.contains(word), "{word}");
     }
@@ -170,23 +162,14 @@ fn a_renamed_server_keeps_its_tag_and_doubles_are_dropped() {
     assert_eq!(both.servers.len(), 1);
 }
 
-/// Protects the choice of the engine: each says what it cannot carry.
+/// Protects the person from a server that is silently lost.
 #[test]
-fn each_engine_refuses_only_what_it_cannot_carry() {
-    let found = read(&links()).unwrap().servers;
-    let count = |carried: fn(&crate::Server) -> Option<serde_json::Value>| {
-        found.iter().filter_map(carried).count()
-    };
-    assert_eq!((count(xray_outbound), count(sing_box_outbound)), (5, 6));
-    // Together they carry everything.
-    assert_eq!(count(outbound), 6);
-    let xhttp = read(&format!(
-        "vless://{ID}@a.example.com:443?type=xhttp&security=tls&mode=packet-up"
-    ))
-    .unwrap()
-    .servers
-    .remove(0);
-    assert!(xray_outbound(&xhttp).is_some() && sing_box_outbound(&xhttp).is_none());
+fn a_server_of_tuic_is_named_with_the_reason() {
+    let link = format!("tuic://{ID}:pass@tu.example.com:443?alpn=h3#Tokyo");
+    let found = read(&format!("{link}\n{}", links())).unwrap();
+    assert_eq!(found.servers.len(), 5);
+    assert_eq!(found.skipped[0].name, "Tokyo");
+    assert_eq!(found.skipped[0].reason, "протокол tuic не поддерживается");
 }
 
 #[test]
@@ -242,7 +225,7 @@ fn vless_encryption_reaches_the_engine_and_leaves_old_tags_alone() {
     };
     let value = "mlkem768x25519plus.native.0rtt.a-Key_1";
     let user = |found: &crate::Imported| {
-        xray_outbound(&found.servers[0]).unwrap()["settings"]["vnext"][0]["users"][0].clone()
+        outbound(&found.servers[0])["settings"]["vnext"][0]["users"][0].clone()
     };
     let with = read_one(&format!("&encryption={value}"));
     let without = read_one("&encryption=none");
@@ -250,6 +233,5 @@ fn vless_encryption_reaches_the_engine_and_leaves_old_tags_alone() {
     assert_eq!(user(&without)["encryption"], "none");
     assert_eq!(tag(&without.servers[0]), "import-682b833373e7aaac");
     assert_ne!(tag(&with.servers[0]), tag(&without.servers[0]));
-    assert!(sing_box_outbound(&with.servers[0]).is_none());
     assert_eq!(read_one("&encryption=other").skipped.len(), 1);
 }

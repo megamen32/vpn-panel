@@ -28,7 +28,7 @@ pub(super) fn load(root: &Path) -> Result<Sources> {
     if state.schema != sources::SCHEMA {
         return Err("список подписок записан другой версией BezVPN".into());
     }
-    Ok(state)
+    Ok(sources::without_sing_box(state))
 }
 
 /// The panel's configuration together with the other subscriptions.
