@@ -426,3 +426,28 @@ fn an_observation_replaces_the_former_one_for_a_route_and_for_a_site() {
         assert_eq!(state["routes"]["us"], json!({"ip":"kept"}));
     }
 }
+
+#[test]
+fn a_check_of_one_server_is_not_taken_over_by_the_guard() {
+    // The order that the client's configuration really has: the rule of the
+    // local network has no tag and stands before the checks.
+    let mut config = json!({"outbounds":[{"tag":"de","protocol":"vless"},{"tag":"direct","protocol":"freedom"}],
+        "routing":{"balancers":[],"rules":[
+            {"ruleTag":"bez-api","inboundTag":["bez-api"],"outboundTag":"bez-api"},
+            {"type":"field","ip":["10.0.0.0/8"],"outboundTag":"direct"},
+            {"ruleTag":"bez-dns-no-host","inboundTag":["bez-dns-tls"],"outboundTag":"block"},
+            {"ruleTag":"bez-canary-node-de","inboundTag":["bez-canary-node-de"],"outboundTag":"de"}]}});
+    materialize_guards(&mut config, &policy()).unwrap();
+    let place = |wanted: &dyn Fn(&Value) -> bool| {
+        config["routing"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(wanted)
+            .unwrap()
+    };
+    let guard = place(&|rule| rule["ruleTag"] == "bez-egress-guard-claude");
+    assert!(place(&|rule| rule["ruleTag"] == "bez-canary-node-de") < guard);
+    assert!(place(&|rule| rule["ruleTag"] == "bez-dns-no-host") < guard);
+    assert!(guard < place(&|rule| rule["ip"].is_array()));
+}

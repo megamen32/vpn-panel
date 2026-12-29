@@ -509,16 +509,6 @@ pub(super) fn materialize_guards(
     let rules = config["routing"]["rules"]
         .as_array_mut()
         .ok_or("missing rules")?;
-    let position = rules
-        .iter()
-        .position(|rule| {
-            let tag = rule["ruleTag"].as_str().unwrap_or("");
-            tag != "bez-api"
-                && tag != "bez-control-direct"
-                && !tag.starts_with("bez-canary-")
-                && tag != "bez-dns-no-host"
-        })
-        .unwrap_or(rules.len());
     let mut guards = Vec::new();
     for group in groups {
         let tag = format!("{GUARD_PREFIX}{}", group.id);
@@ -530,8 +520,16 @@ pub(super) fn materialize_guards(
         guards.push(json!({"ruleTag":format!("{tag}-udp"),"type":"field","network":"udp","domain":domains,"outboundTag":"bez-egress-block"}));
         guards.push(json!({"ruleTag":tag,"type":"field","network":"tcp","domain":domains,"balancerTag":tag}));
     }
-    rules.splice(position..position, guards);
+    let (own, others): (Vec<_>, Vec<_>) = std::mem::take(rules).into_iter().partition(own_listener);
+    *rules = own.into_iter().chain(guards).chain(others).collect();
     Ok(())
+}
+/// A rule for a listener of the client itself. It stands before the guards: a
+/// check of one server must leave through that server, also for a guarded site.
+fn own_listener(rule: &Value) -> bool {
+    let tag = rule["ruleTag"].as_str().unwrap_or("");
+    matches!(tag, "bez-api" | "bez-control-direct" | "bez-dns-no-host")
+        || tag.starts_with("bez-canary-")
 }
 pub(super) fn system_route_allowed(root: &Path) -> bool {
     ["vpn-native", "native-xray-state.json", "service-smart-dns"]
