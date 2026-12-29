@@ -187,7 +187,7 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
     }
     if fresh {
         // A server picked by hand needs no choice, and a round comes anyway.
-        let _ = autoheal::first_pick(root);
+        let _ = autoheal::first_pick(root, &autoheal::Choices::new());
     }
     Ok(())
 }
