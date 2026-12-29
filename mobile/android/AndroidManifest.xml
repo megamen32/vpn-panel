@@ -5,6 +5,8 @@
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+ <!-- Android hides other applications, and one it hides cannot be let past the VPN. -->
+ <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
  <!-- extractNativeLibs: the client, the engine and curl are programs, and Android runs only extracted ones. -->
  <application android:label="BezVPN" android:icon="@drawable/icon" android:allowBackup="false" android:extractNativeLibs="true"
    android:networkSecurityConfig="@xml/network" android:theme="@style/App">

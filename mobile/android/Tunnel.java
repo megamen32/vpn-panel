@@ -124,13 +124,15 @@ public final class Tunnel extends VpnService {
     private String open(LocalSocket guest) {
         ParcelFileDescriptor next;
         try {
-            next = new Builder().setSession("BezVPN").setMtu(1500).setBlocking(false)
+            Builder builder = new Builder().setSession("BezVPN").setMtu(1500).setBlocking(false)
                 .addAddress("172.19.0.1", 30).addAddress("fdfe:dcba:9876::1", 126)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer("172.19.0.2")
                 // The engine itself has to reach its servers past the tunnel.
                 .addDisallowedApplication(getPackageName())
-                .setConfigureIntent(windowIntent()).establish();
-        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException error) {
+                .setConfigureIntent(windowIntent());
+            for (String name : PastVpn.read(Client.folder(this))) letPast(builder, name);
+            next = builder.establish();
+        } catch (android.content.pm.PackageManager.NameNotFoundException | IOException | RuntimeException error) {
             return "Android не открыл туннель: " + error.getMessage();
         }
         if (next == null) return "Android отозвал разрешение на VPN";
@@ -141,6 +143,14 @@ public final class Tunnel extends VpnService {
         guest.setFileDescriptorsForSend(new FileDescriptor[]{next.getFileDescriptor()});
         show("VPN включён");
         return "ok";
+    }
+    /** An application that is not installed must not keep the VPN from starting. */
+    private static void letPast(Builder builder, String name) {
+        try {
+            builder.addDisallowedApplication(name);
+        } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
+            android.util.Log.w("BezVPN", "past the VPN: no such application " + name);
+        }
     }
     private String close() {
         ParcelFileDescriptor before = tunnel;

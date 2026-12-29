@@ -8,6 +8,7 @@ place where Android opens the tunnel. Everything else is the common client:
 | `android/Main.java` | the window: opens the page, shows the question of Android, saves a report |
 | `android/Tunnel.java` | the VPN service: keeps the client running, opens and closes the tunnel, the notification |
 | `android/Client.java` | starts the common client and presses the buttons of its page |
+| `android/PastVpn.java` | the applications that go past the VPN |
 | `android/Network.java` | writes down which network the phone is on |
 | `libbezvpn.so` | `bezvpn serve` from `rust/bez-autoheal`, the same as on a computer |
 | `libbezvpn-engine.so` | keeps Xray running and hands the tunnel to it |
@@ -34,6 +35,12 @@ Other applications cannot use the engine either. Its SOCKS and HTTP addresses as
 for a password that the client makes up at every start and gives to its own
 programs, its control is the file `files/bezvpn/engine-api.sock`, and the
 entrances that only a computer needs do not exist (`policy/own_entrances.rs`).
+
+An application that must not go through the VPN at all, such as a phone line over
+UDP, is named in the file `files/bezvpn/past-vpn-apps`, one package a line. Android
+then gives it the ordinary network and the names of that network. Updates keep the
+file. It is read when the VPN is switched on. The page has no button for it yet,
+so the file needs root or `run-as` in a debuggable build.
 
 The parts of the client that only Android needs are
 `native_cli/android.rs`, `native_cli/android_tunnel.rs`, `runtime_cli/android.rs`,
