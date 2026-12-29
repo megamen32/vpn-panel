@@ -37,17 +37,13 @@ const heard = name => { try { return fs.readFileSync(path.join(work, `${name}.lo
 const sql = text => execFileSync("psql", ["-XAtq", "-v", "ON_ERROR_STOP=1", "-c", text], { encoding: "utf8" }).trim();
 
 function database() {
-  const invites = /BEZ_INVITES_SQL = `(.+?)`/s.exec(fs.readFileSync(new URL("../../src/bez-invites.ts", import.meta.url), "utf8"))[1];
+  // The tables are the panel's own, so the check does not fall behind them.
+  const tables = fs.readFileSync(new URL("../../rust/bez-panel-server/src/startup.sql", import.meta.url), "utf8");
   const salt = "a".repeat(32), hash = scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 }).toString("hex");
-  sql(`create table accounts(id bigint primary key,login text,password_hash text,role text,enabled boolean,display_name text default 'Demo',created_at timestamptz default now());
-    insert into accounts values(1,'friend','scrypt$${salt}$${hash}','user',true);
-    create table sessions(id text primary key,account_id bigint references accounts,expires_at timestamptz);
-    create table vpn_clients(id bigint,account_id bigint,enabled boolean);
-    insert into vpn_clients values(1,1,true);
-    create table smart_dns_clients(account_id bigint,client_id text,enabled boolean);
-    create table subscription_tokens(client_id bigint,token text,enabled boolean,created_at timestamptz,last_used_at timestamptz);
-    insert into subscription_tokens values(1,'${token}',true,now(),null);
-    ${invites}`);
+  sql(`${tables}
+    insert into accounts(id,login,display_name,password_hash,role) values(1,'friend','Demo','scrypt$${salt}$${hash}','user');
+    insert into vpn_clients(id,account_id,xray_uuid) values(1,1,gen_random_uuid());
+    insert into subscription_tokens(client_id,token) values(1,'${token}');`);
 }
 function panel() {
   const { PGUSER, PGPASSWORD, PGPORT } = env;

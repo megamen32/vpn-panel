@@ -7,12 +7,20 @@ pub(super) const NOT_SET_UP: &str =
 pub(super) const SETUP: &str = "bezvpn vpn setup";
 /// `sudo` asks in the terminal.
 pub(super) const ASKS_IN_A_WINDOW: bool = false;
-pub(super) const SING_BOX_NAME: &str = "sing-box";
+pub(super) const ENGINE_NAME: &str = "xray";
+/// Who carries the tunnel, in the words of `bezvpn vpn on`.
+pub(super) const BACKEND: &str = "xray";
 pub(super) const PROGRAM_NAME: &str = "tunnel";
 /// Installed by the administrator, belongs to root.
 const PROGRAMS: &str = "/usr/local/lib/bezvpn";
 const PHASE: &str = "/run/bezvpn/status.json";
 
+/// What a working tunnel is reported as.
+pub(super) fn running() -> VpnStatus {
+    VpnStatus::NativeXray {
+        interface: bez_core::policy::full_tunnel::CARD.into(),
+    }
+}
 pub(super) fn programs() -> Result<PathBuf> {
     Ok(PROGRAMS.into())
 }
