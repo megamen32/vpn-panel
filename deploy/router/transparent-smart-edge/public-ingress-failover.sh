@@ -27,7 +27,7 @@ healthy() {
     if [ "$target" = ha ]; then
         ip=10.77.0.12; hp=8080; sp=8443; host=router.example.com
     else
-        ip=10.77.0.11; hp=80; sp=443; host=whisper.example.com
+        ip=10.77.0.11; hp=80; sp=443; host=probe.example.com
     fi
     h=$(curl --noproxy '*' -sS --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' -H "Host: $host" "http://$ip:$hp/" 2>/dev/null) || return 1
     case "$h" in 200|301|302|401|403|404|405) ;; *) return 1;; esac

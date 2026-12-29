@@ -7,7 +7,7 @@ use axum::{
     routing::{get, patch, post},
     Extension, Form, Json, Router,
 };
-use bez_panel_server::{account_pg_port as sql, account_update::*, session_admission::*};
+use bez_panel_server::{account_pg_port as sql, account_update::*, operator, session_admission::*};
 use rand::{rngs::OsRng, RngCore};
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
@@ -391,9 +391,9 @@ async fn grant(
         .map_err(db_error)?;
     let granted=sqlx::query("INSERT INTO client_profiles(client_id,endpoint_id)
         SELECT v.id,e.id FROM vpn_clients v JOIN accounts a ON a.id=v.account_id CROSS JOIN endpoints e LEFT JOIN endpoint_health h ON h.endpoint_id=e.id
-        WHERE a.role='user' AND ($1 OR a.login IN ('geier25','Nikita') OR
+        WHERE a.role='user' AND ($1 OR a.login=ANY($2) OR
         (a.enabled AND v.enabled AND e.enabled AND (e.config->>'public_catalog')::boolean) OR (h.pass_count>0 AND h.pass_count>=h.fail_count)) ON CONFLICT DO NOTHING")
-        .bind(all).execute(&mut *tx).await.map_err(db_error)?.rows_affected();
+        .bind(all).bind(operator::full_access_logins()).execute(&mut *tx).await.map_err(db_error)?.rows_affected();
     let (users,endpoints):(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM vpn_clients v JOIN accounts a ON a.id=v.account_id WHERE a.role='user'),
         CASE WHEN $1 THEN (SELECT count(*) FROM endpoints) ELSE (SELECT count(*) FROM endpoint_health WHERE pass_count>0 AND pass_count>=fail_count) END")
         .bind(all).fetch_one(&mut *tx).await.map_err(db_error)?;

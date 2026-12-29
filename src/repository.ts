@@ -359,6 +359,11 @@ export async function grantAllEndpointsToAllUsers(pool: DbPool, actor?: string):
   }
 }
 
+/** Accounts that keep every endpoint, separated by commas in the setting. */
+export function fullAccessLogins(list = process.env.VPN_PANEL_FULL_ACCESS_LOGINS ?? ""): string[] {
+  return list.split(",").map(login => login.trim()).filter(Boolean);
+}
+
 export async function grantWorkingEndpointsToAllUsers(pool: DbPool, actor?: string): Promise<BulkGrantResult> {
   const client = await pool.connect();
   try {
@@ -373,9 +378,9 @@ export async function grantWorkingEndpointsToAllUsers(pool: DbPool, actor?: stri
       from vpn_clients vc
       join accounts a on a.id = vc.account_id
       cross join endpoints e
-      where a.role = 'user' and a.login in ('geier25', 'Nikita')
+      where a.role = 'user' and a.login = any($1)
       on conflict (client_id, endpoint_id) do nothing;
-    `);
+    `, [fullAccessLogins()]);
 
     await client.query(`
       insert into client_profiles (client_id, endpoint_id)
@@ -394,11 +399,11 @@ export async function grantWorkingEndpointsToAllUsers(pool: DbPool, actor?: stri
       join accounts a on a.id = vc.account_id
       join endpoint_health eh on eh.endpoint_id = eh.endpoint_id
       where a.role = 'user'
-        and a.login not in ('geier25', 'Nikita')
+        and a.login <> all($1)
         and coalesce(eh.pass_count, 0) > 0
         and coalesce(eh.pass_count, 0) >= coalesce(eh.fail_count, 0)
       on conflict (client_id, endpoint_id) do nothing;
-    `);
+    `, [fullAccessLogins()]);
 
     const result = await client.query<{ granted: number; users: number; working_endpoints: number }>(`
       with inserted as (

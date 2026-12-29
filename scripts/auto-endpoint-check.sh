@@ -8,13 +8,14 @@ source "$REPO_DIR/.env"
 set +a
 requested_targets="${TARGETS:-}"
 if [[ -z "${VPN_TOKEN:-}" ]]; then
-  account_logins="'geier25','Nikita'"
+  # The accounts whose subscription the checks use. The first one is the owner's.
+  owner_only=false
   # The Mac probe verifies the same owner subscription used on the phone, so
   # its Helsinki result contributes to the user-visible endpoint telemetry.
   if [[ " $requested_targets " == *" external-mac "* || " $requested_targets " == *" external-wireless-android "* ]]; then
-    account_logins="'Nikita'"
+    owner_only=true
   fi
-  VPN_TOKEN="$(psql "$DATABASE_URL" -At -c "select st.token from subscription_tokens st join vpn_clients vc on vc.id=st.client_id join accounts a on a.id=vc.account_id where a.login in ($account_logins) and st.enabled=true order by a.login limit 1")"
+  VPN_TOKEN="$(psql "$DATABASE_URL" -At -v logins="${VPN_PANEL_FULL_ACCESS_LOGINS:-}" -v owner_only="$owner_only" <<< "with wanted as (select btrim(login) as login, place from unnest(string_to_array(:'logins', ',')) with ordinality as listed(login, place) where btrim(login) <> '') select st.token from wanted join accounts a on a.login=wanted.login join vpn_clients vc on vc.account_id=a.id join subscription_tokens st on st.client_id=vc.id where st.enabled=true and (not :'owner_only'::boolean or wanted.place=(select min(place) from wanted)) order by wanted.place, st.id limit 1")"
   export VPN_TOKEN
 fi
 export TELEMETRY_URL="${TELEMETRY_URL:-${VPN_PANEL_PUBLIC_BASE_URL:-https://vpn.example.com}/api/telemetry/vpn-tests/events}"

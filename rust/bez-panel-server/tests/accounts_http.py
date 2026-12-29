@@ -130,7 +130,7 @@ host, port = internal_address()
 pending = Path(str(policy_file)+'.delivery.json')
 pending.write_text('{}')
 with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subprocess.PIPE,text=True,
-                      env={**env,'BEZ_PANEL_DATABASE_URL':url,'VPN_PANEL_HEALTH_API_KEY':'synthetic','MACOS_CONFIG_TOKEN':'test-mac',
+                      env={**env,'BEZ_PANEL_DATABASE_URL':url,'VPN_PANEL_FULL_ACCESS_LOGINS':'other, owner','VPN_PANEL_HEALTH_API_KEY':'synthetic','MACOS_CONFIG_TOKEN':'test-mac',
                            'VPN_PANEL_BEZ_RECOMMENDATIONS_PATH':str(recommendations),
                            'VPN_PANEL_SHARED_POLICY_PATH':str(shared),'BEZ_SHARED_POLICY_LOGIN':'guest',
                            'VPN_PANEL_SMART_DNS_POLICY':str(policy_alias),
@@ -289,7 +289,7 @@ exit 7
         assert result['state']=='applied' and result['desiredRevision']==exported['revision']
         assert call(users,'login=guest&displayName=Guest&password=demo&endpointIds=active&endpointIds=extra',expected=302)=='/admin'
         guest,=call(users)['users']
-        sql("update accounts set login='Nikita' where id=2")
+        sql("update accounts set login='owner' where id=2")
         for kind in ['check','benchmark']:
             path='admin/endpoint-health/'+kind
             call(path,{},cookie='absent',expected=401)
