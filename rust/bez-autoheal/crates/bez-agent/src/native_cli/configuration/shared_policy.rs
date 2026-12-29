@@ -90,14 +90,20 @@ pub(super) fn share_after_sync(
     // Without the current recommendations the rules here lack the inherited
     // groups, and sending them would take those groups away from everybody.
     let complete = response["bezRecommendations"].is_object();
+    let mut sent = false;
     let next = if complete && must_send(&sharing, &digest(&body), offer["active"] == true) {
         match send(&body) {
-            Ok(()) => Sharing {
-                sent: Some(digest(&body)),
-                sent_at_ms: Some(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64),
-                error: None,
-                ..sharing
-            },
+            Ok(()) => {
+                sent = true;
+                Sharing {
+                    sent: Some(digest(&body)),
+                    sent_at_ms: Some(
+                        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64
+                    ),
+                    error: None,
+                    ..sharing
+                }
+            }
             Err(error) => Sharing {
                 error: Some(error.to_string()),
                 ..sharing
@@ -106,7 +112,6 @@ pub(super) fn share_after_sync(
     } else {
         sharing
     };
-    let sent = next.sent_at_ms != saved.sent_at_ms;
     // Every other computer never gets this file at all.
     if next != saved {
         save(root, &next)?;

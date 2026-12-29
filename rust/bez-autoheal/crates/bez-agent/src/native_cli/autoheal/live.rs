@@ -167,6 +167,19 @@ fn route_revision(ctx: &Context, endpoint: &str) -> Option<String> {
         .and_then(|value| serde_json::to_vec(value).ok())
         .map(|bytes| hash_bytes(&bytes))
 }
+/// What the person asked of this very group. A new rule for another site does
+/// not make the server that served this one unknown.
+fn group_revision(ctx: &Context, group: &str) -> Option<String> {
+    let policy = group_policy(&ctx.policy, group, &ctx.identity.endpoint).ok()?;
+    Some(hash_bytes(&serde_json::to_vec(&policy).ok()?))
+}
+/// A record of an earlier version knows only the revision of all rules together.
+fn same_policy(row: &Value, ctx: &Context, group: &str) -> bool {
+    match row["groupRevision"].as_str() {
+        Some(revision) => group_revision(ctx, group).as_deref() == Some(revision),
+        None => row["policyRevision"] == ctx.identity.policy_revision.as_str(),
+    }
+}
 fn last_good_key(ctx: &Context, group: &str) -> String {
     hash_bytes(
         format!(
@@ -192,7 +205,7 @@ fn save_last_good(root: &Path, ctx: &Context, pending: &Pending) -> Result<()> {
     let key = last_good_key(ctx, &pending.group);
     store["groups"][key] = json!({"group":pending.group,"endpoint":pending.target,
         "networkKey":ctx.identity.network_key,"networkPath":ctx.identity.network_path,"profile":ctx.identity.profile,
-        "policyRevision":ctx.identity.policy_revision,"routeRevision":route_revision(ctx,&pending.target),
+        "groupRevision":group_revision(ctx,&pending.group),"routeRevision":route_revision(ctx,&pending.target),
         "verifiedAtUnixMs":now_ms()});
     // A bounded audit cache is sufficient; none of these records substitutes
     // for the fresh candidate witness required by every selection.
@@ -214,7 +227,7 @@ pub(super) fn last_good(root: &Path, ctx: &Context, group: &str) -> Option<Strin
     let row = &store["groups"][last_good_key(ctx, group)];
     let endpoint = row["endpoint"].as_str()?;
     if !ctx.groups.get(group)?.contains(&endpoint.into())
-        || row["policyRevision"] != ctx.identity.policy_revision
+        || !same_policy(row, ctx, group)
         || row["routeRevision"].as_str() != route_revision(ctx, endpoint).as_deref()
         || now_ms().saturating_sub(row["verifiedAtUnixMs"].as_u64()?) > 7 * 24 * 3600 * 1000
     {
@@ -705,6 +718,68 @@ mod tests {
         );
         config["routing"]["rules"][0]["domain"] = json!(["full:t.me"]);
         assert!(group_sockets(&config, &groups).unwrap().is_empty());
+    }
+    #[test]
+    fn a_rule_for_another_site_keeps_the_known_server_of_a_group() {
+        let root = std::env::temp_dir().join(format!("bez-last-good-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let config = json!({"outbounds":[{"tag":"de-a","protocol":"vless"}],
+            "routing":{"rules":[{"balancerTag":"bez-user-work"}],"balancers":[
+                {"tag":"bez-user-work","selector":["de-a"],"fallbackTag":"de-a"}]}});
+        let policy = |country: &str, sites: Value| {
+            json!({"sites":{"sites":sites,"groups":[{"id":"work","name":"Work",
+                "domains":["work.example"],"country":country,"strategy":"leastping"}]}})
+        };
+        let mut ctx = Context {
+            identity: Identity {
+                config_revision: "config".into(),
+                policy_revision: "before".into(),
+                network_key: "wifi".into(),
+                network_path: "en0".into(),
+                profile: "smart".into(),
+                endpoint: "auto".into(),
+                process_id: 123,
+            },
+            network: json!({}),
+            groups: configured_groups(&config),
+            config,
+            catalog: None,
+            policy: policy("de", json!({})),
+            settings: Settings::read(&root).unwrap(),
+            nodes: BTreeMap::new(),
+            group_sockets: BTreeMap::new(),
+        };
+        let pending = Pending {
+            schema: "bez.native.autoheal.pending.v1".into(),
+            context: ctx.identity.clone(),
+            group: "bez-user-work".into(),
+            target: "de-a".into(),
+            previous: SelectorObservation::default(),
+            created_at_unix_ms: 1,
+        };
+        save_last_good(&root, &ctx, &pending).unwrap();
+        ctx.identity.policy_revision = "after".into();
+        ctx.policy = policy("de", json!({"example.org":"direct"}));
+        assert_eq!(
+            last_good(&root, &ctx, "bez-user-work").as_deref(),
+            Some("de-a")
+        );
+        ctx.policy = policy("us", json!({}));
+        assert_eq!(last_good(&root, &ctx, "bez-user-work"), None);
+
+        // As versions up to 1.5.2 wrote it.
+        let mut store = last_good_store(&root).unwrap();
+        let row = &mut store["groups"][last_good_key(&ctx, "bez-user-work")];
+        row.as_object_mut().unwrap().remove("groupRevision");
+        row["policyRevision"] = json!("after");
+        atomic_write(&root.join(LAST_GOOD), &serde_json::to_vec(&store).unwrap()).unwrap();
+        assert_eq!(
+            last_good(&root, &ctx, "bez-user-work").as_deref(),
+            Some("de-a")
+        );
+        ctx.identity.policy_revision = "later".into();
+        assert_eq!(last_good(&root, &ctx, "bez-user-work"), None);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn actual_empty_xray_reply_enters_bounded_probe_plan_and_initial_commit() {
