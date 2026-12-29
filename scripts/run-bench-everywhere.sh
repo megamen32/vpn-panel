@@ -14,7 +14,8 @@ if [[ -f "$REPO_DIR/.env" ]]; then
 fi
 if [[ -z "${VPN_TOKEN:-}" ]]; then
   : "${DATABASE_URL:?DATABASE_URL is required to select the benchmark subscription}"
-  VPN_TOKEN="$(psql "$DATABASE_URL" -At -v logins="${VPN_PANEL_FULL_ACCESS_LOGINS:-}" <<< "select st.token from subscription_tokens st join vpn_clients vc on vc.id=st.client_id join accounts a on a.id=vc.account_id where a.login = any(string_to_array(:'logins', ',')) and st.enabled=true order by a.login limit 1")"
+  # The first listed account that has a subscription, as in the panel.
+  VPN_TOKEN="$(psql "$DATABASE_URL" -At -v logins="${VPN_PANEL_FULL_ACCESS_LOGINS:-}" <<< "with wanted as (select btrim(login) as login, place from unnest(string_to_array(:'logins', ',')) with ordinality as listed(login, place) where btrim(login) <> '') select st.token from wanted join accounts a on a.login=wanted.login join vpn_clients vc on vc.account_id=a.id join subscription_tokens st on st.client_id=vc.id where st.enabled=true order by wanted.place, st.id limit 1")"
 fi
 : "${VPN_TOKEN:?No enabled VPN subscription token is available for benchmarks}"
 export VPN_TOKEN

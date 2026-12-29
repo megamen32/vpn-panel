@@ -183,7 +183,7 @@ pub(super) async fn start(State(s): State<Store>, req: Request) -> Result<Respon
         )
             .into_response());
     }
-    let token = Some(sqlx::query_scalar::<_,String>("SELECT st.token FROM subscription_tokens st JOIN vpn_clients vc ON vc.id=st.client_id JOIN accounts a ON a.id=vc.account_id WHERE a.login=ANY($1) AND st.enabled AND vc.enabled AND a.enabled ORDER BY a.login,st.id LIMIT 1").bind(operator::full_access_logins()).fetch_optional(&s.db).await.map_err(|_|UNAVAILABLE)?.ok_or(BAD)?);
+    let token = Some(sqlx::query_scalar::<_,String>("SELECT st.token FROM subscription_tokens st JOIN vpn_clients vc ON vc.id=st.client_id JOIN accounts a ON a.id=vc.account_id WHERE a.login=ANY($1) AND st.enabled AND vc.enabled AND a.enabled ORDER BY array_position($1,a.login::text),st.id LIMIT 1").bind(operator::full_access_logins()).fetch_optional(&s.db).await.map_err(|_|UNAVAILABLE)?.ok_or(BAD)?);
     let vars = env(&p, bench, token, &s);
     *state = (true, None);
     drop(state);
