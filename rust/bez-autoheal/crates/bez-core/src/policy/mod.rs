@@ -12,6 +12,7 @@ pub mod egress;
 pub mod exit_country;
 pub mod first_choice;
 pub mod full_tunnel;
+pub mod group_exit;
 pub mod hosts;
 pub mod improvement;
 pub mod join_link;

@@ -693,6 +693,7 @@ mod tests {
         let group = "bez-user-openai";
         let active = "full-de-relay";
         let ctx = Context {
+            picked: BTreeMap::new(),
             identity: Identity {
                 config_revision: "config".into(),
                 policy_revision: "policy".into(),
@@ -768,6 +769,7 @@ mod tests {
         );
         let known = (known, Default::default());
         let ctx = |key: &str, sticky: bool| Context {
+            picked: BTreeMap::new(),
             identity: Identity {
                 config_revision: "c".into(),
                 policy_revision: "p".into(),

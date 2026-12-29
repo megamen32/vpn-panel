@@ -351,6 +351,12 @@ fn brief(status: &str, detail: &str) -> Value {
     json!({"status":status,"detail":detail,"managedBy":"rust","checks":[],"decisions":{},"network":Value::Null,
         "running":false,"healing":false,"finishedAtUnixMs":now_ms()})
 }
+fn picked_decisions(ctx: &Context) -> serde_json::Map<String, Value> {
+    ctx.picked
+        .iter()
+        .map(|(group, server)| (group.clone(), group_exits::decision(server)))
+        .collect()
+}
 pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Result<Value> {
     if !guard() {
         return Err("support_consent_expired".into());
@@ -438,9 +444,14 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     let names = ctx
         .groups
         .keys()
-        .filter(|name| ctx.group_sockets.contains_key(*name))
+        .filter(|name| ctx.group_sockets.contains_key(*name) && !ctx.picked.contains_key(*name))
         .cloned()
         .collect::<Vec<_>>();
+    if names.is_empty() && !ctx.picked.is_empty() {
+        let mut result = brief("pinned", "Серверы всех групп выбраны вручную");
+        result["decisions"] = picked_decisions(&ctx).into();
+        return Ok(result);
+    }
     if names.is_empty() {
         return Ok(brief(
             "unavailable",
@@ -451,7 +462,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         .map(|offset| names[(memory.turn + offset) % names.len()].clone())
         .collect::<Vec<_>>();
     let mut groups = Vec::new();
-    let mut decisions = serde_json::Map::new();
+    let mut decisions = picked_decisions(&ctx);
     let known = asks_memory(round, memory.turn).then(|| {
         (
             crate::network_memory::read(&root),
@@ -555,8 +566,8 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
                 groups: measured,
             },
         )?;
-        for (group, decision) in step.decisions {
-            decisions.insert(group, json!(decision));
+        for (group, decision) in &step.decisions {
+            decisions.insert(group.clone(), json!(decision));
         }
         for switch in step.switches {
             let Switch { group, target, .. } = switch.clone();
@@ -617,7 +628,10 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
                 rollback_error = Some(result.reason.clone());
             }
             // The outcome replaces the plan, but the person still learns why.
-            let why = decisions[&group]["why"].clone();
+            let why = step
+                .decisions
+                .get(&group)
+                .map(|plan| after_switch(plan.why.clone(), result.outcome == Outcome::Confirmed));
             decisions[&group] = json!({"active":result.observed.as_ref().and_then(|v|v.effective_tag(None)),
                 "candidate":target,"status":result.outcome.wire(),"reason":result.reason,"why":why});
             if root.join(JOURNAL).symlink_metadata().is_ok() {
@@ -733,6 +747,7 @@ mod tests {
                 "domains":["work.example"],"country":country,"strategy":"leastping"}]}})
         };
         let mut ctx = Context {
+            picked: BTreeMap::new(),
             identity: Identity {
                 config_revision: "config".into(),
                 policy_revision: "before".into(),
@@ -792,6 +807,7 @@ mod tests {
             ]}
         });
         let ctx = Context {
+            picked: BTreeMap::new(),
             identity: Identity {
                 config_revision: "config".into(),
                 policy_revision: "policy".into(),

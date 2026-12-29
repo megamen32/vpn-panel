@@ -59,7 +59,7 @@ fn times(sample: &Sample, strategy: Strategy) -> Option<(f64, f64)> {
         Strategy::Balanced => Some((balanced_cost(sample), 100.0)),
         Strategy::MaxSpeed => None,
     }
-    .filter(|(time, _)| time.is_finite() && *time > 0.0)
+    .filter(|(time, _)| time.is_finite() && *time >= 0.0)
 }
 
 fn speed(sample: &Sample) -> Option<f64> {
@@ -70,6 +70,14 @@ fn speed(sample: &Sample) -> Option<f64> {
 
 /// Whether `after` is so much better than `before` that the group should move.
 pub fn worth_moving(before: &Sample, after: &Sample, policy: &GroupPolicy) -> bool {
+    // An unmeasured speed is only assumed: no address is given up for it.
+    if policy.sticky
+        && policy.strategy == Strategy::Balanced
+        && speed(before).is_some()
+        && speed(after).is_none()
+    {
+        return false;
+    }
     let factor = wanted_gain(policy).map(|percent| 1.0 + f64::from(percent) / 100.0);
     match policy.strategy {
         Strategy::MaxSpeed => speed(before)
@@ -103,6 +111,17 @@ impl Why {
             text: text.into(),
         }
     }
+}
+
+/// A planned move that did not happen must not be described as one.
+pub fn after_switch(plan: Why, moved: bool) -> Why {
+    if moved {
+        return plan;
+    }
+    Why::new(
+        "not-moved",
+        "Хотели перейти на другой сервер, но последняя проверка не прошла. Остались на прежнем.",
+    )
 }
 
 fn number(value: f64) -> String {
