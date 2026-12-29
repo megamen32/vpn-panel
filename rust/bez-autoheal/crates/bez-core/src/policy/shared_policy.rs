@@ -71,6 +71,8 @@ fn outgoing_group(group: &SiteGroup, public: impl Fn(&SiteHost) -> bool) -> Site
     // Leaving without a VPN was allowed for the owner's own network only.
     if let Some(selection) = group.selection.as_mut() {
         selection.allow_system = false;
+        // Clients up to 1.5.2 refuse a whole policy with a field they do not know.
+        selection.switch_gain_percent = None;
     }
     // Addresses describe the owner's servers; the countries are for everybody.
     if let Some(guard) = group.egress_guard.as_mut() {

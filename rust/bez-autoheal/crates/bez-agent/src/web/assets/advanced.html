@@ -661,7 +661,8 @@
     <label>Сайты<textarea id="group-domains" rows="3" required spellcheck="false" placeholder="youtube.com&#10;instagram.com&#10;facebook.com"></textarea></label>
     <p class="hint">По одному домену в строке. Новые домены включают поддомены; точные правила профиля сохраняются.</p>
     <label class="group-enabled"><input id="group-sticky" type="checkbox"> Удерживать подходящий IP</label>
-    <p class="hint">Пока пороги соблюдаются, IP сохраняется. Предпочтительная страна учитывается при первом выборе и замене маршрута.</p>
+    <p class="hint">Для сайтов, которым не нравится смена адреса. Пока ваши пороги соблюдаются, IP сохраняется. Без порогов BezVPN уйдёт с сервера, только если другой втрое быстрее. Предпочтительная страна учитывается при первом выборе и замене маршрута.</p>
+    <label>Когда переходить на другой сервер<select id="group-gain"></select></label>
     <label class="group-enabled"><input id="group-system" type="checkbox"> Разрешить проверенный системный маршрут или внешний VPN</label>
     <p class="hint">BezVPN может использовать текущий системный выход после проверки. При собственном VPN/TUN BezVPN этот вариант не предлагается.</p>
     <label class="group-enabled"><input id="group-guard-enabled" type="checkbox" aria-controls="group-guard-fields"> Контролировать фактический выход</label>
@@ -3339,6 +3340,7 @@ for(const [id,action] of [["site-portable-export","export"],["site-portable-impo
 
 
 const groupsView={data:null,editId:null,editGroup:null,editRevision:null,busy:false,loading:false};
+const GROUP_GAINS=[["","Решает BezVPN"],["10","Даже при небольшом выигрыше (от 10%)"],["50","Если он быстрее в полтора раза"],["200","Если он быстрее втрое"],["900","Если он быстрее в десять раз"]];
 const groupEl = id => document.getElementById(id);
 function groupCountryLabel(countries,code) {
   return countries.find(item=>item.code===code)?.label || (code==="auto"?"Автоматически":String(code).toUpperCase());
@@ -3479,6 +3481,10 @@ function openGroup(g) {
   groupEl("group-strategy").value=g?.strategy||"maxspeed";
   groupEl("group-sticky").checked=g?.selection?.mode==="sticky";
   groupEl("group-system").checked=g?.selection?.allowSystem===true;
+  const gain=groupEl("group-gain"), wanted=String(g?.selection?.switchGainPercent??"");
+  const gains=GROUP_GAINS.map(([value,label])=>new Option(label,value));
+  if(!gains.some(o=>o.value===wanted))gains.push(new Option("Если он быстрее на "+wanted+"%",wanted));
+  gain.replaceChildren(...gains);gain.value=wanted;
   groupEl("group-guard-enabled").checked=!!g?.egressGuard;
   groupEl("group-guard-countries").value=(g?.egressGuard?.denyCountries||[]).join("\n");
   groupEl("group-guard-ips").value=(g?.egressGuard?.denyIps||[]).join("\n");
@@ -3513,9 +3519,11 @@ function groupDraft() {
   if(groupsView.editId)group.id=groupsView.editId;
   if(groupsView.editGroup?.routingTag)group.routingTag=groupsView.editGroup.routingTag;
   const previous=groupsView.editGroup, sticky=groupEl("group-sticky").checked, allowSystem=groupEl("group-system").checked;
-  if(sticky || allowSystem || previous?.selection){
+  const gain=Number(groupEl("group-gain").value)||null;
+  if(sticky || allowSystem || gain || previous?.selection){
     group.selection={...(previous?.selection||{}),mode:sticky?"sticky":"adaptive",affinity:"egress-ip"};
     if(allowSystem || previous?.selection?.allowSystem!==undefined)group.selection.allowSystem=allowSystem;
+    if(gain || previous?.selection?.switchGainPercent!==undefined)group.selection.switchGainPercent=gain;
   }
   if(groupEl("group-guard-enabled").checked){
     const denyCountries=groupGuardEntries("group-guard-countries",true), denyIps=groupGuardEntries("group-guard-ips");

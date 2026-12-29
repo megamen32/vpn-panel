@@ -5,9 +5,10 @@
 //! carries out and reports back with the next event; it decides nothing.
 
 use crate::route_choice::{
-    candidate_admitted, needs_sticky_override, quality, round_input_for, GroupRound, Quality,
-    Sample,
+    candidate_admitted, needs_sticky_override, proposed_target, quality, round_input_for,
+    GroupRound, Quality, Sample,
 };
+use crate::route_gain::{explain, Why};
 use bez_domain::macos_reducer::{
     confirm_route, round, ConfirmInput, Effect, Generation, GroupId, PromotionStatus, ReducerError,
     ReducerState, RoundInput, RouteId,
@@ -16,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub type State = ReducerState;
+
+const PINNED: &str = "Закрепляем проверенный текущий маршрут для сохранения IP";
 
 /// How long a route is distrusted after a failure and how long a vote lasts,
 /// until the first event sets the values of the real context.
@@ -100,6 +103,7 @@ pub struct Decision {
     pub candidate: Option<RouteId>,
     pub status: &'static str,
     pub reason: String,
+    pub why: Why,
     pub retry_at_unix_ms: Option<u64>,
 }
 
@@ -176,7 +180,7 @@ fn measured(state: &State, at_ms: u64, groups: &[Measured]) -> Result<Step, Redu
     // Rounds never overlap, so a proposal that is still open here belongs to a
     // round that was interrupted.
     let ready = groups.iter().fold(settled(state), |state, row| {
-        without_stale_vote(state, &row.round, &row.samples)
+        without_stale_vote(state, &row.round, &row.samples, at_ms)
     });
     let pins = groups
         .iter()
@@ -203,6 +207,7 @@ fn measured(state: &State, at_ms: u64, groups: &[Measured]) -> Result<Step, Redu
                     candidate: None,
                     status: "unknown",
                     reason: reason.clone(),
+                    why: Why::new("unmeasured", reason.clone()),
                     retry_at_unix_ms: None,
                 },
             )
@@ -215,7 +220,8 @@ fn measured(state: &State, at_ms: u64, groups: &[Measured]) -> Result<Step, Redu
                 active: Some(pin.target.clone()),
                 candidate: Some(pin.target.clone()),
                 status: status_name(PromotionStatus::Checking),
-                reason: "Закрепляем проверенный текущий маршрут для сохранения IP".into(),
+                reason: PINNED.into(),
+                why: Why::new("held", PINNED),
                 retry_at_unix_ms: None,
             },
         )
@@ -254,9 +260,23 @@ fn measured(state: &State, at_ms: u64, groups: &[Measured]) -> Result<Step, Redu
         },
     )?;
     decisions.extend(transition.decisions.into_iter().map(|value| {
+        let why = groups
+            .iter()
+            .find(|row| row.round.group == value.group)
+            .map(|row| {
+                explain(
+                    row.round.active.as_deref(),
+                    value.candidate.as_deref(),
+                    &row.samples,
+                    &row.round.policy,
+                    at_ms,
+                )
+            })
+            .unwrap_or_else(|| Why::new("unmeasured", value.reason.clone()));
         (
             value.group,
             Decision {
+                why,
                 active: value.active,
                 candidate: value.candidate,
                 status: status_name(value.status),
@@ -299,14 +319,18 @@ fn settled(state: &State) -> State {
     next
 }
 
-/// A fixed route leaves only after it failed in rounds that follow each other.
-fn without_stale_vote(state: State, group: &GroupRound, samples: &[Sample]) -> State {
+/// A fixed route leaves only after it failed or lagged far behind in rounds that follow each other.
+fn without_stale_vote(state: State, group: &GroupRound, samples: &[Sample], now: u64) -> State {
     let failed = group
         .active
         .as_ref()
         .and_then(|active| samples.iter().find(|row| &row.endpoint == active))
         .is_some_and(|row| quality(row, &group.policy) == Quality::Fail);
-    if !group.policy.sticky || failed {
+    let wanted = group
+        .active
+        .as_deref()
+        .is_some_and(|active| proposed_target(active, samples, &group.policy, now).is_some());
+    if !group.policy.sticky || failed || wanted {
         return state;
     }
     with_group(&state, &group.group, |entry| entry.vote = None)

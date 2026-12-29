@@ -616,8 +616,10 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
             if result.outcome == Outcome::RollbackFailed {
                 rollback_error = Some(result.reason.clone());
             }
+            // The outcome replaces the plan, but the person still learns why.
+            let why = decisions[&group]["why"].clone();
             decisions[&group] = json!({"active":result.observed.as_ref().and_then(|v|v.effective_tag(None)),
-                "candidate":target,"status":result.outcome.wire(),"reason":result.reason});
+                "candidate":target,"status":result.outcome.wire(),"reason":result.reason,"why":why});
             if root.join(JOURNAL).symlink_metadata().is_ok() {
                 break;
             }
