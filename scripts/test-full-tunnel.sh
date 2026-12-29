@@ -13,7 +13,7 @@ state=/var/lib/bezvpn/tunnel.json run=/run/bezvpn programs=/usr/local/lib/bezvpn
 [[ ! -e $state && ! -e $programs ]] || { echo "the full VPN is already installed here" >&2; exit 2; }
 
 say() { printf '\n== %s\n' "$*"; }
-fail() { echo "FAILED: $*" >&2; tail -n 6 "$work"/*.log >&2 || true; exit 1; }
+fail() { cut -c1-170 "$work/wire.txt" | tail -90 >&2 || true; at_home ip -6 rule >&2; at_home ip -br addr >&2; echo "FAILED: $*" >&2; tail -n 6 "$work"/*.log >&2 || true; exit 1; }
 cleanup() { code=$?; gone bvhome; gone bvworld; rm -rf "$work" "$programs" /var/lib/bezvpn "$run"; exit "$code"; }
 . "$(dirname "$0")/fixtures/lying-home-network.sh"
 trap cleanup EXIT
@@ -47,7 +47,8 @@ install -d "$programs" /var/lib/bezvpn "$run"
 install -m 755 "$own" "$programs/tunnel"; install -m 755 "$xray" "$programs/xray"
 at_home ip rule > "$work/rules-before"
 request false
-engine; tunnel
+at_home tcpdump --immediate-mode -lni any "port 53 or port 80 or port 4430" > "$work/wire.txt" 2>/dev/null &
+sleep 1; engine; tunnel
 within 10 opens blocked.example site || fail "the blocked site does not open through the VPN"
 
 say "Every kind of traffic goes where it should"
