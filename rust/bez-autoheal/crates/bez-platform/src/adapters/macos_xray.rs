@@ -324,6 +324,142 @@ pub fn prepare_native_tun_config(
     Ok((bytes, port))
 }
 
+use bez_core::policy::smart_dns::native::{Action, Resolver};
+
+pub struct SmartSlots {
+    policy: Value,
+    snapshot: String,
+    resolver: Resolver,
+}
+
+impl SmartSlots {
+    pub fn udp_once(
+        &mut self,
+        socket: &std::net::UdpSocket,
+        commit: impl FnOnce(&str, &str) -> Result<(), String>,
+        forward: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        let mut packet = vec![0; 65535];
+        let (n, peer) = socket.recv_from(&mut packet).map_err(|e| e.to_string())?;
+        if !peer.ip().is_loopback() {
+            return Err("non-local DNS request".into());
+        }
+        let (next, reply) = self.answer(&packet[..n], false, commit, forward)?;
+        if let Some(state) = next {
+            *self = state;
+        }
+        socket.send_to(&reply, peer).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn tcp_once(
+        &mut self,
+        stream: &mut std::net::TcpStream,
+        commit: impl FnOnce(&str, &str) -> Result<(), String>,
+        forward: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        use std::io::{Read, Write};
+        if !stream
+            .peer_addr()
+            .map_err(|e| e.to_string())?
+            .ip()
+            .is_loopback()
+        {
+            return Err("non-local DNS request".into());
+        }
+        let mut length = [0; 2];
+        stream.read_exact(&mut length).map_err(|e| e.to_string())?;
+        let mut packet = vec![0; 2 + u16::from_be_bytes(length) as usize];
+        packet[..2].copy_from_slice(&length);
+        stream
+            .read_exact(&mut packet[2..])
+            .map_err(|e| e.to_string())?;
+        let (next, reply) = self.answer(&packet, true, commit, forward)?;
+        if let Some(state) = next {
+            *self = state;
+        }
+        stream.write_all(&reply).map_err(|e| e.to_string())
+    }
+
+    pub fn new(policy: &Value, snapshot: &str) -> Result<Self, String> {
+        Ok(Self {
+            resolver: Resolver::new(policy, snapshot)?,
+            policy: policy.clone(),
+            snapshot: snapshot.to_owned(),
+        })
+    }
+
+    pub fn refresh(&self, policy: &Value) -> Result<Self, String> {
+        Self::new(policy, &self.snapshot)
+    }
+
+    pub fn destination(&self, ip: std::net::Ipv4Addr) -> Result<&str, String> {
+        self.resolver
+            .reverse(ip)
+            .ok_or_else(|| "unmapped Smart DNS address".into())
+    }
+
+    pub fn routes(&self) -> Vec<String> {
+        self.resolver
+            .active_addresses()
+            .map(|ip| format!("{ip}/32"))
+            .collect()
+    }
+
+    pub fn site(
+        &self,
+        ip: std::net::Ipv4Addr,
+        host: Option<&str>,
+        port: u16,
+    ) -> Result<String, String> {
+        if !matches!(port, 80 | 443) {
+            return Err("unsupported Sites port".into());
+        }
+        let name = host.map(str::to_ascii_lowercase);
+        if ip.octets() == [203, 0, 113, 1] {
+            return name
+                .filter(|n| self.resolver.shared_site(n))
+                .ok_or_else(|| "missing or unselected Sites host".into());
+        }
+        let mapped = self.destination(ip)?;
+        if name.as_deref().is_some_and(|n| n != mapped) {
+            return Err("Sites host differs from DNS allocation".into());
+        }
+        Ok(mapped.to_owned())
+    }
+
+    /// Serialize allocation through publication of the returned state, before sending the reply.
+    pub fn answer(
+        &self,
+        query: &[u8],
+        tcp: bool,
+        commit: impl FnOnce(&str, &str) -> Result<(), String>,
+        forward: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<(Option<Self>, Vec<u8>), String> {
+        let (snapshot, reply) = match self.resolver.query(query, tcp)? {
+            Action::Reply(reply) => return Ok((None, reply)),
+            Action::Forward(raw) => {
+                let response = forward(&raw)?;
+                let reply =
+                    bez_core::policy::smart_dns::native::upstream_reply(&raw, &response, tcp)?;
+                return Ok((None, reply));
+            }
+            Action::Persist { snapshot, reply } => (snapshot, reply),
+        };
+        let next = Self::new(&self.policy, &snapshot)?;
+        let ip = next
+            .resolver
+            .active_addresses()
+            .last()
+            .ok_or("no active allocation")?;
+        commit(&snapshot, &format!("{ip}/32"))?;
+        Ok((Some(next), reply))
+    }
+}
+
+#[path = "macos_forward.rs"]
+pub mod forward;
+
 /// Compile from the unmodified Smart engine on every candidate replacement.
 /// The helper must install only these host routes, never the full VPN split default.
 pub fn prepare_smart_tun(
@@ -337,6 +473,18 @@ pub fn prepare_smart_tun(
     let hosts = validated_voice_hosts(candidates).map_err(|e| e.to_string())?;
     let (bytes, port) = prepare_native_tun_config(source, physical).map_err(|e| e.to_string())?;
     let mut engine: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if let Some(outbound) = engine["outbounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|outbound| outbound.get("bezBeyond").is_some())
+    {
+        return Err(format!(
+            "unsupported Xray Smart transport: {} ({})",
+            outbound["bezBeyond"]["type"].as_str().unwrap_or("unknown"),
+            outbound["tag"].as_str().unwrap_or("unnamed")
+        ));
+    }
     let mut routes = vec!["203.0.113.1/32".to_owned()];
     for host in hosts {
         let route = format!("{host}/32");

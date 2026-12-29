@@ -114,7 +114,7 @@ test("Rust HTTP subscriptions, authenticated client routes and catalog forms", {
       const { loadSecureConfig } = await import("../src/secure-config.js");
       await syncCatalogFromSecureConfig(pool, await loadSecureConfig(path.join(folder, "secure.json")));
       await pool.query(`insert into accounts(id,login,display_name,password_hash,role) values (52,'fixture-admin','Admin','none','admin')`);
-      await pool.query(`insert into sessions(id,account_id,expires_at) values ('fixture-session',52,now()+interval '5 minutes')`);
+      await pool.query(`insert into sessions(id,account_id,expires_at) values ('fixture',52,now()+interval '5 minutes')`);
       await pool.query(`insert into happ_installs(account_id,install_code) values (50,'fixture-install')`);
       const catalogFile = path.join(folder, "catalog.json");
       const { host, port, user, database } = pool.options as { host: string; port: number; user: string; database: string };

@@ -40,6 +40,12 @@ fn matches_name(rule: &Value, name: &str) -> bool {
 }
 
 impl Resolver {
+    pub fn active_addresses(&self) -> impl Iterator<Item = Ipv4Addr> + '_ {
+        (1..=self.names.len() as u32)
+            .map(|slot| Ipv4Addr::from(BASE + slot))
+            .filter(|ip| self.reverse(*ip).is_some())
+    }
+
     pub fn new(payload: &Value, snapshot: &str) -> Result<Self, String> {
         let mut config = compile_smart_dns_config(payload, "macos", Path::new("unused"), 1080)
             .map_err(|e| e.to_string())?;
@@ -94,10 +100,19 @@ impl Resolver {
         (self.rule(name, 1)?["server"] == "virtual").then_some(name)
     }
 
+    pub fn shared_site(&self, name: &str) -> bool {
+        self.rule(name, 1).is_some_and(|rule| {
+            rule["answer"][0] == format!("*. 5 IN A {SMART_DNS_SITE_IP}")
+                && rule["domain"]
+                    .as_array()
+                    .is_some_and(|names| names.iter().any(|n| n == name))
+        })
+    }
+
     pub fn query(&self, packet: &[u8], tcp: bool) -> Result<Action, &'static str> {
         let q = unframe(packet, tcp)?;
         let (name, kind, end) = question(q)?;
-        if q[2] & 0xfe != 0 || q[3] & !0x10 != 0 || q[6..10] != [0; 4] {
+        if q[2] & 0xfe != 0 || q[3] & !0x30 != 0 || q[6..10] != [0; 4] {
             return Err("invalid DNS request");
         }
         match &q[10..12] {

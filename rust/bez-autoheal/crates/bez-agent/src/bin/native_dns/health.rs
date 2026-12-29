@@ -29,6 +29,21 @@ impl Context {
             return Ok(());
         }
         self.sync_hosts(None)?;
+        // A disabled remote probe must not leave a dead local resolver selected.
+        if !loaded(LABEL)?
+            || !self
+                .dig(PROBE, false, None)
+                .is_ok_and(|answers| answers.iter().any(|ip| ip == "127.0.0.1"))
+        {
+            self.pause(Duration::from_secs(2))?;
+            if !self
+                .dig(PROBE, true, None)
+                .is_ok_and(|answers| answers.iter().any(|ip| ip == "127.0.0.1"))
+            {
+                self.disable(None)?;
+                return self.record_failure("Smart DNS не отвечает. Прежний DNS восстановлен.");
+            }
+        }
         let settings = self.settings()?;
         if settings.mode == "off" {
             return Ok(());

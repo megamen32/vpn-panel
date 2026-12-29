@@ -195,11 +195,6 @@ export async function buildInstaller(options){
   for(const name of ["xray","geoip.dat","geosite.dat"])await copyFile(path.join(xr,name),path.join(runtime,name));
   await chmod(path.join(runtime,"xray"),0o755);
   await copyFile(path.join(xr,"LICENSE"),path.join(runtime,"LICENSE.Xray.txt"));
-  const sb=await download(pins.singbox,work,"singbox.tar.gz");
-  const sbRoot=path.join(work,"singbox");await mkdir(sbRoot,{recursive:true});await run("tar",["-xzf",sb,"-C",sbRoot]);
-  const sbDir=(await readdir(sbRoot)).find(x=>x.startsWith("sing-box-"));
-  await copyFile(path.join(sbRoot,sbDir,"sing-box"),path.join(runtime,"sing-box"));await chmod(path.join(runtime,"sing-box"),0o755);
-  await copyFile(path.join(sbRoot,sbDir,"LICENSE"),path.join(runtime,"LICENSE.sing-box.txt"));
   const app=path.join(payload,"Applications/BezVPN.app/Contents");
   await mkdir(path.join(app,"MacOS"),{recursive:true});
   // The application is the client itself: it sees where it was started from.

@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 type Hosts = BTreeSet<Ipv4Addr>;
 
 fn interface() -> Result<String> {
+    let owned = read_text(&support("smart-device"))?;
     let output = Command::new("/sbin/ifconfig")
         .arg("-a")
         .output()
@@ -18,6 +19,7 @@ fn interface() -> Result<String> {
             .split_whitespace()
             .take(2)
             .eq(["inet", "172.31.255.245"])
+            && name == owned
             && name
                 .strip_prefix("utun")
                 .is_some_and(|n| n.parse::<u32>().is_ok())
@@ -40,12 +42,20 @@ fn route(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&result.stdout).into_owned())
 }
 
-fn change(device: &str, ip: Ipv4Addr, add: bool) -> Result<()> {
+pub(super) fn change(device: &str, ip: Ipv4Addr, add: bool) -> Result<()> {
     let host = ip.to_string();
+    if add && host == bez_core::policy::smart_dns::native::DOH.0 {
+        return Err("protected DNS upstream".into());
+    }
     let active = || -> Result<bool> {
-        Ok(route(&["get", &host])?
+        let info = route(&["get", &host])?;
+        Ok(info
             .lines()
-            .any(|s| s.split_whitespace().eq(["interface:", device])))
+            .any(|s| s.split_whitespace().eq(["interface:", device]))
+            && info
+                .lines()
+                .any(|s| s.split_whitespace().eq(["destination:", &host]))
+            && info.contains("HOST"))
     };
     if active()? != add {
         route(&[
@@ -95,6 +105,12 @@ fn lease() -> Result<(Hosts, u64)> {
 pub(super) fn expire(force: bool) -> Result<()> {
     let (old, expires) = lease()?;
     if !old.is_empty() && (force || now() >= expires) {
+        if !force {
+            return rotate(
+                &read_json(&support("smart-dns.json"))?["claudeVoice"],
+                u64::MAX,
+            );
+        }
         if let Ok(device) = interface() {
             for ip in old {
                 change(&device, ip, false)?;
@@ -106,29 +122,53 @@ pub(super) fn expire(force: bool) -> Result<()> {
 }
 
 pub(super) fn apply(input: &Value) -> Result<()> {
-    let ips: Hosts = bez_core::policy::smart_dns::validated_voice_hosts(&input["ips"])
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .collect();
     let config = read_json(&support("smart-dns.json"))?;
     if !exists(&support("smart-dns-network.plist"))
-        || !config["outbounds"].as_array().is_some_and(|a| {
-            a.iter().any(|o| {
-                o["tag"] == "voice" && o["server_port"] == input["port"] && input["port"].is_u64()
-            })
-        })
+        || !input["port"].is_u64()
+        || config["voicePort"] != input["port"]
     {
         return Err("Re-enable Smart DNS with the current helper".into());
     }
+    rotate(&input["ips"], now() + 90)
+}
+
+pub(super) fn rotate(input: &Value, expires: u64) -> Result<()> {
+    let ips: Hosts = bez_core::policy::smart_dns::validated_voice_hosts(input)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .collect();
     let device = interface()?;
     let (old, _) = lease()?;
-    let data = json!([ips, now() + 90]).to_string();
+    let data = json!([ips, expires]).to_string();
     replace(
         &old,
         &ips,
         |ip, add| change(&device, ip, add),
         || save(&support("voice-lease.json"), data.as_bytes(), 0o600),
     )
+}
+
+pub(super) fn replay(device: &str, policy: &Value) -> Result<()> {
+    let (old, expires) = lease()?;
+    let hosts = if expires > now() && expires != u64::MAX {
+        old
+    } else {
+        bez_core::policy::smart_dns::validated_voice_hosts(&policy["claudeVoice"])
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .collect()
+    };
+    for ip in &hosts {
+        change(device, *ip, true)?;
+    }
+    if expires <= now() || expires == u64::MAX {
+        save(
+            &support("voice-lease.json"),
+            json!([hosts, u64::MAX]).to_string().as_bytes(),
+            0o600,
+        )?;
+    }
+    Ok(())
 }
 
 #[test]

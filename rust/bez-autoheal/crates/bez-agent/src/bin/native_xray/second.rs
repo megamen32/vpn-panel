@@ -29,6 +29,9 @@ impl Second {
         config: &Value,
         card: Option<&str>,
     ) -> Option<Self> {
+        if cfg!(target_os = "macos") {
+            return None;
+        }
         let settings = bez_domain::second_engine::config(config, card)?;
         let result = (|| -> Result<Self, String> {
             let program = bez_platform::release_files::sing_box_beside(engine)

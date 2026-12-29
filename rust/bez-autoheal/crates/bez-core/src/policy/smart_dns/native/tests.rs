@@ -75,3 +75,55 @@ fn profile_queries() {
         assert!(p.query(&[0; 12], false).is_err());
     }
 }
+
+#[test]
+fn accepts_ad_requests_without_claiming_synthetic_answers_are_authenticated() {
+    let p = Resolver::new(
+        &json!({"rules":[["proxy",["chatgpt.com"],["chatgpt.com"]]]}),
+        "[]",
+    )
+    .unwrap();
+    for tcp in [false, true] {
+        for (name, answer) in [
+            ("bez-smart-dns.invalid", [127, 0, 0, 1]),
+            ("chatgpt.com", [203, 0, 113, 1]),
+            ("a.chatgpt.com", [198, 18, 0, 1]),
+        ] {
+            let mut q = query(name, 1);
+            q[3] |= 0x20;
+            let framed = frame(q.clone(), tcp);
+            let action = p.query(&framed, tcp).unwrap();
+            match action {
+                Action::Forward(_) => panic!("selected Sites query was forwarded: {name}"),
+                Action::Reply(reply) => {
+                    let reply = unframe(&reply, tcp).unwrap();
+                    assert_eq!(reply[3] & 0x20, 0);
+                    assert!(reply.ends_with(&answer));
+                }
+                Action::Persist { reply, .. } => {
+                    let reply = unframe(&reply, tcp).unwrap();
+                    assert_eq!(reply[3] & 0x20, 0);
+                    assert!(reply.ends_with(&answer));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn accepts_ad_with_edns_and_cd_but_rejects_other_reserved_flags() {
+    let p = Resolver::new(&json!({"rules":[["direct",["test"],[]]]}), "[]").unwrap();
+    let mut q = query("outside.test", 1);
+    q[3] |= 0x30;
+    q[10..12].copy_from_slice(&[0, 1]);
+    q.extend([0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0]);
+    let Action::Forward(forwarded) = p.query(&q, false).unwrap() else {
+        panic!("upstream query was not forwarded");
+    };
+    assert_eq!(forwarded, q);
+    for flag in [0x40, 0x80] {
+        let mut malformed = query("outside.test", 1);
+        malformed[3] |= flag;
+        assert!(p.query(&malformed, false).is_err());
+    }
+}

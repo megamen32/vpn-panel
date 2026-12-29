@@ -206,7 +206,3 @@ pub(crate) fn restore_service_dns(root: &Path, service: &str) -> Result<()> {
     }
     Ok(())
 }
-/// Takes Smart DNS away before its next policy is applied.
-pub(crate) fn suspend_dns() -> Result<()> {
-    privileged("dns-off", None, 35).map(|_| ())
-}

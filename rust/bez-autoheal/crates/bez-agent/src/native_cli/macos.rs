@@ -800,7 +800,7 @@ pub(super) fn network_status(brief: bool) -> Result<String> {
 mod names;
 pub(crate) use names::{
     apply_dns_scope, apply_health_settings, dns_scope, health_settings, hosts_apply,
-    restore_service_dns, smart_dns_on, suspend_dns, tailscale_invoke,
+    restore_service_dns, smart_dns_on, tailscale_invoke,
 };
 pub(super) fn reading(root: &Path, d: &DesktopSnapshot) -> Result<SystemReading> {
     let network = match network_payload(root) {

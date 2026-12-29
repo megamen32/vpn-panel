@@ -81,8 +81,7 @@ pub fn engine(platform: &str) -> impl Iterator<Item = &'static str> {
 pub fn parts(platform: &str) -> impl Iterator<Item = &'static str> {
     PROGRAMS
         .into_iter()
-        .chain(ENGINE)
-        .chain([TUNNEL])
+        .chain(engine(platform))
         .chain(is_mac(platform).then_some(MAC_SYSTEM))
 }
 fn is_plain_name(name: &str) -> bool {
@@ -150,7 +149,7 @@ impl Release {
         }
         release
             .parts
-            .retain(|name, _| parts(platform).any(|known| known == name));
+            .retain(|name, _| name == TUNNEL || parts(platform).any(|known| known == name));
         Ok(release)
     }
 }
@@ -321,7 +320,7 @@ mod tests {
     #[test]
     fn the_client_of_the_mac_does_not_take_the_administrators_files() {
         assert!(!engine("macos-arm64").any(|name| name == TUNNEL));
-        assert!(parts("macos-arm64").any(|name| name == TUNNEL));
+        assert!(!parts("macos-arm64").any(|name| name == TUNNEL));
         assert!(engine("linux-x64").any(|name| name == TUNNEL));
         assert!(!parts("linux-x64").any(|name| name == MAC_SYSTEM));
     }

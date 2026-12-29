@@ -1,5 +1,5 @@
 //! Keys, and the signed list of the files of a version.
-use bez_platform::policy::release::{file_name, parts, Part, Release, MAC_PACKAGE, SCHEMA};
+use bez_platform::policy::release::{file_name, parts, Part, Release, MAC_PACKAGE, SCHEMA, TUNNEL};
 use bez_platform::release_files::{complete, hash, published, read, LIST, SIGNATURE, TEST_BUILD};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -128,7 +128,10 @@ pub fn pack(
     out: &Path,
     package: Option<&Path>,
 ) -> Result<String> {
+    // A staged bridge still ships the legacy binary for installed Mac validators.
+    let legacy = platform.starts_with("macos-") && from.join(TUNNEL).try_exists()?;
     let lying = parts(platform)
+        .chain(legacy.then_some(TUNNEL))
         .map(|part| (part, from.join(file_name(platform, part))))
         .chain(package.map(|package| (MAC_PACKAGE, package.to_owned())))
         .collect::<Vec<_>>();
@@ -212,10 +215,38 @@ mod tests {
             let signature = fs::read_to_string(out.join("macos-arm64").join(SIGNATURE)).unwrap();
             let own = key(secret).unwrap().public_key().as_ref().to_vec();
             assert_eq!(hex(&own), known);
-            read(&list, &signature, &[own], "macos-arm64").unwrap();
+            let keys = [own];
+            let verified = read(&list, &signature, &keys, "macos-arm64").unwrap();
+            assert!(read(&list, &"00".repeat(64), &keys, "macos-arm64").is_err());
+            assert_eq!(
+                verified.parts.contains_key(TUNNEL),
+                from.join(TUNNEL).exists()
+            );
+            complete(&verified, &from).unwrap();
             serde_json::from_slice::<Release>(&list).unwrap()
         };
-        assert!(!packed(None).parts.contains_key(MAC_PACKAGE));
+        let tunnel = from.join("sing-box");
+        fs::write(&tunnel, "legacy").unwrap();
+        let legacy = packed(Some(package.as_path()));
+        let previous = folder.join("previous");
+        fs::rename(out.join("macos-arm64"), &previous).unwrap();
+        fs::remove_file(&tunnel).unwrap();
+        assert!(!packed(None).parts.contains_key("sing-box"));
+        let restored = read(
+            &fs::read(previous.join(LIST)).unwrap(),
+            &fs::read_to_string(previous.join(SIGNATURE)).unwrap(),
+            &[bytes(&known).unwrap()],
+            "macos-arm64",
+        )
+        .unwrap();
+        assert!(complete(&restored, &from).is_err());
+        fs::copy(
+            out.join("files").join(&legacy.parts[TUNNEL].sha256),
+            &tunnel,
+        )
+        .unwrap();
+        complete(&restored, &from).unwrap();
+        fs::remove_file(tunnel).unwrap();
         let listed = &packed(Some(package.as_path())).parts[MAC_PACKAGE].sha256;
         assert_eq!(
             fs::read(out.join("files").join(listed)).unwrap(),

@@ -22,7 +22,7 @@ export async function checkCatalog(base: string, file: string) {
   await writeFile(file, JSON.stringify(catalog));
   const read = async (): Promise<ServiceCatalog> => JSON.parse(await readFile(file, "utf8"));
   const url = `${base}/api/admin/service-catalog`;
-  const headers = { cookie: "DEMO-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL" };
+  const headers = { cookie: "vpn_panel_sid=fixture" };
   const submit = async (fields: string, status: number) => {
     const body = new URLSearchParams(fields);
     body.set("revision", (await read()).updatedAt);
