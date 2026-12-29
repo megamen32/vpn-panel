@@ -14,15 +14,15 @@ const LARGEST_FILE: u64 = 256 * 1024 * 1024;
 pub const PROGRAMS: [&str; 4] = ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"];
 /// The engine and the lists it reads.
 pub const ENGINE: [&str; 3] = ["xray", "geoip.dat", "geosite.dat"];
-/// Speaks to servers that Xray cannot reach, and carries the full VPN on
-/// Windows and the Mac.
+/// Speaks to servers that Xray cannot reach, and carries the full VPN on the
+/// Mac.
 pub const TUNNEL: &str = "sing-box";
 /// Which file of the version carries the tunnel for the administrator's part.
 pub fn carrier(platform: &str) -> &'static str {
-    if platform.starts_with("linux-") {
-        "xray"
-    } else {
+    if is_mac(platform) {
         TUNNEL
+    } else {
+        "xray"
     }
 }
 /// Sets up the administrator's part of the Mac.

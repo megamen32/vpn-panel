@@ -26,16 +26,16 @@ type Result<T> = std::result::Result<T, String>;
 
 /// The client asks for a new installation only when this number has changed.
 const PROTOCOL: &str = "4";
-/// The program that carries the tunnel, as it is released with BezVPN: Xray on
-/// Linux, sing-box on Windows.
+/// The program that carries the tunnel, the Xray that is
+/// released with BezVPN.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const ENGINE: &str = "8c93d7893cbd54510232fa30c3e0a53282b1b531bc949f077976f86ee473bd42";
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
 const ENGINE: &str = "1c5640ac2686869b34620ced0677c46482279bd371fb290dc4bade4a5fec7fcd";
 #[cfg(all(windows, target_arch = "aarch64"))]
-const ENGINE: &str = "0a9b94ff47406e7875bbbcc05086403a9aeeb7e139c1a4ee0a540bf595cc9cd8";
+const ENGINE: &str = "5e77064687a93750903f51d5c2686bc6f3530014fd5c09696f50020a35c82977";
 #[cfg(all(windows, not(target_arch = "aarch64")))]
-const ENGINE: &str = "db0d779948214cf761011d154c3a5da36df20394fa01a9fc798f1dc39fe9d183";
+const ENGINE: &str = "ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb";
 
 fn answers(port: u16) -> bool {
     let engine = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -105,6 +105,8 @@ struct Tunnel {
     child: Child,
     carrier: system::Carrier,
     resolvers: BTreeSet<IpAddr>,
+    /// The card with the internet, where a carrier has to know it.
+    way: Option<String>,
     _lifetime: system::Lifetime,
 }
 impl Tunnel {
@@ -130,7 +132,10 @@ impl Tunnel {
         let carrier = system::Carrier::installed();
         let config = folder.join("carrier.json");
         let resolvers = resolvers(request, carrier);
-        let text = carrier.settings(request, stack, &resolvers).to_string();
+        let way = system::way();
+        let text = carrier
+            .settings(request, stack, &resolvers, way.as_deref())
+            .to_string();
         system::place(&config, text.as_bytes(), 0o600)?;
         let mut command = Command::new(system::programs()?.join(carrier.program()));
         command
@@ -145,6 +150,7 @@ impl Tunnel {
             child,
             carrier,
             resolvers,
+            way,
         };
         let deadline = Instant::now() + system::SLOWEST_START;
         while !system::card_ready() {
@@ -179,6 +185,12 @@ impl Tunnel {
                 Err(_) => thread::sleep(Duration::from_millis(100)),
             }
         }
+    }
+    /// Whether the computer has moved to another network. One that has none for
+    /// a moment has moved nowhere.
+    fn is_elsewhere(&self, request: &Request) -> bool {
+        self.resolvers != resolvers(request, self.carrier)
+            || system::way().is_some_and(|way| self.way.as_ref() != Some(&way))
     }
     fn ended(&mut self) -> bool {
         !matches!(self.child.try_wait(), Ok(None))
@@ -231,10 +243,9 @@ fn serve(stop: impl Fn(Duration) -> bool) -> Result<()> {
                 Some("ядро туннеля остановилось, запускаю снова"),
             )?;
         }
-        // Another network has other resolvers.
         if tunnel
             .as_ref()
-            .is_some_and(|open| open.resolvers != resolvers(&request, open.carrier))
+            .is_some_and(|open| open.is_elsewhere(&request))
         {
             tunnel = None;
         }

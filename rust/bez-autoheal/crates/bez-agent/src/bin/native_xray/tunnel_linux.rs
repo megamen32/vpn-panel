@@ -3,7 +3,7 @@
 mod card;
 use super::{read_request, Names, Result, PROTOCOL};
 use bez_core::policy::full_tunnel::{self as rules, Request, System, CARD, CLOSED};
-use bez_core::policy::tunnel_xray;
+use bez_core::policy::tunnel_xray::{self, Place};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -298,6 +298,11 @@ impl Doors {
     }
 }
 
+/// The mark leads past the tunnel here, whatever the card is.
+pub(super) fn way() -> Option<String> {
+    None
+}
+
 /// Who carries the tunnel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Carrier {
@@ -325,9 +330,10 @@ impl Carrier {
         request: &Request,
         stack: rules::Stack,
         resolvers: &BTreeSet<IpAddr>,
+        _way: Option<&str>,
     ) -> Value {
         match self {
-            Self::Xray => tunnel_xray::config(request, ipv6(), resolvers),
+            Self::Xray => tunnel_xray::config(request, ipv6(), resolvers, Place::Linux),
             Self::Earlier => rules::tunnel(request, ipv6(), stack, PLACE, resolvers),
         }
     }

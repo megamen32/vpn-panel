@@ -32,7 +32,7 @@ export function createNativeTransport(io) {
           } else {
             finish(true);
           }
-        }, repair ? LIMITS.jobMs : 10_000);
+        }, repair ? LIMITS.jobMs : request.choice ? LIMITS.choiceMs : 10_000);
         port = io.connect();
         port.onMessage.addListener(reply => finish(false, reply));
         port.onDisconnect.addListener(() => {

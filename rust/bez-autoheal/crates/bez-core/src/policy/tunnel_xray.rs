@@ -5,8 +5,10 @@
 //! answers their questions about names itself with stand-in addresses, so the
 //! home network never hears the name of a site. A connection to a stand-in goes
 //! by its name to the engine, a second Xray of the ordinary user, which chooses
-//! the server. How packets get into the card is said in `tunnel_routes`.
+//! the server. How packets get into the card is said in `tunnel_routes` for
+//! Linux and in `tunnel_card` for Windows.
 use super::full_tunnel::{NameRule, Request, Way, CARD, FAR_RESOLVER, MARK, NEAR_NAMES};
+use super::tunnel_card;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -22,6 +24,8 @@ const REMEMBERED: u32 = 65535;
 const NAMES_REST: u32 = 4;
 /// The level of `policy` that this holds for.
 const NAMES_LEVEL: u32 = 1;
+/// The ways a browser hides its questions from everyone but the resolver.
+const HIDDEN_QUESTIONS: &str = "443,853";
 /// Networks that are never behind a VPN server.
 const HOME_NETWORKS: [&str; 10] = [
     "10.0.0.0/8",
@@ -41,6 +45,24 @@ const A: u16 = 1;
 const AAAA: u16 = 28;
 /// Browsers take addresses of a site from these records as well.
 const ADDRESS_HINTS: &str = "64-65";
+
+/// Systems differ in who sets the card up, and in how what is sent past the VPN
+/// stays out of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place<'a> {
+    /// The administrator's part does the first, a mark the second.
+    Linux,
+    /// Xray does both. `way` is the name of the card with the internet.
+    Windows { way: Option<&'a str> },
+}
+impl Place<'_> {
+    fn past(self) -> Value {
+        match self {
+            Self::Linux => json!({"sockopt":{"mark":MARK}}),
+            Self::Windows { .. } => json!({}),
+        }
+    }
+}
 
 /// Names in the words of Xray: some with everything below them, some alone.
 fn names(below: &[String], alone: &[String]) -> Vec<String> {
@@ -162,13 +184,13 @@ fn questions(request: &Request, ipv6: bool) -> Vec<Value> {
 
 /// The way out for questions that Xray passes on as they are: with Smart DNS to
 /// the resolver of this computer, else through the VPN to the far one.
-fn question_way(request: &Request, near: &[String], ipv6: bool) -> Value {
+fn question_way(request: &Request, near: &[String], ipv6: bool, place: Place) -> Value {
     let rules = questions(request, ipv6);
     if request.names.is_some() {
         let resolver = near.first().map_or(FAR_RESOLVER, String::as_str);
         json!({"tag":"names","protocol":"dns",
             "settings":{"userLevel":NAMES_LEVEL,"rewriteAddress":resolver,"rewritePort":53,"rules":rules},
-            "streamSettings":{"sockopt":{"mark":MARK}}})
+            "streamSettings":place.past()})
     } else {
         json!({"tag":"names","protocol":"dns",
             "settings":{"userLevel":NAMES_LEVEL,"rewriteNetwork":"tcp","rewriteAddress":FAR_RESOLVER,"rewritePort":53,"rules":rules},
@@ -176,9 +198,23 @@ fn question_way(request: &Request, near: &[String], ipv6: bool) -> Value {
     }
 }
 
+/// Windows leads everything that is meant for the resolvers of this computer
+/// into the card, as Smart DNS needs their questions. A browser that asks one of
+/// them over HTTPS falls back to the ordinary question, which we answer.
+fn resolver_rules(request: &Request, near: &[String], place: Place) -> [Option<Value>; 2] {
+    if request.names.is_none() || place == Place::Linux {
+        return [None, None];
+    }
+    [
+        json!({"ip":near,"port":HIDDEN_QUESTIONS,"outboundTag":"closed"}),
+        json!({"ip":near,"outboundTag":"direct"}),
+    ]
+    .map(Some)
+}
+
 /// The configuration of Xray that carries the tunnel. `ipv6` is whether this
 /// computer has it, `resolvers` are those it asks without us.
-pub fn config(request: &Request, ipv6: bool, resolvers: &BTreeSet<IpAddr>) -> Value {
+pub fn config(request: &Request, ipv6: bool, resolvers: &BTreeSet<IpAddr>, place: Place) -> Value {
     let near = near_resolvers(resolvers, ipv6);
     let stand_ins = [Some(STAND_INS), ipv6.then_some(STAND_INS_6)]
         .into_iter()
@@ -188,6 +224,27 @@ pub fn config(request: &Request, ipv6: bool, resolvers: &BTreeSet<IpAddr>) -> Va
         .iter()
         .map(|pool| json!({"ipPool":pool,"poolSize":REMEMBERED}))
         .collect::<Vec<_>>();
+    let card = match place {
+        Place::Linux => json!({"name":CARD,"MTU":1500}),
+        Place::Windows { way } => tunnel_card::settings(request, ipv6, resolvers, way),
+    };
+    let rules = [
+        Some(json!({"inboundTag":["near"],"outboundTag":"direct"})),
+        Some(json!({"inboundTag":["programs"],"port":53,"outboundTag":"names"})),
+    ]
+    .into_iter()
+    .chain(resolver_rules(request, &near, place))
+    .chain(
+        [
+            // A stand-in of an earlier start has no name any more.
+            json!({"ip":stand_ins,"outboundTag":"closed"}),
+            json!({"ip":HOME_NETWORKS,"outboundTag":"direct"}),
+            json!({"network":"tcp,udp","outboundTag":"engine"}),
+        ]
+        .map(Some),
+    )
+    .flatten()
+    .collect::<Vec<_>>();
     json!({
         "log":{"loglevel":"error","access":"none"},
         "policy":{"levels":{NAMES_LEVEL.to_string():{"connIdle":NAMES_REST}}},
@@ -196,7 +253,7 @@ pub fn config(request: &Request, ipv6: bool, resolvers: &BTreeSet<IpAddr>) -> Va
         "fakedns":pools,
         "inbounds":[{
             "tag":"programs","protocol":"tun","port":0,
-            "settings":{"name":CARD,"MTU":1500},
+            "settings":card,
             // The name comes back from the stand-in alone; nothing is read out
             // of what a program sends.
             "sniffing":{"enabled":true,"destOverride":["fakedns"],"metadataOnly":true},
@@ -204,18 +261,11 @@ pub fn config(request: &Request, ipv6: bool, resolvers: &BTreeSet<IpAddr>) -> Va
         "outbounds":[
             {"tag":"engine","protocol":"socks",
                 "settings":{"address":"127.0.0.1","port":request.socks_port}},
-            {"tag":"direct","protocol":"freedom","streamSettings":{"sockopt":{"mark":MARK}}},
-            question_way(request, &near, ipv6),
+            {"tag":"direct","protocol":"freedom","streamSettings":place.past()},
+            question_way(request, &near, ipv6, place),
             {"tag":"closed","protocol":"blackhole"},
         ],
-        "routing":{"domainStrategy":"AsIs","rules":[
-            {"inboundTag":["near"],"outboundTag":"direct"},
-            {"inboundTag":["programs"],"port":53,"outboundTag":"names"},
-            // A stand-in of an earlier start has no name any more.
-            {"ip":stand_ins,"outboundTag":"closed"},
-            {"ip":HOME_NETWORKS,"outboundTag":"direct"},
-            {"network":"tcp,udp","outboundTag":"engine"},
-        ]},
+        "routing":{"domainStrategy":"AsIs","rules":rules},
     })
 }
 
@@ -269,7 +319,7 @@ mod tests {
     // Protects: names of sites leave the computer only through the VPN.
     #[test]
     fn the_home_network_hears_only_of_servers_and_its_own_names() {
-        let config = config(&request(None), false, &home());
+        let config = config(&request(None), false, &home(), Place::Linux);
         let servers = config["dns"]["servers"].as_array().unwrap();
         assert_eq!(servers.len(), 3);
         for (place, address) in ["192.168.1.1", "192.168.1.2"].iter().enumerate() {
@@ -298,11 +348,11 @@ mod tests {
     #[test]
     fn hints_and_missing_ipv6_are_answered_with_nothing() {
         let nothing = ("return".to_owned(), 0);
-        let four = config(&request(None), false, &home());
+        let four = config(&request(None), false, &home(), Place::Linux);
         assert_eq!(action(&four, "site.example", 65), nothing);
         assert_eq!(action(&four, "site.example", AAAA), nothing);
         assert_eq!(four["fakedns"].as_array().unwrap().len(), 1);
-        let both = config(&request(None), true, &home());
+        let both = config(&request(None), true, &home(), Place::Linux);
         assert_eq!(action(&both, "site.example", AAAA).0, "hijack");
         assert_eq!(both["fakedns"][1]["ipPool"], STAND_INS_6);
     }
@@ -316,7 +366,7 @@ mod tests {
             (Way::Block, vec![], list(&["ads.test"])),
             (Way::Proxy, vec![], vec![]),
         ];
-        let config = config(&request(Some(rules)), false, &home());
+        let config = config(&request(Some(rules)), false, &home(), Place::Linux);
         let who = config["dns"]["servers"]
             .as_array()
             .unwrap()
@@ -342,7 +392,7 @@ mod tests {
     #[test]
     fn everything_sent_past_the_vpn_carries_the_mark() {
         for names in [None, Some(vec![(Way::Proxy, list(&["example"]), vec![])])] {
-            let config = config(&request(names), true, &home());
+            let config = config(&request(names), true, &home(), Place::Linux);
             for outbound in config["outbounds"].as_array().unwrap() {
                 let sockopt = &outbound["streamSettings"]["sockopt"];
                 let inside = outbound["tag"] == "engine"
@@ -355,7 +405,31 @@ mod tests {
     }
     #[test]
     fn a_computer_without_a_resolver_still_finds_its_server() {
-        let config = config(&request(None), false, &BTreeSet::new());
+        let config = config(&request(None), false, &BTreeSet::new(), Place::Linux);
         assert_eq!(config["dns"]["servers"][0]["address"], FAR_RESOLVER);
+    }
+    // Protects: with Smart DNS a browser cannot hide its questions from us, the
+    // rest of a public resolver keeps its own way, and the full VPN takes all.
+    #[test]
+    fn windows_leads_the_resolvers_past_the_vpn_with_smart_dns() {
+        let place = Place::Windows { way: Some("Wi-Fi") };
+        let near = ["8.8.8.8".parse().unwrap()].into();
+        let ways = |names| {
+            let config = config(&request(names), false, &near, place);
+            let rules = config["routing"]["rules"].as_array().unwrap().clone();
+            rules
+                .iter()
+                .filter(|rule| rule["ip"] == json!(["8.8.8.8"]))
+                .map(|rule| (rule["port"].clone(), rule["outboundTag"].clone()))
+                .collect::<Vec<_>>()
+        };
+        assert!(ways(None).is_empty());
+        assert_eq!(
+            ways(Some(vec![(Way::Proxy, list(&["example"]), vec![])])),
+            [
+                (json!("443,853"), json!("closed")),
+                (Value::Null, json!("direct"))
+            ]
+        );
     }
 }
