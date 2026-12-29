@@ -14,6 +14,9 @@ const PATIENCE: Duration = Duration::from_millis(1000);
 const GRACE: Duration = Duration::from_millis(300);
 const QUESTION: u16 = 0x6265;
 
+/// What is done to a socket before it is used: the service leads it past the tunnel.
+type Prepare = fn(&UdpSocket) -> std::io::Result<()>;
+
 /// Pure: an ordinary question for the IPv4 address of a name.
 fn question(name: &str) -> Vec<u8> {
     let words = name
@@ -31,13 +34,18 @@ fn question(name: &str) -> Vec<u8> {
 fn is_answer(words: &[u8]) -> bool {
     words.len() >= 12 && words[..2] == QUESTION.to_be_bytes() && words[2] & 0x80 != 0
 }
-fn ask(resolver: IpAddr, port: u16, question: &[u8]) -> std::io::Result<UdpSocket> {
+fn ask(
+    resolver: IpAddr,
+    port: u16,
+    question: &[u8],
+    prepare: Prepare,
+) -> std::io::Result<UdpSocket> {
     let anywhere: IpAddr = match resolver {
         IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     };
     let socket = UdpSocket::bind((anywhere, 0))?;
-    system::lead_past(&socket)?;
+    prepare(&socket)?;
     socket.connect((resolver, port))?;
     socket.set_nonblocking(true)?;
     socket.send(question)?;
@@ -46,16 +54,21 @@ fn ask(resolver: IpAddr, port: u16, question: &[u8]) -> std::io::Result<UdpSocke
 /// Those who say nothing while another one answers. When nobody does, the
 /// network itself is still asleep, and that says nothing about anybody.
 pub(super) fn silent(resolvers: &BTreeSet<IpAddr>, name: &str) -> BTreeSet<IpAddr> {
-    silent_at(resolvers, 53, name)
+    silent_at(resolvers, 53, name, system::lead_past)
 }
-fn silent_at(resolvers: &BTreeSet<IpAddr>, port: u16, name: &str) -> BTreeSet<IpAddr> {
+fn silent_at(
+    resolvers: &BTreeSet<IpAddr>,
+    port: u16,
+    name: &str,
+    prepare: Prepare,
+) -> BTreeSet<IpAddr> {
     if resolvers.len() < 2 {
         return BTreeSet::new();
     }
     let question = question(name);
     let mut waiting = resolvers
         .iter()
-        .map(|resolver| (*resolver, ask(*resolver, port, &question).ok()))
+        .map(|resolver| (*resolver, ask(*resolver, port, &question, prepare).ok()))
         .collect::<Vec<_>>();
     let mut deadline = Instant::now() + PATIENCE;
     loop {
@@ -94,8 +107,17 @@ mod tests {
             ["127.0.0.1", "127.0.0.2"].map(|address| address.parse().unwrap());
         let server = UdpSocket::bind((alive, 0)).unwrap();
         let port = server.local_addr().unwrap().port();
-        assert!(silent_at(&[dead].into(), port, "a.example").is_empty());
-        assert!(silent_at(&[dead, "127.0.0.3".parse().unwrap()].into(), port, "a").is_empty());
+        // Only the service may lead a socket past the tunnel; there is none here.
+        let silent = |all: &[IpAddr]| {
+            silent_at(
+                &all.iter().copied().collect(),
+                port,
+                "a.example",
+                |_| Ok(()),
+            )
+        };
+        assert!(silent(&[dead]).is_empty());
+        assert!(silent(&[dead, "127.0.0.3".parse().unwrap()]).is_empty());
         let answering = thread::spawn(move || {
             let mut words = [0; 512];
             let (length, from) = server.recv_from(&mut words).unwrap();
@@ -103,10 +125,7 @@ mod tests {
             words[2] |= 0x80;
             server.send_to(&words[..length], from).unwrap();
         });
-        assert_eq!(
-            silent_at(&[alive, dead].into(), port, "a.example"),
-            [dead].into()
-        );
+        assert_eq!(silent(&[alive, dead]), [dead].into());
         answering.join().unwrap();
     }
 }
