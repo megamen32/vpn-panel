@@ -173,6 +173,13 @@ fn group_revision(ctx: &Context, group: &str) -> Option<String> {
     let policy = group_policy(&ctx.policy, group, &ctx.identity.endpoint).ok()?;
     Some(hash_bytes(&serde_json::to_vec(&policy).ok()?))
 }
+/// A record of an earlier version knows only the revision of all rules together.
+fn same_policy(row: &Value, ctx: &Context, group: &str) -> bool {
+    match row["groupRevision"].as_str() {
+        Some(revision) => group_revision(ctx, group).as_deref() == Some(revision),
+        None => row["policyRevision"] == ctx.identity.policy_revision.as_str(),
+    }
+}
 fn last_good_key(ctx: &Context, group: &str) -> String {
     hash_bytes(
         format!(
@@ -220,7 +227,7 @@ pub(super) fn last_good(root: &Path, ctx: &Context, group: &str) -> Option<Strin
     let row = &store["groups"][last_good_key(ctx, group)];
     let endpoint = row["endpoint"].as_str()?;
     if !ctx.groups.get(group)?.contains(&endpoint.into())
-        || row["groupRevision"].as_str()? != group_revision(ctx, group)?
+        || !same_policy(row, ctx, group)
         || row["routeRevision"].as_str() != route_revision(ctx, endpoint).as_deref()
         || now_ms().saturating_sub(row["verifiedAtUnixMs"].as_u64()?) > 7 * 24 * 3600 * 1000
     {
@@ -758,6 +765,19 @@ mod tests {
             Some("de-a")
         );
         ctx.policy = policy("us", json!({}));
+        assert_eq!(last_good(&root, &ctx, "bez-user-work"), None);
+
+        // As versions up to 1.5.2 wrote it.
+        let mut store = last_good_store(&root).unwrap();
+        let row = &mut store["groups"][last_good_key(&ctx, "bez-user-work")];
+        row.as_object_mut().unwrap().remove("groupRevision");
+        row["policyRevision"] = json!("after");
+        atomic_write(&root.join(LAST_GOOD), &serde_json::to_vec(&store).unwrap()).unwrap();
+        assert_eq!(
+            last_good(&root, &ctx, "bez-user-work").as_deref(),
+            Some("de-a")
+        );
+        ctx.identity.policy_revision = "later".into();
         assert_eq!(last_good(&root, &ctx, "bez-user-work"), None);
         fs::remove_dir_all(root).unwrap();
     }
