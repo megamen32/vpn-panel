@@ -23,14 +23,8 @@ fetch_subscription() {
     curl -sf "$SUBSCRIPTION_URL"
     return
   fi
-  local token
-  token=$(sudo -u postgres psql -t -A -d vpn_panel \
-    -c "SELECT token FROM subscription_tokens WHERE client_id IN (SELECT id FROM clients WHERE name IN ('geier25','Nikita')) LIMIT 1" 2>/dev/null || true)
-  if [[ -z "$token" ]]; then
-    echo "ERROR: Could not auto-fetch subscription token. Pass URL as argument." >&2
-    exit 1
-  fi
-  curl -sf "http://127.0.0.1:3129/sub/$token/plain"
+  echo "ERROR: Pass the subscription URL as an argument." >&2
+  exit 1
 }
 
 parse_vless_link() {

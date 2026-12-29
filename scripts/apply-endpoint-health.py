@@ -261,7 +261,7 @@ delete from client_profiles
  where endpoint_id = any(string_to_array(:'managed', ','));
 insert into client_profiles (client_id, endpoint_id)
 select vc.id, e.id from vpn_clients vc join accounts a on a.id=vc.account_id cross join endpoints e
-where a.role='user' and a.login in ('geier25','Nikita')
+where a.role='user' and a.login = any(string_to_array(:'full_access', ','))
   and e.id = any(string_to_array(:'owner_profiles', ','))
 on conflict do nothing;
 insert into client_profiles (client_id, endpoint_id)
@@ -271,18 +271,19 @@ where a.role='user' and a.enabled=true and vc.enabled=true
 on conflict do nothing;
 insert into client_profiles (client_id, endpoint_id)
 select vc.id, e.id from vpn_clients vc join accounts a on a.id=vc.account_id cross join endpoints e
-where a.role='user' and a.login not in ('geier25','Nikita')
+where a.role='user' and a.login <> all(string_to_array(:'full_access', ','))
   and e.id = any(string_to_array(:'always_include', ','))
 on conflict do nothing;
 insert into client_profiles (client_id, endpoint_id)
 select vc.id, e.id from vpn_clients vc join accounts a on a.id=vc.account_id cross join endpoints e
-where a.role='user' and a.login not in ('geier25','Nikita')
+where a.role='user' and a.login <> all(string_to_array(:'full_access', ','))
   and e.id = any(string_to_array(:'working', ','))
 on conflict do nothing;
 commit;
 """
     legacy_fallbacks_csv = ",".join(LEGACY_FALLBACK_ENDPOINTS)
-    subprocess.run(["psql", database_url, "-v", f"working={working_csv}", "-v", f"always_include={always_csv}", "-v", f"owner_profiles={owner_profiles_csv}", "-v", f"legacy_fallbacks={legacy_fallbacks_csv}", "-v", f"managed={managed_csv}",
+    full_access = ",".join(filter(None, map(str.strip, os.environ.get("VPN_PANEL_FULL_ACCESS_LOGINS", "").split(","))))
+    subprocess.run(["psql", database_url, "-v", f"working={working_csv}", "-v", f"full_access={full_access}", "-v", f"always_include={always_csv}", "-v", f"owner_profiles={owner_profiles_csv}", "-v", f"legacy_fallbacks={legacy_fallbacks_csv}", "-v", f"managed={managed_csv}",
         "-v", "ON_ERROR_STOP=1"], input=sql, text=True, check=True)
 
 
