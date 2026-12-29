@@ -3,7 +3,7 @@
 mod card;
 use super::{read_request, Names, Result, PROTOCOL};
 use bez_core::policy::full_tunnel::{self as rules, Request, System, CARD, CLOSED};
-use bez_core::policy::tunnel_xray::{self, Place};
+use bez_core::policy::tunnel_xray::Place;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,10 +18,8 @@ use std::time::{Duration, Instant};
 
 pub(super) const PLACE: System = System::Linux;
 pub(super) const ENGINE_NAME: &str = "xray";
-/// What versions before 1.6 have left here. It carries the tunnel until the
-/// client has brought Xray, which it does by itself and without a password.
-// REMOVE_AFTER(2027-06-30): with `Carrier`; until then clients of 1.5 update.
-const EARLIER_NAME: &str = "sing-box";
+/// What versions before 1.6 have left here, see `tunnel_carrier`.
+pub(super) const EARLIER_NAME: &str = "sing-box";
 pub(super) const PROGRAM_NAME: &str = "tunnel";
 pub(super) const SLOWEST_START: Duration = Duration::from_secs(10);
 pub(super) const NOT_OPENED: &str =
@@ -302,60 +300,14 @@ impl Doors {
 pub(super) fn way() -> Option<String> {
     None
 }
-
-/// Who carries the tunnel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Carrier {
-    Xray,
-    /// It leads packets into its card by itself.
-    Earlier,
+pub(super) fn place_of(_way: Option<&str>) -> Place<'_> {
+    Place::Linux
 }
-impl Carrier {
-    pub(super) fn installed() -> Self {
-        let has = |name: &str| Path::new(PROGRAMS).join(name).is_file();
-        if !has(ENGINE_NAME) && has(EARLIER_NAME) {
-            Self::Earlier
-        } else {
-            Self::Xray
-        }
-    }
-    pub(super) fn program(self) -> &'static str {
-        match self {
-            Self::Xray => ENGINE_NAME,
-            Self::Earlier => EARLIER_NAME,
-        }
-    }
-    pub(super) fn settings(
-        self,
-        request: &Request,
-        stack: rules::Stack,
-        resolvers: &BTreeSet<IpAddr>,
-        _way: Option<&str>,
-    ) -> Value {
-        match self {
-            Self::Xray => tunnel_xray::config(request, ipv6(), resolvers, Place::Linux),
-            Self::Earlier => rules::tunnel(request, ipv6(), stack, PLACE, resolvers),
-        }
-    }
-    /// Xray has a way of its own through every firewall.
-    pub(super) fn has_two_stacks(self) -> bool {
-        self == Self::Earlier
-    }
-    /// The names of the servers are asked past the tunnel, so past the system.
-    pub(super) fn needs_resolvers(self) -> bool {
-        self == Self::Xray
-    }
-    pub(super) fn lead_in(self, request: &Request, resolvers: &BTreeSet<IpAddr>) -> Result<()> {
-        match self {
-            Self::Xray => card::lead_in(request, resolvers, ipv6()),
-            Self::Earlier => Ok(()),
-        }
-    }
-    pub(super) fn lead_out(self) {
-        if self == Self::Xray {
-            card::lead_out(ipv6());
-        }
-    }
+pub(super) fn lead_in(request: &Request, resolvers: &BTreeSet<IpAddr>) -> Result<()> {
+    card::lead_in(request, resolvers, ipv6())
+}
+pub(super) fn lead_out() {
+    card::lead_out(ipv6());
 }
 
 /// The kernel ends the carrier together with us, see `prepare`.

@@ -3,8 +3,8 @@
 use super::{Names, Result, PROTOCOL};
 use crate::windows_job::Job;
 use bez_core::policy::doors::doors;
-use bez_core::policy::full_tunnel::{self as rules, Request, System, CARD, LONGEST_REQUEST};
-use bez_core::policy::tunnel_xray::{self, Place};
+use bez_core::policy::full_tunnel::{Request, System, CARD, LONGEST_REQUEST};
+use bez_core::policy::tunnel_xray::Place;
 use bez_platform::adapters::windows_doors;
 use bez_platform::adapters::windows_native as os;
 use bez_platform::adapters::windows_network;
@@ -23,10 +23,8 @@ use std::time::{Duration, Instant};
 
 pub(super) const PLACE: System = System::Windows;
 pub(super) const ENGINE_NAME: &str = "xray.exe";
-/// What versions before 1.6 have left here. It carries the tunnel until the
-/// client has brought Xray, which it does by itself and without a question.
-// REMOVE_AFTER(2027-06-30): with `Carrier`; until then clients of 1.5 update.
-const EARLIER_NAME: &str = "sing-box.exe";
+/// What versions before 1.6 have left here, see `tunnel_carrier`.
+pub(super) const EARLIER_NAME: &str = "sing-box.exe";
 /// Xray opens the card through this library, which has to lie beside it. It is
 /// the one that comes with this Xray, signed by its author.
 const CARD_DRIVER: &str = "wintun.dll";
@@ -182,56 +180,17 @@ pub(super) fn way() -> Option<String> {
     windows_network::card()
 }
 
-/// Who carries the tunnel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Carrier {
-    Xray,
-    Earlier,
+pub(super) fn place_of(way: Option<&str>) -> Place<'_> {
+    Place::Windows { way }
 }
-impl Carrier {
-    pub(super) fn installed() -> Self {
-        let has = |name: &str| programs().is_ok_and(|folder| folder.join(name).is_file());
-        if !has(ENGINE_NAME) && has(EARLIER_NAME) {
-            Self::Earlier
-        } else {
-            Self::Xray
-        }
-    }
-    pub(super) fn program(self) -> &'static str {
-        match self {
-            Self::Xray => ENGINE_NAME,
-            Self::Earlier => EARLIER_NAME,
-        }
-    }
-    pub(super) fn settings(
-        self,
-        request: &Request,
-        stack: rules::Stack,
-        resolvers: &BTreeSet<IpAddr>,
-        way: Option<&str>,
-    ) -> Value {
-        match self {
-            Self::Xray => tunnel_xray::config(request, ipv6(), resolvers, Place::Windows { way }),
-            Self::Earlier => rules::tunnel(request, ipv6(), stack, PLACE, resolvers),
-        }
-    }
-    /// Xray has a way of its own through every firewall.
-    pub(super) fn has_two_stacks(self) -> bool {
-        self == Self::Earlier
-    }
-    /// The names of the servers are asked past the tunnel, so past the system.
-    pub(super) fn needs_resolvers(self) -> bool {
-        self == Self::Xray
-    }
-    /// Both lead packets into their card by themselves.
-    pub(super) fn lead_in(self, _: &Request, _: &BTreeSet<IpAddr>) -> Result<()> {
-        Ok(())
-    }
-    pub(super) fn lead_out(self) {}
+/// Xray itself leads packets into its card.
+pub(super) fn lead_in(_: &Request, _: &BTreeSet<IpAddr>) -> Result<()> {
+    Ok(())
 }
+pub(super) fn lead_out() {}
 /// After an update Xray carries the tunnel, and what it replaced goes away.
 pub(super) fn forget_earlier() -> Result<()> {
-    if Carrier::installed() == Carrier::Earlier {
+    if !programs()?.join(ENGINE_NAME).is_file() {
         return Ok(());
     }
     match fs::remove_file(programs()?.join(EARLIER_NAME)) {

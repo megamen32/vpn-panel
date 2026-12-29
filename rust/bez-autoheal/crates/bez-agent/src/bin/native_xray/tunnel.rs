@@ -12,6 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "tunnel_carrier.rs"]
+mod carrier;
 #[path = "tunnel_renewal.rs"]
 mod renewal;
 #[cfg(target_os = "linux")]
@@ -20,6 +22,7 @@ mod system;
 #[cfg(windows)]
 #[path = "tunnel_windows.rs"]
 mod system;
+use carrier::Carrier;
 pub use system::execute;
 
 type Result<T> = std::result::Result<T, String>;
@@ -94,7 +97,7 @@ fn names_go_through(deadline: Instant, look: impl Fn() -> Names) -> Result<()> {
 
 /// Whom this computer asks for names. Smart DNS has to know them, and a carrier
 /// that cannot ask the system by itself.
-fn resolvers(request: &Request, carrier: system::Carrier) -> BTreeSet<IpAddr> {
+fn resolvers(request: &Request, carrier: Carrier) -> BTreeSet<IpAddr> {
     if request.names.is_none() && !carrier.needs_resolvers() {
         return BTreeSet::new();
     }
@@ -103,7 +106,7 @@ fn resolvers(request: &Request, carrier: system::Carrier) -> BTreeSet<IpAddr> {
 
 struct Tunnel {
     child: Child,
-    carrier: system::Carrier,
+    carrier: Carrier,
     resolvers: BTreeSet<IpAddr>,
     /// The card with the internet, where a carrier has to know it.
     way: Option<String>,
@@ -111,7 +114,7 @@ struct Tunnel {
 }
 impl Tunnel {
     fn open(request: &Request, doors: &mut system::Doors) -> Result<Self> {
-        let carrier = system::Carrier::installed();
+        let carrier = Carrier::installed();
         let tunnel = Self::start(request, Stack::System, doors)?;
         if tunnel.passes()? {
             return Ok(tunnel);
@@ -129,7 +132,7 @@ impl Tunnel {
             system::hold_names(request)?;
         }
         let folder = system::state()?;
-        let carrier = system::Carrier::installed();
+        let carrier = Carrier::installed();
         let config = folder.join("carrier.json");
         let resolvers = resolvers(request, carrier);
         let way = system::way();
