@@ -127,18 +127,41 @@ fn status_formats_agree_when_unrelated_listener_is_not_the_engine() {
     let dir = std::env::temp_dir().join(format!(
         "bez-status-unrelated-{}-{}",
         std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     ));
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("state"), "mode=smart\n").unwrap();
     std::fs::write(dir.join("endpoint"), "auto\n").unwrap();
     std::fs::write(dir.join("proxy-mode"), "mode=http\n").unwrap();
-    let http_port = if socks_port == 28109 {28110} else {28109};
-    std::fs::write(dir.join("ports"), format!("socks={socks_port}\nhttp={http_port}\n")).unwrap();
-    let human = bez().env("BEZ_DESKTOP_STATE_DIR", &dir).arg("status").output().unwrap();
-    let machine = bez().env("BEZ_DESKTOP_STATE_DIR", &dir).args(["status", "--json"]).output().unwrap();
-    assert!(human.status.success(), "{}", String::from_utf8_lossy(&human.stderr));
-    assert!(machine.status.success(), "{}", String::from_utf8_lossy(&machine.stderr));
+    let http_port = if socks_port == 28109 { 28110 } else { 28109 };
+    std::fs::write(
+        dir.join("ports"),
+        format!("socks={socks_port}\nhttp={http_port}\n"),
+    )
+    .unwrap();
+    let human = bez()
+        .env("BEZ_DESKTOP_STATE_DIR", &dir)
+        .arg("status")
+        .output()
+        .unwrap();
+    let machine = bez()
+        .env("BEZ_DESKTOP_STATE_DIR", &dir)
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    assert!(
+        machine.status.success(),
+        "{}",
+        String::from_utf8_lossy(&machine.stderr)
+    );
     let human = String::from_utf8(human.stdout).unwrap();
     let machine: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
     assert_eq!(machine["health"]["socksListening"], true);

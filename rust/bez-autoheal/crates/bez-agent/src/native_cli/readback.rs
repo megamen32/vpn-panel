@@ -478,7 +478,8 @@ mod status_tests {
             ("unknown", json!(null), "не определено"),
         ] {
             let label = connection_label(connection);
-            let observed = json!({"connection":connection,"connectionStatus":label,"running":running});
+            let observed =
+                json!({"connection":connection,"connectionStatus":label,"running":running});
             let machine = json_status_document(&desktop, &observed);
             let human = human_status_document(&desktop, &observed);
             assert_eq!(machine["schema"], "bez.native.status.v1");

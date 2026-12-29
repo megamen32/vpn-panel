@@ -417,13 +417,20 @@ mod tests {
     #[test]
     fn explicit_one_word_labels_keep_their_spelling_without_changing_candidates() {
         let root = root();
-        let ids = vec!["de-direct".into(), "fi-helsinki-relay".into(), "de-grpc".into()];
-        sync_endpoint_labels(&root, &json!({"endpointLabels":{
-            "de-direct":"Home",
-            "fi-helsinki-relay":"Helsinki",
-            "de-grpc":"de-grpc",
-            "unrelated":"Other"
-        }}));
+        let ids = vec![
+            "de-direct".into(),
+            "fi-helsinki-relay".into(),
+            "de-grpc".into(),
+        ];
+        sync_endpoint_labels(
+            &root,
+            &json!({"endpointLabels":{
+                "de-direct":"Home",
+                "fi-helsinki-relay":"Helsinki",
+                "de-grpc":"de-grpc",
+                "unrelated":"Other"
+            }}),
+        );
         let rows = candidate_rows(&root, &config(), ids.clone());
         assert_eq!(rows.len(), ids.len());
         for (row, id) in rows.iter().zip(&ids) {
