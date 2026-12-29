@@ -3,11 +3,11 @@
 //! It does not matter who gives the files, only who signed the list.
 use super::*;
 use crate::native_cli::{lost_on_the_way, ProcessResult, BREATH, TRIES};
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+use bez_platform::policy::release::{carrier, TUNNEL_PROGRAM};
 use bez_platform::policy::release::{
     engine, file_name, offer, Offer, Place, Release, ENGINE, PROGRAMS,
 };
-#[cfg(any(target_os = "linux", windows))]
-use bez_platform::policy::release::{TUNNEL, TUNNEL_PROGRAM};
 use bez_platform::release_files::{self, is_part, read, trusted, LIST, SIGNATURE};
 
 const PUBLIC_RELEASES: &str = "megamen32/vpn-panel";
@@ -27,7 +27,7 @@ pub(super) struct Found {
 }
 impl Found {
     /// Installs the client and takes the administrator's part along.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     pub(super) fn settle(&self, install: impl FnOnce() -> Result<String>) -> Result<String> {
         let out = install()?;
         self.give_to_administrator()?;
@@ -35,7 +35,7 @@ impl Found {
     }
     /// The programs of the Mac run together with those of its package, so the
     /// package goes first, and it goes back when the client does.
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     pub(super) fn settle(&self, install: impl FnOnce() -> Result<String>) -> Result<String> {
         let renewed = self.give_to_administrator()?;
         let out = install();
@@ -47,11 +47,11 @@ impl Found {
     }
     /// The administrator's part takes this version too. The client already has
     /// all the files of it.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     fn give_to_administrator(&self) -> Result<()> {
         native_cli::full_tunnel::renew(&self.release, |folder| {
             self.lay_list(folder)?;
-            for part in [TUNNEL_PROGRAM, TUNNEL] {
+            for part in [TUNNEL_PROGRAM, carrier(&self.release.platform)] {
                 let from = installed(&self.release, part).ok_or("клиент не установлен")?;
                 fs::copy(from, folder.join(file_name(&self.release.platform, part)))?;
             }
@@ -62,7 +62,7 @@ impl Found {
     /// On the Mac this is the whole installed package. One that is older than
     /// 1.5.0 cannot do it, there the person installs the new package. Says
     /// whether the package has changed.
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     fn give_to_administrator(&self) -> Result<bool> {
         if self.package_has_it() || !macos::package_renews_itself() {
             return Ok(false);
@@ -78,13 +78,13 @@ impl Found {
         }
         Ok(true)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     fn package_has_it(&self) -> bool {
         let package = Path::new(ROOT_PACKAGE);
         !package.with_file_name("renewal-unfinished").exists()
             && release_files::complete(&self.release, package).is_ok()
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     fn lay_package(&self, folder: &Path) -> Result<()> {
         let downloads = fetch(self)?;
         self.lay_list(folder)?;

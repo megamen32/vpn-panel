@@ -321,6 +321,7 @@ async fn serves_one_interactive_page_at_both_paths() {
                 origin: None,
                 csrf_token: None,
                 bez_csrf: None,
+                cookies: None,
                 body: Vec::new(),
             },
             state,

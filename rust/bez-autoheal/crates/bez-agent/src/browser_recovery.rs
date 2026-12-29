@@ -149,6 +149,11 @@ impl Reply {
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn status(&self) -> Status {
+        self.status
+    }
+
     /// The version that lies in the folder of the client.
     pub(crate) fn hello(version: String) -> Self {
         Self {
@@ -359,7 +364,7 @@ fn safe_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-fn public_hostname(value: &str) -> Option<String> {
+pub(crate) fn public_hostname(value: &str) -> Option<String> {
     if value.len() > 253
         || value.ends_with('.')
         || !value

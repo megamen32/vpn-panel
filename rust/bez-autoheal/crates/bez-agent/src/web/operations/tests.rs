@@ -255,3 +255,29 @@ fn only_an_explicit_timeout_names_the_manual_probe_site() {
     );
     assert_eq!(manual_failures(&ProbeError::Unavailable), json!([]));
 }
+
+#[test]
+fn every_saved_run_teaches_the_network_memory_and_a_broken_file_starts_anew() {
+    let fixture = HistoryFixture::new();
+    let file = fixture.0.join("network-memory.json");
+    fs::write(&file, "{broken").unwrap();
+    let known = || crate::network_memory::read(&fixture.0);
+    assert!(known().networks.is_empty());
+    for (id, key, kind) in [("a", "home", "wifi"), ("b", "phone", "usb")] {
+        append_history_at(
+            &fixture.0,
+            json!({"id":id,"finishedAt":"2026-12-09T10:00:00Z","finishedAtUnixMs":1_796_810_400_000_u64,
+                "network":{"key":key,"kind":kind},"networkChanged":false,"contextChanged":false,"error":null,
+                "results":[{"endpoint":"de-tcp","reachable":true,"latencyMs":80,"speedMbps":20.0}]}),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        known().networks.keys().collect::<Vec<_>>(),
+        ["home", "phone"]
+    );
+    assert_eq!(
+        known().networks["phone"].routes["de-tcp"].speed_mbps,
+        Some(20.0)
+    );
+}

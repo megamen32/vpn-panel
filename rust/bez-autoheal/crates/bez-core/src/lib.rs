@@ -9,6 +9,7 @@ pub mod diagnostics;
 pub mod digest;
 pub mod journal;
 pub mod model;
+pub mod network_memory;
 pub mod policy;
 pub mod probe_plan;
 pub mod route_choice;

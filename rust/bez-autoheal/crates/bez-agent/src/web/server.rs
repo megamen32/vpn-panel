@@ -10,6 +10,33 @@ pub struct WebServer {
     state: Arc<RwLock<State>>,
     commands: mpsc::Sender<Command>,
     csrf_token: String,
+    page_key: Option<String>,
+}
+
+/// On a phone any application can open a local address. Where a key is set,
+/// only the one that knows it gets an answer.
+pub(super) fn key_fits(key: Option<&str>, cookies: Option<&str>) -> bool {
+    key.is_none_or(|key| {
+        cookies.is_some_and(|cookies| {
+            cookies
+                .split(';')
+                .any(|cookie| cookie.trim().strip_prefix("bez_key=") == Some(key))
+        })
+    })
+}
+
+#[test]
+fn only_the_application_gets_the_page_of_a_phone() {
+    assert!(key_fits(None, None));
+    assert!(key_fits(Some("abc"), Some("theme=dark; bez_key=abc")));
+    for foreign in [
+        None,
+        Some("bez_key=ab"),
+        Some("bez_key=abcd"),
+        Some("other=abc"),
+    ] {
+        assert!(!key_fits(Some("abc"), foreign), "{foreign:?}");
+    }
 }
 
 impl WebServer {
@@ -24,6 +51,9 @@ impl WebServer {
             state,
             commands,
             csrf_token: csrf_token.into(),
+            page_key: std::env::var("BEZ_PAGE_KEY")
+                .ok()
+                .filter(|key| !key.is_empty()),
         })
     }
 
@@ -60,8 +90,12 @@ impl WebServer {
                     let state = Arc::clone(&self.state);
                     let commands = self.commands.clone();
                     let csrf_token = self.csrf_token.clone();
+                    let page_key = self.page_key.clone();
                     tokio::spawn(async move {
-                        let _ = handle_connection(stream, state, commands, &csrf_token).await;
+                        let _ = handle_connection(
+                            stream, state, commands, &csrf_token, page_key.as_deref(),
+                        )
+                        .await;
                     });
                 }
                 _ = &mut shutdown => break Ok(()),
@@ -88,6 +122,7 @@ pub(super) async fn handle_connection(
     state: Arc<RwLock<State>>,
     commands: mpsc::Sender<Command>,
     csrf_token: &str,
+    page_key: Option<&str>,
 ) -> std::io::Result<()> {
     let request = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -96,6 +131,11 @@ pub(super) async fn handle_connection(
     .await
     .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "HTTP request timed out"))??;
     let response = match request {
+        Ok(request) if !key_fits(page_key, request.cookies.as_deref()) => WebResponse::new(
+            StatusCode::Forbidden,
+            ContentType::Json,
+            "{\"code\":\"foreign_program\",\"error\":\"Страница BezVPN открывается только в приложении\"}",
+        ),
         Ok(request) => handle_http_request(request, state, commands, csrf_token).await,
         Err(error) => render_error(&error),
     };
@@ -111,6 +151,7 @@ pub(super) struct RawHttpRequest {
     pub(super) origin: Option<String>,
     pub(super) csrf_token: Option<String>,
     pub(super) bez_csrf: Option<String>,
+    pub(super) cookies: Option<String>,
     pub(super) body: Vec<u8>,
 }
 
@@ -147,6 +188,7 @@ pub(super) async fn read_http_request(
     let mut origin = None;
     let mut csrf_token = None;
     let mut bez_csrf = None;
+    let mut cookies = None;
     let mut content_length = 0_usize;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -157,6 +199,7 @@ pub(super) async fn read_http_request(
             "origin" => origin = Some(value.trim().to_owned()),
             "x-csrf-token" => csrf_token = Some(value.trim().to_owned()),
             "x-bez-csrf" => bez_csrf = Some(value.trim().to_owned()),
+            "cookie" => cookies = Some(value.trim().to_owned()),
             "content-length" => {
                 content_length = value.trim().parse().map_err(|_| {
                     std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid content length")
@@ -185,6 +228,7 @@ pub(super) async fn read_http_request(
         origin,
         csrf_token,
         bez_csrf,
+        cookies,
         body: buffer[header_end..header_end + content_length].to_vec(),
     }))
 }

@@ -49,6 +49,8 @@ pub(super) fn run_with_timeout_guarded(
     if !admitted() {
         return Err("native readback cancelled".into());
     }
+    #[cfg(target_os = "android")]
+    let (program, args) = &android::command(program, args)?;
     let mut command = Command::new(program);
     command
         .args(args)

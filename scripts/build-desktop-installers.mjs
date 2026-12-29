@@ -118,15 +118,16 @@ export async function prepareWindowsPayload({root,platform,commit,version,work,n
   artifacts[name]={sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
  }
  await writeFile(path.join(payload,"engine-manifest.json"),JSON.stringify({schema:"bez.desktop.engines.v1",platform,xrayArchive:pins.xray,singboxArchive:pins.singbox,artifacts},null,2)+"\n");
- await writeFile(path.join(payload,"third-party-notices.txt"),"Xray-core v26.6.1\nLicense: Mozilla Public License 2.0\nSource: https://github.com/XTLS/Xray-core/tree/v26.6.1\nThe upstream engine keeps its own package ownership; native runtime updates preserve it.\n\nsing-box v1.13.14\nLicense: GNU General Public License 3.0 or later, see LICENSE.sing-box.txt\nSource: https://github.com/SagerNet/sing-box/tree/v1.13.14\nIt runs as a program of its own and carries the full VPN.\n");
+ await writeFile(path.join(payload,"third-party-notices.txt"),"Xray-core v26.12.22\nLicense: Mozilla Public License 2.0\nSource: https://github.com/XTLS/Xray-core/tree/v26.12.22\nThe upstream engine keeps its own package ownership; native runtime updates preserve it.\n\nsing-box v1.13.14\nLicense: GNU General Public License 3.0 or later, see LICENSE.sing-box.txt\nSource: https://github.com/SagerNet/sing-box/tree/v1.13.14\nIt runs as a program of its own and speaks to TUIC servers.\n\nWintun\nLicense: Prebuilt Binaries License, see LICENSE.Wintun.txt\nSource: https://www.wintun.net\nThe full VPN opens its network card through it.\n");
  await copyFile(path.join(tunnel,"LICENSE"),path.join(payload,"LICENSE.sing-box.txt"));
+ await copyFile(path.join(root,"rust/bez-autoheal/assets/wintun/LICENSE.txt"),path.join(payload,"LICENSE.Wintun.txt"));
  try{await copyFile(path.join(engine,"LICENSE"),path.join(payload,"LICENSE.Xray.txt"));}catch(error){if(error.code!=="ENOENT")throw error;}
  return {payload,manifest};
 }
 // Compile-time File/OutFile paths keep native separators and literal dollar bytes.
 function nsisPath(value){return String(value).replaceAll('"','$\\"');}
 export function windowsInstallerSource({artifact,payload,icon,site,includeLicense=false}){
- const files=[...components.map(name=>artifactFilename("windows-x64",name)),"runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json","third-party-notices.txt","LICENSE.sing-box.txt"];
+ const files=[...components.map(name=>artifactFilename("windows-x64",name)),"runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json","third-party-notices.txt","LICENSE.sing-box.txt","LICENSE.Wintun.txt"];
  if(includeLicense)files.push("LICENSE.Xray.txt");
  // Mark the UTF-8 script independently of the Windows ANSI codepage.
  return "\ufeff"+[

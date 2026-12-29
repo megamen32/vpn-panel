@@ -1,6 +1,7 @@
 //! Explicit user-initiated connection verification and guarded recovery.
 use super::{desktop_state, native_failure, operations, ContentType, StatusCode, WebResponse};
 use bez_domain::State;
+use bez_platform::policy::improvement;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -372,6 +373,10 @@ async fn probe(snapshot: &Value) -> Result<Value, WebResponse> {
                 Some("http") => port(snapshot, "http").map(PathKind::Http),
                 _ => None,
             },
+            // On Android this program is outside its own tunnel.
+            Some("vpn") if cfg!(target_os = "android") => {
+                port(snapshot, "socks").map(PathKind::Socks)
+            }
             Some("vpn") => Some(PathKind::Direct),
             _ => None,
         };
@@ -401,8 +406,11 @@ fn reply(value: Value) -> WebResponse {
 fn start_command(macos: bool, available: impl Fn(&str) -> bool) -> Vec<String> {
     let mode = if macos {
         bez_platform::policy::connection_check::preferred_mode(true, available)
-    } else {
+    } else if available("global") {
         "global"
+    } else {
+        // A phone has no proxy settings for all applications.
+        "vpn"
     };
     vec!["connection".into(), mode.into(), "--unverified".into()]
 }
@@ -417,14 +425,71 @@ fn mac_on_web_uses_smart_dns() {
         start_command(false, |_| true),
         ["connection", "global", "--unverified"]
     );
+    assert_eq!(
+        start_command(false, |mode| mode != "global"),
+        ["connection", "vpn", "--unverified"]
+    );
+}
+
+fn active_route(snapshot: &Value, group: &str) -> Option<String> {
+    snapshot["endpoint"]["routes"]
+        .as_array()?
+        .iter()
+        .find(|row| row.get("group").or(row.get("balancer")) == Some(&json!(group)))
+        .and_then(|row| row["tag"].as_str())
+        .map(str::to_owned)
+}
+fn shown_name(snapshot: &Value, id: &str) -> String {
+    let label = snapshot["endpoint"]["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["id"] == id)
+        .and_then(|row| row["label"].as_str());
+    bez_platform::policy::server_name::server_name(id, label)
+}
+/// One look at every server. A background round may be under way; the person
+/// who asked for the best server waits for it instead of getting a refusal.
+async fn measured_round(
+    state: &Arc<RwLock<State>>,
+    csrf_token: &str,
+    wait: bool,
+) -> Result<Value, WebResponse> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let response = loop {
+        let response = operations::diagnostic_round(
+            "/internal/manual-repair",
+            &json!({}),
+            Arc::clone(state),
+            csrf_token,
+        )
+        .await;
+        let busy = response.status == StatusCode::Conflict;
+        if !(busy && wait && tokio::time::Instant::now() < deadline) {
+            break response;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    };
+    if response.status != StatusCode::Ok {
+        return Err(response);
+    }
+    serde_json::from_str::<Value>(&response.body)
+        .map(|result| result["run"].clone())
+        .map_err(|_| {
+            native_failure(
+                "quick_setup_failed",
+                "Не удалось прочитать результаты проверки",
+            )
+        })
 }
 
 pub(super) async fn run(
     state: Arc<RwLock<State>>,
     csrf_token: &str,
     consent: Option<String>,
+    improve: bool,
 ) -> WebResponse {
-    let _guard = match super::NATIVE_ACTION_LOCK.try_lock() {
+    let guard = match super::NATIVE_ACTION_LOCK.try_lock() {
         Ok(value) => value,
         Err(_) => return WebResponse::new(
             StatusCode::Conflict,
@@ -546,7 +611,12 @@ pub(super) async fn run(
             Err(response) => error = Some(response),
         }
     }
+    // A comparison of servers takes minutes. It must not keep the person from
+    // switching BezVPN off; every change below checks its own context.
+    let improve = improve && !started && !transport_changed;
+    let _guard = (!improve).then_some(guard);
     let mut recovery = Value::Null;
+    let mut moves = Vec::new();
     let selected = current["endpoint"]["selected"].as_str().unwrap_or("");
     let automatic = matches!(
         selected,
@@ -556,60 +626,58 @@ pub(super) async fn run(
         && automatic
         && checks
             .last()
-            .is_some_and(|probe| !fast(probe) && probe["contextChanged"] != true)
+            .is_some_and(|probe| (improve || !fast(probe)) && probe["contextChanged"] != true)
     {
-        let recovery_baseline = current.clone();
-        let response = operations::diagnostic_round(
-            "/internal/manual-repair",
-            &json!({}),
-            Arc::clone(&state),
-            csrf_token,
-        )
-        .await;
-        if response.status == StatusCode::Ok {
-            match serde_json::from_str::<Value>(&response.body) {
-                Ok(result) => {
-                    match operations::recover(result["run"].clone(), consent.clone()).await {
-                        Ok(value) => {
-                            super::scheduler::record(value.clone());
-                            recovery = value;
-                        }
-                        Err(response) => error = Some(response),
-                    }
+        for done in 1.. {
+            let recovery_baseline = current.clone();
+            let mut round = match measured_round(&state, csrf_token, improve).await {
+                Ok(round) => round,
+                Err(response) => {
+                    error = Some(response);
+                    break;
                 }
-                Err(_) => {
-                    error = Some(native_failure(
-                        "quick_setup_failed",
-                        "Не удалось прочитать результаты проверки",
-                    ))
+            };
+            round["askMemory"] = json!(improve && done == 1);
+            recovery = match operations::recover(round, consent.clone()).await {
+                Ok(value) => value,
+                Err(response) => {
+                    error = Some(response);
+                    break;
                 }
-            }
-        } else {
-            error = Some(response);
-        }
-        if error.is_none() {
+            };
+            super::scheduler::record(recovery.clone());
             current = match live().await {
                 Ok(value) => value,
                 Err(response) => return response,
             };
-            if owns_recovery(&recovery_baseline, &current, &recovery) {
-                if started {
-                    owned_context = Some(context(&current));
-                }
-                match probe(&current).await {
-                    Ok(value) => checks.push(value),
-                    Err(response) => error = Some(response),
-                }
-            } else {
+            if !owns_recovery(&recovery_baseline, &current, &recovery) {
                 checks.push(json!({"contextChanged":true,"groups":[],"path":{"state":"skipped"}}));
+                break;
             }
+            if started {
+                owned_context = Some(context(&current));
+            }
+            moves.extend(improvement::moves(
+                &recovery,
+                |group| active_route(&recovery_baseline, group),
+                |id| shown_name(&current, id),
+            ));
+            if improve && improvement::another_round(&recovery, done, !moves.is_empty()) {
+                continue;
+            }
+            match probe(&current).await {
+                Ok(value) => checks.push(value),
+                Err(response) => error = Some(response),
+            }
+            break;
         }
     }
     let connected = error.is_none() && checks.last().is_some_and(good);
     let verified = connected
         && checks.last().is_some_and(fast)
         && (recovery.is_null()
-            || matches!(recovery["status"].as_str(), Some("healthy" | "repaired")));
+            || matches!(recovery["status"].as_str(), Some("healthy" | "repaired"))
+            || improve && recovery["status"] == "limited");
     if started && !connected {
         if let Some(expected) = owned_context {
             restored = command(vec!["connection".into(), "off".into()], expected, None)
@@ -622,6 +690,7 @@ pub(super) async fn run(
         .is_some_and(|value| value["contextChanged"] == true);
     let repaired = started
         || transport_changed
+        || !moves.is_empty()
         || recovery["changedGroups"]
             .as_u64()
             .is_some_and(|value| value > 0);
@@ -636,8 +705,18 @@ pub(super) async fn run(
     } else {
         "limited"
     };
+    let improved = (improve && connected).then(|| {
+        let slow = if checks.last().is_some_and(fast) {
+            ""
+        } else {
+            " Сайты открываются, но медленно."
+        };
+        improvement::verdict(automatic, &recovery, &moves) + slow
+    });
     let detail = if changed {
         "Во время проверки изменились сеть или настройки. Проверьте ещё раз."
+    } else if let Some(improved) = &improved {
+        improved
     } else if verified && transport_changed {
         "Связь восстановлена: Smart DNS не отвечал, поэтому включён системный прокси."
     } else if verified && started {

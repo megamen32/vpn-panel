@@ -42,7 +42,8 @@ the_world() {
   # Most systems check the way back of every packet.
   at_home sysctl -qw net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.card0.rp_filter=2
   mkdir -p /etc/netns/bvhome
-  echo 'nameserver 10.50.0.1' > /etc/netns/bvhome/resolv.conf
+  # As in many networks, the second name server never answers.
+  printf 'nameserver %s\n' 10.50.0.1 10.50.0.77 > /etc/netns/bvhome/resolv.conf
   echo 'hosts: files dns' > /etc/netns/bvhome/nsswitch.conf
   # A name with an address answers the other questions with "nothing", as real
   # servers do. A refusal instead makes the resolver of the system ask for seconds.

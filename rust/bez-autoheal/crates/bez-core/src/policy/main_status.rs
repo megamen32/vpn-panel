@@ -25,6 +25,8 @@ pub enum Action {
     /// It already serves programs with a proxy; adds the browser and the rest.
     ForBrowser,
     Repair,
+    /// It works; looks for a better server in this network.
+    Improve,
     /// Lets the client choose the server again.
     Automatic,
     /// Takes the kill switch's closed door away: BezVPN goes off.
@@ -74,6 +76,7 @@ fn answer(
             Action::Connect => "Включить",
             Action::ForBrowser => "Включить для браузера",
             Action::Repair => "Починить",
+            Action::Improve => "Сделать хорошо",
             Action::Automatic => "Выбрать рабочий сервер",
             Action::Release => "Вернуть обычный интернет",
         }),
@@ -204,6 +207,8 @@ pub fn main_status(facts: &Facts<'_>) -> MainStatus {
 
 fn working(facts: &Facts<'_>) -> MainStatus {
     let through = through(facts.server);
+    // A server chosen by hand stays, so there is nothing to look for.
+    let improve = facts.automatic.then_some(Action::Improve);
     let mut status = match facts.connection {
         "local" => {
             if let Some(message) = facts.message {
@@ -229,7 +234,7 @@ fn working(facts: &Facts<'_>) -> MainStatus {
             Tone::Works,
             format!("VPN работает{through}"),
             "Нужные сайты идут через VPN, остальные напрямую.",
-            None,
+            improve,
         ),
         "global" => answer(
             Tone::Works,
@@ -238,13 +243,13 @@ fn working(facts: &Facts<'_>) -> MainStatus {
                 "{} Программы, которые не используют системный прокси, идут мимо.",
                 share(facts.profile)
             ),
-            None,
+            improve,
         ),
         "vpn" => answer(
             Tone::Works,
             format!("VPN работает{through}"),
             share(facts.profile),
-            None,
+            improve,
         ),
         _ => return answer(
             Tone::Problem,
@@ -389,6 +394,11 @@ mod tests {
         let status = main_status(&facts("vpn", Some(HEALTHY)));
         assert_eq!(status.title, "VPN работает через Германию");
         assert_eq!(status.tone, Tone::Works);
+        assert_eq!(status.action_label, Some("Сделать хорошо"));
+        let status = main_status(&Facts {
+            automatic: false,
+            ..facts("vpn", Some(HEALTHY))
+        });
         assert_eq!(status.action, None);
         let status = main_status(&Facts {
             server: Some(("src-1-x", "Berlin 1")),

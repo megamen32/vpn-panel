@@ -209,7 +209,7 @@ fn save_last_good(root: &Path, ctx: &Context, pending: &Pending) -> Result<()> {
     }
     atomic_write(&root.join(LAST_GOOD), &serde_json::to_vec(&store)?)
 }
-fn last_good(root: &Path, ctx: &Context, group: &str) -> Option<String> {
+pub(super) fn last_good(root: &Path, ctx: &Context, group: &str) -> Option<String> {
     let store = last_good_store(root).ok()?;
     let row = &store["groups"][last_good_key(ctx, group)];
     let endpoint = row["endpoint"].as_str()?;
@@ -439,6 +439,12 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         .collect::<Vec<_>>();
     let mut groups = Vec::new();
     let mut decisions = serde_json::Map::new();
+    let known = asks_memory(round, memory.turn).then(|| {
+        (
+            crate::network_memory::read(&root),
+            crate::network_hints::read(&root).kinds,
+        )
+    });
     for group in selected {
         if started.elapsed() > Duration::from_secs(20) {
             break;
@@ -452,13 +458,16 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
                     .get(&group)
                     .and_then(|value| value.vote.as_ref())
                     .map(|value| value.target.clone());
+                let favorite = known
+                    .as_ref()
+                    .and_then(|known| advised(known, &ctx, &group, &observed));
                 match prepare_group_round(
                     &ctx,
                     round,
                     &group,
                     observed,
                     last_good(&root, &ctx, &group),
-                    vote,
+                    vote.or(favorite),
                     memory.turn,
                 ) {
                     Ok(scope) => groups.push(scope),

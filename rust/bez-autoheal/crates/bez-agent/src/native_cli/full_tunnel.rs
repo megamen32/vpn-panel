@@ -2,7 +2,7 @@
 //! once, to open or close the tunnel.
 use super::*;
 use bez_core::policy::full_tunnel::{servers, NameRule, Request, LONGEST_REQUEST};
-use bez_core::policy::release::{Release, TUNNEL, TUNNEL_PROGRAM};
+use bez_core::policy::release::{carrier, Release, TUNNEL_PROGRAM};
 use bez_platform::release_files;
 
 #[cfg(target_os = "linux")]
@@ -115,15 +115,16 @@ fn ask(root: &Path, request: &Request) -> Result<()> {
 
 pub(crate) fn vpn_status() -> Result<VpnStatus> {
     Ok(match observed(&state_dir()?) {
-        Some(true) => VpnStatus::SingBox,
+        Some(true) => administrator::running(),
         Some(false) => VpnStatus::Configured,
         None if vpn_installed() => VpnStatus::Disabled,
         None => VpnStatus::Unavailable,
     })
 }
 pub(super) fn vpn_on(root: &Path, requested: &str) -> Result<()> {
-    if !matches!(requested, "auto" | "sing-box") {
-        return Err("на этой системе полный VPN включается через sing-box".into());
+    if !["auto", administrator::BACKEND].contains(&requested) {
+        let backend = administrator::BACKEND;
+        return Err(format!("на этой системе полный VPN включается через {backend}").into());
     }
     switch_on(root, Kind::Everything)
 }
@@ -208,16 +209,16 @@ pub(super) fn set_kill_switch(root: &Path, on: bool) -> Result<()> {
 
 /// Asks the administrator once and installs their part.
 pub(super) fn vpn_setup(root: &Path) -> Result<()> {
-    let engine = root.join("bin").join(administrator::SING_BOX_NAME);
+    let engine = root.join("bin").join(administrator::ENGINE_NAME);
     if !engine.is_file() {
         return Err(
-            "в этой установке нет sing-box: скачайте BezVPN заново и установите поверх".into(),
+            "в этой установке нет ядра туннеля: скачайте BezVPN заново и установите поверх".into(),
         );
     }
     administrator::setup(&engine)
 }
 pub(super) fn tunnel_offer(root: &Path) -> VpnOffer {
-    let engine = root.join("bin").join(administrator::SING_BOX_NAME);
+    let engine = root.join("bin").join(administrator::ENGINE_NAME);
     if vpn_installed() {
         VpnOffer {
             kill_switch: Some(kill_switch(root)),
@@ -250,7 +251,7 @@ pub(crate) fn renew(release: &Release, lay: impl Fn(&Path) -> Result<()>) -> Res
         let programs = administrator::programs()?;
         let same = |part, name| release_files::is_part(release, part, &programs.join(name));
         Ok(!same(TUNNEL_PROGRAM, administrator::PROGRAM_NAME)
-            || !same(TUNNEL, administrator::SING_BOX_NAME))
+            || !same(carrier(&release.platform), administrator::ENGINE_NAME))
     };
     let able = administrator::protocol().is_ok_and(|found| renews_itself(&found));
     if !able || !behind()? {

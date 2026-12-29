@@ -104,7 +104,7 @@ fn fetch_policy(config: &crate::native_cli::ClientConfiguration) -> Result<Value
             .replace('"', "\\\"")
     );
     let url = format!(
-        "{}/api/user/client-policy",
+        "{}/api/user/client-policy?schema=2",
         config.base_url.trim_end_matches('/')
     );
     let result = crate::native_cli::run(

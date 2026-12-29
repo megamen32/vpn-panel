@@ -5,6 +5,7 @@ use super::*;
 /// Which sites Smart DNS sends through the VPN. A profile that sends everything
 /// there names none, so the list of the ordinary profile helps out. Without an
 /// account there is no such list, only the person's own rules.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(in crate::native_cli) fn chosen_sites(root: &Path) -> Result<Vec<Value>> {
     let runtime: Value =
         serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
@@ -16,6 +17,7 @@ pub(in crate::native_cli) fn chosen_sites(root: &Path) -> Result<Vec<Value>> {
     })
 }
 /// The running configuration speaks only for the person's own rules here.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(super) fn own_rules(mut runtime: Value) -> Value {
     runtime["api"] = Value::Null;
     runtime
@@ -402,7 +404,14 @@ pub(in crate::native_cli) fn policy_sync(root: &Path) -> Result<String> {
     super::route_catalog::sync_from_policy(root, &value, revision.as_deref())?;
     super::route_catalog::sync_endpoint_labels(root, &value);
     super::tailscale::sync_gateway_policy(root, &value)?;
-    apply_recommendations(root, &value, refresh_routes)
+    let message = apply_recommendations(root, &value, refresh_routes)?;
+    Ok(
+        if share_after_sync(root, &value, |body| send_to_panel(&conf, body))? {
+            format!("{message}BezVPN: ваши правила сайтов отправлены друзьям\n")
+        } else {
+            message
+        },
+    )
 }
 
 pub(super) fn apply_recommendations(

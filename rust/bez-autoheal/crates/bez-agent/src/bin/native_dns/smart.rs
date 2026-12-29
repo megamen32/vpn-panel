@@ -26,6 +26,9 @@ use bez_platform::adapters::macos_xray::{forward, is_utun_name};
 use std::net::Ipv4Addr;
 use std::os::unix::process::CommandExt;
 #[cfg(target_os = "macos")]
+#[path = "stalled.rs"]
+mod stalled;
+#[cfg(target_os = "macos")]
 #[path = "../native_xray/utun.rs"]
 mod utun;
 
@@ -86,6 +89,8 @@ pub(super) fn launch() -> Result<i32> {
         None,
         Duration::from_secs(4),
     )?;
+    // It only leaves a note: without it Smart works as before.
+    thread::spawn(stalled::note);
     supervise(name, fd)
 }
 
