@@ -255,21 +255,42 @@ fn merge_defaults(recommended: &Value, base: &Value) -> Result<sites::SitePolicy
     Ok(policy)
 }
 
-pub(super) fn recommended(root: &Path, base: Option<&Value>) -> Result<sites::SitePolicy> {
-    let stored = optional_json(
+/// What the panel recommends to everybody.
+fn from_panel(root: &Path) -> Result<Value> {
+    optional_json(
         &root.join("recommended-policy.json"),
         json!({"sites":{},"groups":[]}),
-    )?;
-    let source = if let Some(base) = base {
-        base.clone()
-    } else {
-        source_config(root)?
-    };
-    merge_defaults(&stored, &source)
+    )
+}
+/// What stands under the person's own rules: those of the author they follow,
+/// or the recommendations of the panel.
+fn published(root: &Path) -> Result<Value> {
+    match super::following::received(root)? {
+        Some(policy) => Ok(serde_json::to_value(policy)?),
+        None => from_panel(root),
+    }
+}
+pub(super) fn recommended(root: &Path, base: Option<&Value>) -> Result<sites::SitePolicy> {
+    under(root, base, &published(root)?)
+}
+fn under(root: &Path, base: Option<&Value>, stored: &Value) -> Result<sites::SitePolicy> {
+    match base {
+        Some(base) => merge_defaults(stored, base),
+        None => merge_defaults(stored, &source_config(root)?),
+    }
 }
 
+/// The rules of this person without those of the author they follow: only
+/// these are shared, so nobody's rules travel further than to their followers.
+pub(super) fn own(root: &Path) -> Result<sites::SitePolicy> {
+    over(root, under(root, None, &from_panel(root)?)?)
+}
 pub(super) fn effective(root: &Path, base: Option<&Value>) -> Result<sites::SitePolicy> {
-    let mut desired = serde_json::to_value(recommended(root, base)?)?;
+    over(root, recommended(root, base)?)
+}
+/// The person's own rules above the given ones.
+fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
+    let mut desired = serde_json::to_value(below)?;
     let local = optional_json(
         &root.join("site-routing.json"),
         json!({"schema":2,"siteOverrides":{},"groupOverrides":{}}),
@@ -437,7 +458,7 @@ pub(super) fn routing_defaults(
     base: &Value,
     defaults: &sites::SitePolicy,
 ) -> Result<sites::SitePolicy> {
-    let recommended = optional_json(&root.join("recommended-policy.json"), json!({}))?;
+    let recommended = published(root)?;
     let mut groups = base["bezPolicy"]["groups"]
         .as_array()
         .into_iter()
