@@ -184,7 +184,10 @@ impl From<serde_json::Error> for SmartDnsCompilerError {
 }
 
 mod config;
+pub mod native;
+mod voice;
 pub use config::*;
+pub use voice::*;
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LegacySmartDnsPolicy {
     #[serde(rename = "defaultRoute")]
@@ -535,7 +538,7 @@ pub fn default_smart_dns_policy() -> SmartDnsPolicy {
     add_rules(
         &mut rules,
         "default:direct-suffix",
-        DIRECT_SUFFIXES,
+        &[RU_DIRECT_SUFFIXES, DIRECT_SUFFIXES].concat(),
         RuleMatch::Suffix,
         RouteTarget::Direct,
         &all,

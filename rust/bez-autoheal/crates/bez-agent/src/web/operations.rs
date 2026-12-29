@@ -231,7 +231,7 @@ fn sc_field(value: &str, key: &str) -> String {
         })
         .unwrap_or_default()
 }
-fn run(program: &str, args: &[&str], input: Option<&str>) -> String {
+pub(super) fn run(program: &str, args: &[&str], input: Option<&str>) -> String {
     crate::native_cli::run(Path::new(program), args, input.map(str::as_bytes), 2)
         .ok()
         .filter(|result| result.status == 0)

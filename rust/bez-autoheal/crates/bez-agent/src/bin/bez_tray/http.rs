@@ -89,7 +89,7 @@ impl Client {
             let manual = candidates
                 .iter()
                 .any(|c| c["id"].is_string() && c["id"] == endpoint["selected"]);
-            let fastest = candidates
+            let proposal = candidates
                 .iter()
                 .filter(|c| c["reachable"] == true && c["eligible"] != false)
                 .filter_map(|c| Some((c["latencyMs"].as_u64()?, c["label"].as_str()?)))
@@ -101,12 +101,12 @@ impl Client {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "Авто учитывает правила групп и доступность".into())
             };
-            let explanation = match fastest {
-                Some((ms, name)) => format!(
-                    "Минимальная задержка: {} · {ms} мс. {reason}",
+            let explanation = match proposal {
+                Some((ms, name)) if !manual => format!(
+                    "Предложение по задержке: {} · {ms} мс. Это не подтверждение выбранного маршрута. {reason}",
                     display_text(name)
                 ),
-                None => reason,
+                _ => reason,
             };
             for row in &mut menu.children {
                 let Some(payload) = &row.payload else {
@@ -150,24 +150,33 @@ impl Client {
                             let reason = item["qualityReason"]
                                 .as_str()
                                 .or_else(|| item["reason"].as_str())?;
-                            let route = item["candidate"]
-                                .as_str()
-                                .or_else(|| item["active"].as_str());
-                            let name = route
-                                .and_then(|id| candidates.iter().find(|c| c["id"] == id))
+                            let route = item["candidate"].as_str()?;
+                            if item["active"].as_str() == Some(route) {
+                                return None;
+                            }
+                            let name = candidates
+                                .iter()
+                                .find(|candidate| candidate["id"] == route)
                                 .and_then(|c| c["label"].as_str())
-                                .map(|label| format!(" · {label}"))
-                                .unwrap_or_default();
+                                .map(display_text)
+                                .unwrap_or_else(|| "другой сервер".into());
+                            let group = match group.to_ascii_lowercase().as_str() {
+                                "ai" | "claude" | "openai" => "ИИ и Claude",
+                                "video" => "Видео",
+                                "default" | "other" => "Остальное",
+                                _ => "Группа маршрутов",
+                            };
                             Some(status_row(
                                 &format!("probe-reason-{index}"),
-                                display_text(&format!("{group}{name}: {reason}")),
+                                display_text(&format!("{group} · предложение: {name}: {reason}")),
                             ))
                         })
                         .collect();
                     if !why.children.is_empty() {
                         why.kind = "submenu".into();
                         why.enabled = true;
-                        why.label = format!("Почему этот выход? · {}", why.label);
+                        why.label =
+                            format!("Предложения Авто (не активные выходы) · {}", why.label);
                     }
                 }
                 snapshot.menu.push(why);
@@ -484,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_explains_the_group_decision_separately_from_the_lowest_ping() {
+    fn auto_marks_lowest_ping_and_non_active_group_choice_as_proposals() {
         let s=Client::menu_snapshot(json!({
             "schema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.5.0",
             "connection":"global","statusLabel":"Smart","connectionStatus":"OK",
@@ -495,11 +504,14 @@ mod tests {
             "menu":[{"id":"endpoint","kind":"submenu","label":"Exit"}]
         })).unwrap();
         let why = s.menu.iter().find(|row| row.id == "probe-choice").unwrap();
-        assert!(why.label.contains("USA · 123"));
+        assert!(why.label.contains("Предложение по задержке: USA · 123"));
+        assert!(why.label.contains("не подтверждение выбранного маршрута"));
+        assert!(why.children.iter().any(|row| row
+            .label
+            .contains("ИИ и Claude · предложение: USA: Жду повторной проверки")));
         assert!(why
-            .children
-            .iter()
-            .any(|row| row.label.contains("Жду повторной проверки")));
+            .label
+            .starts_with("Предложения Авто (не активные выходы)"));
     }
 
     #[test]

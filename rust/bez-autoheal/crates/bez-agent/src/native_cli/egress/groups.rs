@@ -324,7 +324,7 @@ pub(super) fn reconcile_inner(
         }
         rows.push(json!({"id":group.id,"state":outcome.state,"reason":outcome.reason,"route":outcome.route,
    "selected":selected,"site":site,"observation":observed,"checked":summary.iter().map(|(tag, admission)| json!({"route":tag,"admission":format!("{admission:?}").to_ascii_lowercase()})).collect::<Vec<_>>(),
-   "scope":"TCP exit seen by the site; UDP blocked","denyCountries":guard.deny_countries,"denyIps":guard.deny_ips}));
+   "scope":"TCP exit seen by the site; UDP blocked","allowCountries":guard.allow_countries,"denyCountries":guard.deny_countries,"denyIps":guard.deny_ips}));
     }
     let _commit = commit_lock()?;
     let current = read_file(&root.join("config.json"), MAX_FILE, false)?;

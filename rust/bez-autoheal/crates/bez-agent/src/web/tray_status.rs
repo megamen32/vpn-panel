@@ -162,11 +162,16 @@ fn route(row: &Value, state: &Value, now: u64) -> Option<Value> {
         measurement(candidate, "latencyMs", "checkedAt", now)
     };
     let (speed, speed_at, speed_age) = measurement(candidate, "speedMbps", "speedCheckedAt", now);
-    let country = endpoint
-        .as_deref()
-        .and_then(|endpoint| observed_country(state, endpoint));
+    let country = endpoint.as_deref().and_then(|endpoint| {
+        if row["source"] == "guard-tcp" {
+            let code = text(&row["country"], 2)?;
+            Some(bez_platform::policy::server_name::country_name(&code).map_or(code, str::to_owned))
+        } else {
+            observed_country(state, endpoint)
+        }
+    });
     Some(
-        json!({"group":group,"role":label(&row["role"], &group),"endpoint":endpoint,
+        json!({"group":group,"role":label(&row["role"], &group),"endpoint":endpoint,"routeSource":row["source"],
         "endpointLabel":text(&candidate["label"], 256),"verified":endpoint.is_some(),"exitCountry":country,
         "latencyMs":latency,"latencyMeasuredAt":latency_at,"latencyAgeSeconds":latency_age,
         "speedTestMbps":speed,"speedTestMeasuredAt":speed_at,"speedTestAgeSeconds":speed_age,
@@ -225,9 +230,11 @@ pub(super) fn project(state: &Value, now_ms: u64, traffic: &Value) -> Value {
         .take(MAX_GROUPS)
         .collect::<Vec<_>>();
     let active = if state["endpoint"]["activeVerified"] == true {
-        groups
-            .iter()
-            .find(|row| row["verified"] == true && row["endpoint"] == state["endpoint"]["active"])
+        groups.iter().find(|row| {
+            row["role"] == "Main"
+                && row["verified"] == true
+                && row["endpoint"] == state["endpoint"]["active"]
+        })
     } else {
         None
     };
@@ -377,14 +384,26 @@ mod tests {
     fn tray_projection_round_trips_through_the_actual_desktop_wire_model() {
         let traffic = json!({"status":"measured","downloadBytesPerSecond":4096.0,"uploadBytesPerSecond":0.0,
             "measuredAtUnixMs":NOW-1000,"sampleSeconds":1.0,"source":"macos-nettop","scope":"client-process"});
-        let projected = project(&state(), NOW, &traffic);
+        let mut input = state();
+        input["endpoint"]["routes"].as_array_mut().unwrap().insert(
+            0,
+            json!({
+            "role":"Claude","group":"bez-user-claude","source":"guard-tcp","country":"FI",
+            "tag":"fi-a","verified":true}),
+        );
+        input["autoHeal"] = json!({"decisions":{"main":{"status":"pending","candidate":"de"}}});
+        let projected = project(&input, NOW, &traffic);
         let wire = json!({"schema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"test",
             "connection":"local","statusLabel":"BezVPN: local","connectionStatus":"Local","menu":[],"trayStatus":projected});
         let decoded = bez_platform::ui::tray::DesktopTraySnapshot::from_value(wire)
             .expect("backend projection follows the actual tray contract");
         let tray = decoded.tray_status.unwrap();
-        assert_eq!(tray.active.unwrap().endpoint.as_deref(), Some("fi-a"));
-        assert_eq!(tray.groups.len(), 2);
+        let main = tray.active.unwrap();
+        assert_eq!(main.endpoint.as_deref(), Some("fi-a"));
+        assert_eq!(main.role, "Main");
+        assert_eq!(tray.groups.len(), 3);
+        assert_eq!(tray.groups[0].route_source.as_deref(), Some("guard-tcp"));
+        assert_eq!(tray.groups[0].exit_country.as_deref(), Some("Финляндия"));
         assert_eq!(tray.traffic.download_bytes_per_second, Some(4096.0));
         assert_eq!(tray.traffic.upload_bytes_per_second, Some(0.0));
         assert_eq!(tray.traffic.sample_seconds, Some(1.0));

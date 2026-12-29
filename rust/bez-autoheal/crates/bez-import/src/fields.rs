@@ -59,25 +59,42 @@ pub fn server(fields: &Fields) -> Result<Server, Skipped> {
         transport,
         note: (asked_insecure && security != Security::None)
             .then_some("провайдер просит не проверять сертификат, BezVPN всё равно проверяет"),
+        encryption: encryption(fields).map_err(skip)?,
         security,
     })
+}
+
+/// The encryption of VLESS itself, `mlkem768x25519plus.<look>.<handshake>.<keys>`.
+/// The engine checks the keys, here only the shape is known.
+fn encryption(fields: &Fields) -> Result<Option<String>, String> {
+    match (fields.get("protocol"), fields.or("encryption", "none")) {
+        ("vless", "none") => Ok(None),
+        ("vless", value)
+            if value.starts_with("mlkem768x25519plus.")
+                && value.len() <= 8192
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) =>
+        {
+            Ok(Some(value.to_owned()))
+        }
+        ("vless", _) => Err("шифрование VLESS этого вида пока не поддерживается".into()),
+        _ => Ok(None),
+    }
 }
 
 fn login(fields: &Fields) -> Result<Login, String> {
     let text = |name: &str| fields.get(name).to_owned();
     match fields.get("protocol") {
-        "vless" => match fields.or("encryption", "none") {
-            "none" => Ok(Login::Vless {
-                id: text("id"),
-                flow: match fields.get("flow") {
-                    // The suffix only changes how UDP 443 is blocked.
-                    "xtls-rprx-vision" | "xtls-rprx-vision-udp443" => "xtls-rprx-vision".into(),
-                    "" => String::new(),
-                    other => return Err(format!("режим {other} не поддерживается")),
-                },
-            }),
-            _ => Err("шифрование VLESS этого вида пока не поддерживается".into()),
-        },
+        "vless" => Ok(Login::Vless {
+            id: text("id"),
+            flow: match fields.get("flow") {
+                // The suffix only changes how UDP 443 is blocked.
+                "xtls-rprx-vision" | "xtls-rprx-vision-udp443" => "xtls-rprx-vision".into(),
+                "" => String::new(),
+                other => return Err(format!("режим {other} не поддерживается")),
+            },
+        }),
         "vmess" => match fields.or("alter_id", "0") {
             "0" => Ok(Login::Vmess {
                 id: text("id"),

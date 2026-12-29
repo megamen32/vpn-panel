@@ -24,6 +24,8 @@ pub struct GroupPolicy {
     pub egress_guard: Option<crate::policy::site_rules::SiteEgressGuard>,
     pub witness: crate::probe_plan::ProbeWitness,
     pub service: Option<crate::probe_plan::ProbeWitness>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<crate::probe_plan::ProbeWitness>,
 }
 
 pub fn group_policy(
@@ -83,6 +85,7 @@ pub fn group_policy(
             },
         },
         service: None,
+        site: None,
     };
     match prefs
         .and_then(|group| group.check.as_deref())
@@ -90,6 +93,12 @@ pub fn group_policy(
     {
         "neutral" => {}
         "chatgpt" => {
+            if prefs.is_some_and(|g| g.domains.iter().any(|d| d.as_str() == "chatgpt.site")) {
+                policy.site = Some(ProbeWitness {
+                    url: "https://chatgpt.site/robots.txt".into(),
+                    accepted_statuses: BTreeSet::from([200, 301, 302, 401]),
+                });
+            }
             policy.witness = ProbeWitness {
                 url: "https://api.openai.com/v1/models".into(),
                 accepted_statuses: BTreeSet::from([401]),
@@ -244,21 +253,17 @@ pub fn observed_egress_admitted(
     guard: Option<&crate::policy::site_rules::SiteEgressGuard>,
     now: u64,
 ) -> bool {
-    use crate::policy::egress::{admit, Admission, ObservedEgress};
+    use crate::policy::egress::{admit_guard, Admission, ObservedEgress};
     let observed = sample
         .egress_ip
         .zip(sample.egress_country.clone())
         .map(|(ip, country)| ObservedEgress { ip, country });
-    admit(
+    admit_guard(
         observed.as_ref(),
-        guard
-            .map(|guard| guard.deny_countries.as_slice())
-            .unwrap_or(&[]),
-        guard.map(|guard| guard.deny_ips.as_slice()).unwrap_or(&[]),
+        guard,
         sample.egress_checked_at_unix_ms.unwrap_or(0),
         now,
         EGRESS_MAX_AGE_MS,
-        true,
     ) == Admission::Allowed
 }
 
@@ -603,7 +608,20 @@ pub fn round_input_for(
     }
     let target = match group.active.as_deref() {
         Some(active) => proposed_target(active, samples, &group.policy, now),
-        None => initial_target(samples, &group.policy, now),
+        None => group
+            .pending_candidate
+            .as_ref()
+            .filter(|tag| {
+                group.policy.sticky
+                    && samples.iter().any(|row| {
+                        row.endpoint == **tag
+                            && row.reachable
+                            && candidate_admitted(row, &group.policy, now)
+                            && quality(row, &group.policy) == Quality::Pass
+                    })
+            })
+            .cloned()
+            .or_else(|| initial_target(samples, &group.policy, now)),
     };
     let mut ranked = samples
         .iter()

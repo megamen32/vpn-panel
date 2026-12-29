@@ -319,7 +319,15 @@ pub(super) fn materialize(
             rules.push(rule.clone());
         }
     }
+    // Preserve deliberate site/group choices ahead of the regional default.
     rules.extend(group_overlay);
+    if matches!(profile, "smart" | "ru") {
+        let domains = bez_core::policy::smart_dns::RU_DIRECT_SUFFIXES
+            .iter()
+            .map(|suffix| format!("domain:{suffix}"))
+            .collect::<Vec<_>>();
+        rules.push(json!({"type":"field","ruleTag":"bez-ru-direct","domain":domains,"outboundTag":"direct"}));
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
@@ -338,21 +346,32 @@ pub(super) fn materialize(
             continue;
         }
         let tag = r["ruleTag"].as_str().unwrap_or("");
-        if matches!(tag, "bez-api" | "bez-control-direct" | "bez-dns-no-host")
-            || [
-                "bez-canary-",
-                "bez-site-",
-                "bez-user-",
-                "bez-group-overlay-",
-                "bez-custom-",
-                "bez-heal-",
-            ]
-            .iter()
-            .any(|prefix| tag.starts_with(prefix))
+        if matches!(
+            tag,
+            "bez-api" | "bez-control-direct" | "bez-dns-no-host" | "bez-ru-direct"
+        ) || [
+            "bez-canary-",
+            "bez-site-",
+            "bez-user-",
+            "bez-group-overlay-",
+            "bez-custom-",
+            "bez-heal-",
+        ]
+        .iter()
+        .any(|prefix| tag.starts_with(prefix))
         {
             continue;
         }
-        rules.push(r.clone());
+        // Old Smart subscriptions ended in an unscoped VPN rule. Only replace
+        // that exact default, never a scoped rule or a deliberate block.
+        let legacy_default = profile == "smart"
+            && index + 1 == source_rules.len()
+            && r == &json!({"type":"field","network":"tcp,udp","balancerTag":main});
+        rules.push(if legacy_default {
+            json!({"type":"field","network":"tcp,udp","outboundTag":"direct"})
+        } else {
+            r.clone()
+        });
     }
     if !matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced") {
         for r in &mut rules {
@@ -436,11 +455,33 @@ pub(super) fn materialize(
     };
     bez_platform::policy::system_route::materialize(&mut config, &system_groups, system_port)?;
     super::egress::materialize_guards(&mut config, &effective)?;
+    if cfg!(target_os = "macos") && profile == "smart" {
+        let hosts = optional_json(&root.join("claude-voice.json"), json!([]))?;
+        let sticky = effective.groups.iter().find(|g| {
+            g.enabled
+                && g.domains.iter().any(|d| d.as_str() == "claude.ai")
+                && g.selection
+                    .is_some_and(|s| s.mode == sites::SiteSelectionMode::Sticky)
+        });
+        if let Some(group) = sticky {
+            let tag = if group.egress_guard.is_some() {
+                format!("{}{}", super::egress::GUARD_PREFIX, group.id)
+            } else {
+                sites::site_group_tag(group)
+            };
+            bez_core::policy::smart_dns::install_voice(&mut config, &hosts, &tag)?;
+            let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+            bez_core::policy::smart_dns::prepare_voice(&mut config, &tag, port)?;
+        } else if hosts != json!([]) {
+            return Err("Claude Voice requires an enabled sticky claude.ai group".into());
+        }
+    }
     Ok(config)
 }
 pub(super) fn validate_config(root: &Path, value: &Value) -> Result<()> {
     let engine = engine_binary(root);
-    accepted(root, &engine, &["run", "-test", "-config"], value)?;
+    let read = bez_domain::xray_settings::for_engine(value.clone());
+    accepted(root, &engine, &["run", "-test", "-config"], &read)?;
     match bez_domain::second_engine::config(value, None) {
         Some(second) => {
             let program = bez_platform::release_files::sing_box_beside(&engine)
@@ -720,8 +761,16 @@ fn refresh_routes_inner(
     } else {
         None
     };
-    let previous_policy = json!({"service":"","socksPort":d.socks_port,"rules":dns_rules(secondary.as_ref().unwrap_or(&old_config),&old_config)});
-    let next_policy = json!({"service":"","socksPort":d.socks_port,"rules":dns_rules(secondary.as_ref().unwrap_or(&config),&config)});
+    let dns_policy = |engine: &Value| {
+        let mut payload = json!({"service":"","socksPort":d.socks_port,"rules":dns_rules(secondary.as_ref().unwrap_or(engine),engine)});
+        if cfg!(target_os = "macos") {
+            payload["claudeVoice"] = bez_core::policy::smart_dns::voice_hosts(engine);
+            payload["voicePort"] = bez_core::policy::smart_dns::voice_port(engine);
+        }
+        payload
+    };
+    let previous_policy = dns_policy(&old_config);
+    let next_policy = dns_policy(&config);
     let saved = SavedFiles::take(root, &["config.json"])?;
     let running = saved.is_running();
     let mut dns_changed = false;

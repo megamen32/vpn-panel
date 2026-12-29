@@ -9,11 +9,8 @@ pub(super) const SMART_DNS_UPSTREAM_HOST: &str = "cloudflare-dns.com";
 pub(super) const SMART_DNS_MACOS_PORT: u16 = 28_153;
 pub(super) const SMART_DNS_WINDOWS_PORT: u16 = 53;
 
+pub const RU_DIRECT_SUFFIXES: &[&str] = &["ru", "su", "xn--p1ai", "vk.com"];
 pub(super) const DIRECT_SUFFIXES: &[&str] = &[
-    "ru",
-    "su",
-    "xn--p1ai",
-    "vk.com",
     "local",
     "lan",
     "z.ai",

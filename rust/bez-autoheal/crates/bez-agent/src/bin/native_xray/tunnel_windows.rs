@@ -3,15 +3,17 @@
 use super::{Names, Result, PROTOCOL};
 use crate::windows_job::Job;
 use bez_core::policy::doors::doors;
-use bez_core::policy::full_tunnel::{Request, System, CARD, LONGEST_REQUEST};
+use bez_core::policy::full_tunnel::{self as rules, Request, System, CARD, LONGEST_REQUEST};
 use bez_platform::adapters::windows_doors;
 use bez_platform::adapters::windows_native as os;
 use bez_platform::adapters::windows_network;
 use bez_platform::adapters::windows_service::{self as services, Service, Stop};
 use bez_platform::tunnel_files as files;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
+use std::net::IpAddr;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub(super) const PLACE: System = System::Windows;
-pub(super) const SING_BOX_NAME: &str = "sing-box.exe";
+pub(super) const ENGINE_NAME: &str = "sing-box.exe";
 pub(super) const PROGRAM_NAME: &str = "tunnel.exe";
 /// For whom the services were installed: `arrange` gives them the same rights.
 const USER: &str = "user";
@@ -128,7 +130,7 @@ pub(super) fn hold_names(_request: &Request) -> Result<()> {
 }
 pub(super) fn release_names() {}
 /// Nobody here has to be caught: sing-box forbids Windows to ask past it.
-pub(super) fn resolvers() -> Vec<std::net::IpAddr> {
+pub(super) fn resolvers() -> Vec<IpAddr> {
     Vec::new()
 }
 /// Who may leave besides the home network: the tunnel's card and the engine.
@@ -147,7 +149,7 @@ impl Doors {
         if self.kept.as_ref() == Some(&now) {
             return Ok(());
         }
-        let programs = [programs()?.join(SING_BOX_NAME)]
+        let programs = [programs()?.join(ENGINE_NAME)]
             .into_iter()
             .chain(now.1.clone())
             .map(|path| path.to_string_lossy().into_owned())
@@ -157,6 +159,43 @@ impl Doors {
         Ok(())
     }
 }
+/// Here sing-box still carries the tunnel.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Carrier;
+impl Carrier {
+    pub(super) fn installed() -> Self {
+        Self
+    }
+    pub(super) fn program(self) -> &'static str {
+        ENGINE_NAME
+    }
+    pub(super) fn settings(
+        self,
+        request: &Request,
+        stack: rules::Stack,
+        resolvers: &BTreeSet<IpAddr>,
+    ) -> Value {
+        let mut settings = rules::tunnel(request, ipv6(), stack, PLACE, resolvers);
+        keep_log(&mut settings);
+        settings
+    }
+    pub(super) fn has_two_stacks(self) -> bool {
+        true
+    }
+    pub(super) fn needs_resolvers(self) -> bool {
+        false
+    }
+    /// sing-box leads packets into its card by itself.
+    pub(super) fn lead_in(self, _: &Request, _: &BTreeSet<IpAddr>) -> Result<()> {
+        Ok(())
+    }
+    pub(super) fn lead_out(self) {}
+}
+/// Nothing here comes from an earlier version.
+pub(super) fn forget_earlier() -> Result<()> {
+    Ok(())
+}
+
 /// Windows ends sing-box together with this process.
 pub(super) struct Lifetime(#[allow(dead_code)] Job);
 impl Lifetime {
@@ -169,7 +208,7 @@ pub(super) fn prepare(command: &mut Command) {
 }
 /// A service has nobody to talk to: sing-box writes into its own folder, only
 /// about this start.
-pub(super) fn keep_log(settings: &mut Value) {
+fn keep_log(settings: &mut Value) {
     const LOG: &str = "sing-box.log";
     if let Ok(folder) = state() {
         let _ = fs::remove_file(folder.join(LOG));
@@ -259,7 +298,7 @@ fn install(sing_box: &str, user: &str) -> Result<()> {
     if !is_user(user) {
         return Err("неизвестный пользователь".into());
     }
-    let engine = super::sing_box(sing_box)?;
+    let engine = super::released_engine(sing_box)?;
     let own = std::env::current_exe()
         .and_then(fs::read)
         .map_err(|error| error.to_string())?;
@@ -274,7 +313,7 @@ fn install(sing_box: &str, user: &str) -> Result<()> {
     }
     allow(&state()?, user, "RX")?;
     allow(&wishes, user, "M")?;
-    place(&programs.join(SING_BOX_NAME), &engine, 0)?;
+    place(&programs.join(ENGINE_NAME), &engine, 0)?;
     place(&programs.join(PROGRAM_NAME), &own, 0)?;
     place(&programs.join(USER), user.as_bytes(), 0)?;
     arrange()

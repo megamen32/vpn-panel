@@ -1,6 +1,9 @@
 //! Linux: systemd keeps the service, `ip` and `nft` hold what must not leave.
+#[path = "tunnel_card.rs"]
+mod card;
 use super::{read_request, Names, Result, PROTOCOL};
 use bez_core::policy::full_tunnel::{self as rules, Request, System, CARD, CLOSED};
+use bez_core::policy::tunnel_xray;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -14,12 +17,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(super) const PLACE: System = System::Linux;
-pub(super) const SING_BOX_NAME: &str = "sing-box";
+pub(super) const ENGINE_NAME: &str = "xray";
+/// What versions before 1.6 have left here. It carries the tunnel until the
+/// client has brought Xray, which it does by itself and without a password.
+// REMOVE_AFTER(2027-06-30): with `Carrier`; until then clients of 1.5 update.
+const EARLIER_NAME: &str = "sing-box";
 pub(super) const PROGRAM_NAME: &str = "tunnel";
 pub(super) const SLOWEST_START: Duration = Duration::from_secs(10);
 pub(super) const NOT_OPENED: &str =
-    "sing-box не открыл туннель, причина в журнале: journalctl -u bezvpn-tunnel";
+    "ядро не открыло туннель, причина в журнале: journalctl -u bezvpn-tunnel";
 const PROGRAMS: &str = "/usr/local/lib/bezvpn";
+/// systemd-resolved keeps its files here while it runs.
+const RESOLVED: &str = "/run/systemd/resolve";
 const REQUEST: &str = "/var/lib/bezvpn/tunnel.json";
 const RUN: &str = "/run/bezvpn";
 const SERVICE: &str = "bezvpn-tunnel.service";
@@ -170,21 +179,21 @@ fn cards() -> BTreeSet<String> {
 pub(super) fn card_ready() -> bool {
     cards().contains(CARD)
 }
-/// sing-box tells systemd-resolved of its card in the background. Until then a
-/// name still goes to the home network, and a site gets the address from there.
+/// systemd-resolved learns of the card a little late. Until then a name still
+/// goes to the home network, and a site gets the address from there.
 pub(super) fn names() -> Names {
-    let resolver = Path::new("/run/systemd/resolve").is_dir();
+    let resolver = Path::new(RESOLVED).is_dir();
     match tool("resolvectl") {
-        Ok(program) if resolver => names_by(resolver_answer(&program).as_deref()),
-        // sing-box needs the same program, so nothing would come later either.
+        Ok(program) if resolver => names_by(answer_of(&program, &["dns", CARD]).as_deref()),
+        // Without this program nobody can tell the resolver either.
         _ => Names::Unwatched,
     }
 }
-/// What the resolver says about the card. It is not waited for longer than
-/// three seconds: a resolver that has been stopped may never answer.
-fn resolver_answer(program: &Path) -> Option<String> {
+/// What a program of the system says. It is not waited for longer than three
+/// seconds: a resolver that has been stopped may never answer.
+fn answer_of(program: &Path, words: &[&str]) -> Option<String> {
     let mut asked = Command::new(program)
-        .args(["dns", CARD])
+        .args(words)
         .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -258,6 +267,7 @@ pub(super) fn resolvers() -> Vec<IpAddr> {
 /// Leaves nothing of ours in the network settings.
 pub(super) fn clean() -> Result<()> {
     let _ = call("nft", &["-f", "-"], rules::NO_GUARD);
+    card::lead_out(ipv6());
     open_ways();
     Ok(())
 }
@@ -288,7 +298,61 @@ impl Doors {
     }
 }
 
-/// The kernel ends sing-box together with us, see `prepare`.
+/// Who carries the tunnel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Carrier {
+    Xray,
+    /// It leads packets into its card by itself.
+    Earlier,
+}
+impl Carrier {
+    pub(super) fn installed() -> Self {
+        let has = |name: &str| Path::new(PROGRAMS).join(name).is_file();
+        if !has(ENGINE_NAME) && has(EARLIER_NAME) {
+            Self::Earlier
+        } else {
+            Self::Xray
+        }
+    }
+    pub(super) fn program(self) -> &'static str {
+        match self {
+            Self::Xray => ENGINE_NAME,
+            Self::Earlier => EARLIER_NAME,
+        }
+    }
+    pub(super) fn settings(
+        self,
+        request: &Request,
+        stack: rules::Stack,
+        resolvers: &BTreeSet<IpAddr>,
+    ) -> Value {
+        match self {
+            Self::Xray => tunnel_xray::config(request, ipv6(), resolvers),
+            Self::Earlier => rules::tunnel(request, ipv6(), stack, PLACE, resolvers),
+        }
+    }
+    /// Xray has a way of its own through every firewall.
+    pub(super) fn has_two_stacks(self) -> bool {
+        self == Self::Earlier
+    }
+    /// The names of the servers are asked past the tunnel, so past the system.
+    pub(super) fn needs_resolvers(self) -> bool {
+        self == Self::Xray
+    }
+    pub(super) fn lead_in(self, request: &Request, resolvers: &BTreeSet<IpAddr>) -> Result<()> {
+        match self {
+            Self::Xray => card::lead_in(request, resolvers, ipv6()),
+            Self::Earlier => Ok(()),
+        }
+    }
+    pub(super) fn lead_out(self) {
+        if self == Self::Xray {
+            card::lead_out(ipv6());
+        }
+    }
+}
+
+/// The kernel ends the carrier together with us, see `prepare`.
 pub(super) struct Lifetime;
 impl Lifetime {
     pub(super) fn of(_child: &Child) -> Result<Self> {
@@ -317,8 +381,6 @@ pub(super) fn prepare(command: &mut Command) {
         });
     }
 }
-/// systemd keeps what sing-box says.
-pub(super) fn keep_log(_settings: &mut Value) {}
 pub(super) fn ask_to_end(child: &mut Child) {
     unsafe {
         libc::kill(child.id() as i32, libc::SIGTERM);
@@ -437,18 +499,23 @@ fn rights(uid: u32) -> String {
         .join(", ");
     format!("# BezVPN: полный VPN без пароля при каждом включении\n#{uid} ALL=(root) NOPASSWD: {commands}\n")
 }
-fn install(sing_box: &str) -> Result<()> {
+fn install(engine: &str) -> Result<()> {
     for name in ["systemctl", "nft", "ip"] {
         tool(name)?;
     }
-    let engine = super::sing_box(sing_box)?;
+    let engine = super::released_engine(engine)?;
     let own = std::env::current_exe()
         .and_then(fs::read)
         .map_err(|error| error.to_string())?;
     let programs = Path::new(PROGRAMS);
-    place(&programs.join("sing-box"), &engine, 0o755)?;
+    place(&programs.join(ENGINE_NAME), &engine, 0o755)?;
     place(&programs.join(PROGRAM_NAME), &own, 0o755)?;
+    forget_earlier()?;
     arrange()
+}
+/// Xray is here and works, so nothing needs the earlier program.
+pub(super) fn forget_earlier() -> Result<()> {
+    forget(&Path::new(PROGRAMS).join(EARLIER_NAME))
 }
 /// The folder with the new version comes as text: the right to ask names no
 /// file.
@@ -509,12 +576,12 @@ pub fn execute(arguments: &[&str]) -> Result<()> {
         ["settle"] => settle(),
         ["on"] => on(),
         ["off"] => off(),
-        ["install", sing_box] => install(sing_box),
+        ["install", engine] => install(engine),
         ["update"] => update(),
         ["arrange"] => arrange(),
         ["ready"] => Ok(()),
         ["uninstall"] => uninstall(),
-        _ => Err("Usage: tunnel on|off|serve|install SING_BOX|update|uninstall".into()),
+        _ => Err("Usage: tunnel on|off|serve|install XRAY|update|uninstall".into()),
     }
 }
 

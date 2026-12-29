@@ -1,4 +1,6 @@
 //! Narrow Chrome Native Messaging boundary. No listener, browser URL or page data.
+use bez_core::policy::exit_country::ExitCountry;
+use bez_core::policy::site_choice::{SiteChoice, SiteView};
 use bez_platform::policy::site_rules::SiteHost;
 use serde::Serialize;
 use serde_json::Value;
@@ -12,6 +14,7 @@ const MANAGED_DESCRIPTION: &str = "Bez Smart browser recovery (managed by bez br
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    Voice(Voice),
     Status {
         browser_ingress: Option<BrowserIngress>,
     },
@@ -19,8 +22,51 @@ pub(crate) enum Action {
         host: String,
         browser_ingress: Option<BrowserIngress>,
     },
+    /// The person looks at the route of one site or, with a choice, sets it.
+    Site {
+        host: String,
+        choice: Option<SiteChoice>,
+    },
     /// The extension is here; nothing is asked.
-    Hello { version: String, site_access: bool },
+    Hello {
+        version: String,
+        site_access: bool,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Voice {
+    pub ips: Vec<std::net::Ipv4Addr>,
+    pub username: Option<String>,
+    pub key: Option<String>,
+}
+
+impl std::fmt::Debug for Voice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Voice(redacted)")
+    }
+}
+
+fn voice(value: &Value) -> Option<Voice> {
+    let ips = bez_core::policy::smart_dns::validated_voice_hosts(&value["ips"]).ok()?;
+    let input: Voice = serde_json::from_value(value.clone()).ok()?;
+    let token = |s: &str| {
+        (1..=256).contains(&s.len())
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+/".contains(&c))
+    };
+    let valid = match (&input.username, &input.key) {
+        (None, None) => true,
+        (Some(name), Some(key)) => {
+            token(key)
+                && name
+                    .split_once(':')
+                    .is_some_and(|(a, b)| token(a) && token(b))
+        }
+        _ => false,
+    };
+    (valid && !ips.is_empty()).then_some(input)
 }
 
 /// A claim made only after the extension reads its effective Chrome setting.
@@ -81,6 +127,8 @@ pub(crate) struct Reply {
     browser_proxy: Option<BrowserProxy>,
     #[serde(rename = "extensionVersion", skip_serializing_if = "Option::is_none")]
     extension_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    site: Option<SiteView>,
 }
 
 impl Reply {
@@ -97,6 +145,7 @@ impl Reply {
             connected: None,
             browser_proxy: None,
             extension_version: None,
+            site: None,
         }
     }
 
@@ -106,6 +155,11 @@ impl Reply {
             extension_version: Some(version),
             ..Self::new(Status::Ready)
         }
+    }
+
+    pub(crate) fn with_site(mut self, site: SiteView) -> Self {
+        self.site = Some(site);
+        self
     }
 
     pub(crate) fn with_readiness(mut self, enabled: bool, connected: bool) -> Self {
@@ -285,6 +339,18 @@ fn parse_extension(value: &Value) -> Option<(String, bool)> {
     valid.then_some((version.to_owned(), value["siteAccess"].as_bool()?))
 }
 
+fn parse_choice(value: &Value) -> Option<SiteChoice> {
+    match value.as_str()? {
+        "direct" => Some(SiteChoice::Direct),
+        "proxy" => Some(SiteChoice::Proxy),
+        "default" => Some(SiteChoice::Default),
+        other => ExitCountry::parse(other.strip_prefix("only-")?)
+            .ok()
+            .filter(|country| country.is_real())
+            .map(SiteChoice::Only),
+    }
+}
+
 fn safe_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 96
@@ -340,6 +406,8 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
     let object = value.as_object().ok_or_else(invalid)?;
     if id.is_empty()
         || value["version"].as_u64() != Some(1)
+        || object.contains_key("voice") != (value["op"] == "voice")
+        || (object.contains_key("choice") && value["op"] != "site")
         || object.contains_key("extension") != (value["op"] == "hello")
         || object.keys().any(|key| {
             ![
@@ -350,6 +418,8 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
                 "method",
                 "browserIngress",
                 "extension",
+                "voice",
+                "choice",
             ]
             .contains(&key.as_str())
         })
@@ -361,6 +431,9 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
         .map(|value| parse_browser_ingress(value).ok_or_else(invalid))
         .transpose()?;
     let action = match value["op"].as_str() {
+        Some("voice") if object.len() == 4 => {
+            Action::Voice(voice(&value["voice"]).ok_or_else(invalid)?)
+        }
         Some("status") if !object.contains_key("host") && !object.contains_key("method") => {
             Action::Status { browser_ingress }
         }
@@ -370,6 +443,18 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
             Action::Hello {
                 version,
                 site_access,
+            }
+        }
+        Some("site") if object.len() == 4 + usize::from(object.contains_key("choice")) => {
+            Action::Site {
+                host: value["host"]
+                    .as_str()
+                    .and_then(public_hostname)
+                    .ok_or_else(invalid)?,
+                choice: object
+                    .get("choice")
+                    .map(|value| parse_choice(value).ok_or_else(invalid))
+                    .transpose()?,
             }
         }
         Some("repair") if value["method"] == "GET" => Action::Repair {

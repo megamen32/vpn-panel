@@ -19,10 +19,13 @@ pub mod release;
 pub mod routing;
 pub mod search_path;
 pub mod server_name;
+pub mod site_choice;
 pub mod site_rules;
 pub mod smart_dns;
 pub mod support_report;
 pub mod system_route;
+pub mod tunnel_routes;
+pub mod tunnel_xray;
 
 pub use exit_country::{AiCountry, ExitCountry, ExitCountrySettings};
 pub use hosts::{HostsEdge as PolicyHostsEdge, HostsInput, HostsPlan as PolicyHostsPlan};

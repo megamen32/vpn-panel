@@ -118,7 +118,7 @@ export async function prepareWindowsPayload({root,platform,commit,version,work,n
   artifacts[name]={sha256:createHash("sha256").update(bytes).digest("hex"),bytes:bytes.length};
  }
  await writeFile(path.join(payload,"engine-manifest.json"),JSON.stringify({schema:"bez.desktop.engines.v1",platform,xrayArchive:pins.xray,singboxArchive:pins.singbox,artifacts},null,2)+"\n");
- await writeFile(path.join(payload,"third-party-notices.txt"),"Xray-core v26.6.1\nLicense: Mozilla Public License 2.0\nSource: https://github.com/XTLS/Xray-core/tree/v26.6.1\nThe upstream engine keeps its own package ownership; native runtime updates preserve it.\n\nsing-box v1.13.14\nLicense: GNU General Public License 3.0 or later, see LICENSE.sing-box.txt\nSource: https://github.com/SagerNet/sing-box/tree/v1.13.14\nIt runs as a program of its own and carries the full VPN.\n");
+ await writeFile(path.join(payload,"third-party-notices.txt"),"Xray-core v26.12.22\nLicense: Mozilla Public License 2.0\nSource: https://github.com/XTLS/Xray-core/tree/v26.12.22\nThe upstream engine keeps its own package ownership; native runtime updates preserve it.\n\nsing-box v1.13.14\nLicense: GNU General Public License 3.0 or later, see LICENSE.sing-box.txt\nSource: https://github.com/SagerNet/sing-box/tree/v1.13.14\nIt runs as a program of its own and carries the full VPN.\n");
  await copyFile(path.join(tunnel,"LICENSE"),path.join(payload,"LICENSE.sing-box.txt"));
  try{await copyFile(path.join(engine,"LICENSE"),path.join(payload,"LICENSE.Xray.txt"));}catch(error){if(error.code!=="ENOENT")throw error;}
  return {payload,manifest};

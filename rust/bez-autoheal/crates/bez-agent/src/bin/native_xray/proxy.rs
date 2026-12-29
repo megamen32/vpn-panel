@@ -203,10 +203,14 @@ fn wait_for_card(root: &Path) -> Option<String> {
         thread::sleep(Duration::from_millis(500));
     }
 }
-/// The copy the engine reads while the full VPN is on.
-fn tunnel_copy(root: &Path, source: &Value, card: &str) -> Result<PathBuf, String> {
-    let path = root.join("config-tunnel.json");
-    let bytes = serde_json::to_vec(&bez_core::policy::full_tunnel::engine(source, card)?)
+/// The copy the engine reads. With `card` it goes past every tunnel.
+fn engine_copy(root: &Path, source: &Value, card: Option<&str>) -> Result<PathBuf, String> {
+    let path = root.join("config-engine.json");
+    let settings = match card {
+        Some(card) => bez_core::policy::full_tunnel::engine(source, card)?,
+        None => source.clone(),
+    };
+    let bytes = serde_json::to_vec(&bez_domain::xray_settings::for_engine(settings))
         .map_err(|error| error.to_string())?;
     write_private(&path, &bytes)?;
     Ok(path)
@@ -273,14 +277,13 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
     let revision = hash_bytes(&source);
     let runtime: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
     let mut bound = None;
-    let mut effective = config.to_owned();
     if past_tunnels {
         let Some(card) = wait_for_card(root) else {
             return Ok(Some(0));
         };
-        effective = tunnel_copy(root, &runtime, &card)?;
         bound = Some(card);
     }
+    let effective = engine_copy(root, &runtime, bound.as_deref())?;
     let mut second = Second::beside(binary, root, &runtime, bound.as_deref());
     let mut command = Command::new(binary);
     command

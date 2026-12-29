@@ -655,7 +655,8 @@ pub(super) fn preserve_exact_selectors(
                 suffix |= value == format!("domain:{}", host.as_str());
             }
         }
-        if full && !suffix {
+        // Older Smart subscriptions encoded the Sites service as an apex-only rule.
+        if full && !suffix && !(owner.id == LEGACY_AI_ID && host.as_str() == "chatgpt.site") {
             rule["domain"] = json!([format!("full:{}", host.as_str())]);
         }
     }

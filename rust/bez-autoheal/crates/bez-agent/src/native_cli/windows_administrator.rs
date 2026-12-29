@@ -10,11 +10,17 @@ pub(super) const NOT_SET_UP: &str =
     "Полному VPN один раз нужно разрешение администратора. Выполните: bezvpn vpn setup";
 pub(super) const SETUP: &str = "bezvpn vpn setup";
 pub(super) const ASKS_IN_A_WINDOW: bool = true;
-pub(super) const SING_BOX_NAME: &str = "sing-box.exe";
+pub(super) const ENGINE_NAME: &str = "sing-box.exe";
+/// Who carries the tunnel, in the words of `bezvpn vpn on`.
+pub(super) const BACKEND: &str = "sing-box";
 pub(super) const PROGRAM_NAME: &str = "tunnel.exe";
 /// The very first start also installs the driver of the network card.
 const PATIENCE: Duration = Duration::from_secs(45);
 
+/// What a working tunnel is reported as.
+pub(super) fn running() -> VpnStatus {
+    VpnStatus::SingBox
+}
 pub(super) fn programs() -> Result<PathBuf> {
     Ok(files::programs()?)
 }

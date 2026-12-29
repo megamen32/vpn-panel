@@ -3,11 +3,11 @@
 //! It does not matter who gives the files, only who signed the list.
 use super::*;
 use crate::native_cli::{lost_on_the_way, ProcessResult, BREATH, TRIES};
+#[cfg(any(target_os = "linux", windows))]
+use bez_platform::policy::release::{carrier, TUNNEL_PROGRAM};
 use bez_platform::policy::release::{
     engine, file_name, offer, Offer, Place, Release, ENGINE, PROGRAMS,
 };
-#[cfg(any(target_os = "linux", windows))]
-use bez_platform::policy::release::{TUNNEL, TUNNEL_PROGRAM};
 use bez_platform::release_files::{self, is_part, read, trusted, LIST, SIGNATURE};
 
 const PUBLIC_RELEASES: &str = "megamen32/vpn-panel";
@@ -51,7 +51,7 @@ impl Found {
     fn give_to_administrator(&self) -> Result<()> {
         native_cli::full_tunnel::renew(&self.release, |folder| {
             self.lay_list(folder)?;
-            for part in [TUNNEL_PROGRAM, TUNNEL] {
+            for part in [TUNNEL_PROGRAM, carrier(&self.release.platform)] {
                 let from = installed(&self.release, part).ok_or("клиент не установлен")?;
                 fs::copy(from, folder.join(file_name(&self.release.platform, part)))?;
             }

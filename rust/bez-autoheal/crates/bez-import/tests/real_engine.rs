@@ -59,6 +59,15 @@ fn start(engine: &Path, folder: &Path, name: &str, config: &Value) -> Engine {
     )
 }
 
+/// Xray 26.12 trusts its own list of authorities, and the one of this test is
+/// known to the system alone.
+fn trusting(mut outbound: Value) -> Value {
+    if let Some(tls) = outbound["streamSettings"].get_mut("tlsSettings") {
+        tls["useSystemCA"] = json!(true);
+    }
+    outbound
+}
+
 fn wait_for(port: u16) {
     let until = Instant::now() + Duration::from_secs(10);
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -149,6 +158,15 @@ fn a_server_of_every_protocol_opens_a_page() {
             .unwrap()
             .to_owned()
     };
+    // A pair for the encryption of VLESS itself: the server's and the client's.
+    let pair = output(&xray, &["vlessenc"]);
+    let half = |name: &str| {
+        pair.lines()
+            .find_map(|line| line.trim().strip_prefix(&format!("\"{name}\": \"")))
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_owned()
+    };
     let address = own_address();
     let decoy = free_port();
     let encoded = |text: String| base64::engine::general_purpose::STANDARD.encode(text);
@@ -178,6 +196,18 @@ fn a_server_of_every_protocol_opens_a_page() {
             "VLESS TCP",
             &|port| format!("vless://{ID}@{address}:{port}?type=tcp#x"),
             json!({"protocol": "vless", "settings": vless}),
+        ),
+        case(
+            "VLESS with its own encryption",
+            &|port| {
+                format!(
+                    "vless://{ID}@{address}:{port}?type=tcp&encryption={}&flow=xtls-rprx-vision#x",
+                    half("encryption")
+                )
+            },
+            json!({"protocol": "vless", "settings": {
+                "clients": [{"id": ID, "flow": "xtls-rprx-vision"}],
+                "decryption": half("decryption")}}),
         ),
         case(
             "VLESS WebSocket",
@@ -317,7 +347,7 @@ fn a_server_of_every_protocol_opens_a_page() {
     let outbounds = found
         .servers
         .iter()
-        .map(|server| bez_import::outbound(server).unwrap())
+        .map(|server| trusting(bez_import::outbound(server).unwrap()))
         .collect::<Vec<_>>();
     let entries = cases.iter().map(|_| free_port()).collect::<Vec<_>>();
     let inbounds = entries
@@ -342,7 +372,12 @@ fn a_server_of_every_protocol_opens_a_page() {
     let beyond = bez_domain::second_engine::config(&client, None).unwrap();
     let _beyond = start(&sing_box, &folder, "beyond.json", &beyond);
     wait_for(bez_domain::second_engine::PORT);
-    let _client = start(&xray, &folder, "client.json", &client);
+    let _client = start(
+        &xray,
+        &folder,
+        "client.json",
+        &bez_domain::xray_settings::for_engine(client),
+    );
     entries.iter().copied().for_each(wait_for);
 
     let site = site();

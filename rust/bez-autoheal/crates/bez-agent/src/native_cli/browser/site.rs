@@ -1,0 +1,80 @@
+//! The route of the site in front of the person, read and changed from Chrome.
+use super::*;
+use bez_core::policy::site_choice::{
+    choose, site_view, ChoiceError, CurrentRoute, SiteChoice, SiteView,
+};
+
+fn exit_confirmed(root: &Path, group: &str) -> bool {
+    optional_json(&root.join("egress-guard-state.json"), json!({})).is_ok_and(|state| {
+        state["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["id"] == group && row["state"] == "allowed")
+    })
+}
+fn view(root: &Path, host: &SiteHost) -> Result<SiteView> {
+    let decision = configuration::route_check(root, host.as_str())?;
+    Ok(site_view(
+        &configuration::merged_site_policy(root)?,
+        &configuration::recommended_site_policy(root)?,
+        host,
+        CurrentRoute {
+            route: decision["route"].as_str().unwrap_or("conditional"),
+            group: decision["group"].as_str(),
+            running: snapshot_at(root)?["running"] == true,
+        },
+        &exit_countries(&route_catalog::status(root)?),
+        |group| exit_confirmed(root, group),
+    ))
+}
+pub(super) fn apply(root: &Path, host: &str, choice: Option<SiteChoice>) -> Result<Reply> {
+    let host = SiteHost::parse(host)?;
+    let Some(choice) = choice else {
+        return Ok(Reply::new(Status::Ready).with_site(view(root, &host)?));
+    };
+    if check_stop().is_err() {
+        return Ok(Reply::new(Status::Disabled).with_site(view(root, &host)?));
+    }
+    {
+        let Some(_lock) = RuntimeLock::try_acquire(root)? else {
+            return Ok(Reply::new(Status::Busy));
+        };
+        configuration::recover_heal_transaction(root, true)?;
+        let policy = configuration::merged_site_policy(root)?;
+        let recommended = configuration::recommended_site_policy(root)?;
+        match choose(&policy, &recommended, &host, choice) {
+            Ok(next) => {
+                configuration::write_site_policy(root, &serde_json::to_value(next)?)?;
+            }
+            // The view names the group that decides.
+            Err(ChoiceError::Held(_) | ChoiceError::NotACountry) => {
+                return Ok(Reply::new(Status::Unsupported).with_site(view(root, &host)?));
+            }
+        }
+    }
+    if matches!(choice, SiteChoice::Only(_)) {
+        // The site stays closed until its exit is seen. Ask now rather than at
+        // the next tick; an answer that is late is told as "not confirmed yet".
+        let _ = egress::reconcile_committing_under_runtime_lock(root);
+    }
+    Ok(Reply::new(Status::Ready).with_site(view(root, &host)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_fresh_verdict_of_the_same_group_confirms_a_country() {
+        let root = std::env::temp_dir().join(format!("bez-site-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        assert!(!exit_confirmed(&root, "only-us"));
+        let state = json!({"groups":[{"id":"only-us","state":"allowed"},{"id":"only-de","state":"blocked"}]});
+        fs::write(root.join("egress-guard-state.json"), state.to_string()).unwrap();
+        assert!(exit_confirmed(&root, "only-us"));
+        assert!(!exit_confirmed(&root, "only-de"));
+        assert!(!exit_confirmed(&root, "only-fi"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

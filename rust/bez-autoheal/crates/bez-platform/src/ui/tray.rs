@@ -189,6 +189,8 @@ pub struct DesktopTrayRouting {
 pub struct DesktopTraySnapshot {
     #[serde(skip)]
     protection: Vec<protection::Group>,
+    #[serde(skip)]
+    lan_discovery: Option<(u64, bool)>,
     pub schema: String,
     pub contract_version: u32,
     pub client_version: String,
@@ -220,6 +222,16 @@ impl DesktopTraySnapshot {
 
     pub fn from_value(value: serde_json::Value) -> Result<Self, String> {
         let protection = protection::groups(&value);
+        let marker = &value["autoHeal"]["state"]["lanDiscovery"];
+        let lan_discovery = ["key", "path"]
+            .iter()
+            .all(|field| {
+                marker[*field].as_str().is_some_and(|v| {
+                    !v.is_empty() && v != "unknown" && value["network"][*field] == v
+                })
+            })
+            .then(|| marker["at"].as_u64().zip(marker["verified"].as_bool()))
+            .flatten();
         let state: Self = serde_json::from_value(value)
             .map_err(|error| format!("Некорректное состояние BezVPN: {error}"))?;
         if state.schema != "bez.desktop.state.v1" || state.contract_version != 1 {
@@ -253,6 +265,7 @@ impl DesktopTraySnapshot {
         }
         Ok(Self {
             protection,
+            lan_discovery,
             ..state
         })
     }

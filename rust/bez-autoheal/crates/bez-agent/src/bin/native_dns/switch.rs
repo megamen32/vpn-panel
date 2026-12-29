@@ -198,6 +198,7 @@ impl Context {
         ))
     }
     pub(super) fn disable(&self, selected: Option<&str>) -> Result<()> {
+        let _ = voice::expire(true);
         let snapshot = support("smart-dns-network.plist");
         if exists(&snapshot) {
             if let Some(selected) = selected {

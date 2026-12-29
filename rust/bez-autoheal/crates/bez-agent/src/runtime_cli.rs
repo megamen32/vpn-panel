@@ -197,6 +197,12 @@ pub fn execute(args: &[String]) -> Result<String> {
         ["auto-update","run"]=>{
             let request=native_cli::state_dir()?.join("auto-update-request");
             if !request.exists()&&!update_enabled()?{return Ok(String::new());}
+            // Policy and binary releases are independent. Use the normal desktop lock.
+            if native_cli::set_up() {
+                if let Err(error) = native_cli::execute(&["policy-sync".into()]) {
+                    eprintln!("BezVPN: policy refresh failed: {error}");
+                }
+            }
             let result=upgrade();
             // Preserve a failed explicit request for a later checked retry.
             if result.is_ok()&&request.exists(){fs::remove_file(request)?;}

@@ -304,6 +304,64 @@ fn site_trace_targets_ask_the_site_first_then_the_route_default() {
     }
 }
 #[test]
+fn guarded_tcp_requires_current_grant_and_override_even_with_empty_normal_selector() {
+    let tag = "bez-egress-guard-claude";
+    let config = json!({"outbounds":[{"tag":"fi","protocol":"vless"}],"routing":{"rules":[
+        {"network":"udp","domain":["domain:claude.ai"],"outboundTag":"bez-egress-block"},
+        {"network":"tcp","domain":["domain:claude.ai"],"ruleTag":tag,"balancerTag":tag},
+        {"domain":["domain:claude.ai"],"balancerTag":"bez-user-claude"}]}});
+    let group = serde_json::from_value(json!({"id":"claude","name":"Claude","domains":["claude.ai"],
+        "country":"any","strategy":"leastping","egressGuard":{"denyCountries":["RU"],"unknown":"block"}})).unwrap();
+    let normal = "- Selecting Override:\n1\n- Selects:\n1";
+    assert!(super::super::effective_route(normal, None).is_none());
+    assert_eq!(tcp_guard(&config, &group), Some(tag));
+    let mut earlier = config.clone();
+    earlier["routing"]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .swap(1, 2);
+    assert_eq!(tcp_guard(&earlier, &group), None);
+    let evidence = json!({"pid":42,"revision":"rev","network":{"key":"wifi","path":"en0"},
+        "lease":{"schema":1,"enginePid":42,"configRevision":"rev","networkKey":"wifi","networkPath":"en0",
+            "grants":{tag:{"outboundTag":"fi","checkedAtUnixMs":1000,"expiresAtUnixMs":121000}}},
+        "applied":{"applied":true,"enginePid":42,"configRevision":"rev","targets":{tag:"fi"}},
+        "state":{"groups":[{"id":"claude","state":"allowed","route":"fi","selected":"de","site":"claude.ai",
+            "observation":{"ip":"1.1.1.1","country":"FI","source":"cloudflare-trace-site:claude.ai","enginePid":42,
+            "configRevision":"rev","networkKey":"wifi","networkPath":"en0","checkedAtUnixMs":1000,
+            "routeRevision":route_revision(&config,"fi").unwrap()}}]}});
+    let read = |data: &Value, target: &str, now| {
+        guard_choice(
+            &config,
+            &group,
+            tag,
+            data,
+            &format!("- Selecting Override:\n1 {target}\n- Selects:\n1 de"),
+            now,
+        )
+    };
+    assert_eq!(
+        read(&evidence, "fi", 2000),
+        Some(("fi".into(), "FI".into()))
+    );
+    for target in ["bez-egress-block", "de", ""] {
+        assert!(read(&evidence, target, 2000).is_none());
+    }
+    assert!(read(&evidence, "fi", 121000).is_none());
+    for field in [
+        "/pid",
+        "/revision",
+        "/network/key",
+        "/network/path",
+        "/state/groups/0/state",
+        "/applied/targets/bez-egress-guard-claude",
+        "/lease/grants/bez-egress-guard-claude/outboundTag",
+    ] {
+        let mut stale = evidence.clone();
+        *stale.pointer_mut(field).unwrap() = json!("changed");
+        assert!(read(&stale, "fi", 2000).is_none(), "{field}");
+    }
+}
+#[test]
 fn guard_site_prefers_the_service_host() {
     let group: bez_platform::policy::site_rules::SiteGroup = serde_json::from_value(json!({
             "id":"claude","name":"Claude","domains":["anthropic.com","claude.ai"],

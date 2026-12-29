@@ -83,7 +83,7 @@ pub(super) fn probe_queries(
                 continue;
             }
             queries.insert((endpoint.clone(), group.policy.witness.url.clone()));
-            if let Some(service) = &group.policy.service {
+            for service in group.policy.service.iter().chain(&group.policy.site) {
                 queries.insert((endpoint.clone(), service.url.clone()));
             }
         }
@@ -140,7 +140,18 @@ pub(super) fn samples_for(
             if group.policy.service.is_some() && service.is_none() {
                 return None;
             }
+            let site = match &group.policy.site {
+                Some(policy) => Some((
+                    policy,
+                    measurements.get(&(endpoint.clone(), policy.url.clone()))?,
+                )),
+                None => None,
+            };
             let healthy = primary
+                && site.is_none_or(|(policy, m)| {
+                    m.code
+                        .is_some_and(|code| policy.accepted_statuses.contains(&code))
+                })
                 && service.is_none_or(|(policy, m)| {
                     m.code
                         .is_some_and(|code| policy.accepted_statuses.contains(&code))
@@ -158,6 +169,7 @@ pub(super) fn samples_for(
                 probe_failures: failure(&group.policy.witness, first)
                     .into_iter()
                     .chain(service.and_then(|(policy, m)| failure(policy, m)))
+                    .chain(site.and_then(|(policy, m)| failure(policy, m)))
                     .collect(),
                 http_code: first.code,
                 latency_ms: primary.then_some(first.latency).flatten(),
@@ -310,6 +322,104 @@ pub(super) fn attach_egress(
     }
 }
 
+#[cfg(any(unix, test))]
+fn apply_voice(samples: &mut Vec<Sample>, states: &[Option<bool>], active: Option<&str>) {
+    // An expired call or a missing watcher must never manufacture an outage.
+    if samples.len() != states.len()
+        || !samples
+            .iter()
+            .zip(states)
+            .any(|(s, v)| s.reachable && *v == Some(true))
+    {
+        return;
+    }
+    let mut iter = states.iter();
+    samples.retain_mut(|sample| {
+        let state = iter.next().copied().flatten();
+        if state == Some(false) {
+            sample.reachable = false;
+        }
+        state.is_some() || active == Some(sample.endpoint.as_str())
+    });
+}
+
+pub(super) fn measure_voice(
+    root: &Path,
+    ctx: &Context,
+    group: &GroupRound,
+    samples: &mut Vec<Sample>,
+) {
+    #[cfg(unix)]
+    {
+        use bez_platform::policy::site_rules::{site_group_tag, SiteGroup};
+        use std::io::{Read, Write};
+        let live = crate::native_cli::optional_json(
+            &root.join("voice-live.json"),
+            serde_json::Value::Null,
+        )
+        .unwrap_or_default();
+        let ips = if !live.is_null()
+            && live["port"] == bez_core::policy::smart_dns::voice_port(&ctx.config)
+        {
+            live["ips"].clone()
+        } else {
+            bez_core::policy::smart_dns::voice_hosts(&ctx.config)
+        };
+        if !group.policy.sticky || !ips.as_array().is_some_and(|a| !a.is_empty()) {
+            return;
+        }
+        let Some(site) = ctx.policy["sites"]["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| serde_json::from_value::<SiteGroup>(s.clone()).ok())
+            .find(|s| {
+                site_group_tag(s) == group.group
+                    && s.domains.iter().any(|d| d.as_str() == "claude.ai")
+            })
+        else {
+            return;
+        };
+        let tag = if site.egress_guard.is_some() {
+            format!("{}{}", crate::native_cli::egress::GUARD_PREFIX, site.id)
+        } else {
+            group.group.clone()
+        };
+        if !ctx.config["routing"]["rules"]
+            .as_array()
+            .is_some_and(|rules| {
+                rules.iter().any(|r| {
+                    (r["ruleTag"] == "bez-voice-udp" || r["ruleTag"] == "bez-live-udp")
+                        && r["balancerTag"] == tag
+                })
+            })
+        {
+            return;
+        }
+        let ports = samples
+            .iter()
+            .map(|s| {
+                ctx.nodes
+                    .get(&s.endpoint)
+                    .filter(|_| s.reachable && candidate_admitted(s, &group.policy, now_ms()))
+                    .map(SocketAddr::port)
+            })
+            .collect::<Vec<_>>();
+        let query = || -> Result<Vec<Option<bool>>> {
+            let mut socket = std::os::unix::net::UnixStream::connect(root.join("voice.sock"))?;
+            socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+            socket.set_write_timeout(Some(Duration::from_secs(1)))?;
+            socket.write_all(&serde_json::to_vec(&json!({"ips":ips,"ports":ports}))?)?;
+            Ok(serde_json::from_reader(socket.take(128))?)
+        };
+        if let Ok(states) = query() {
+            apply_voice(samples, &states, group.active.as_deref());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (root, ctx, group, samples);
+}
+
 pub(super) fn witness(executor: &SocksProbeExecutor, endpoint: &str, policy: &GroupPolicy) -> bool {
     block_on(async {
         let first = executor
@@ -318,12 +428,14 @@ pub(super) fn witness(executor: &SocksProbeExecutor, endpoint: &str, policy: &Gr
         if !first.is_ok_and(|(code, _)| policy.witness.accepted_statuses.contains(&code)) {
             return false;
         }
-        if let Some(service) = &policy.service {
-            if service.url != policy.witness.url {
-                return executor
+        for service in policy.service.iter().chain(&policy.site) {
+            if service.url != policy.witness.url
+                && !executor
                     .probe_http(endpoint, &service.url, 6_000)
                     .await
-                    .is_ok_and(|(code, _)| service.accepted_statuses.contains(&code));
+                    .is_ok_and(|(code, _)| service.accepted_statuses.contains(&code))
+            {
+                return false;
             }
         }
         true
@@ -413,6 +525,12 @@ pub(super) fn shortlist(
                 .cloned(),
         )
         .chain(responsive.first().cloned())
+        // Stale neutral winners must not occupy every slot on every retry.
+        .chain(
+            rotated(&order, turn)
+                .take(1)
+                .filter(|_| policy.as_ref().is_some_and(|p| p.site.is_some())),
+        )
         .chain(order.iter().take(2).cloned())
         .chain(rotated(&responsive, turn))
         .chain(rotated(&order, turn))
@@ -441,7 +559,11 @@ pub(super) fn prepare_group_round(
         .get(group)
         .ok_or("selector group is unavailable")?;
     let active = observed_active(&observed, allowed)?;
-    let pending_candidate = vote.clone();
+    let pending_candidate = if active.is_none() {
+        remembered.clone()
+    } else {
+        vote.clone()
+    };
     let endpoints = shortlist(ctx, round, group, active.as_deref(), remembered, vote, turn);
     let policy = group_policy(&ctx.policy, group, &ctx.identity.endpoint)?;
     Ok(GroupRound {
@@ -457,6 +579,40 @@ pub(super) fn prepare_group_round(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_exit_requires_positive_alternative_and_preserves_sticky_unknown() {
+        let policy = group_policy(&json!({"sites":{"groups":[{
+            "id":"claude","name":"Claude","domains":["claude.ai"],"country":"any",
+            "strategy":"leastping","check":"claude","selection":{"mode":"sticky","affinity":"egress-ip"}
+        }]}}), "bez-user-claude", "auto").unwrap();
+        let rows = ["de", "fi", "us"].map(|id| {
+            let mut row = egress_sample(id, None);
+            row.reachable = true;
+            row.http_code = Some(200);
+            row.latency_ms = Some(if id == "us" { 1 } else { 50 });
+            row.checked_at_unix_ms = 1000;
+            row.egress_ip = Some(
+                if id == "de" { "8.8.8.8" } else { "1.1.1.1" }
+                    .parse()
+                    .unwrap(),
+            );
+            row.egress_checked_at_unix_ms = Some(1000);
+            row
+        });
+        let pick = |states: Vec<Option<bool>>| {
+            let mut samples = rows.to_vec();
+            apply_voice(&mut samples, &states, Some("de"));
+            bez_core::route_choice::proposed_target("de", &samples, &policy, 1000)
+        };
+        assert_eq!(
+            pick(vec![Some(false), Some(true), None]).as_deref(),
+            Some("fi")
+        );
+        assert_eq!(pick(vec![Some(true), Some(true), None]), None);
+        assert_eq!(pick(vec![None, Some(true), None]), None);
+        assert_eq!(pick(vec![Some(false), None, None]), None);
+    }
 
     #[tokio::test]
     async fn diagnostic_failure_uses_only_measured_reason_and_hostname() {
@@ -553,10 +709,19 @@ mod tests {
 
     #[test]
     fn codex_stall_overrides_a_healthy_api_and_neutral_probe() {
+        chatgpt_failure(false, None);
+    }
+
+    #[test]
+    fn site_timeout_overrides_healthy_codex_api_and_neutral() {
+        chatgpt_failure(true, None);
+    }
+
+    fn chatgpt_failure(site: bool, engine: Option<SelectorObservation>) -> String {
         let active = "full-us-relay-mobile";
         let backup = "us-grpc";
         let policy = group_policy(&json!({"sites":{"groups":[{
-            "id":"openai","name":"OpenAI","domains":["chatgpt.com"],"country":"us",
+            "id":"openai","name":"OpenAI","domains":["chatgpt.com","chatgpt.site"],"country":"auto",
             "strategy":"leastping","check":"chatgpt","selection":{"mode":"sticky","affinity":"egress-ip"}
         }]}}), "bez-user-openai", "auto").unwrap();
         let group = GroupRound {
@@ -584,7 +749,13 @@ mod tests {
         let measurements = BTreeMap::from([
             probe(active, bez_core::probe_plan::AUTO_NEUTRAL_URL, Some(204)),
             probe(active, api, Some(401)),
-            probe(active, codex, None),
+            probe(active, codex, site.then_some(405)),
+            probe(
+                active,
+                "https://chatgpt.site/robots.txt",
+                (!site).then_some(301),
+            ),
+            probe(backup, "https://chatgpt.site/robots.txt", Some(301)),
             probe(backup, api, Some(401)),
             probe(backup, codex, Some(405)),
         ]);
@@ -593,9 +764,48 @@ mod tests {
         let wire = serde_json::to_value(&samples).unwrap();
         assert_eq!(
             wire[0]["probeFailures"],
-            serde_json::json!([{"host":"chatgpt.com","reason":"timeout"}])
+            serde_json::json!([{"host":if site {"chatgpt.site"} else {"chatgpt.com"},"reason":"timeout"}])
         );
         assert!(wire[1].get("probeFailures").is_none());
+        if site {
+            assert!(group.policy.country.is_none());
+            let mut reload = group.clone();
+            reload.active = None;
+            reload.observed.override_tag = None;
+            let engine_fixture = engine.is_some();
+            if let Some(observed) = engine {
+                assert_eq!(observed, reload.observed);
+                reload.observed = observed;
+            }
+            let decide = |round: &GroupRound, rows: &[Sample]| {
+                control::advance(
+                    &control::initial(),
+                    &Event::Measured {
+                        at_ms: 1000,
+                        groups: vec![Measured {
+                            round: round.clone(),
+                            samples: rows.to_vec(),
+                        }],
+                    },
+                )
+                .unwrap()
+                .switches
+            };
+            assert!(decide(&reload, &samples[..1]).is_empty());
+            let selected = decide(&reload, &samples)[0].target.clone();
+            assert_eq!(selected, backup);
+            reload.pending_candidate = Some(selected.clone());
+            let mut restored = samples.clone();
+            restored[0].reachable = true;
+            restored[0].service_latency_ms = Some(1);
+            assert_eq!(decide(&reload, &restored)[0].target, backup);
+            reload.active = Some(backup.into());
+            reload.observed.override_tag = reload.active.clone();
+            assert!(decide(&reload, &restored).is_empty());
+            if engine_fixture {
+                return selected;
+            }
+        }
         let step = control::advance(
             &control::initial(),
             &Event::Measured {
@@ -609,5 +819,62 @@ mod tests {
         .unwrap();
         assert_eq!(step.switches.len(), 1);
         assert_eq!(step.switches[0].target, backup);
+        step.switches[0].target.clone()
+    }
+
+    #[test]
+    #[ignore = "requires xray on PATH"]
+    fn xray_reload_loses_override_and_recovers_from_site_timeout() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        for _ in 0..2 {
+            let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = socket.local_addr().unwrap();
+            let config = json!({
+                "api":{"tag":"api","listen":addr.to_string(),"services":["RoutingService"]},
+                "outbounds":[{"protocol":"blackhole","tag":"full-us-relay-mobile"},{"protocol":"blackhole","tag":"us-grpc"}],
+                "routing":{"balancers":[{"tag":"bez-user-openai","selector":["full-us-relay-mobile","us-grpc"],"fallbackTag":"full-us-relay-mobile","strategy":{"type":"leastPing"}}],"rules":[{"network":"tcp","balancerTag":"bez-user-openai"}]},
+                "observatory":{"subjectSelector":["full-us-relay-mobile","us-grpc"],"probeURL":"http://127.0.0.1:1","probeInterval":"1m"}
+            });
+            drop(socket);
+            let mut child = Command::new("xray")
+                .args(["run", "-config", "stdin:"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(config.to_string().as_bytes())
+                    .unwrap();
+                for _ in 0..100 {
+                    if std::net::TcpStream::connect(addr).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let api = |verb: &str, args: &[&str]| {
+                    let out = Command::new("xray")
+                        .args(["api", verb, &format!("--server={addr}"), "--timeout=2"])
+                        .args(args)
+                        .output()
+                        .unwrap();
+                    assert!(out.status.success());
+                    String::from_utf8(out.stdout).unwrap()
+                };
+                let read = || parse_observation(&api("bi", &["bez-user-openai"])).unwrap();
+                let target = chatgpt_failure(true, Some(read()));
+                api("bo", &["-b", "bez-user-openai", &target]);
+                assert_eq!(read().override_tag, Some(target));
+            }));
+            let _ = child.kill();
+            child.wait().unwrap();
+            if let Err(error) = result {
+                std::panic::resume_unwind(error);
+            }
+        }
     }
 }

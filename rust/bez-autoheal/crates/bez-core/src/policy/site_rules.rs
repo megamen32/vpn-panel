@@ -131,6 +131,13 @@ pub enum SiteUnknownEgressAction {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SiteEgressGuard {
+    /// When not empty, every other country is denied.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_egress_countries",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub allow_countries: Vec<String>,
     #[serde(deserialize_with = "deserialize_egress_countries")]
     pub deny_countries: Vec<String>,
     #[serde(
@@ -158,7 +165,8 @@ where
 }
 
 fn valid_egress_guard(guard: &SiteEgressGuard) -> bool {
-    valid_egress_countries(&guard.deny_countries)
+    valid_egress_countries(&guard.allow_countries)
+        && valid_egress_countries(&guard.deny_countries)
         && super::egress::valid_ip_filters(&guard.deny_ips)
 }
 fn deserialize_egress_countries<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
@@ -407,6 +415,9 @@ pub enum SiteDecisionSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteDecision {
+    /// Index in the supplied profile, only for a determinate match.
+    #[serde(skip)]
+    pub matched_index: Option<usize>,
     pub host: SiteHost,
     pub mode: SiteMode,
     pub source: SiteDecisionSource,
@@ -472,6 +483,7 @@ pub fn site_decision(
 ) -> SiteDecision {
     if let Some(route) = policy.sites.get(host).copied() {
         return SiteDecision {
+            matched_index: None,
             host: host.clone(),
             mode: match route {
                 SiteRoute::Proxy => SiteMode::Proxy,
@@ -502,6 +514,7 @@ pub fn site_decision(
     }
     if let Some((group, _)) = selected_group {
         return SiteDecision {
+            matched_index: None,
             host: host.clone(),
             mode: SiteMode::Proxy,
             source: SiteDecisionSource::Group,
@@ -526,7 +539,7 @@ pub fn site_decision(
         DomainStrategy::AsIs | DomainStrategy::IpIfNonMatch
     );
     let mut conditional = false;
-    for rule in &profile.rules {
+    for (index, rule) in profile.rules.iter().enumerate() {
         if rule.has_inbound_selector
             || rule.rule_tag.starts_with("bez-site-")
             || rule.rule_tag.starts_with("bez-user-")
@@ -564,6 +577,7 @@ pub fn site_decision(
         }
         if conditional {
             return SiteDecision {
+                matched_index: None,
                 host: host.clone(),
                 mode: SiteMode::Conditional,
                 source: SiteDecisionSource::Profile,
@@ -578,6 +592,7 @@ pub fn site_decision(
             };
         }
         return SiteDecision {
+            matched_index: Some(index),
             host: host.clone(),
             mode: rule.mode,
             source: SiteDecisionSource::Profile,
@@ -589,6 +604,7 @@ pub fn site_decision(
     }
 
     SiteDecision {
+        matched_index: None,
         host: host.clone(),
         mode: SiteMode::Conditional,
         source: SiteDecisionSource::Profile,

@@ -13,6 +13,8 @@ mod protocol;
 pub(crate) use protocol::*;
 
 mod details;
+#[cfg(any(target_os = "macos", test))]
+mod discovery;
 mod legacy;
 mod native;
 mod operations;

@@ -1,7 +1,7 @@
 //! Several subscriptions side by side: the person's own one from the panel and
 //! those of other VPNs. Pure: a change turns one state into the next, and
 //! `mix` turns the panel's configuration and the state into the one to run.
-use crate::{render, Imported, Skipped};
+use crate::{answer::Plan, render, Imported, Skipped};
 use bez_domain::is_server_protocol;
 use bez_domain::reserve::{is_reserve, Reserve};
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,9 @@ pub struct Source {
     /// Why the last refresh failed. The servers of the last good one stay.
     #[serde(default)]
     pub failure: Option<String>,
+    /// What is left of the plan, when the provider tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
     pub servers: Vec<Kept>,
     pub skipped: Vec<Skipped>,
 }
@@ -95,6 +98,7 @@ pub enum Change {
         name: String,
         url: Option<String>,
         at_ms: u64,
+        plan: Option<Plan>,
         imported: Imported,
     },
     /// Another program on this computer for the time when no server works.
@@ -106,6 +110,7 @@ pub enum Change {
     Refresh {
         id: String,
         at_ms: u64,
+        plan: Option<Plan>,
         imported: Imported,
     },
     RefreshFailed {
@@ -200,6 +205,7 @@ pub fn change(state: &Sources, change: Change) -> Result<Sources, String> {
             name,
             url,
             at_ms,
+            plan,
             imported,
         } => {
             let id = source_id(url.as_deref(), &imported);
@@ -220,6 +226,7 @@ pub fn change(state: &Sources, change: Change) -> Result<Sources, String> {
                 updated_at_ms: at_ms,
                 checked_at_ms: at_ms,
                 failure: None,
+                plan,
                 servers,
                 skipped,
             };
@@ -237,6 +244,7 @@ pub fn change(state: &Sources, change: Change) -> Result<Sources, String> {
                 updated_at_ms: at_ms,
                 checked_at_ms: at_ms,
                 failure: None,
+                plan: None,
                 servers: vec![Kept {
                     tag: reserve.tag(),
                     name: format!("порт {}", reserve.port),
@@ -253,11 +261,15 @@ pub fn change(state: &Sources, change: Change) -> Result<Sources, String> {
         Change::Refresh {
             id,
             at_ms,
+            plan,
             imported,
         } => {
             let source = &mut next.sources[place(&id)?];
             let (servers, skipped) = kept(imported);
             source.checked_at_ms = at_ms;
+            // An ended plan is the usual reason for an empty list, so it is
+            // kept even when the servers are not.
+            source.plan = plan;
             if servers.is_empty() {
                 // An empty answer is more often an expired plan or a broken
                 // panel than a wish to leave the person without servers.
@@ -334,6 +346,7 @@ pub fn keep_working(before: &Sources, mut after: Sources) -> Result<Sources, Str
             })?;
         *source = Source {
             checked_at_ms: source.checked_at_ms,
+            plan: source.plan.clone(),
             failure: Some(REFUSED.into()),
             ..old.clone()
         };
@@ -502,35 +515,6 @@ pub fn refused<T: Clone, E>(
     Ok(bad)
 }
 
-/// What a provider's answer says besides the list: `profile-title` is a common
-/// header, plain or as `base64:…`. Takes the output of `curl --include`.
-pub fn answer(response: &str) -> (Option<String>, &str) {
-    let mut rest = response;
-    let mut title = None;
-    while rest.starts_with("HTTP/") {
-        let Some((head, tail)) = rest
-            .split_once("\r\n\r\n")
-            .or_else(|| rest.split_once("\n\n"))
-        else {
-            break;
-        };
-        title = head
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.eq_ignore_ascii_case("profile-title"))
-            .and_then(|(_, value)| {
-                let value = value.trim();
-                match value.strip_prefix("base64:") {
-                    Some(encoded) => crate::decode_base64(encoded),
-                    None => Some(value.to_owned()),
-                }
-            })
-            .and_then(|value| crate::clean_name(&value));
-        rest = tail;
-    }
-    (title, rest)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,6 +531,7 @@ mod tests {
                 name: name.into(),
                 url: Some(url.into()),
                 at_ms: 10,
+                plan: None,
                 imported: crate::read(text).unwrap(),
             },
         )
@@ -633,6 +618,7 @@ mod tests {
                 name: "x".into(),
                 url: None,
                 at_ms: 1,
+                plan: None,
                 imported: crate::read("ssr://d.example.org:443#D").unwrap(),
             },
         );
@@ -702,6 +688,7 @@ mod tests {
             Change::Refresh {
                 id: id.clone(),
                 at_ms: 30,
+                plan: None,
                 imported: Imported::default(),
             },
         )
@@ -713,6 +700,7 @@ mod tests {
             Change::Refresh {
                 id,
                 at_ms: 40,
+                plan: None,
                 imported: crate::read(MIXED).unwrap(),
             },
         )
@@ -752,6 +740,7 @@ mod tests {
                 name: "Ещё раз".into(),
                 url: Some("https://one.example/s".into()),
                 at_ms: 1,
+                plan: None,
                 imported: crate::read(MIXED).unwrap(),
             },
         );
@@ -814,11 +803,33 @@ mod tests {
         assert!(asked < 15, "asked {asked} times");
     }
 
+    /// Protects the reason why a list became empty: the plan has ended.
     #[test]
-    fn the_title_comes_from_the_last_answer_after_redirects() {
-        let response = "HTTP/1.1 302 Found\r\nprofile-title: Old\r\n\r\nHTTP/2 200\r\nProfile-Title: base64:0JzQvtC5IFZQTg==\r\n\r\ntrojan://x";
-        assert_eq!(answer(response), (Some("Мой VPN".into()), "trojan://x"));
-        assert_eq!(answer("trojan://x"), (None, "trojan://x"));
+    fn a_refresh_brings_the_plan_even_without_servers() {
+        let state = two();
+        let plan = Some(Plan {
+            used_bytes: 5,
+            total_bytes: Some(5),
+            ends_at_ms: Some(7),
+        });
+        let refresh = |plan: Option<Plan>, imported| {
+            let id = state.sources[0].id.clone();
+            let next = Change::Refresh {
+                id,
+                at_ms: 20,
+                plan,
+                imported,
+            };
+            change(&state, next).unwrap().sources.remove(0)
+        };
+        let ended = refresh(plan.clone(), Imported::default());
+        assert_eq!(ended.plan, plan);
+        assert_eq!(ended.servers, state.sources[0].servers);
+        assert!(ended.failure.is_some());
+        // The file of a version that knew no plans is still read.
+        let text = serde_json::to_string(&state).unwrap();
+        assert!(!text.contains("plan"));
+        assert_eq!(serde_json::from_str::<Sources>(&text).unwrap(), state);
     }
 
     #[test]

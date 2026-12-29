@@ -231,3 +231,25 @@ fn a_profile_is_recognized_by_its_content_and_keeps_spaces() {
         );
     }
 }
+
+/// Protects servers with VLESS encryption, and the tags of all the others: a
+/// new field must not make a person's chosen server a stranger.
+#[test]
+fn vless_encryption_reaches_the_engine_and_leaves_old_tags_alone() {
+    let read_one = |query: &str| {
+        let link = format!("vless://{ID}@a.example.com:443?type=tcp{query}#E");
+        read(&link).unwrap()
+    };
+    let value = "mlkem768x25519plus.native.0rtt.a-Key_1";
+    let user = |found: &crate::Imported| {
+        xray_outbound(&found.servers[0]).unwrap()["settings"]["vnext"][0]["users"][0].clone()
+    };
+    let with = read_one(&format!("&encryption={value}"));
+    let without = read_one("&encryption=none");
+    assert_eq!(user(&with)["encryption"], value);
+    assert_eq!(user(&without)["encryption"], "none");
+    assert_eq!(tag(&without.servers[0]), "import-682b833373e7aaac");
+    assert_ne!(tag(&with.servers[0]), tag(&without.servers[0]));
+    assert!(sing_box_outbound(&with.servers[0]).is_none());
+    assert_eq!(read_one("&encryption=other").skipped.len(), 1);
+}

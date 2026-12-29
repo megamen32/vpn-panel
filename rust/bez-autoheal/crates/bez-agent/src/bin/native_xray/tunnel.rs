@@ -26,14 +26,16 @@ type Result<T> = std::result::Result<T, String>;
 
 /// The client asks for a new installation only when this number has changed.
 const PROTOCOL: &str = "4";
+/// The program that carries the tunnel, as it is released with BezVPN: Xray on
+/// Linux, sing-box on Windows.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const SING_BOX: &str = "85f570b96754cd7c354d28e50f66e9340b374e06b5d77ec9e15e8d04f0c87a25";
+const ENGINE: &str = "8c93d7893cbd54510232fa30c3e0a53282b1b531bc949f077976f86ee473bd42";
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
-const SING_BOX: &str = "68aeab83cc4ab2659a5b92232261a20746ccdafc3b3d1e19b2d63247eec3bbf7";
+const ENGINE: &str = "1c5640ac2686869b34620ced0677c46482279bd371fb290dc4bade4a5fec7fcd";
 #[cfg(all(windows, target_arch = "aarch64"))]
-const SING_BOX: &str = "0a9b94ff47406e7875bbbcc05086403a9aeeb7e139c1a4ee0a540bf595cc9cd8";
+const ENGINE: &str = "0a9b94ff47406e7875bbbcc05086403a9aeeb7e139c1a4ee0a540bf595cc9cd8";
 #[cfg(all(windows, not(target_arch = "aarch64")))]
-const SING_BOX: &str = "db0d779948214cf761011d154c3a5da36df20394fa01a9fc798f1dc39fe9d183";
+const ENGINE: &str = "db0d779948214cf761011d154c3a5da36df20394fa01a9fc798f1dc39fe9d183";
 
 fn answers(port: u16) -> bool {
     let engine = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -59,10 +61,10 @@ fn read_request() -> Result<(Request, String)> {
     Ok((request, hash_bytes(&bytes)))
 }
 /// The program that will be installed, if it is the one released with BezVPN.
-fn sing_box(path: &str) -> Result<Vec<u8>> {
+fn released_engine(path: &str) -> Result<Vec<u8>> {
     let engine = fs::read(path).map_err(|error| format!("{path}: {error}"))?;
-    if hash_bytes(&engine) != SING_BOX {
-        return Err("файл sing-box не тот, который выпущен вместе с BezVPN".into());
+    if hash_bytes(&engine) != ENGINE {
+        return Err("ядро не то, которое выпущено вместе с BezVPN".into());
     }
     Ok(engine)
 }
@@ -90,9 +92,10 @@ fn names_go_through(deadline: Instant, look: impl Fn() -> Names) -> Result<()> {
     }
 }
 
-/// Whom this computer asks for names. Only Smart DNS has to know them.
-fn resolvers(request: &Request) -> BTreeSet<IpAddr> {
-    if request.names.is_none() {
+/// Whom this computer asks for names. Smart DNS has to know them, and a carrier
+/// that cannot ask the system by itself.
+fn resolvers(request: &Request, carrier: system::Carrier) -> BTreeSet<IpAddr> {
+    if request.names.is_none() && !carrier.needs_resolvers() {
         return BTreeSet::new();
     }
     rules::outer_resolvers(system::resolvers())
@@ -100,15 +103,19 @@ fn resolvers(request: &Request) -> BTreeSet<IpAddr> {
 
 struct Tunnel {
     child: Child,
+    carrier: system::Carrier,
     resolvers: BTreeSet<IpAddr>,
     _lifetime: system::Lifetime,
 }
 impl Tunnel {
     fn open(request: &Request, doors: &mut system::Doors) -> Result<Self> {
+        let carrier = system::Carrier::installed();
         let tunnel = Self::start(request, Stack::System, doors)?;
-
         if tunnel.passes()? {
             return Ok(tunnel);
+        }
+        if !carrier.has_two_stacks() {
+            return Err("соединения не проходят в туннель".into());
         }
         drop(tunnel);
         Self::start(request, Stack::Own, doors)
@@ -120,18 +127,12 @@ impl Tunnel {
             system::hold_names(request)?;
         }
         let folder = system::state()?;
-        let config = folder.join("sing-box.json");
-        let mut settings = rules::tunnel(
-            request,
-            system::ipv6(),
-            stack,
-            system::PLACE,
-            &resolvers(request),
-        );
-        system::keep_log(&mut settings);
-        let text = settings.to_string();
+        let carrier = system::Carrier::installed();
+        let config = folder.join("carrier.json");
+        let resolvers = resolvers(request, carrier);
+        let text = carrier.settings(request, stack, &resolvers).to_string();
         system::place(&config, text.as_bytes(), 0o600)?;
-        let mut command = Command::new(system::programs()?.join(system::SING_BOX_NAME));
+        let mut command = Command::new(system::programs()?.join(carrier.program()));
         command
             .args(["run", "-c"])
             .arg(&config)
@@ -142,7 +143,8 @@ impl Tunnel {
         let mut tunnel = Self {
             _lifetime: system::Lifetime::of(&child)?,
             child,
-            resolvers: resolvers(request),
+            carrier,
+            resolvers,
         };
         let deadline = Instant::now() + system::SLOWEST_START;
         while !system::card_ready() {
@@ -151,6 +153,7 @@ impl Tunnel {
             }
             thread::sleep(Duration::from_millis(50));
         }
+        carrier.lead_in(request, &tunnel.resolvers)?;
         // A new card is a new way out, the kill switch has to know it.
         if request.kill_switch {
             doors.keep_shut(request.socks_port)?;
@@ -190,10 +193,11 @@ impl Drop for Tunnel {
             if Instant::now() >= deadline {
                 let _ = self.child.kill();
                 let _ = self.child.wait();
-                return;
+                break;
             }
             thread::sleep(Duration::from_millis(20));
         }
+        self.carrier.lead_out();
     }
 }
 
@@ -224,13 +228,13 @@ fn serve(stop: impl Fn(Duration) -> bool) -> Result<()> {
             report(
                 &asked,
                 "waiting",
-                Some("sing-box остановился, запускаю снова"),
+                Some("ядро туннеля остановилось, запускаю снова"),
             )?;
         }
         // Another network has other resolvers.
         if tunnel
             .as_ref()
-            .is_some_and(|open| open.resolvers != resolvers(&request))
+            .is_some_and(|open| open.resolvers != resolvers(&request, open.carrier))
         {
             tunnel = None;
         }

@@ -16,10 +16,10 @@ pub const CARD: &str = "bezvpn0";
 /// Marks what the tunnel itself sends to the local network.
 pub const MARK: u32 = 0x62_7a;
 /// The resolver behind the VPN server.
-const FAR_RESOLVER: &str = "1.1.1.1";
+pub(super) const FAR_RESOLVER: &str = "1.1.1.1";
 /// Names of the home and office network. No site has them, and only the
 /// network itself can answer.
-const NEAR_NAMES: [&str; 5] = ["local", "lan", "home.arpa", "internal", "localdomain"];
+pub(super) const NEAR_NAMES: [&str; 5] = ["local", "lan", "home.arpa", "internal", "localdomain"];
 /// An engine that restarts is back sooner. After this the ordinary internet
 /// returns, unless the person asked to keep it closed.
 const PATIENCE: Duration = Duration::from_secs(20);

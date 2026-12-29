@@ -34,7 +34,11 @@ fn trusted_root_executable(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn privileged(action: &str, input: Option<&[u8]>, seconds: u64) -> Result<ProcessResult> {
+pub(super) fn privileged(
+    action: &str,
+    input: Option<&[u8]>,
+    seconds: u64,
+) -> Result<ProcessResult> {
     let seconds = if matches!(action, "dns-on" | "dns-service-on" | "dns-sync-hosts") {
         seconds.max(125)
     } else if matches!(action, "vpn-on" | "vpn-off") || action.starts_with("hosts-") {

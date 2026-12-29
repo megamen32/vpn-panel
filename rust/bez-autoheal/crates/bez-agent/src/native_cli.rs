@@ -215,6 +215,39 @@ pub(crate) fn tailscale_smart_command(payload: &Value) -> Result<Value> {
 pub(crate) fn route_catalog_status() -> Result<Value> {
     route_catalog::status(&state_dir()?)
 }
+/// Countries that a server of this client leaves from, in a fixed order.
+pub(crate) fn exit_countries(
+    catalog: &Value,
+) -> Vec<bez_platform::policy::exit_country::ExitCountry> {
+    use bez_platform::policy::exit_country::{known_exit_country, ExitCountry};
+    let known: Vec<ExitCountry> = if catalog["available"] == true {
+        catalog["routes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["declared"]["exitCountry"].as_str())
+            .filter_map(|code| ExitCountry::parse(&code.to_ascii_lowercase()).ok())
+            .collect()
+    } else if catalog["legacyFallback"] == true {
+        state_dir()
+            .and_then(|root| optional_json(&root.join("config.json"), json!({})))
+            .map(|config| {
+                config["outbounds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| known_exit_country(row["tag"].as_str()?))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    ExitCountry::REAL
+        .into_iter()
+        .filter(|country| known.contains(country))
+        .collect()
+}
 pub fn autoheal_step(round: &Value) -> Result<Value> {
     autoheal::step(round, false, &|| true)
 }

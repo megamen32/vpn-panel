@@ -4,6 +4,7 @@
 use super::configuration::{materialize, validate_config, SavedFiles};
 use super::*;
 use bez_domain::reserve::{self, Kind, Reserve};
+use bez_import::answer::{self, Plan};
 use bez_import::sources::{self, Change, Choice, Kept, Sources};
 use bez_platform::policy::join_link::Invitation;
 
@@ -46,10 +47,56 @@ fn panel_base(root: &Path) -> Result<Value> {
     Ok(sources::own_base(&DesktopSnapshot::read(root)?.profile))
 }
 
-/// The address carries the person's key, so it goes to curl through stdin and
-/// not through the arguments that every program on the computer can see.
-fn download(url: &str) -> std::result::Result<(Option<String>, bez_import::Imported), String> {
-    let config = format!("url = \"{}\"\n", checked_url(url)?);
+/// A provider that limits devices tells them apart by this. Every provider gets
+/// its own, so two of them cannot find out that they serve the same person. It
+/// does not change with the link, or a renewed link would take one more place.
+fn device_id(secret: &str, url: &str) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    ring::hmac::sign(&key, host(url).to_ascii_lowercase().as_bytes())
+        .as_ref()
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+fn device_secret(root: &Path) -> Result<String> {
+    let path = root.join("device-secret");
+    if path.exists() {
+        return Ok(String::from_utf8(read_file(&path, 256, true)?)?
+            .trim()
+            .to_owned());
+    }
+    let secret = secure_token()?;
+    atomic_write(&path, format!("{secret}\n").as_bytes())?;
+    Ok(secret)
+}
+
+/// What curl is asked for. The address carries the person's key, so it goes
+/// through stdin and not through the arguments that every program can see.
+fn question(url: &str, device: &str) -> std::result::Result<String, String> {
+    let system = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        _ => "Linux",
+    };
+    Ok(format!(
+        "url = \"{}\"\nheader = \"x-hwid: {device}\"\nheader = \"x-device-os: {system}\"\n\
+         header = \"x-device-model: BezVPN\"\n",
+        checked_url(url)?
+    ))
+}
+
+struct Downloaded {
+    title: Option<String>,
+    plan: Option<Plan>,
+    imported: bez_import::Imported,
+}
+
+fn download(root: &Path, url: &str) -> std::result::Result<Downloaded, String> {
+    let secret = device_secret(root).map_err(|_| "не удалось прочитать папку BezVPN")?;
+    let config = question(url, &device_id(&secret, url))?;
     let agent = format!("BezVPN/{}", release_version());
     let response = asked(
         &[
@@ -63,7 +110,6 @@ fn download(url: &str) -> std::result::Result<(Option<String>, bez_import::Impor
             "--location",
             "--max-redirs",
             "5",
-            "--fail",
             "--silent",
             "--show-error",
             "--include",
@@ -81,30 +127,16 @@ fn download(url: &str) -> std::result::Result<(Option<String>, bez_import::Impor
         23,
     )
     // curl repeats the address in some of its messages.
-    .map_err(|error| failure(&error.to_string()))?;
-    let (title, body) = sources::answer(&response);
-    Ok((title, bez_import::read(body)?))
-}
-
-/// What a person can do about a failed download, without the address in it.
-fn failure(message: &str) -> String {
-    let status = message
-        .split("returned error: ")
-        .nth(1)
-        .map(|rest| {
-            rest.chars()
-                .take_while(char::is_ascii_digit)
-                .collect::<String>()
-        })
-        .filter(|code| !code.is_empty());
-    match status.as_deref() {
-        Some("401" | "403") => {
-            "сервер подписки не пустил: проверьте, что ссылка ещё действует".into()
-        }
-        Some("404" | "410") => "по этой ссылке подписки больше нет".into(),
-        Some(code) => format!("сервер подписки ответил ошибкой {code}"),
-        None => "не удалось связаться с сервером подписки".into(),
+    .map_err(|_| "не удалось связаться с сервером подписки")?;
+    let answer = answer::read(&response);
+    if let Some(reason) = answer::refusal(&answer) {
+        return Err(reason);
     }
+    Ok(Downloaded {
+        imported: bez_import::read(answer.body)?,
+        title: answer.title,
+        plan: answer.plan,
+    })
 }
 
 fn checked_url(url: &str) -> std::result::Result<&str, String> {
@@ -139,11 +171,16 @@ fn add(root: &Path, input: &str, name: Option<&str>) -> Result<String> {
     let state = load(root)?;
     let input = input.trim();
     let is_address = input.starts_with("https://") || input.starts_with("http://");
-    let (url, title, imported) = if is_address && !input.contains(char::is_whitespace) {
-        let (title, imported) = download(input)?;
-        (Some(input.to_owned()), title, imported)
+    let (url, title, plan, imported) = if is_address && !input.contains(char::is_whitespace) {
+        let found = download(root, input)?;
+        (
+            Some(input.to_owned()),
+            found.title,
+            found.plan,
+            found.imported,
+        )
     } else {
-        (None, None, bez_import::read(input)?)
+        (None, None, None, bez_import::read(input)?)
     };
     let name = name
         .map(str::to_owned)
@@ -157,6 +194,7 @@ fn add(root: &Path, input: &str, name: Option<&str>) -> Result<String> {
             name,
             url,
             at_ms: now_ms(),
+            plan,
             imported,
         },
     )?;
@@ -258,11 +296,12 @@ fn refresh(root: &Path, wanted: impl Fn(&sources::Source) -> bool) -> Result<Str
     }
     let next = due.iter().try_fold(state.clone(), |state, (id, url)| {
         let id = id.clone();
-        let change = match download(url) {
-            Ok((_, imported)) => Change::Refresh {
+        let change = match download(root, url) {
+            Ok(found) => Change::Refresh {
                 id,
                 at_ms: now_ms(),
-                imported,
+                plan: found.plan,
+                imported: found.imported,
             },
             Err(reason) => Change::RefreshFailed {
                 id,
@@ -413,6 +452,7 @@ fn view(state: &Sources, account: bool, site: Option<String>, first: &Value) -> 
             "updatedAtMs": source.updated_at_ms,
             "checkedAtMs": source.checked_at_ms,
             "failure": source.failure,
+            "plan": source.plan,
             "inUse": source.servers.iter().filter(|server| used.contains(&server.tag)).count(),
             "servers": source.servers.iter().map(|server| json!({
                 "tag": server.tag, "name": server.name, "protocol": server.protocol, "note": server.note
@@ -528,6 +568,7 @@ mod tests {
                 name: "Друг".into(),
                 url: Some("https://sub.example/secret-key".into()),
                 at_ms: 1,
+                plan: None,
                 imported: bez_import::read(LIST).unwrap(),
             },
         )
@@ -574,7 +615,8 @@ mod tests {
             let base = mixed(&root, &panel_base(&root).unwrap()).unwrap();
             let config = materialize(&root, &base, "smart", "auto-balanced").unwrap();
             let file = root.join("ready.json");
-            fs::write(&file, config.to_string()).unwrap();
+            let read = bez_domain::xray_settings::for_engine(config);
+            fs::write(&file, read.to_string()).unwrap();
             let result = std::process::Command::new(&engine)
                 .args(["run", "-test", "-config"])
                 .arg(&file)
@@ -643,14 +685,63 @@ mod tests {
         }
     }
 
+    /// A provider sees the same device after a renewed link, and two providers
+    /// see two different ones.
     #[test]
-    fn a_failure_tells_what_to_do_and_hides_the_address() {
-        let text = failure("curl: (22) The requested URL returned error: 403");
-        assert!(text.contains("действует"));
-        assert_eq!(
-            failure("curl: (6) Could not resolve host: secret.example"),
-            "не удалось связаться с сервером подписки"
+    fn a_device_is_known_to_one_provider_only() {
+        let id = |url: &str| device_id("secret", url);
+        assert_eq!(id("https://a.example/old"), id("https://A.example/new"));
+        assert_ne!(id("https://a.example/x"), id("https://b.example/x"));
+        assert_ne!(
+            id("https://a.example/x"),
+            device_id("other", "https://a.example/x")
         );
+        // What panels accept: 10 to 64 letters and digits.
+        assert_eq!(id("https://a.example/x").len(), 32);
+        assert!(question("https://a.example/x", "ab")
+            .unwrap()
+            .contains("header = \"x-hwid: ab\"\n"));
+    }
+
+    /// Protects the whole way with the real curl: what the provider is told
+    /// and what of its answer is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_provider_that_counts_devices_gives_its_list_and_plan() {
+        use std::io::{Read, Write};
+        let root = fixture("provider");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/key", listener.local_addr().unwrap());
+        let provider = std::thread::spawn(move || {
+            [
+                format!("200 OK\r\nsubscription-userinfo: upload=1; download=2; total=9; expire=0\r\nContent-Length: {}\r\n\r\n{LIST}", LIST.len()),
+                "404 Not Found\r\nx-hwid-max-devices-reached: true\r\nContent-Length: 0\r\n\r\n".into(),
+            ]
+            .map(|reply| {
+                let mut socket = listener.accept().unwrap().0;
+                let mut asked = Vec::new();
+                while !asked.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    asked.push(byte[0]);
+                }
+                write!(socket, "HTTP/1.1 {reply}").unwrap();
+                String::from_utf8(asked).unwrap().to_ascii_lowercase()
+            })
+        });
+        let found = download(&root, &url).unwrap();
+        assert_eq!(found.imported.servers.len(), 2);
+        assert_eq!(found.plan.unwrap().total_bytes, Some(9));
+        assert!(download(&root, &url).err().unwrap().contains("устройств"));
+        let asked = provider.join().unwrap();
+        let device = |text: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("x-hwid: ").map(str::to_owned))
+                .unwrap()
+        };
+        assert_eq!(device(&asked[0]).len(), 32);
+        assert_eq!(device(&asked[0]), device(&asked[1]));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

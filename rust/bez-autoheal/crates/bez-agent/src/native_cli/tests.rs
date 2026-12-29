@@ -272,7 +272,7 @@ fn malformed_successful_readback_is_not_an_empty_selection() {
     }
 }
 #[test]
-fn a_fallback_is_dropped_when_the_engine_changed_during_readback() {
+fn all_routes_are_dropped_when_the_engine_changed_during_readback() {
     let routes = vec![
         json!({"group":"a","tag":"de","source":"selected"}),
         json!({"group":"b","tag":"nl","source":"fallback"}),
@@ -280,7 +280,8 @@ fn a_fallback_is_dropped_when_the_engine_changed_during_readback() {
     assert_eq!(same_engine_routes(routes.clone(), true).len(), 2);
     let kept = same_engine_routes(routes, false);
     assert_eq!(kept.len(), 2);
-    assert_eq!(kept[0]["source"], "selected");
+    assert!(kept[0]["source"].is_null());
+    assert!(kept[0]["tag"].is_null());
     assert_eq!(kept[1]["group"], "b");
     assert!(kept[1]["tag"].is_null());
     assert!(kept[1]["source"].is_null());

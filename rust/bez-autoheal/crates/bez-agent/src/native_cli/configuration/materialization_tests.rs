@@ -433,3 +433,70 @@ fn current_site_overrides_do_not_drop_inherited_policy() {
     assert_eq!(p["sites"]["local.example.org"], "direct");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn smart_ru_direct_and_site_evidence_follow_compiled_order() {
+    let state = TransactionFixture(fixture());
+    let root = &state.0;
+    let save = |profile| {
+        let config = materialize(root, &base(), profile, "auto").unwrap();
+        fs::write(
+            root.join("config.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+    };
+    save("smart");
+    for (host, suffix) in [
+        ("login.robokassa.ru", "ru"),
+        ("soc-proof.su", "su"),
+        ("test.xn--p1ai", "xn--p1ai"),
+        ("m.vk.com", "vk.com"),
+    ] {
+        let result = route_check(root, host).unwrap();
+        assert_eq!(result["route"], "direct", "{host}");
+        assert_eq!(
+            result["matchedRule"]["selector"],
+            format!("domain:{suffix}")
+        );
+    }
+    let other = route_check(root, "login.robokassa.ru.example.net").unwrap();
+    assert_eq!(other["route"], "direct");
+    assert_eq!(route_check(root, "example.org").unwrap()["route"], "proxy");
+    assert_eq!(other["matchedRule"]["fallback"], true);
+    save("all");
+    assert_eq!(
+        route_check(root, "login.robokassa.ru").unwrap()["route"],
+        "proxy"
+    );
+}
+#[test]
+fn a_country_chosen_for_a_site_is_strict_visible_and_leaves_no_trace() {
+    use bez_core::policy::{exit_country::ExitCountry, site_choice};
+    let root = fixture();
+    let host = sites::site_host("video.example.net").unwrap();
+    let none = sites::SitePolicy::default();
+    let us = site_choice::SiteChoice::Only(ExitCountry::Us);
+    let chosen = site_choice::choose(&none, &none, &host, us).unwrap();
+    let group = serde_json::to_value(&chosen.groups[0]).unwrap();
+    let save = |overrides: Value| {
+        let value = json!({"schema":2,"siteOverrides":{},"groupOverrides":overrides});
+        fs::write(root.join("site-routing.json"), value.to_string()).unwrap();
+        let config = materialize(&root, &base(), "smart", "auto-maxspeed").unwrap();
+        fs::write(root.join("config.json"), config.to_string()).unwrap();
+        config
+    };
+    let before = save(json!({}));
+    let plain = route_check(&root, host.as_str()).unwrap();
+    let config = save(json!({"only-us":{"owned":true,"values":group}}));
+    let rules = config["routing"]["rules"].as_array().unwrap();
+    assert!(rules
+        .iter()
+        .any(|rule| rule["ruleTag"] == "bez-egress-guard-only-us"));
+    let decision = route_check(&root, host.as_str()).unwrap();
+    assert_eq!(decision["route"], "proxy", "{decision}");
+    assert_eq!(decision["group"], "Только США");
+    assert_eq!(save(json!({}))["routing"], before["routing"]);
+    assert_eq!(route_check(&root, host.as_str()).unwrap(), plain);
+    fs::remove_dir_all(root).unwrap();
+}

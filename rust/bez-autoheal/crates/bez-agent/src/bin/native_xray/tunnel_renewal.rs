@@ -2,7 +2,7 @@
 //! ordinary user, so nothing is believed but the signature of BezVPN: the files
 //! are read once, checked in memory, and only these bytes are written down.
 use super::{system, Result};
-use bez_core::policy::release::{TUNNEL, TUNNEL_PROGRAM};
+use bez_core::policy::release::{carrier, TUNNEL_PROGRAM};
 use bez_platform::release_files;
 use bez_platform::runtime_update::host_platform;
 use std::fs;
@@ -30,7 +30,11 @@ fn read(folder: &Path) -> Result<Vec<Part>> {
             &["tunnel", "ready"],
             part(TUNNEL_PROGRAM)?,
         ),
-        (system::SING_BOX_NAME, &["version"], part(TUNNEL)?),
+        (
+            system::ENGINE_NAME,
+            &["version"],
+            part(carrier(&release.platform))?,
+        ),
     ])
 }
 fn starts(program: &Path, words: &[&str]) -> Result<()> {
@@ -70,6 +74,18 @@ fn exchange(programs: &Path, name: &str, from: &str, to: &str) -> Result<()> {
         })
         .map_err(|error| format!("{}: {error}", now.display()))
 }
+/// `exchange` for a program that an earlier version did not have: there is
+/// nothing to put aside, and going back means that it is gone again.
+fn exchange_or_add(programs: &Path, name: &str, from: &str, to: &str) -> Result<()> {
+    let [now, from_path] = ["", from].map(|word| programs.join(format!("{word}{name}")));
+    match (now.exists(), from_path.exists()) {
+        (false, true) => {
+            fs::rename(&from_path, &now).map_err(|error| format!("{}: {error}", now.display()))
+        }
+        (true, false) if from == BEFORE => drop_old(&now),
+        _ => exchange(programs, name, from, to),
+    }
+}
 /// The new program itself brings the rest in order: the service, the rights.
 fn settle_in(programs: &Path, worked: &system::Work) -> Result<()> {
     starts(&programs.join(system::PROGRAM_NAME), &["tunnel", "arrange"])?;
@@ -91,7 +107,7 @@ pub(super) fn renew(folder: &Path) -> Result<()> {
     let result = parts
         .iter()
         .try_for_each(|(name, ..)| {
-            exchange(&programs, name, NEXT, BEFORE)?;
+            exchange_or_add(&programs, name, NEXT, BEFORE)?;
             moved.push(*name);
             Ok(())
         })
@@ -99,7 +115,7 @@ pub(super) fn renew(folder: &Path) -> Result<()> {
     if let Err(reason) = result {
         let back = moved
             .iter()
-            .try_for_each(|name| exchange(&programs, name, BEFORE, NEXT))
+            .try_for_each(|name| exchange_or_add(&programs, name, BEFORE, NEXT))
             .and_then(|()| settle_in(&programs, &worked));
         forget(&programs);
         return Err(match back {
@@ -108,12 +124,12 @@ pub(super) fn renew(folder: &Path) -> Result<()> {
         });
     }
     forget(&programs);
-    Ok(())
+    system::forget_earlier()
 }
 /// On Windows the program that does this still runs from the old file, so that
 /// one goes away the next time.
 fn forget(programs: &Path) {
-    for name in [system::PROGRAM_NAME, system::SING_BOX_NAME] {
+    for name in [system::PROGRAM_NAME, system::ENGINE_NAME] {
         for word in [NEXT, BEFORE] {
             let _ = fs::remove_file(programs.join(format!("{word}{name}")));
         }
@@ -140,6 +156,19 @@ mod tests {
         assert_eq!(holds("before-tunnel").as_deref(), Some("old"));
         exchange(&folder, "tunnel", BEFORE, NEXT).unwrap();
         assert_eq!(holds("tunnel").as_deref(), Some("old"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+    // Protects: an update that brings a new program can be taken back whole.
+    #[test]
+    fn a_program_that_was_not_there_comes_and_goes() {
+        let folder = std::env::temp_dir().join(format!("bezvpn-added-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        assert!(exchange_or_add(&folder, "xray", NEXT, BEFORE).is_err());
+        fs::write(folder.join("next-xray"), "new").unwrap();
+        exchange_or_add(&folder, "xray", NEXT, BEFORE).unwrap();
+        assert_eq!(fs::read_to_string(folder.join("xray")).unwrap(), "new");
+        exchange_or_add(&folder, "xray", BEFORE, NEXT).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         fs::remove_dir_all(folder).unwrap();
     }
 }

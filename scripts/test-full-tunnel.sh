@@ -4,6 +4,7 @@
 # Protects: names of sites never reach the home network, the internet returns
 # after every kind of crash, the kill switch does not open it silently.
 # Usage (root): test-full-tunnel.sh BEZ_NATIVE_XRAY XRAY SING_BOX [USER]
+# sing-box is only the other end of TUIC and what an earlier version has left.
 set -euo pipefail
 export LC_ALL=C.UTF-8
 own=$1 xray=$2 sing_box=$3 user=${4:-nobody}
@@ -43,7 +44,7 @@ strike() { [[ $(of_ours "$1") ]] || fail "nothing to end: $1"; end "$@"; }
 # systemd calls `settle` after every end of the service.
 stop() { end "$programs/tunnel" "${1:--TERM}"; while [[ $(of_ours "$programs/tunnel") ]]; do sleep 0.1; done; at_home "$programs/tunnel" tunnel settle; }
 install -d "$programs" /var/lib/bezvpn "$run"
-install -m 755 "$own" "$programs/tunnel"; install -m 755 "$sing_box" "$programs/sing-box"
+install -m 755 "$own" "$programs/tunnel"; install -m 755 "$xray" "$programs/xray"
 at_home ip rule > "$work/rules-before"
 request false
 engine; tunnel
@@ -68,6 +69,15 @@ try: wire.sendto(question if port == 53 else b"hello ", (address, port)); print(
 except OSError as error: sys.exit(str(error))
 PY
 at_home python3 -I "$work/ask.py" free 93.184.0.10 7 | grep -q 93.184 || fail "UDP does not go through the VPN"
+# A call ends, and a question about a name gets the same port.
+at_home python3 -I - <<'PY' || fail "a question from the port of an earlier call is lost"
+import socket
+def ask(address, port, words):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as wire:
+        wire.settimeout(3); wire.bind(("", 40404)); wire.connect((address, port)); wire.send(words); return wire.recv(512)
+ask("93.184.0.10", 7, b"hello")
+ask("10.50.0.1", 53, b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07blocked\x07example\x00\x00\x01\x00\x01")
+PY
 # One lost question is five seconds of waiting for a site.
 cat > "$work/names.py" <<'PY'
 import socket, sys, time
@@ -75,7 +85,7 @@ import socket, sys, time
 waits = []
 for number in range(20000):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as wire:
-        wire.settimeout(5); wire.connect(("172.19.0.2", 53)); asked = time.monotonic()
+        wire.settimeout(5); wire.connect(("10.50.0.1", 53)); asked = time.monotonic()
         wire.send(number.to_bytes(2, "big") + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07blocked\x07example\x00\x00\x01\x00\x01")
         try: wire.recv(512)
         except TimeoutError: pass
@@ -91,8 +101,8 @@ sleep 0.5
 grep 'query\[' "$work/home-names.log" | grep -vE '(server\.example|nas\.lan) ' && fail "the home network heard the name of a site"
 if tcpdump -nr "$work/wire.pcap" 2>/dev/null | grep -E 'blocked|direct|secret'; then fail "a name of a site was on the wire"; fi
 
-say "sing-box is killed, then the whole administrator's part"
-strike "$programs/sing-box" -9
+say "The carrier is killed, then the whole administrator's part"
+strike "$programs/xray" -9
 within 10 opens blocked.example site || fail "the tunnel did not return"
 stop -9
 within 5 opens blocked.example router || fail "the ordinary internet did not return after a crash"
@@ -106,9 +116,36 @@ engine
 within 10 opens blocked.example site || fail "the tunnel did not follow the engine"
 
 say "Off leaves nothing behind"
-stop; within 5 no_tunnel || fail "the tunnel is still there"
-within 5 opens blocked.example router || fail "the ordinary internet did not return"
-at_home ip rule | diff "$work/rules-before" - || fail "routing rules are left"
+nothing_left() {
+  within 5 no_tunnel || fail "the tunnel is still there"
+  within 5 opens blocked.example router || fail "the ordinary internet did not return"
+  at_home ip rule | diff "$work/rules-before" - || fail "routing rules are left"
+  [[ -z $(at_home ip route show table all | grep bezvpn0) ]] || fail "routes are left"
+}
+stop; nothing_left
+
+say "Smart DNS: only the sites that need it"
+printf '{"socksPort":10808,"servers":["server.example"],"killSwitch":false,"names":[["direct",["open.blocked.example"],[]],["proxy",["blocked.example"],[]],["block",[],["ads.example"]]]}' > "$state"
+tunnel
+within 10 opens blocked.example site || fail "a chosen site does not open with Smart DNS"
+[[ $(page direct.example) == "direct 10.50.0.2" ]] || fail "an ordinary site goes through the VPN"
+[[ $(page 93.184.0.10) == "site 10.50.0.2" ]] || fail "an address goes through the VPN"
+opens nas.lan router || fail "a computer of the home network is out of reach with Smart DNS"
+asked() { at_home dig +time=2 +tries=1 "$@" @10.50.0.1; }
+[[ $(asked +short blocked.example) == 198.1[89].* ]] || fail "a chosen site has no stand-in"
+[[ $(asked +short +tcp blocked.example) == 198.1[89].* ]] || fail "a question over TCP goes past the tunnel"
+[[ $(asked +short open.blocked.example) == 10.50.0.9 ]] || fail "an exception gets a stand-in"
+[[ $(asked ads.example) == *NXDOMAIN* ]] || fail "a blocked name has an address"
+asked HTTPS blocked.example | grep -q 'status: NOERROR' || fail "a side record is not answered"
+at_home timeout 2 bash -c ': < /dev/tcp/10.50.0.1/853' 2>/dev/null && fail "the resolver is reachable over TLS"
+stop; nothing_left
+
+say "What an earlier version has left still works"
+mv "$programs/xray" "$programs/kept"; install -m 755 "$sing_box" "$programs/sing-box"
+request false; tunnel
+within 10 opens blocked.example site || fail "the earlier carrier does not work"
+stop; nothing_left
+rm "$programs/sing-box"; mv "$programs/kept" "$programs/xray"
 [[ -z $(at_home nft list tables | grep -v ' filter$') ]] || fail "firewall rules are left"
 
 say "A firewall that refuses incoming connections"
@@ -119,7 +156,6 @@ for wall in iptables ${six:+ip6tables}; do
 done
 tunnel
 within 10 opens blocked.example site || fail "the firewall stops the VPN"
-within 5 grep -q gvisor "$run/sing-box.json" || fail "this firewall does not refuse what it should"
 stop
 at_home iptables -F INPUT; at_home iptables -P INPUT ACCEPT
 
@@ -134,7 +170,7 @@ settings["outbounds"][0] = {
     "settings": {"version": 2, "address": "server.example", "port": 4440},
     "streamSettings": {"network": "hysteria", "security": "tls",
         "hysteriaSettings": {"version": 2, "auth": password},
-        "tlsSettings": {"serverName": "server.example", "alpn": ["h3"]}}}
+        "tlsSettings": {"serverName": "server.example", "alpn": ["h3"], "useSystemCA": True}}}
 json.dump(settings, open(path, "w"))
 PY
 end "$own"; sleep 0.5
@@ -179,7 +215,7 @@ cat "$work/vless.json" > "$folder/config.json"; engine
 say "The kill switch"
 request true; tunnel
 within 10 opens blocked.example site || fail "the VPN does not work with the kill switch"
-strike "$own"; strike "$programs/sing-box" -9
+strike "$own"; strike "$programs/xray" -9
 for _ in 1 2 3; do shut 93.184.0.10 && shut direct.example || fail "the internet opened silently"; done
 opens 10.50.0.9 router || fail "the kill switch closed the home network"
 stop -9; sleep 1

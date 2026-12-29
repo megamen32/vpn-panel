@@ -12,6 +12,19 @@ fn frame(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn voice_boundary() {
+    let accept = |voice: Value| {
+        request(serde_json::json!({"version":1,"id":"v","op":"voice","voice":voice})).is_ok()
+    };
+    assert!(accept(serde_json::json!({"ips":["8.8.8.8"]})));
+    assert!(!accept(serde_json::json!({"ips":["127.0.0.1"]})));
+    assert!(!accept(serde_json::json!({"ips":["8.8.8.8"],"sdp":"raw"})));
+    assert!(!accept(
+        serde_json::json!({"ips":["8.8.8.8"],"key":"alone"})
+    ));
+}
+
+#[test]
 fn browser_recovery_only_accepts_host_only_get_and_status() {
     let parsed = request(serde_json::json!({
         "version":1,"id":"tab-7:attempt-2","op":"repair","host":"EXAMPLE.org","method":"GET"
@@ -432,4 +445,40 @@ fn browser_recovery_ingress_protocol_is_additive_bounded_and_host_only() {
     assert_eq!(reply["browserProxy"]["port"], 28109);
     assert_eq!(reply["browserProxy"]["host"], "127.0.0.1");
     assert_eq!(reply["browserProxy"].as_object().unwrap().len(), 4);
+}
+
+#[test]
+fn a_site_choice_is_one_of_the_known_words_and_belongs_to_its_operation() {
+    let parse = |value: serde_json::Value| parse_request(&serde_json::to_vec(&value).unwrap());
+    let site = |choice: Option<&str>| {
+        let mut value = serde_json::json!({"version":1,"id":"s","op":"site","host":"A.org"});
+        if let Some(choice) = choice {
+            value["choice"] = choice.into();
+        }
+        parse(value).map(|request| request.action)
+    };
+    let expected = |choice| Action::Site {
+        host: "a.org".into(),
+        choice,
+    };
+    for (word, choice) in [
+        (None, None),
+        (Some("direct"), Some(SiteChoice::Direct)),
+        (Some("proxy"), Some(SiteChoice::Proxy)),
+        (Some("default"), Some(SiteChoice::Default)),
+        (Some("only-us"), Some(SiteChoice::Only(ExitCountry::Us))),
+    ] {
+        assert_eq!(site(word).unwrap(), expected(choice));
+    }
+    for word in ["only-auto", "only-ru", "us", "block", ""] {
+        assert!(site(Some(word)).is_err(), "{word}");
+    }
+    for value in [
+        serde_json::json!({"version":1,"id":"s","op":"site","host":"localhost"}),
+        serde_json::json!({"version":1,"id":"s","op":"site","host":"a.org","method":"GET"}),
+        serde_json::json!({"version":1,"id":"s","op":"status","choice":"direct"}),
+        serde_json::json!({"version":1,"id":"s","op":"repair","host":"a.org","method":"GET","choice":"direct"}),
+    ] {
+        assert!(parse(value).is_err());
+    }
 }
