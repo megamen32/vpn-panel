@@ -286,6 +286,7 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
     let runtime: Value = serde_json::from_slice(&source).map_err(|error| error.to_string())?;
     #[cfg_attr(target_os = "android", allow(unused_mut))]
     let mut bound = None;
+    #[cfg(not(target_os = "android"))]
     let mut settings = runtime.clone();
     #[cfg(not(target_os = "android"))]
     if past_tunnels {
@@ -296,9 +297,7 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
         bound = Some(card);
     }
     #[cfg(target_os = "android")]
-    if past_tunnels {
-        settings = bez_core::policy::android_tunnel::engine(&runtime)?;
-    }
+    let settings = super::android_tun::engine(root, &runtime, past_tunnels)?;
     let effective = engine_copy(root, settings)?;
     let parent = parent();
     let mut second = Second::beside(binary, root, &runtime, bound.as_deref());

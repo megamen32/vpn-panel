@@ -3,6 +3,7 @@
 //! private socket.
 pub(super) use super::plain::*;
 use super::*;
+use bez_core::policy::own_entrances;
 use bez_platform::adapters::{android_network, linux_process};
 pub(super) use full_tunnel::{
     guarded, kill_switch, set_kill_switch, smart_dns_on, tunnel_offer, vpn_off_mode, vpn_on,
@@ -11,8 +12,6 @@ pub(super) use full_tunnel::{
 pub(crate) use full_tunnel::{vpn_installed, vpn_status};
 use std::os::unix::net::UnixStream;
 
-/// The engine answers questions about its routes here.
-const API_PORT: u16 = 28111;
 /// The process number of the supervisor that was started last.
 const ENGINE: &str = "engine.pid";
 /// The application listens here.
@@ -34,13 +33,22 @@ fn plain_name(file: &str) -> &str {
         .unwrap_or(file)
 }
 /// There is no curl in Android, so the application brings its own.
-pub(super) fn command<'a>(program: &Path, args: &[&'a str]) -> Result<(PathBuf, Vec<&'a str>)> {
+/// The doors of the engine open only to the words added here.
+pub(super) fn command(program: &Path, args: &[&str]) -> Result<(PathBuf, Vec<String>)> {
     const CURL: &str = "/usr/bin/curl";
-    let own = |rest: &[&'a str]| Ok((self::program("curl")?, rest.to_vec()));
+    let password = std::env::var(bez_probes::PASSWORD).ok();
+    let own = |rest: &[&str]| {
+        let words = own_entrances::for_curl(rest, password.as_deref());
+        Ok((self::program("curl")?, words))
+    };
     match args {
         _ if program == Path::new(CURL) => own(args),
         [_, CURL, rest @ ..] if program == Path::new("/usr/bin/env") => own(rest),
-        _ => Ok((program.to_owned(), args.to_vec())),
+        _ => {
+            let control = state_dir()?.join(own_entrances::CONTROL);
+            let words = own_entrances::for_control(args, &control.to_string_lossy());
+            Ok((program.to_owned(), words))
+        }
     }
 }
 
@@ -132,9 +140,10 @@ pub(super) fn engine_listens(root: &Path, port: u16) -> bool {
 }
 pub(super) fn answers(root: &Path, desktop: &DesktopSnapshot) -> bool {
     engine_identity(root).is_ok()
-        && [desktop.http_port, desktop.socks_port, API_PORT]
+        && [desktop.http_port, desktop.socks_port]
             .into_iter()
             .all(open)
+        && UnixStream::connect(root.join(own_entrances::CONTROL)).is_ok()
 }
 /// Whether the running engine carries the tunnel just when it has to.
 pub(super) fn supervised(root: &Path, tunnel: bool) -> bool {
@@ -167,6 +176,10 @@ fn start(root: &Path) -> Result<()> {
     atomic_write(&root.join(ENGINE), format!("{pid}\n").as_bytes())
 }
 pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
+    ensure_remembering(root, &autoheal::Choices::new())
+}
+/// `before`: the servers of the engine that was stopped for this start.
+pub(super) fn ensure_remembering(root: &Path, before: &autoheal::Choices) -> Result<()> {
     progress::step(root, ProgressStage::Connecting);
     check_stop()?;
     let desktop = DesktopSnapshot::read(root)?;
@@ -187,7 +200,7 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
     }
     if fresh {
         // A server picked by hand needs no choice, and a round comes anyway.
-        let _ = autoheal::first_pick(root, &autoheal::Choices::new());
+        let _ = autoheal::first_pick(root, before);
     }
     Ok(())
 }
@@ -277,13 +290,13 @@ mod tests {
             command(Path::new("/usr/bin/curl"), &["-q", "https://a.example"]).unwrap();
         assert_eq!(
             (found, args),
-            (ours.clone(), vec!["-q", "https://a.example"])
+            (ours.clone(), vec!["-q".into(), "https://a.example".into()])
         );
         let through_env = command(
             Path::new("/usr/bin/env"),
             &["LC_ALL=C", "/usr/bin/curl", "-q"],
         );
-        assert_eq!(through_env.unwrap(), (ours, vec!["-q"]));
+        assert_eq!(through_env.unwrap(), (ours, vec!["-q".to_owned()]));
         let (other, _) = command(Path::new("/data/xray"), &["api"]).unwrap();
         assert_eq!(other, Path::new("/data/xray"));
     }

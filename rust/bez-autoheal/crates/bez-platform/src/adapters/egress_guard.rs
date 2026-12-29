@@ -365,7 +365,12 @@ pub fn sync(
         .as_u64()
         .filter(|port| *port > 0 && *port <= 65535)
         .ok_or("guard API port invalid")?;
-    let server = format!("--server=127.0.0.1:{port}");
+    let server = if cfg!(target_os = "android") {
+        let control = root.join(bez_core::policy::own_entrances::CONTROL);
+        format!("--server=unix:{}", control.display())
+    } else {
+        format!("--server=127.0.0.1:{port}")
+    };
     let mut targets = serde_json::Map::new();
     let mut revoked = revoked_for_engine(&applied, engine_pid);
     for rule in desired["rules"]

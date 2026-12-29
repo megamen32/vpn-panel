@@ -8,6 +8,7 @@ place where Android opens the tunnel. Everything else is the common client:
 | `android/Main.java` | the window: opens the page, shows the question of Android, saves a report |
 | `android/Tunnel.java` | the VPN service: keeps the client running, opens and closes the tunnel, the notification |
 | `android/Client.java` | starts the common client and presses the buttons of its page |
+| `android/PastVpn.java` | the applications that go past the VPN |
 | `android/Network.java` | writes down which network the phone is on |
 | `libbezvpn.so` | `bezvpn serve` from `rust/bez-autoheal`, the same as on a computer |
 | `libbezvpn-engine.so` | keeps Xray running and hands the tunnel to it |
@@ -30,15 +31,24 @@ outside its own tunnel, so nothing goes in circles.
 Names get an address from 198.18.0.0/15 at once, and Xray decides by the name:
 through the VPN or directly. Home addresses always go directly.
 
+Other applications cannot use the engine either. Its SOCKS and HTTP addresses ask
+for a password that the client makes up at every start and gives to its own
+programs, its control is the file `files/bezvpn/engine-api.sock`, and the
+entrances that only a computer needs do not exist (`policy/own_entrances.rs`).
+
+An application that must not go through the VPN at all, such as a phone line over
+UDP, is named in the file `files/bezvpn/past-vpn-apps`, one package a line. Android
+then gives it the ordinary network and the names of that network. Updates keep the
+file. It is read when the VPN is switched on. The page has no button for it yet,
+so the file needs root or `run-as` in a debuggable build.
+
 The parts of the client that only Android needs are
 `native_cli/android.rs`, `native_cli/android_tunnel.rs`, `runtime_cli/android.rs`,
-`bin/native_xray/android_tun.rs`, `policy/android_tunnel.rs` and
-`adapters/android_network.rs`.
+`bin/native_xray/android_tun.rs`, `policy/android_tunnel.rs`,
+`policy/own_entrances.rs` and `adapters/android_network.rs`.
 
 ## Known limits
 
-- The local SOCKS and HTTP addresses, 127.0.0.1:28108 and 28109, have no
-  password. Another application of the phone can use them.
 - There are no updates from the page yet: install the new file over the old one.
 - Subscriptions with TUIC servers work without those servers, Xray has no TUIC.
 
@@ -57,4 +67,20 @@ Android SDK with `platforms;android-35`, `build-tools;35.0.0` and
 | `BEZ_KEYSTORE`, `BEZ_KEYSTORE_PASSWORD_FILE` | the key of a release; a test key otherwise |
 | `BEZ_DEBUGGABLE=1` | lets `adb shell run-as` look inside |
 
-Android updates an application only with the same key. Keep the key of a release.
+Android updates an application only with the same key. Losing the key of
+a release means that nobody can update any more, so it lies on the owner's computer
+with a copy elsewhere, never on a server or here, and the file is signed there:
+
+    apksigner sign --ks android-release.keystore --ks-pass env:PASSWORD BezVPN.apk
+
+The certificate of a release has the SHA-256
+`ccda3e1a69d07ed4dccb518dfb231be420f24551e12bf8b83c2eb1808ae0dcfb`.
+
+A phone with a build signed for tests moves to the release key without losing its
+settings, once, through a file signed with both. Do not give such a file to other
+people.
+
+    apksigner rotate --out lineage --old-signer --ks test.keystore \
+      --new-signer --ks android-release.keystore
+    apksigner sign --ks test.keystore --next-signer --ks android-release.keystore \
+      --lineage lineage --rotation-min-sdk-version 28 BezVPN.apk

@@ -17,7 +17,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod decisions;
 mod engine;
 mod first_pick;
-#[cfg(not(target_os = "android"))]
 pub(super) use first_pick::choices;
 pub(super) use first_pick::pick as first_pick;
 #[cfg(target_os = "android")]

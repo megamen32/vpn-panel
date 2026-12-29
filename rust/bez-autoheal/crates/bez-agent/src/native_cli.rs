@@ -756,10 +756,12 @@ fn change_proxy_mode(root: &Path, mode: &str) -> Result<String> {
 
 fn restart_daemon(root: &Path) -> Result<()> {
     check_stop()?;
-    // Android picks a server at every start of its engine by itself.
-    #[cfg(not(target_os = "android"))]
     let before = autoheal::choices(root).unwrap_or_default();
     stop_daemon(root)?;
+    // Android picks a server at every start of its engine by itself.
+    #[cfg(target_os = "android")]
+    android::ensure_remembering(root, &before)?;
+    #[cfg(not(target_os = "android"))]
     ensure_daemon(root)?;
     // Without it a person waits for the next round, up to several minutes. A
     // server picked by hand needs no choice, and a round comes anyway.
