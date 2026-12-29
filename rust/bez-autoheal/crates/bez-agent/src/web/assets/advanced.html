@@ -630,7 +630,7 @@
 <p class="hint">Дайте свой ID тем, кому хотите помочь. Они подпишутся на вас, и ваши правила сайтов будут приходить к ним сами. Ключи, пароли и адреса домашней сети не отправляются.</p>
 <div class="controls"><span>Ваш ID: <strong id="friends-id"></strong></span><button class="secondary" type="button" id="friends-copy">Скопировать</button></div>
 <label class="friend-rule" for="friends-enabled"><input type="checkbox" id="friends-enabled"><span>Отдавать мои правила тем, кто подписан на мой ID</span></label>
-<label for="friends-name">Как вас назвать подписчикам</label><input type="text" id="friends-name" maxlength="40" autocomplete="off" placeholder="Можно не заполнять">
+<div class="controls"><label for="friends-name">Как вас назвать подписчикам</label><input type="text" id="friends-name" maxlength="40" autocomplete="off" placeholder="Можно не заполнять"></div>
 <details id="friends-list"><summary>Что увидят подписчики</summary><p class="hint">Снимите отметку, чтобы оставить правило только у себя.</p><div id="friends-rules"></div></details>
 <p id="friends-notice" class="notice" role="status" aria-live="polite"></p></section>
     <section class="panel" id="sources"><h2>Подписки</h2>
@@ -3295,7 +3295,7 @@ const groupLine=group=>"Группа «"+group.name+"»: "+group.domains.join(",
 const shortTime=ms=>new Date(ms).toLocaleString("ru-RU",{day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"});
 function friendsNotice(data){
   if(data.error)return "Не получилось связаться с сайтом, BezVPN повторит сам: "+data.error;
-  if(!data.enabled)return data.active?"Ваши правила отдаёт другой ваш компьютер.":"Сейчас ваши правила никому не отдаются.";
+  if(!data.enabled)return data.active?"Ваши правила отдаёт другое ваше устройство.":"Сейчас ваши правила никому не отдаются.";
   if(!data.sentAtMs)return "Правила отправятся при следующей проверке.";
   return "Отправлено "+shortTime(data.sentAtMs)+". Новые изменения уходят сами, обычно в течение 15 минут.";
 }
