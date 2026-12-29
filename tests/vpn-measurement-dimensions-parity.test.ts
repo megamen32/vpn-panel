@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { ZodError } from "zod";
-import { VPN_TEST_LOCAL_HOST_ADDRESS } from "../src/vpn-test-contract.js";
+import { fileURLToPath } from "node:url";
+import { getInfrastructureConfig } from "../src/infrastructure-config.js";
 import { parseVpnTestEvent } from "../src/vpn-test-telemetry.js";
+
+process.env.VPN_PANEL_INFRA_CONFIG = fileURLToPath(new URL("../config/infrastructure.example.json", import.meta.url));
 
 const field = (value: string): string | boolean | null | undefined => {
   if (value === "-") return undefined;
@@ -34,7 +37,7 @@ test("actual server measurement parser matches the Rust ingress dimension corpus
     const [label, wireMethod, networkClass, address, locality, expected] = line.split("\t");
     const symbolicAddress = field(address);
     const executionHostAddress = typeof symbolicAddress === "string" && symbolicAddress.startsWith("fake-local")
-      ? symbolicAddress.replace(/^fake-local/, VPN_TEST_LOCAL_HOST_ADDRESS) : symbolicAddress;
+      ? symbolicAddress.replace(/^fake-local/, getInfrastructureConfig().networkMap.testHostAddress) : symbolicAddress;
     const target = {
       id: "fixture", networkClass, client: "xray", accessMethod: "http-proxy", wireMethod,
       hostRole: "mac", executionHostAddress, executionLocality: field(locality),

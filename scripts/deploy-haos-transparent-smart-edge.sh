@@ -40,8 +40,7 @@ panel_env_path="${VPN_PANEL_ENV_PATH:-/home/vpnuser/apps/vpn-panel/.env}"
 # The panel serves the SmartDNS sync on the LAN; the copied loopback URL from
 # server-100 is unreachable inside the add-on container.
 smart_dns_sync_url="${HAOS_SMART_EDGE_SYNC_URL:-http://10.77.0.11:30130/api/internal/smart-dns/clients}"
-transport_renderer="${HAOS_SMART_EDGE_TRANSPORT_RENDERER:-$panel_dir/node_modules/.bin/tsx}"
-transport_renderer_source="$panel_dir/src/cli/render-haos-finland-transport.ts"
+transport_renderer="${HAOS_SMART_EDGE_TRANSPORT_RENDERER:-/usr/local/lib/vpn-panel/bp-haos}"
 policy_exporter=/usr/local/lib/vpn-panel/bez-panel-server
 standby_policy="${SMART_EDGE_STANDBY_POLICY_BIN:-$script_dir/smart-edge-standby-policy.sh}"
 policy_helper=/usr/bin/apply-smartdns-policy.py
@@ -112,7 +111,6 @@ validate_inputs() {
     non_local_ipv4 "$smart_dns_public_edge_ip" || die "public SmartDNS edge IPv4 address must not be local"
     if [[ ${1:-} != policy ]]; then
         [[ -x "$transport_renderer" ]] || die "HAOS transport renderer is not executable"
-        [[ -s "$transport_renderer_source" ]] || die "HAOS Finland transport renderer is missing"
     fi
 }
 
@@ -457,6 +455,16 @@ trap - EXIT INT TERM
 '"
 }
 
+render_transport() {
+    local infra="${VPN_PANEL_INFRA_CONFIG:-$panel_dir/private/infrastructure.json}"
+    if [[ -n "${VPN_PANEL_SECURE_CONFIG:-}" ]]; then
+        VPN_PANEL_INFRA_CONFIG="$infra" "$transport_renderer" "--env-file=$panel_env_path"
+    else
+        sudo -n env VPN_PANEL_SECURE_CONFIG=/etc/vpn-panel/secure.json VPN_PANEL_INFRA_CONFIG="$infra" \
+          "$transport_renderer" "--env-file=$panel_env_path"
+    fi
+}
+
 stream_transport() {
     local container="$1"
     local stamp="$2"
@@ -475,14 +483,6 @@ mv -f \"\$candidate\" /data/server44-source.$stamp.json
 trap - EXIT INT TERM
 '"
     haos_ssh "docker exec '$container' sh -eu -c 'trap \"rm -f /data/server44-source.$stamp.json\" EXIT INT TERM; VALIDATOR_BIN=\"$validator\" \"$importer\" /data/server44-source.$stamp.json de-regional /data/singbox.json 23128 us-regional'"
-    render_transport() {
-        if [[ -n "${VPN_PANEL_SECURE_CONFIG:-}" ]]; then
-            "$transport_renderer" "--env-file=$panel_env_path" "$transport_renderer_source"
-        else
-            sudo -n env VPN_PANEL_SECURE_CONFIG=/etc/vpn-panel/secure.json \
-              "$transport_renderer" "--env-file=$panel_env_path" "$transport_renderer_source"
-        fi
-    }
     render_transport < <(haos_ssh "docker exec '$container' cat /data/singbox.json") | haos_ssh "docker exec -i '$container' sh -eu -c '
 umask 077
 candidate=/data/singbox.json.finland.$stamp

@@ -15,7 +15,7 @@ networking tools.
 
 ## Product components
 
-- **Panel and subscriptions:** TypeScript / Fastify, PostgreSQL, client profiles,
+- **Panel and subscriptions:** Rust, PostgreSQL, client profiles,
   endpoint health, routing policy and subscription formats.
 - **Native runtime:** a Rust workspace for network policy, DNS, Tailscale, native
   commands, desktop integration and platform adapters.

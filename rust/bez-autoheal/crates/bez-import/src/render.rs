@@ -3,10 +3,17 @@
 use crate::{Login, Security, Server, Transport};
 use serde_json::{json, Map, Value};
 
+const IMPORTED: &str = "import-";
+
 /// Everything but the name: two entries with one identity are one server.
 pub fn identity(server: &Server) -> String {
+    let encryption = server
+        .encryption
+        .as_ref()
+        .map(|value| format!("|{value}"))
+        .unwrap_or_default();
     format!(
-        "{}:{}|{:?}|{:?}|{:?}",
+        "{}:{}|{:?}|{:?}|{:?}{encryption}",
         server.address.to_ascii_lowercase(),
         server.port,
         server.login,
@@ -18,7 +25,12 @@ pub fn identity(server: &Server) -> String {
 /// Stays the same between downloads while the server itself does not change,
 /// so the person's own pick and the health history survive a refresh.
 pub fn tag(server: &Server) -> String {
-    format!("import-{}", fingerprint(&identity(server)))
+    format!("{IMPORTED}{}", fingerprint(&identity(server)))
+}
+
+/// Whether the server came from a subscription of another VPN.
+pub fn is_imported(tag: &str) -> bool {
+    tag.starts_with(IMPORTED)
 }
 
 /// FNV-1a: short, stable between versions and enough to tell entries apart.
@@ -64,7 +76,10 @@ pub fn xray_outbound(server: &Server) -> Option<Value> {
             "vless",
             vnext(object([
                 ("id", json!(id)),
-                ("encryption", json!("none")),
+                (
+                    "encryption",
+                    json!(server.encryption.as_deref().unwrap_or("none")),
+                ),
                 ("flow", json!(flow)),
             ])),
         ),
@@ -201,6 +216,9 @@ fn xray_stream(server: &Server) -> Value {
 }
 
 pub fn sing_box_outbound(server: &Server) -> Option<Value> {
+    if server.encryption.is_some() {
+        return None;
+    }
     let (kind, login) = match &server.login {
         Login::Vless { id, flow } => (
             "vless",

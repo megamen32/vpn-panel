@@ -19,7 +19,7 @@ fn toggle(api: &str, name: &str, on: bool) -> String {
         if on { "Disable" } else { "Enable" }
     )
 }
-fn dns(u: &Value, api: &str, base: &str) -> String {
+fn dns(u: &Value, api: &str, base: &str, host: &str) -> String {
     let links = u["smart_dns_client_id"]
         .as_str()
         .map(|id| {
@@ -27,15 +27,13 @@ fn dns(u: &Value, api: &str, base: &str) -> String {
                 "{base}/sub/{}/smart-dns.mobileconfig",
                 encoded(u["token"].as_str().unwrap_or_default(), false)
             );
-            // On a line of its own: the public copy has a shorter domain, and the
-            // formatter would lay the call out differently there.
-            let doh = format!("https://dns.example.com/dns-query/{id}");
+            let doh = format!("https://{host}/dns-query/{id}");
             format!(
                 "<p>{}</p>{}{}{}{}{}",
                 escape(id),
                 copy("Copy client ID", id),
                 copy("DoH", &doh),
-                copy("DoT", &format!("{id}.dns.example.com")),
+                copy("DoT", &format!("{id}.{host}")),
                 if u["token"].is_string() {
                     format!(
                         r#"<a class="btn" href="{}">Apple profile</a>{}"#,
@@ -315,7 +313,7 @@ pub fn detail(
         } else {
             String::new()
         },
-        dns(u, &api, base),
+        dns(u, &api, base, data["dnsHost"].as_str().unwrap_or_default()),
         happ(data, &api, provider),
         diagnostics(data, &api),
         action("/rotate-token", "Rotate subscription"),

@@ -1,5 +1,4 @@
 use super::*;
-use bez_platform::routing::*;
 use futures_util::future::join_all;
 use serde_json::json;
 use std::{
@@ -97,13 +96,7 @@ fn router(raw: &str, cfg: &Value, cache: &Value, policy: Option<dns::Policy>) ->
         .split(',')
         .filter(|s| !s.is_empty())
         .collect::<BTreeSet<_>>();
-    let local = policy.map(|p| {
-        compile_dns_routing_rules(&p.rules, RoutingCondition::InternalDns)
-            .into_iter()
-            .filter(|r| r.through.first() != Some(&RoutingTarget::Direct))
-            .map(|r| r.text)
-            .collect::<BTreeSet<_>>()
-    });
+    let local = policy.map(dns::Policy::router_domains);
     let missing = local
         .iter()
         .flatten()
@@ -145,8 +138,7 @@ fn render(cfg: &Value, status: Value) -> String {
     bez_panel_server::presentation::admin_page("BezVPN — Карта сети", "/admin/network", &html)
 }
 pub(in crate::sessions) async fn page(State(s): State<Store>) -> Result<Response, StatusCode> {
-    let file = std::env::var_os("VPN_PANEL_INFRA_CONFIG")
-        .unwrap_or_else(|| "/home/vpnuser/apps/vpn-panel/private/infrastructure.json".into());
+    let file = bez_panel_server::operator::path();
     let cfg: Value = serde_json::from_slice(&tokio::fs::read(file).await.map_err(|_| UNAVAILABLE)?)
         .map_err(|_| UNAVAILABLE)?;
     let net = &cfg["networkMap"];

@@ -1,0 +1,17 @@
+<div class="rule{locked}" data-routing-row data-id="{id}" data-domain="{text}" data-route="{route}" data-conditions="{conditions}" data-locked="{flag}" data-original="{original}">
+    <span class="rule-num" title="Номер строки. На выбор маршрута не влияет">{number}</span>
+    <div class="rule-domain">
+      <div class="rule-domain-box">
+        <span class="rule-domain-paint" aria-hidden="true"></span>
+        <input class="input rule-domain-input" data-field="text" value="{text}" spellcheck="false" autocomplete="off" title="{text}"{readonly} aria-label="Домен или набор">
+      </div>
+    </div>
+    <span class="rule-match">{matches}</span>
+    <span class="rule-route">{routes}</span>
+    <span class="rule-conds-cell">{chips}</span>
+    <span class="rule-actions">
+      <button type="button" class="rule-action" data-role="revert" title="Вернуть это правило к сохранённому виду" hidden><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+      {remove}
+    </span>
+    <p class="rule-summary"><span data-role="summary-text">{summary}</span>{badges}</p>
+  </div>

@@ -19,6 +19,7 @@ pub mod release;
 pub mod routing;
 pub mod search_path;
 pub mod server_name;
+pub mod site_choice;
 pub mod site_rules;
 pub mod smart_dns;
 pub mod support_report;

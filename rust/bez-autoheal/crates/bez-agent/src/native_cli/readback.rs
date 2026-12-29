@@ -242,36 +242,46 @@ pub(super) fn active_routes(
         })
         .take(27)
         .map(|tag| {
-            let role = policy
-                .as_ref()
-                .and_then(|policy| {
-                    bez_platform::policy::site_rules::site_group_preferences(policy, tag)
-                })
+            let group = policy.as_ref().and_then(|policy| {
+                bez_platform::policy::site_rules::site_group_preferences(policy, tag)
+            });
+            let role = group
                 .map(|group| group.name.clone())
                 .unwrap_or_else(|| "Main".into());
-            (tag.clone(), role)
+            let guard = group.and_then(|g| egress::tcp_guard(config, g).map(|target| (g, target)));
+            (tag.clone(), role, guard)
         })
         .collect::<Vec<_>>();
     // Each observed group retains the existing RPC/process deadline. Parallel
     // readback prevents a configurable group count multiplying API latency.
+    let evidence = &std::sync::OnceLock::new();
     std::thread::scope(|scope| {
         let jobs = groups
             .into_iter()
-            .map(|(tag, role)| {
+            .map(|(tag, role,guard)| {
                 let allowed = &allowed;
+                let engine = &engine;
                 let fallback = loaded.then(|| balancer_fallback(config, &tag)).flatten();
                 scope.spawn(move || {
-                    let endpoint = run(
+                    let target = guard.map_or(tag.as_str(), |(_,target)| target);
+                    let reply = run(
                         &engine_binary(root),
-                        &["api", "bi", "--server=127.0.0.1:28111", "--timeout=1", &tag],
+                        &["api", "bi", "--server=127.0.0.1:28111", "--timeout=1", target],
                         None,
                         2,
                     )
                     .ok()
-                    .filter(|result| result.status == 0)
-                    .and_then(|result| {
-                        effective_route(&result.stdout, fallback)
-                    })
+                    .filter(|result| result.status == 0);
+                    if let Some((group,guard_tag)) = guard {
+                        let choice = reply.and_then(|result| {
+                            let data = evidence.get_or_init(|| egress::guard_evidence(root,revision?).ok()).as_ref()?;
+                            if data["pid"] != engine.as_ref()?.1["childPid"] { return None; }
+                            egress::guard_choice(config,group,guard_tag,data,&result.stdout,egress::now_ms())
+                        });
+                        return Some(json!({"role":role,"group":tag,"tag":choice.as_ref().map(|c|&c.0),
+                            "verified":choice.is_some(),"source":"guard-tcp","country":choice.map(|c|c.1)}));
+                    }
+                    let endpoint = reply.and_then(|result| effective_route(&result.stdout, fallback))
                     .filter(|(endpoint, _)| allowed.contains(endpoint));
                     let source = endpoint.as_ref().map(|(_, source)| *source);
                     let endpoint = endpoint.map(|(endpoint, _)| endpoint);
@@ -283,16 +293,15 @@ pub(super) fn active_routes(
             .into_iter()
             .filter_map(|job| job.join().ok().flatten())
             .collect::<Vec<_>>();
-        // A fallback speaks for the engine checked before the readback; if
-        // another engine answered meanwhile, it may not be that engine's.
-        same_engine_routes(routes, generation == engine_generation(root))
+        same_engine_routes(routes, loaded && generation == engine_generation(root))
     })
 }
 pub(super) fn same_engine_routes(routes: Vec<Value>, same_engine: bool) -> Vec<Value> {
     routes
         .into_iter()
         .map(|mut route| {
-            if !same_engine && route["source"] == "fallback" {
+            if !same_engine {
+                route["country"] = Value::Null;
                 route["tag"] = Value::Null;
                 route["source"] = Value::Null;
                 route["verified"] = json!(false);
@@ -361,7 +370,7 @@ pub(super) fn snapshot_base(root: &Path) -> Result<Value> {
     let routes = active_routes(root, &runtime, revision.as_deref(), reading.running);
     let active = routes
         .iter()
-        .find(|r| r["role"] == "Main")
+        .find(|r| r["role"] == "Main" && r["verified"] == true)
         .and_then(|r| r["tag"].as_str())
         .map(str::to_owned);
     let nodes = route_catalog::candidate_rows(root, &base, candidates(&base));

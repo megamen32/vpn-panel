@@ -27,19 +27,6 @@ export function sameToken(given: string, expected: string): boolean {
 }
 
 /**
- * The token of an installer request.
- *
- * A client that installs itself needs a credential, and the credential is
- * the one that identifies the client. An anonymous visitor gets none, so
- * the installer hands out no working configuration to the internet.
- */
-export function clientTokenFromRequest(request: { query?: unknown; headers: Record<string, string | string[] | undefined> }): string | null {
-  const query = (request.query ?? {}) as { token?: unknown };
-  if (typeof query.token === "string" && query.token.trim()) return query.token.trim();
-  return bearerToken(request.headers);
-}
-
-/**
  * Resolve the client a token belongs to.
  *
  * The capability token of the panel serves the fixed rootless profile, and a
@@ -68,21 +55,4 @@ export async function clientTokenValid(pool: DbPool, token: string): Promise<boo
   if (!token) return false;
   if (sameToken(token, MACOS_CONFIG_TOKEN)) return true;
   return (await bundleByToken(pool, token)) !== null;
-}
-
-/** Authenticate a heartbeat without reading or ranking the whole endpoint catalog. */
-export async function accountIdForClientToken(pool: DbPool, token: string): Promise<string | null> {
-  if (!token) return null;
-  if (sameToken(token, MACOS_CONFIG_TOKEN)) {
-    return (await accountForLogin(pool, FIXED_CLIENT_LOGIN, "user"))?.id ?? null;
-  }
-  const result = await pool.query<{ account_id: string }>(
-    `select a.id::text as account_id
-     from subscription_tokens st
-     join vpn_clients vc on vc.id = st.client_id
-     join accounts a on a.id = vc.account_id
-     where st.token = $1 and st.enabled and vc.enabled and a.enabled`,
-    [token],
-  );
-  return result.rows[0]?.account_id ?? null;
 }

@@ -1,0 +1,83 @@
+<section class="hero">
+         <div><a href="/admin">← Administration</a><h1>Router DPI desync</h1>
+         <p class="muted">Live control of the zapret DPI desync on the OpenWrt router.</p></div>
+       </section>
+       {notice}
+       <section class="grid">
+         <article class="card">
+           <div class="card-header"><h3>Live state</h3>
+             <span class="tag {tag}">{state}</span></div>
+           <table style="width:100%;border-collapse:collapse;font-size:13px">
+             <tbody>
+               <tr><td>zapret service</td><td>{service}</td></tr>
+               <tr><td>nfqws pid</td><td>{pid}</td></tr>
+               <tr><td>nft destination rule</td><td><code>{rule}</code></td></tr>
+               <tr><td>scope set</td><td><code>{set}</code> — {count} addresses</td></tr>
+               <tr><td>scope mode</td><td>{plan}</td></tr>
+               <tr><td>list used by the running nfqws</td><td><code>{list}</code></td></tr>
+               <tr><td>change since last refresh</td><td>{change}</td></tr>
+               <tr><td>scope age</td><td><span class="tag {stale}">{age}</span></td></tr>
+               <tr><td>checked at</td><td>{checked}</td></tr>
+               {job}
+             </tbody>
+           </table>
+           <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
+             <form method="post" action="/api/admin/router/desync/action">
+               <input type="hidden" name="action" value="start">
+               <button class="btn btn-primary" type="submit" {start}>Enable desync</button>
+             </form>
+             <form method="post" action="/api/admin/router/desync/action">
+               <input type="hidden" name="action" value="stop">
+               <button class="btn btn-warning" type="submit" {stop}>Disable desync</button>
+             </form>
+             <form method="post" action="/api/admin/router/desync/action">
+               <input type="hidden" name="action" value="reload">
+               <button class="btn" type="submit">Restart zapret</button>
+             </form>
+             <form method="post" action="/api/admin/router/desync/action">
+               <input type="hidden" name="action" value="refresh">
+               <button class="btn" type="submit">Refresh address list now</button>
+             </form>
+           </div>
+           <p class="muted" style="font-size:12px;margin-top:10px">Disabling the desync stops zapret on the router: the nfqueue rule goes away with it, so no traffic is queued without a listener. A refresh rebuilds the scope set and restarts zapret, so the desync drops out for a couple of seconds.</p>
+         </article>
+         <article class="card">
+           <div class="card-header"><h3>Scope</h3>
+             <span class="tag tag-info">{domains} domains</span></div>
+           <p style="font-size:12px;color:var(--text-muted)">The desync is applied to these domains only. A domain belongs here when the network really blocks it — desyncing a domain that works without it only adds latency to it and to everything that shares its addresses.</p>
+           <form method="post" action="/api/admin/router/desync/scope">
+             <textarea name="domains" rows="8" style="width:100%;font-family:var(--font-mono);font-size:12px" placeholder="one domain per line">{scope}</textarea>
+             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
+               <button class="btn btn-primary" type="submit">Save scope and refresh</button>
+               <span class="muted" style="font-size:12px;align-self:center">{source}</span>
+             </div>
+           </form>
+           <p class="muted" style="font-size:12px;margin-top:10px">Saving writes the list to the router and refreshes the resolved addresses in the background. A stopped desync stays stopped.</p>
+         </article>
+         <article class="card">
+           <div class="card-header"><h3>Scope sources</h3>
+             <span class="tag">{files} files</span></div>
+           <p style="font-size:12px;color:var(--text-muted)">Where the scope comes from and how old it is. The resolved service addresses rotate (anycast), so a stale list silently loses coverage — refresh when the age grows.</p>
+           <table style="width:100%;border-collapse:collapse;font-size:13px">
+             <thead><tr><th align="left">file</th><th align="left">size</th><th align="left">updated</th></tr></thead>
+             <tbody>
+               {file_rows}
+             </tbody>
+           </table>
+         </article>
+         <article class="card">
+           <div class="card-header"><h3>Protected scope</h3>
+             <span class="tag">{services} services</span></div>
+           <p style="font-size:12px;color:var(--text-muted)">What is protected right now: the addresses in scope, the source that produced them, and how old the list is.</p>
+           <table style="width:100%;border-collapse:collapse;font-size:13px">
+             <thead><tr><th align="left">service</th><th align="left">source</th><th align="left">domains</th><th align="left">addresses</th></tr></thead>
+             <tbody>
+               {edge}
+               {rows}
+               {telegram}
+               {empty}
+             </tbody>
+           </table>
+           <p class="muted" style="font-size:12px;margin-top:10px">The per-service addresses are resolved live on the router through a public resolver; the scope set itself holds the aggregated prefixes that cover them.</p>
+         </article>
+       </section>

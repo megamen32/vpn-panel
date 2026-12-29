@@ -223,6 +223,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
+    if args.apply and PATHS["secure"].is_symlink():
+        raise SystemExit("Legacy writer disabled for linked secure config")
     require(os.geteuid() == 0, "root required")
     original_bytes = {name: path.read_bytes() for name, path in PATHS.items()}
     original = {name: json.loads(raw) for name, raw in original_bytes.items()}

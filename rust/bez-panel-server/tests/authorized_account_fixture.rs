@@ -254,6 +254,7 @@ fn prepare(case: &Value) -> Result<Prepared<'_>, ()> {
                 .map_err(|_| ())?,
             label: AccountDnsLabel::parse(case["dns"]["label"].as_str().ok_or(())?)
                 .map_err(|_| ())?,
+            host: "dns.example.com",
         },
         _ => return Err(()),
     };

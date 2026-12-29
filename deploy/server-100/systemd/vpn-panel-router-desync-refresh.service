@@ -10,14 +10,13 @@ User=vpnuser
 Group=vpnuser
 WorkingDirectory=/home/vpnuser/apps/vpn-panel
 EnvironmentFile=/home/vpnuser/apps/vpn-panel/.env
-Environment=NODE_ENV=production
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 # The router is reached over the SSH alias of the panel host.
 Environment=VPN_PANEL_ROUTER_HOST=router
 UMask=0027
 ExecStartPre=/usr/bin/install -d -m 0750 /home/vpnuser/apps/vpn-panel/data
 ExecStartPre=/usr/bin/install -d -m 0750 /home/vpnuser/apps/vpn-panel/logs/router-desync
-ExecStart=/usr/local/bin/node /home/vpnuser/apps/vpn-panel/dist/cli/refresh-router-desync-list.js
+ExecStart=/usr/local/lib/vpn-panel/bez-panel-server refresh-router-desync-list
 # The router-side resolver needs about three minutes, the per-service view a
 # bit more.
 TimeoutStartSec=30min

@@ -7,6 +7,10 @@ use crate::browser_recovery::{
 };
 use bez_platform::policy::site_rules::{SiteHost, SiteRoute};
 
+mod site;
+#[cfg(unix)]
+mod voice;
+
 fn readiness(
     root: &Path,
     browser_ingress: Option<&BrowserIngress>,
@@ -194,6 +198,10 @@ pub(super) fn request(action: &Action) -> Reply {
     let result = (|| -> Result<Reply> {
         let root = state_dir()?;
         match action {
+            #[cfg(unix)]
+            Action::Voice(input) if cfg!(target_os = "macos") => voice::apply(&root, input),
+            Action::Voice(_) => Ok(Reply::new(Status::Unsupported)),
+            Action::Site { host, choice } => site::apply(&root, host, *choice),
             Action::Status { browser_ingress } => {
                 if configuration::heal_transaction_pending(&root) {
                     let Some(_lock) = RuntimeLock::try_acquire(&root)? else {

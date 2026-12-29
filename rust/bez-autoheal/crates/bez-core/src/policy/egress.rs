@@ -152,7 +152,7 @@ pub fn parse_trace(text: &str) -> Result<ObservedEgress, String> {
         country: country.ok_or("missing egress country")?,
     })
 }
-fn public_ip(ip: IpAddr) -> bool {
+pub(super) fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
@@ -214,9 +214,55 @@ pub fn admit(
         Admission::Allowed
     }
 }
+/// The verdict of a group's own guard. Without a guard only the facts count.
+pub fn admit_guard(
+    observation: Option<&ObservedEgress>,
+    guard: Option<&super::site_rules::SiteEgressGuard>,
+    checked_at: u64,
+    now: u64,
+    max_age_ms: u64,
+) -> Admission {
+    let countries = guard.map_or(&[][..], |guard| &guard.deny_countries);
+    let ips = guard.map_or(&[][..], |guard| &guard.deny_ips);
+    let verdict = admit(
+        observation,
+        countries,
+        ips,
+        checked_at,
+        now,
+        max_age_ms,
+        true,
+    );
+    let elsewhere = guard.zip(observation).is_some_and(|(guard, seen)| {
+        !guard.allow_countries.is_empty() && !guard.allow_countries.contains(&seen.country)
+    });
+    if verdict == Admission::Allowed && elsewhere {
+        Admission::Denied
+    } else {
+        verdict
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_allowed_country_denies_every_other_and_never_the_unknown() {
+        let guard: super::super::site_rules::SiteEgressGuard = serde_json::from_value(
+            serde_json::json!({"allowCountries":["us"],"denyCountries":[],"unknown":"block"}),
+        )
+        .unwrap();
+        let verdict = |country: Option<&str>| {
+            let seen = country.map(|country| ObservedEgress {
+                ip: "8.8.8.8".parse().unwrap(),
+                country: country.into(),
+            });
+            admit_guard(seen.as_ref(), Some(&guard), 5, 6, 100)
+        };
+        assert_eq!(verdict(Some("US")), Admission::Allowed);
+        assert_eq!(verdict(Some("DE")), Admission::Denied);
+        assert_eq!(verdict(Some("XX")), Admission::Unknown);
+        assert_eq!(verdict(None), Admission::Unknown);
+    }
     #[test]
     fn trace_requires_unambiguous_public_ip_and_country_not_colo() {
         let v = parse_trace("ip=8.8.8.8\nloc=US\ncolo=DME\n").unwrap();

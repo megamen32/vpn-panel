@@ -11,6 +11,8 @@ mod settings;
 mod switch;
 #[path = "tailscale.rs"]
 mod tailscale;
+#[path = "voice.rs"]
+mod voice;
 use super::model::{
     primary_dns_applied, restore_managed_hosts, split_managed_hosts, valid_service, HealthSettings,
     PendingActivation, DNS_PORT,
@@ -125,6 +127,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
                 | "sync-hosts"
                 | "health"
                 | "health-config"
+                | "voice"
                 | "hosts-vpn2"
                 | "hosts-vusa"
                 | "hosts-fin"
@@ -180,7 +183,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     }
     let input = if matches!(
         action.as_str(),
-        "on" | "service-on" | "service-off" | "health-config" | "vpn-on"
+        "on" | "service-on" | "service-off" | "health-config" | "vpn-on" | "voice"
     ) {
         let mut bytes = Vec::new();
         std::io::stdin()
@@ -206,9 +209,21 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     } else {
         None
     };
-    let Some(_lock) = acquire_lock(action == "health")? else {
+    let Some(_lock) = acquire_lock(matches!(action.as_str(), "health" | "voice"))? else {
+        if action == "voice" {
+            println!("busy");
+        }
         return Ok(0);
     };
+    if action == "voice" {
+        context.cancellation()?;
+        voice::apply(&input)?;
+        println!(
+            "{}",
+            json!({"version":1,"ips":input["ips"],"port":input["port"]})
+        );
+        return Ok(0);
+    }
     let recovery = context
         .recover_fallback()
         .and_then(|_| context.recover_hosts())

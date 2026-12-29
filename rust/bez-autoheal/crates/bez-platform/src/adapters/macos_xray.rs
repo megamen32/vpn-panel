@@ -324,6 +324,70 @@ pub fn prepare_native_tun_config(
     Ok((bytes, port))
 }
 
+/// Compile from the unmodified Smart engine on every candidate replacement.
+/// The helper must install only these host routes, never the full VPN split default.
+pub fn prepare_smart_tun(
+    source: &[u8],
+    physical: &str,
+    candidates: &Value,
+    protected: &[std::net::Ipv4Addr],
+) -> Result<(Vec<u8>, u16, Vec<String>), String> {
+    use crate::smart_dns::{install_voice, validated_voice_hosts};
+    use serde_json::json;
+    let hosts = validated_voice_hosts(candidates).map_err(|e| e.to_string())?;
+    let (bytes, port) = prepare_native_tun_config(source, physical).map_err(|e| e.to_string())?;
+    let mut engine: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let mut routes = vec!["203.0.113.1/32".to_owned()];
+    for host in hosts {
+        let route = format!("{host}/32");
+        if protected.contains(&host) || routes.contains(&route) {
+            return Err("protected or duplicate Smart host".into());
+        }
+        routes.push(route);
+    }
+    let rules = engine["routing"]["rules"]
+        .as_array_mut()
+        .ok_or("missing Smart rules")?;
+    rules.retain(|r| {
+        !matches!(
+            r["ruleTag"].as_str(),
+            Some("bez-voice-udp" | "bez-voice-tcp")
+        )
+    });
+    if routes.len() > 1 {
+        let guard = rules
+            .iter()
+            .find(|r| {
+                r["domain"]
+                    .as_array()
+                    .is_some_and(|ds| ds.iter().any(|d| d == "domain:claude.ai"))
+                    && r["balancerTag"] == "bez-egress-guard-claude"
+            })
+            .and_then(|r| r["balancerTag"].as_str())
+            .ok_or("missing Claude guard")?
+            .to_owned();
+        if !engine["routing"]["balancers"]
+            .as_array()
+            .is_some_and(|bs| bs.iter().any(|b| b["tag"] == guard))
+        {
+            return Err("unknown Claude guard".into());
+        }
+        install_voice(&mut engine, candidates, &guard).map_err(|e| e.to_string())?;
+        // Preserve literal destinations even when a media connection has TLS SNI.
+        let tun = engine["inbounds"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        tun["sniffing"]["ipsExcluded"] = json!(candidates);
+    }
+    Ok((
+        serde_json::to_vec(&engine).map_err(|e| e.to_string())?,
+        port,
+        routes,
+    ))
+}
+
 pub fn bind_native_tun_name(source: &[u8], name: &str) -> Result<Vec<u8>, MacosXrayError> {
     if !is_utun_name(name) {
         return Err(MacosXrayError::InvalidPlan("invalid kernel TUN name"));

@@ -70,7 +70,7 @@ test("mobile relay aliases remain available for diagnostics but not public subsc
 });
 
 test("regional relay migration creates Safari mobile variants on the stable primary ingress", async () => {
-  const { transformSecure } = await import("../src/cli/migrate-regional-relays.js");
+  const { transformSecure } = await import("./fixtures/relay-projection.js");
   const template = { address: "example.invalid", port: 443, public_key: "public", short_id: "short" };
   const raw = {
     nodes: [

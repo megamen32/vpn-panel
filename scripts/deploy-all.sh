@@ -92,19 +92,35 @@ load_vpn2_proxy_credentials() {
 }
 
 # ─── Step 1: Regenerate canonical configs ───────────────────────────────
-regenerate_canonical() {
+panel_cli() (
+  cd "$PANEL_DIR"
+  export VPN_PANEL_INFRA_CONFIG="${VPN_PANEL_INFRA_CONFIG:-$PANEL_DIR/private/infrastructure.json}"
+  local bin="${BEZ_PANEL_BIN:-/usr/local/lib/vpn-panel/bez-panel-server}"
+  case "$1:$2" in
+    render-test-plan:*|render-deploy:de|render-deploy:us|render-deploy:server44|render-deploy:server88)
+      if [[ ! -r "${VPN_PANEL_SECURE_CONFIG:-/etc/vpn-panel/secure.json}" || ! -r "${VPN_PANEL_INFRA_CONFIG:-private/infrastructure.json}" ]]; then
+        sudo -n --preserve-env=DATABASE_URL,VPN_PANEL_SECURE_CONFIG,VPN_PANEL_INFRA_CONFIG,VPN_PANEL_SERVICE_CATALOG_ACTIVE_PROJECTION,TELEGRAM_BASE_CONFIG,TELEGRAM_TPROXY_ENABLE "$bin" "$@"
+        return
+      fi ;;
+  esac
+  "$bin" "$@"
+)
+
+regenerate_canonical() (
   log "Regenerating canonical configs from panel + extras..."
+  stage="$(mktemp -d)"
+  trap 'rm -rf "$stage"' EXIT
 
   # Telegram transparent lane is intentionally validation-only in this stage.
   # The candidate describes the IP-set and TPROXY/rollback prerequisites but
   # never edits server-88, router, kernel policy, or any live dataplane.
   log "  Telegram transparent lane: validating dry-run contract..."
-  (cd "$PANEL_DIR" && npm run validate:telegram-lane > /tmp/telegram-transparent-lane-validation.json 2>>"$LOG_DIR/gen.err")
-  (cd "$PANEL_DIR" && npm run render:telegram-lane-candidate > /tmp/telegram-transparent-lane-xray-candidate.json 2>>"$LOG_DIR/gen.err")
+  panel_cli render-deploy telegram-validation > "$stage/telegram-transparent-lane-validation.json" 2>>"$LOG_DIR/gen.err"
+  panel_cli render-deploy telegram-candidate > "$stage/telegram-transparent-lane-xray-candidate.json" 2>>"$LOG_DIR/gen.err"
   log "  Telegram transparent lane: validation-only (no live target)"
 
   log "  test plan: rendering enabled endpoint catalog..."
-  (cd "$PANEL_DIR" && sudo env DATABASE_URL="$DATABASE_URL" "$PANEL_DIR/node_modules/.bin/tsx" src/cli/render-vpn-test-plan.ts > /tmp/test-plan-render.log 2>>"$LOG_DIR/gen.err")
+  panel_cli render-test-plan "${VPN_TEST_PLAN:-$PANEL_DIR/vpn-testing/test-plan.json}" "$PANEL_DIR/vpn-testing/test-plan.json" > "$stage/test-plan-render.log" 2>>"$LOG_DIR/gen.err"
   if [ $? -ne 0 ]; then
     log "  ERROR: VPN test plan generation failed:"
     cat "$LOG_DIR/gen.err" | tail -10 | tee -a "$LOG_DIR/deploy.log"
@@ -113,7 +129,7 @@ regenerate_canonical() {
 
   # vpn2 Xray: de-server config from panel + auth proxy inbounds
   log "  vpn2: generating de-server config from panel..."
-  (cd "$PANEL_DIR" && sudo env DATABASE_URL="$DATABASE_URL" "$PANEL_DIR/node_modules/.bin/tsx" src/cli/_gen-de-config.ts > /tmp/de-config-new.json 2>"$LOG_DIR/gen.err")
+  panel_cli render-deploy de > "$stage/de-config-new.json" 2>"$LOG_DIR/gen.err"
   if [ $? -ne 0 ]; then
     log "  ERROR: panel de-server config generation failed:"
     cat "$LOG_DIR/gen.err" | head -10 | tee -a "$LOG_DIR/deploy.log"
@@ -124,7 +140,7 @@ regenerate_canonical() {
   load_vpn2_proxy_credentials
   python3 - <<PYEOF
 import json, os
-with open('/tmp/de-config-new.json') as f:
+with open("$stage/de-config-new.json") as f:
     c = json.load(f)
 proxy_user = os.environ['VPN2_PROXY_USER']
 proxy_password = os.environ['VPN2_PROXY_PASSWORD']
@@ -183,40 +199,40 @@ PYEOF
 
   # vusa Xray: us-server config from panel
   log "  vusa: generating us-server config from panel..."
-  (cd "$PANEL_DIR" && sudo env DATABASE_URL="$DATABASE_URL" "$PANEL_DIR/node_modules/.bin/tsx" src/cli/_gen-us-config.ts > /tmp/us-config-new.json 2>>"$LOG_DIR/gen.err")
+  panel_cli render-deploy us > "$stage/us-config-new.json" 2>>"$LOG_DIR/gen.err"
   if [ $? -ne 0 ]; then
     log "  ERROR: panel us-server config generation failed:"
     cat "$LOG_DIR/gen.err" | tail -10 | tee -a "$LOG_DIR/deploy.log"
     return 1
   fi
-  cp /tmp/us-config-new.json "$DEPLOY_DIR/vusa/xray/config.json"
+  cp "$stage/us-config-new.json" "$DEPLOY_DIR/vusa/xray/config.json"
   log "  vusa xray config: regenerated from panel"
 
   # server-88 keeps its LAN inbounds/static DE routes, but receives the same
   # secret-backed US transport pool as the regional relay on every deploy.
   log "  server-88: generating US leastPing lane from regional relay config..."
-  (cd "$PANEL_DIR" && sudo env DATABASE_URL="$DATABASE_URL" "$PANEL_DIR/node_modules/.bin/tsx" src/cli/_gen-server88-config.ts > /tmp/server88-config-new.json 2>>"$LOG_DIR/gen.err")
+  panel_cli render-deploy server88 > "$stage/server88-config-new.json" 2>>"$LOG_DIR/gen.err"
   if [ $? -ne 0 ]; then
     log "  ERROR: server-88 config generation failed:"
     cat "$LOG_DIR/gen.err" | tail -10 | tee -a "$LOG_DIR/deploy.log"
     return 1
   fi
-  cp /tmp/server88-config-new.json "$DEPLOY_DIR/server-88/xray/config.json"
+  cp "$stage/server88-config-new.json" "$DEPLOY_DIR/server-88/xray/config.json"
   log "  server-88 xray config: regenerated with US leastPing pool"
 
   # server-44 sing-box must consume the same enabled endpoint catalog.
   log "  server-44: generating sing-box regional LAN config from panel..."
-  (cd "$PANEL_DIR" && sudo env DATABASE_URL="$DATABASE_URL" "$PANEL_DIR/node_modules/.bin/tsx" src/cli/_gen-server44-config.ts > /tmp/server44-config-new.json 2>>"$LOG_DIR/gen.err")
+  panel_cli render-deploy server44 > "$stage/server44-config-new.json" 2>>"$LOG_DIR/gen.err"
   if [ $? -ne 0 ]; then
     log "  ERROR: server-44 config generation failed:"
     cat "$LOG_DIR/gen.err" | tail -10 | tee -a "$LOG_DIR/deploy.log"
     return 1
   fi
-  cp /tmp/server44-config-new.json "$DEPLOY_DIR/server-44/sing-box/config.json"
+  cp "$stage/server44-config-new.json" "$DEPLOY_DIR/server-44/sing-box/config.json"
   log "  server-44 sing-box config: regenerated from enabled endpoint catalog"
 
   log "  router: using committed config"
-}
+)
 
 if $FROZEN; then
   log "FROZEN: skipping all canonical regeneration"
@@ -572,7 +588,7 @@ deploy_router_dns() {
   STAGE="/tmp/vpn-panel-router-dns-$$-$RANDOM"
 
   log "  Rendering canonical policy into OpenWrt rebind exceptions..."
-  (cd "$PANEL_DIR" && "$PANEL_DIR/node_modules/.bin/tsx" src/cli/render-openwrt-smart-dns.ts --output "$RULES_FILE")
+  panel_cli render-deploy router-domains > "$RULES_FILE"
   sh -n "$SMART_DNS_SCRIPT"
   sh -n "$POOL_SCRIPT"
   ssh -o BatchMode=yes "$REMOTE" "umask 077; mkdir '$STAGE'"
@@ -612,7 +628,7 @@ deploy_router() {
   RULES_FILE="$(mktemp)"
 
   log "  Uploading and validating candidates..."
-  (cd "$PANEL_DIR" && "$PANEL_DIR/node_modules/.bin/tsx" src/cli/render-openwrt-smart-dns.ts --output "$RULES_FILE")
+  panel_cli render-deploy router-domains > "$RULES_FILE"
   sh -n "$SMART_DNS_SCRIPT"
   scp -o StrictHostKeyChecking=accept-new "$CFG" "$REMOTE:/tmp/haproxy.new.cfg"
   scp -o StrictHostKeyChecking=accept-new "$SMART_DNS_SCRIPT" "$REMOTE:/tmp/configure-smart-dns.sh"

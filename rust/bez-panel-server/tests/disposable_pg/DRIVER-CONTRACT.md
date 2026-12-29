@@ -1,8 +1,7 @@
 # Plain-subscription primary pool driver contract
 
 The driver port is not exported or mounted. It specializes the injected
-token store without selecting a pool, adding dependencies, or changing the
-Fastify path. Psql is a disposable test driver only and is not acceptable
+token store with a caller-provided pool. Psql is a disposable test driver only and is not acceptable
 as a production bridge.
 
 1. Select the eligible joined row with the exact existing parameterized

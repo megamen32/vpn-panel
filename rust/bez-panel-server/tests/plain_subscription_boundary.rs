@@ -251,7 +251,7 @@ async fn fixture_get(Path(key): Path<String>, State(ports): State<Fixture>) -> R
 }
 
 #[tokio::test]
-async fn fixture_get_matches_fastify_bytes_and_effect_order() {
+async fn fixture_get_matches_contract_bytes_and_effect_order() {
     let contract: Value =
         serde_json::from_str(include_str!("plain-subscription-contract.json")).unwrap();
     let endpoints = contract["endpoints"]

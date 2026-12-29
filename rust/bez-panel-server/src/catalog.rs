@@ -54,7 +54,7 @@ enum Route {
         fallback: String,
     },
 }
-fn timestamp(s: &str) -> Result<i64> {
+pub(super) fn timestamp(s: &str) -> Result<i64> {
     DateTime::parse_from_rfc3339(s)
         .or_else(|_| DateTime::parse_from_rfc3339(&format!("{s}T00:00:00Z")))
         .map(|d| d.timestamp_millis())
@@ -71,7 +71,10 @@ fn valid_domain(s: &str) -> bool {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
 }
-fn validate(doc: &Value, targets: &Targets) -> Result<Draft> {
+pub(super) fn valid_draft(doc: &Value) -> bool {
+    parse_draft(doc).is_ok()
+}
+fn parse_draft(doc: &Value) -> Result<Draft> {
     let d: Draft = serde_json::from_value(doc.clone()).map_err(|_| BAD)?;
     timestamp(&d.updated_at)?;
     if d.schema_version != 2 || d.description.trim().is_empty() {
@@ -110,6 +113,14 @@ fn validate(doc: &Value, targets: &Targets) -> Result<Draft> {
             {
                 return Err(BAD);
             }
+        }
+    }
+    Ok(d)
+}
+fn validate(doc: &Value, targets: &Targets) -> Result<Draft> {
+    let d = parse_draft(doc)?;
+    for s in &d.services {
+        if let Route::Pool { ids, .. } = &s.route_to {
             for id in ids {
                 let cap = targets.get(id).ok_or(BAD)?;
                 if (s.work_in != "lan-only" && cap["publicDnsEdge"] != true)
@@ -186,7 +197,7 @@ fn plan(d: &Draft, targets: &Targets, active: &str) -> Value {
     let ready = diagnostics.is_empty();
     json!({"schemaVersion":1,"draftRevision":d.updated_at,"activePublicDnsEdgeId":active,"status":if ready{"ready"}else{"blocked"},"routeCount":if ready{count}else{0},"diagnostics":diagnostics.into_iter().map(|(_,v)|v).collect::<Vec<_>>()})
 }
-fn legacy(v: Value) -> Result<Value> {
+pub(super) fn legacy(v: Value) -> Result<Value> {
     let services = v["services"]
         .as_array()
         .ok_or(BAD)?
@@ -223,7 +234,7 @@ fn legacy(v: Value) -> Result<Value> {
         json!({"schemaVersion":2,"description":v["description"],"updatedAt":v["updatedAt"],"services":services}),
     )
 }
-fn path(key: &str, default: &str) -> PathBuf {
+pub(super) fn path(key: &str, default: &str) -> PathBuf {
     std::env::var_os(key).map(PathBuf::from).unwrap_or_else(|| {
         let plan = std::env::var_os("VPN_PANEL_TEST_PLAN")
             .map(PathBuf::from)
@@ -234,7 +245,7 @@ fn path(key: &str, default: &str) -> PathBuf {
             .join(default)
     })
 }
-async fn load(path: &Path) -> Result<Option<Value>> {
+pub(super) async fn load(path: &Path) -> Result<Option<Value>> {
     match tokio::fs::read(path).await {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
@@ -243,7 +254,7 @@ async fn load(path: &Path) -> Result<Option<Value>> {
         _ => Err(UNAVAILABLE),
     }
 }
-fn draft_path() -> PathBuf {
+pub(super) fn draft_path() -> PathBuf {
     path("VPN_PANEL_SERVICE_CATALOG", "data/service-catalog.json")
 }
 async fn read(file: &Path) -> Result<(Value, Targets, String)> {

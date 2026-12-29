@@ -60,7 +60,10 @@ pub(crate) fn smart_dns_on(root: &Path, service: Option<&str>) -> Result<()> {
     }
     ensure_daemon(root)?;
     let rules = configuration::chosen_sites(root)?;
-    let request = json!({"service":service.unwrap_or(""),"socksPort":DesktopSnapshot::read(root)?.socks_port,"rules":rules});
+    let engine: Value =
+        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
+    let request = json!({"service":service.unwrap_or(""),"socksPort":DesktopSnapshot::read(root)?.socks_port,"rules":rules,
+        "voicePort":bez_core::policy::smart_dns::voice_port(&engine),"claudeVoice":bez_core::policy::smart_dns::voice_hosts(&engine)});
     // Compile once natively before giving any effect authority to the helper.
     bez_platform::policy::smart_dns::compile_smart_dns_config(
         &request,

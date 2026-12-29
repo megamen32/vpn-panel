@@ -41,3 +41,10 @@ test("one country is forbidden and allowed without touching the others", () => {
   const networks = { id: "a", egressGuard: { denyCountries: ["RU"], denyIps: ["203.0.113.0/24"], unknown: "block" } };
   assert.deepEqual(plain(groupWithCountry(networks, "RU", false)).egressGuard, { denyCountries: [], denyIps: ["203.0.113.0/24"], unknown: "block" });
 });
+
+test("a group of one country keeps its condition and says why it is closed", () => {
+  const only = { id: "only-us", egressGuard: { allowCountries: ["US"], denyCountries: ["RU"], unknown: "block" } };
+  assert.deepEqual(plain(groupWithCountry(only, "RU", false)).egressGuard, { allowCountries: ["US"], denyCountries: [], unknown: "block" });
+  const egress = { guard: { groups: [{ id: "only-us", state: "blocked", reason: "observed-egress-denied" }] } };
+  assert.match(groupExit(only, egress, []).text, /не в нужной стране/);
+});

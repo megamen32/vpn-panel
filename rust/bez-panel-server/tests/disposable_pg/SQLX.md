@@ -3,7 +3,7 @@
 The feature subscription-pg-sqlx adds a driver adapter only. It accepts an
 already configured primary PgPool, issues the exact enabled-join and touch
 with bound parameters, and delegates endpoint ordering to the existing scope
-policy. The default Rust server and Fastify routes are unchanged. No
+policy. No
 production process spawns psql. The tests use it only to seed a private
 disposable PostgreSQL 18 instance, reachable by an isolated Unix socket.
 

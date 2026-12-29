@@ -80,10 +80,9 @@ export async function compiledVersion(root) {
   return version;
 }
 
-/** Importing server.js validates its complete module graph without listening. */
+/** Import packaged Node features without depending on the retired panel server. */
 export function preflightModules(root, { envFile } = {}) {
   const imports = [
-    "dist/server.js",
     "dist/openai-lan-policy.js",
     "dist/macos-installer.js",
     "dist/windows-installer.js",

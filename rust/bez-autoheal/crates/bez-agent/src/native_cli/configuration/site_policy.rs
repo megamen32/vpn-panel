@@ -235,6 +235,15 @@ pub(in crate::native_cli) fn write_site_policy(root: &Path, desired: &Value) -> 
             continue;
         }
         let Some(value) = after.get(&id) else {
+            // A country chosen for a site is taken back whole: nothing
+            // recommends it, and the site returns to its former route.
+            if bez_core::policy::site_choice::is_country_group(&id) {
+                local["groupOverrides"]
+                    .as_object_mut()
+                    .ok_or("invalid group overrides")?
+                    .remove(&id);
+                continue;
+            }
             // Keep the removed scope as a tombstone so refresh cannot revive
             // it and its former domains continue through the main proxy.
             if let Some(removed) = before.get(&id) {
@@ -393,6 +402,14 @@ pub(in crate::native_cli) fn policy_sync(root: &Path) -> Result<String> {
     super::route_catalog::sync_from_policy(root, &value, revision.as_deref())?;
     super::route_catalog::sync_endpoint_labels(root, &value);
     super::tailscale::sync_gateway_policy(root, &value)?;
+    apply_recommendations(root, &value, refresh_routes)
+}
+
+pub(super) fn apply_recommendations(
+    root: &Path,
+    value: &Value,
+    refresh: impl FnOnce(&Path) -> Result<String>,
+) -> Result<String> {
     let Some(next) = value.get("bezRecommendations").filter(|v| !v.is_null()) else {
         return Ok("BezVPN: рекомендации актуальны\n".into());
     };
@@ -423,8 +440,24 @@ pub(in crate::native_cli) fn policy_sync(root: &Path) -> Result<String> {
     if new_version < old_version {
         return Ok("BezVPN: сохранены более новые рекомендации\n".into());
     }
+    // Domain membership alone cannot reveal a stale exact selector.
+    let runtime = optional_json(&root.join("config.json"), json!({}))?;
+    let stale_sites = runtime["routing"]["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|rule| {
+            rule["balancerTag"] == "bez-ai-us"
+                && rule.get("inboundTag").is_none()
+                && rule["domain"]
+                    .as_array()
+                    .is_some_and(|d| d.contains(&json!("full:chatgpt.site")))
+        });
     if new_version == old_version {
         if *next == old {
+            if stale_sites {
+                refresh(root)?;
+            }
             return Ok("BezVPN: рекомендации актуальны\n".into());
         }
         if !(old["schema"] == 1 && next["schema"] == 2) {
@@ -441,8 +474,8 @@ pub(in crate::native_cli) fn policy_sync(root: &Path) -> Result<String> {
             &serde_json::to_vec(next)?,
         )?;
         let current = merged_site_policy(root)?;
-        if previous != current {
-            refresh_routes(root)?;
+        if previous != current || stale_sites {
+            refresh(root)?;
         }
         Ok("BezVPN: рекомендации обновлены; личные настройки сохранены\n".into())
     })();
@@ -454,10 +487,21 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
         serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
     let policy = merged_site_policy(root)?;
     let mut rules = Vec::new();
-    for row in config["routing"]["rules"]
+    let mut evidence = Vec::new();
+    for (index, row) in config["routing"]["rules"]
         .as_array()
         .ok_or("routing rules missing")?
+        .iter()
+        .enumerate()
     {
+        let tag = row["ruleTag"].as_str().unwrap_or("");
+        let guarded = tag.strip_prefix(egress::GUARD_PREFIX);
+        // A guarded group blocks UDP and checks the exit of TCP. Pages open over
+        // TCP, so the first of the two rules says nothing about the route.
+        if guarded.is_some() && row["network"] == "udp" {
+            continue;
+        }
+        let mut matched = None;
         let mut domains = Vec::new();
         let selectors = row["domain"].as_array();
         for item in selectors.into_iter().flatten() {
@@ -480,6 +524,7 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
                             .strip_suffix(normalized.as_str())
                             .is_some_and(|prefix| prefix.ends_with('.')))
                 {
+                    matched.get_or_insert(value);
                     domains.push(sites::ProfileDomainSelector::Full(host.clone()));
                 }
             } else {
@@ -510,6 +555,7 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
             "balancerTag",
             "network",
         ];
+        evidence.push((index + 1, row["ruleTag"].as_str().unwrap_or(""), matched));
         rules.push(sites::ProfileRuleInput {
             // This is the already compiled configuration: keep local overrides
             // in the actual Xray order instead of re-applying suffix-only policy.
@@ -520,7 +566,10 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
             target: target.map(str::to_owned),
             mode,
             group: target
-                .and_then(|tag| sites::site_group_preferences(&policy, tag))
+                .and_then(|tag| match guarded {
+                    Some(id) => policy.groups.iter().find(|group| group.id == id),
+                    None => sites::site_group_preferences(&policy, tag),
+                })
                 .map(|group| group.name.clone()),
             has_unsupported_conditions: row
                 .as_object()
@@ -541,11 +590,16 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
         },
         rules,
     };
-    let mut decision = serde_json::to_value(sites::site_decision(
-        &host,
-        &sites::SitePolicy::default(),
-        &profile,
-    ))?;
+    let result = sites::site_decision(&host, &sites::SitePolicy::default(), &profile);
+    let mut decision = serde_json::to_value(&result)?;
+    if let Some((number, tag, selector)) = result.matched_index.map(|i| evidence[i]) {
+        decision["matchedRule"] =
+            json!({"number":number,"selector":selector,"fallback":selector.is_none(),"tag":tag});
+        if matches!(tag, "bez-site-direct" | "bez-site-proxy") {
+            decision["source"] = json!("site");
+            decision["overrideRoute"] = decision["mode"].clone();
+        }
+    }
     if decision["group"].is_string() {
         decision["source"] = json!("group");
     }

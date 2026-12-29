@@ -14,7 +14,7 @@ import zipfile
 
 HOST_NAME = "com.bezrabotnyi.bez.recovery"
 ALLOWED_PERMISSIONS = {
-    "nativeMessaging", "webRequest", "webNavigation", "storage", "tabs", "alarms", "proxy",
+    "nativeMessaging", "webRequest", "webNavigation", "storage", "tabs", "alarms", "proxy", "scripting",
 }
 ASSET_SUFFIXES = {".json", ".js", ".mjs", ".html", ".css", ".svg", ".png"}
 EXCLUDED_PARTS = {"test", "tests", "node_modules", "__pycache__"}

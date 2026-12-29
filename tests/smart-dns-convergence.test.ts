@@ -128,16 +128,6 @@ test("an edit arriving during receipt revalidation cannot be acknowledged by the
     state.targets.haos.appliedPolicyRevision === state.desiredRevision && state.desiredRevision === b));
 });
 
-test("deploy exporter refuses a missing canonical file instead of exporting default rules", async () => {
-  const {execFile} = await import("node:child_process");
-  const {promisify} = await import("node:util");
-  const dir = await mkdtemp(path.join(os.tmpdir(),"smartdns-export-"));
-  try {
-    await assert.rejects(promisify(execFile)(path.resolve("node_modules/.bin/tsx"),
-      ["src/cli/export-smart-dns-policy.ts","--file",path.join(dir,"missing.json"),"--revision"]));
-  } finally {await rm(dir,{recursive:true,force:true});}
-});
-
 test("restart resumes a persisted unfinished delivery and confirms both targets", async () => {
   const {writeFile} = await import("node:fs/promises");
   const {resumeHaosSmartDnsPolicyDelivery,loadHaosPolicyDeliveryStatus} = await import("../src/haos-policy-sync.js");

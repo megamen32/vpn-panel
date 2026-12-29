@@ -147,6 +147,7 @@ printf '%s ALL=(root) NOPASSWD: %s vpn-on, %s vpn-off, %s hosts-vpn2, %s hosts-v
   "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" > "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s hosts-confirm-vpn2, %s hosts-confirm-vusa, %s hosts-confirm-fin\n' "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s native-check, %s native-fd, %s renewal-check, %s renew, %s renewal-back, %s renewal-done\n' "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
+printf '%s ALL=(root) NOPASSWD: %s dns-voice\n' "$login" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s dns-port-check, %s dns-guard-check, %s dns-on, %s dns-off\n' "$login" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s dns-service-on, %s dns-service-off, %s dns-sync-hosts, %s dns-health-config\n' "$login" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s proxy-capabilities, %s proxy-on, %s proxy-off\n' "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"

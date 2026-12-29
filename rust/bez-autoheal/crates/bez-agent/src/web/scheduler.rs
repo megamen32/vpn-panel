@@ -154,6 +154,7 @@ pub(super) fn record(mut receipt: Value) {
         if receipt["egressGuard"].is_null() {
             receipt["egressGuard"] = value["egressGuard"].clone();
         }
+        receipt["lanDiscovery"] = value["lanDiscovery"].clone();
         receipt["schedulerRunning"] = value["schedulerRunning"].clone();
         receipt["checkSchedule"] = value["checkSchedule"].clone();
         *value = receipt.clone();
@@ -209,6 +210,10 @@ const ENGINE_SETTLE: Duration = Duration::from_secs(15);
 /// than this, so a failing check cannot run back to back.
 const RESTART_RETRY: Duration = Duration::from_secs(60);
 /// An urgent round still leaves the engine and the network a pause.
+fn fresh_voice(answer: u64, last: Option<u64>, now: u64) -> bool {
+    answer > last.unwrap_or_default() && now.checked_sub(answer).is_some_and(|age| age < 60_000)
+}
+
 fn urgent_wait(ordinary: Duration, since_last: Option<Duration>, urgent: bool) -> Duration {
     if !urgent {
         return ordinary;
@@ -266,10 +271,10 @@ fn restart_progress(covered: &BTreeSet<String>, receipt: &Value) -> (BTreeSet<St
 /// The engine generation to remember and whether it is a restart. A tick with
 /// no state record (the old engine gone, the new one not yet written) keeps
 /// the last generation, so the engine that follows still counts as a restart;
-/// the first generation seen at startup does not.
+/// the first generation also needs coverage of groups beyond the first batch.
 fn observe_generation(seen: Option<&str>, observed: Option<String>) -> (Option<String>, bool) {
     match observed {
-        Some(engine) if seen != Some(engine.as_str()) => (Some(engine), seen.is_some()),
+        Some(engine) if seen != Some(engine.as_str()) => (Some(engine), true),
         Some(engine) => (Some(engine), false),
         None => (seen.map(str::to_owned), false),
     }
@@ -340,7 +345,30 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
     update(|value| value["schedulerRunning"] = json!(true));
     // Both loops share the server lifetime, but a long diagnostic round
     // must never delay lease renewal or allow two guard ticks to overlap.
-    tokio::join!(guard_loop(), quality_loop(state, csrf_token));
+    let schedule = async {
+        tokio::join!(guard_loop(), quality_loop(state, csrf_token));
+    };
+    #[cfg(target_os = "macos")]
+    tokio::join!(schedule, discovery_loop());
+    #[cfg(not(target_os = "macos"))]
+    schedule.await;
+}
+
+#[cfg(target_os = "macos")]
+async fn discovery_loop() {
+    loop {
+        let observation = tokio::task::spawn_blocking(super::discovery::observe)
+            .await
+            .ok()
+            .flatten();
+        update(|state| {
+            state["lanDiscovery"] = observation.map_or(Value::Null, |mut value| {
+                value["at"] = json!(wall_clock_ms());
+                value
+            });
+        });
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
 }
 
 async fn guard_loop() {
@@ -427,7 +455,17 @@ async fn quality_loop(state: Arc<RwLock<State>>, csrf_token: String) {
             since_last,
             crate::native_cli::round_urgent(&root, last_round_at),
         );
-        if !remaining.is_zero() {
+        // A live ICE answer can expire before the next ordinary round.
+        let voice_due = root
+            .join("voice.sock")
+            .symlink_metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|t| fresh_voice(t.as_millis() as u64, last_round_at, wall_clock_ms()));
+        let voice_now =
+            voice_due && since_last.is_none_or(|elapsed| elapsed >= Duration::from_secs(10));
+        if !(remaining.is_zero() || voice_now) {
             publish_wait(remaining);
             continue;
         }
@@ -483,6 +521,14 @@ async fn quality_loop(state: Arc<RwLock<State>>, csrf_token: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_answer_wakes_only_once_while_fresh() {
+        assert!(fresh_voice(5000, Some(4000), 6000));
+        assert!(!fresh_voice(5000, Some(5000), 6000));
+        assert!(!fresh_voice(5000, None, 66000));
+        assert!(!fresh_voice(7000, None, 6000));
+    }
 
     #[test]
     fn an_urgent_round_waits_a_minute_after_the_previous_one_and_never_longer_than_its_turn() {
@@ -617,7 +663,7 @@ mod round_tests {
     fn a_tick_without_an_engine_record_does_not_hide_the_restart() {
         let a = Some("proxy:1:1:r".to_owned());
         let b = Some("proxy:2:2:r".to_owned());
-        assert_eq!(observe_generation(None, a.clone()), (a.clone(), false));
+        assert_eq!(observe_generation(None, a.clone()), (a.clone(), true));
         assert_eq!(
             observe_generation(a.as_deref(), a.clone()),
             (a.clone(), false)

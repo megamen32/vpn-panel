@@ -167,11 +167,11 @@ fn primary_and_group_routes_are_actual_and_not_selected_policy() {
     let presentation = view(input());
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: fi-actual"
+        "Основной выход: Финляндия"
     );
     let groups = find(&presentation.menu, "compact-groups");
-    assert!(groups.children[0].label.contains("AI → us-actual"));
-    assert!(groups.children[1].label.contains("Видео → fi-actual"));
+    assert!(groups.children[0].label.contains("ИИ → США"));
+    assert!(groups.children[1].label.contains("Видео → Финляндия"));
     assert_eq!(groups.children[2].label, "Остальное → напрямую");
     assert!(!groups.children.iter().any(|node| node.label.contains('↓')));
     let mut value = input();
@@ -179,11 +179,156 @@ fn primary_and_group_routes_are_actual_and_not_selected_policy() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: не определён"
+        "Основной выход: не определён"
     );
     assert!(!find(&presentation.menu, "compact-primary")
         .label
         .contains("manually-selected"));
+}
+
+#[test]
+fn split_routes_use_russian_group_names_without_leaking_endpoint_ids() {
+    let mut value = input();
+    value["trayStatus"]["active"]["endpointLabel"] = json!("Финляндия · основной");
+    value["trayStatus"]["active"]["latencyMs"] = json!(91.0);
+    value["trayStatus"]["groups"][0]["endpointLabel"] = json!("Германия · мобильный");
+    value["trayStatus"]["groups"][0]["latencyMs"] = json!(528.0);
+    value["trayStatus"]["groups"][0]["speedTestMbps"] = json!(4.0);
+    value["trayStatus"]["groups"][1]["endpointLabel"] = json!("Финляндия · основной");
+    value["trayStatus"]["groups"][1]["latencyMs"] = json!(33.0);
+    value["trayStatus"]["groups"][1]["speedTestMbps"] = json!(88.0);
+    let presentation = view(value);
+    assert_eq!(
+        find(&presentation.menu, "compact-primary").label,
+        "Основной выход: Финляндия · основной"
+    );
+    let groups = find(&presentation.menu, "compact-groups");
+    assert_eq!(
+        groups.children[0].label,
+        "ИИ → Германия · мобильный · 528 мс (20 с назад) · замер 4.0 Мбит/с (5 мин назад)"
+    );
+    assert_eq!(
+        groups.children[1].label,
+        "Видео → Финляндия · основной · 33 мс (20 с назад) · замер 88.0 Мбит/с (5 мин назад)"
+    );
+    assert!(find(&presentation.menu, "compact-measurements")
+        .label
+        .contains("91 мс"));
+    assert!(presentation
+        .tooltip
+        .contains("Основной выход: Финляндия · основной"));
+    let rendered = serde_json::to_string(&presentation).unwrap();
+    for id in ["fi-actual", "us-actual", "manually-selected"] {
+        assert!(!rendered.contains(id), "leaked raw route id: {id}");
+    }
+}
+
+#[test]
+fn smart_snapshot_shows_distinct_ai_claude_and_openai_routes() {
+    let mut value = input();
+    value["trayStatus"]["groups"] = json!([
+        {"group":"bez-ai-us", "role":"ai", "endpoint":"de-ai", "endpointLabel":"Германия · AI",
+         "verified":true, "latencyMs":51.0, "latencyMeasuredAt":"2026-12-28T12:00:00Z", "latencyAgeSeconds":2,
+         "speedTestMbps":80.0, "speedTestMeasuredAt":"2026-12-28T11:59:00Z", "speedTestAgeSeconds":62,
+         "measurementSource":"endpoint-diagnostics", "measurementScope":"endpoint"},
+        {"group":"bez-user-claude", "role":"claude", "endpoint":"fi-guarded", "endpointLabel":"Финляндия · защищённый маршрут",
+         "routeSource":"guard-tcp", "verified":true, "latencyMs":63.0, "latencyMeasuredAt":"2026-12-28T12:00:00Z", "latencyAgeSeconds":3,
+         "speedTestMbps":70.0, "speedTestMeasuredAt":"2026-12-28T11:59:00Z", "speedTestAgeSeconds":63,
+         "measurementSource":"endpoint-diagnostics", "measurementScope":"endpoint"},
+        {"group":"openai-work", "role":"openai", "endpoint":"de-openai", "endpointLabel":"Германия · OpenAI",
+         "verified":true, "latencyMs":45.0, "latencyMeasuredAt":"2026-12-28T12:00:00Z", "latencyAgeSeconds":1,
+         "speedTestMbps":90.0, "speedTestMeasuredAt":"2026-12-28T11:59:00Z", "speedTestAgeSeconds":61,
+         "measurementSource":"endpoint-diagnostics", "measurementScope":"endpoint"},
+        route("default", "Остальное", "direct")
+    ]);
+
+    let presentation = view(value.clone());
+    let groups = find(&presentation.menu, "compact-groups");
+    assert!(groups.children[0]
+        .label
+        .starts_with("ИИ → Германия · AI · 51 мс"));
+    assert!(groups.children[1]
+        .label
+        .starts_with("Claude → Финляндия · защищённый маршрут · Правило с защитой · 63 мс"));
+    assert!(groups.children[2]
+        .label
+        .starts_with("OpenAI → Германия · OpenAI · 45 мс"));
+    assert_eq!(groups.children[3].label, "Остальное → напрямую");
+
+    value["trayStatus"]["groups"][1]["verified"] = json!(false);
+    let unverified = view(value.clone());
+    assert_eq!(
+        find(&unverified.menu, "compact-groups").children[1].label,
+        "Claude → не подтверждён · Правило с защитой"
+    );
+
+    value["trayStatus"]["groups"][1]["verified"] = json!(true);
+    let disconnected = compact_mac_tray_view(
+        Some(&snapshot(value)),
+        DesktopTrayContext {
+            api_error: Some("offline"),
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+    );
+    let stale_groups = find(&disconnected.menu, "compact-groups");
+    assert!(stale_groups.children[0]
+        .label
+        .starts_with("Последнее: ИИ → Германия · AI"));
+    assert!(stale_groups.children[1]
+        .label
+        .starts_with("Последнее: Claude → Финляндия"));
+    assert!(disconnected.tooltips["compact-group-1"].starts_with("Последние сохранённые данные"));
+}
+
+#[test]
+fn disconnected_api_marks_group_routes_as_last_known_not_current() {
+    let state = snapshot(input());
+    let presentation = compact_mac_tray_view(
+        Some(&state),
+        DesktopTrayContext {
+            api_error: Some("API unavailable"),
+            now_unix_ms: NOW,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        find(&presentation.menu, "compact-primary").label,
+        "Последний основной выход: Финляндия"
+    );
+    assert_eq!(
+        find(&presentation.menu, "compact-groups").label,
+        "Выходы групп · последние данные"
+    );
+    assert!(presentation.tooltip.contains("последние данные"));
+}
+
+#[test]
+fn direct_default_and_manual_route_are_named_without_claiming_a_vpn_exit() {
+    let mut value = input();
+    value["trayStatus"]["groups"][2]["endpoint"] = json!("direct");
+    value["trayStatus"]["groups"][2]["endpointLabel"] = Value::Null;
+    value["trayStatus"]["groups"][2]["routeSource"] = json!("manual");
+    let presentation = view(value);
+    let groups = find(&presentation.menu, "compact-groups");
+    assert_eq!(groups.children[2].label, "Остальное → напрямую · Вручную");
+    assert!(!groups.children[2].label.contains("выход:"));
+}
+
+#[test]
+fn guarded_claude_displays_only_its_current_scoped_route() {
+    let mut value = input();
+    value["trayStatus"]["groups"][0] = route("claude", "Claude", "fi-guarded");
+    value["trayStatus"]["groups"][0]["routeSource"] = json!("guard-tcp");
+    value["trayStatus"]["groups"][0]["endpointLabel"] = json!("Финляндия · защищённый маршрут");
+    value["trayStatus"]["groups"][0]["exitCountry"] = json!("Финляндия");
+    let presentation = view(value);
+    let row = &find(&presentation.menu, "compact-groups").children[0];
+    assert!(row
+        .label
+        .starts_with("Claude → Финляндия · защищённый маршрут · Правило с защитой · 42 мс"));
+    assert!(presentation.tooltips["compact-group-0"].contains("37.5 Мбит/с"));
+    assert!(!row.label.contains("США"));
 }
 
 // Protects: a person sees where the sites think they are, once, and only when
@@ -198,13 +343,13 @@ fn an_observed_country_is_named_unless_the_server_already_names_it() {
     };
     assert_eq!(
         shown("Berlin 1", json!("Германия")),
-        "Сервер: Berlin 1 · выход: Германия"
+        "Основной выход: Berlin 1 · выход: Германия"
     );
     assert_eq!(
         shown("Германия · Hysteria 2", json!("Германия")),
-        "Сервер: Германия · Hysteria 2"
+        "Основной выход: Германия · Hysteria 2"
     );
-    assert_eq!(shown("Berlin 1", Value::Null), "Сервер: Berlin 1");
+    assert_eq!(shown("Berlin 1", Value::Null), "Основной выход: Berlin 1");
 }
 
 #[test]
@@ -216,13 +361,13 @@ fn unverified_or_blocked_routes_never_inherit_latency_and_speed() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: не подтверждён"
+        "Основной выход: не подтверждён"
     );
     assert!(!find(&presentation.menu, "compact-measurements")
         .label
         .contains("42"));
     let groups = find(&presentation.menu, "compact-groups");
-    assert_eq!(groups.children[0].label, "AI → не подтверждён");
+    assert_eq!(groups.children[0].label, "ИИ → не подтверждён");
     assert_eq!(groups.children[1].label, "Видео → заблокировано");
 }
 
@@ -248,9 +393,9 @@ fn known_human_label_retains_actual_endpoint_identity_in_tooltip() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: Хельсинки · основной"
+        "Основной выход: Хельсинки · основной"
     );
-    assert!(presentation.tooltips["compact-primary"].contains("fi-actual"));
+    assert!(presentation.tooltips["compact-primary"].contains("Выход: Хельсинки · основной"));
 }
 
 #[test]
@@ -419,7 +564,7 @@ fn old_snapshot_is_compatible_but_cannot_claim_new_observations() {
     let presentation = view(value);
     assert_eq!(
         find(&presentation.menu, "compact-primary").label,
-        "Сервер: не определён"
+        "Основной выход: не определён"
     );
     assert_eq!(
         find(&presentation.menu, "compact-traffic").label,
@@ -483,7 +628,7 @@ fn compact_view_retains_independent_icons_and_metrics_during_actions() {
                 assert!(presentation.button_title.is_empty());
                 assert!(find(&presentation.menu, "compact-group-0")
                     .label
-                    .contains("AI → us-actual"));
+                    .contains("ИИ → США"));
                 assert_eq!(
                     find(&presentation.menu, "compact-traffic").label,
                     "Трафик BezVPN: ↓ 16.0 Мбит/с · ↑ 1.0 Мбит/с",
@@ -681,4 +826,23 @@ fn protected_groups_never_keep_a_stale_or_unconfirmed_exit() {
             "{path} {label}"
         );
     }
+}
+
+#[test]
+fn lan_discovery_is_advisory_and_expires() {
+    let mut state = input();
+    let before = actions(&view(state.clone()).menu);
+    state["autoHeal"] =
+        json!({"state":{"lanDiscovery":{"verified":true,"at":NOW,"path":"wifi","key":"home"}}});
+    state["network"] = json!({"key":"home","path":"wifi"});
+    let current = view(state.clone());
+    assert_eq!(before, actions(&current.menu));
+    assert!(find(&current.menu, "lan-smartdns")
+        .label
+        .contains("подтверждён"));
+    state["network"]["key"] = json!("guest");
+    assert!(find_optional(&view(state.clone()).menu, "lan-smartdns").is_none());
+    state["network"]["key"] = json!("home");
+    state["autoHeal"]["state"]["lanDiscovery"]["at"] = json!(NOW - 90_000);
+    assert!(find_optional(&view(state).menu, "lan-smartdns").is_none());
 }

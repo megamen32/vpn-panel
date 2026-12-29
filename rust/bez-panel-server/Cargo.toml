@@ -1,12 +1,13 @@
 [package]
 name = "bez-panel-server"
+default-run = "bez-panel-server"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.82"
 
 [features]
-subscription-pg-sqlx = ["dep:sqlx", "dep:home", "dep:bez-platform"]
+subscription-pg-sqlx = ["dep:sqlx", "dep:home", "dep:bez-platform", "dep:tempfile"]
 
 [dependencies]
 bez-platform = { path = "../bez-autoheal/crates/bez-platform", optional = true }
@@ -23,6 +24,8 @@ zip = { version = "0.6.6", default-features = false }
 serde = { version = "1", features = ["derive"] }
 scrypt = { version = "0.11", default-features = false }
 rand = "0.8"
+regex = "1"
+tempfile = { version = "=3.14.0", optional = true }
 url = "=2.4.1"
 base64 = "0.22"
 hex = "0.4"
@@ -39,3 +42,8 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["std
 
 [dev-dependencies]
 tower = { version = "=0.5.3", features = ["util"] }
+
+[[bin]]
+name = "bez-hy-sync"
+path = "src/bin/bez-hy-sync/main.rs"
+required-features = ["subscription-pg-sqlx"]

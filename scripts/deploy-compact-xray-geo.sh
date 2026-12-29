@@ -68,7 +68,7 @@ geosite_size="$(stat -c %s "$WORK_DIR/geosite.dat")"
 (( geosite_size > 1000 && geosite_size < 1048576 )) || { echo "Unexpected compact geosite.dat size: $geosite_size" >&2; exit 1; }
 
 echo "Generating canonical regional relay config"
-(cd "$REPO_DIR" && env DATABASE_URL="$DATABASE_URL" "$REPO_DIR/node_modules/.bin/tsx" src/cli/write-xray-relay-config.ts "$XRAY_CANDIDATE" regional-relays)
+(cd "$REPO_DIR" && DATABASE_URL="$DATABASE_URL" "${BEZ_RELAYS_BIN:-/usr/local/lib/vpn-panel/bp-relays}" write:xray-relay-config "$XRAY_CANDIDATE" regional-relays)
 chmod 0600 "$XRAY_CANDIDATE"
 
 for endpoint in smart-de-relay full-de-relay smart-us-relay full-us-relay; do

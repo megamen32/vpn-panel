@@ -14,6 +14,8 @@ pub struct DesktopTrayRoute {
     pub role: String,
     pub endpoint: Option<String>,
     #[serde(default)]
+    pub route_source: Option<String>,
+    #[serde(default)]
     pub endpoint_label: Option<String>,
     /// Where the sites see this person, as it was really observed.
     #[serde(default)]
@@ -93,6 +95,7 @@ impl DesktopTrayStatus {
                     .endpoint_label
                     .iter()
                     .chain(route.exit_country.iter())
+                    .chain(route.route_source.iter())
                     .chain(route.latency_measured_at.iter())
                     .chain(route.speed_test_measured_at.iter())
                     .any(|value| !valid_text(value, 512))
@@ -259,8 +262,36 @@ fn route_name(route: &DesktopTrayRoute) -> String {
             .as_ref()
             .filter(|name| !name.trim().is_empty())
             .cloned()
-            .unwrap_or_else(|| endpoint.into()),
+            .unwrap_or_else(|| endpoint_name(endpoint, route.exit_country.as_deref())),
         None => "не определён".into(),
+    }
+}
+fn endpoint_name(endpoint: &str, country: Option<&str>) -> String {
+    if let Some(country) = country {
+        return country.into();
+    }
+    let prefix = endpoint.split(['-', '_']).next().unwrap_or_default();
+    match prefix.to_ascii_lowercase().as_str() {
+        "fi" => "Финляндия".into(),
+        "de" => "Германия".into(),
+        "us" => "США".into(),
+        "nl" => "Нидерланды".into(),
+        "fr" => "Франция".into(),
+        "gb" | "uk" => "Великобритания".into(),
+        _ => "подключённый сервер".into(),
+    }
+}
+fn group_name(route: &DesktopTrayRoute) -> String {
+    let role = route.role.trim();
+    match role.to_ascii_lowercase().as_str() {
+        "ai" => "ИИ".into(),
+        "claude" => "Claude".into(),
+        "openai" => "OpenAI".into(),
+        "video" => "Видео".into(),
+        "default" | "other" | "остальное" => "Остальное".into(),
+        "main" | "primary" => "Основной маршрут".into(),
+        _ if role.is_empty() => "Группа маршрутов".into(),
+        _ => role.into(),
     }
 }
 
@@ -322,10 +353,7 @@ fn route_tooltip(route: &DesktopTrayRoute, elapsed: u64) -> String {
                 "не подтверждён"
             }
         ),
-        format!(
-            "Выход: {}",
-            route.endpoint.as_deref().unwrap_or("не определён")
-        ),
+        format!("Выход: {}", server(route)),
         format!("Задержка: {}", latency(route, elapsed)),
         format!("Последний замер скорости: {}", speed_test(route, elapsed)),
         "Замеры относятся к выходу; несколько групп могут использовать один выход.".into(),
@@ -463,6 +491,20 @@ pub fn compact_mac_tray_view(
     {
         menu.push(item);
     }
+    if let Some((_, verified)) = snapshot.and_then(|s| s.lan_discovery).filter(|(at, _)| {
+        context.api_error.is_none()
+            && context
+                .now_unix_ms
+                .checked_sub(*at)
+                .is_some_and(|age| age < 60_000)
+    }) {
+        let message = if verified {
+            "Smart DNS роутера · подтверждён"
+        } else {
+            "Smart DNS роутера · подпись не проверена"
+        };
+        menu.push(node("lan-smartdns", "status", message));
+    }
     let off = snapshot.is_some_and(|snapshot| snapshot.connection == "off");
     let active = status
         .and_then(|status| status.active.as_ref())
@@ -485,11 +527,11 @@ pub fn compact_mac_tray_view(
         })
     });
     let primary = match choice {
-        _ if context.api_error.is_some() => format!("Последний сервер: {primary_name}"),
+        _ if context.api_error.is_some() => format!("Последний основной выход: {primary_name}"),
         Some(row) if active.is_none() && !off => {
             format!("Выбран выход: {} · трафик не подтверждён", row.label)
         }
-        _ => format!("Сервер: {primary_name}"),
+        _ => format!("Основной выход: {primary_name}"),
     };
     menu.push(node("compact-primary", "status", label(&primary)));
     let measurements = active
@@ -543,12 +585,22 @@ pub fn compact_mac_tray_view(
     if let Some(status) = status {
         for (index, route) in status.groups.iter().enumerate() {
             let id = format!("compact-group-{index}");
-            let role = if route.role.trim().is_empty() {
-                &route.group
-            } else {
-                &route.role
-            };
-            let mut title = format!("{role} → {}", server(route));
+            let role = group_name(route);
+            let mut title = format!(
+                "{}{} → {}",
+                if context.api_error.is_some() {
+                    "Последнее: "
+                } else {
+                    ""
+                },
+                role,
+                server(route)
+            );
+            match route.route_source.as_deref() {
+                Some("guard-tcp") => title.push_str(" · Правило с защитой"),
+                Some("manual") | Some("manual-override") => title.push_str(" · Вручную"),
+                _ => {}
+            }
             if has_endpoint_measurements(route) {
                 title.push_str(&format!(
                     " · {} · замер {}",
@@ -557,7 +609,15 @@ pub fn compact_mac_tray_view(
                 ));
             }
             groups.children.push(node(&id, "status", label(&title)));
-            tooltips.insert(id, format!("{title}\n{}", route_tooltip(route, elapsed)));
+            let historical = if context.api_error.is_some() {
+                "Последние сохранённые данные; текущий маршрут не подтверждён.\n"
+            } else {
+                ""
+            };
+            tooltips.insert(
+                id,
+                format!("{historical}{title}\n{}", route_tooltip(route, elapsed)),
+            );
         }
     }
     if groups.children.is_empty() {
@@ -687,6 +747,10 @@ pub fn compact_mac_tray_view(
     let accessibility_label = format!("{summary}. {}. {primary}", icon_plan.accessibility_label);
     let mode = mode.map(|mode| format!("\n{mode}")).unwrap_or_default();
     let mut tooltip = format!("BezVPN\n{summary}{mode}\n{primary}{measurement_line}\n{traffic}");
+    if context.api_error.is_some() {
+        tooltip
+            .push_str("\nМаршруты ниже — последние данные, не подтверждение текущего соединения");
+    }
     match &stage {
         Some(stage) => tooltip.push_str(&format!("\n{stage}")),
         None if context.busy => tooltip.push_str("\nВыполняется действие"),

@@ -1,0 +1,1 @@
+{"outbounds":[{"tag":"de-regional","type":"urltest","outbounds":["de"]},{"tag":"us-regional","type":"urltest","outbounds":["us-cdn"]},{"tag":"us-cdn","type":"vless","uuid":"fixture"}],"route":{"rules":[{"inbound":["lan-fi-http"],"outbound":"fi-helsinki"}]}}

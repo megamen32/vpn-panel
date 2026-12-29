@@ -3,13 +3,22 @@ pub mod account_mutation;
 pub mod account_pg_port;
 pub mod account_update;
 pub mod allowlist;
+#[cfg(feature = "subscription-pg-sqlx")]
+pub mod catalog_sync;
 pub mod invitation;
+pub mod operator;
 pub mod presentation;
 mod presentation_admin;
 pub mod presentation_dashboard;
 mod presentation_install;
 mod presentation_login;
+pub mod presentation_router_desync;
 mod presentation_shell;
+#[cfg(feature = "subscription-pg-sqlx")]
+pub mod private_json;
+pub mod restricted_probe;
+#[cfg(test)]
+mod restricted_probe_tests;
 pub mod session_admission;
 pub mod subscription_clash;
 pub mod subscription_happ_quality;

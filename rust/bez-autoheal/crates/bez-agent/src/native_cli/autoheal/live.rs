@@ -58,6 +58,7 @@ pub(super) fn quick_group_probe_plan() -> Result<Value> {
             }
         }
         let service = policy.service.as_ref().filter(|_| error.is_none());
+        let site = policy.site.as_ref().filter(|_| error.is_none());
         let reach = error.is_none().then_some(policy.witness.url.as_str());
         checks.push(json!({
             "group":group,"active":active,"proxyPort":port,"error":error,
@@ -67,6 +68,8 @@ pub(super) fn quick_group_probe_plan() -> Result<Value> {
             "reachUrl":reach,"reachCodes":policy.witness.accepted_statuses,
             "checkUrl":service.map(|value|&value.url),
             "checkCodes":service.map(|value|&value.accepted_statuses),
+            "siteUrl":site.map(|value|&value.url),
+            "siteCodes":site.map(|value|&value.accepted_statuses),
         }));
     }
     if !matches!(
@@ -482,6 +485,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         let mut samples = samples_for(group, &measurements);
         attach_catalog(&ctx, &mut samples);
         attach_egress(&mut samples, &egress_observations);
+        measure_voice(&root, &ctx, group, &mut samples);
         grouped.insert(group.group.clone(), samples);
     }
     measure_group_speeds(

@@ -64,8 +64,9 @@ test("deploy-all exposes validation-only Telegram lane without a live target", a
     readFile(new URL("../scripts/deploy-all.sh", import.meta.url), "utf8"),
   ]);
   const scripts = (JSON.parse(packageJson) as { scripts: Record<string, string> }).scripts;
-  assert.equal(scripts["validate:telegram-lane"], "tsx src/cli/validate-telegram-transparent-lane.ts");
-  assert.match(deployAll, /validate:telegram-lane/);
+  assert.match(scripts["validate:telegram-lane"], /BEZ_PANEL_BIN.* render-deploy telegram-validation$/);
+  assert.match(scripts["render:telegram-lane-candidate"], /BEZ_PANEL_BIN.* render-deploy telegram-candidate$/);
+  assert.match(deployAll, /render-deploy telegram-validation/);
   assert.doesNotMatch(deployAll, /deploy_telegram_transparent_lane/);
 });
 

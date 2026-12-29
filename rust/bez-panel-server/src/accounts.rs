@@ -139,7 +139,7 @@ fn random_hex<const N: usize>() -> Result<String, StatusCode> {
     OsRng.try_fill_bytes(&mut bytes).map_err(|_| UNAVAILABLE)?;
     Ok(hex::encode(bytes))
 }
-async fn password_hash(store: &Store, password: String) -> Result<String, StatusCode> {
+pub(super) async fn password_hash(store: &Store, password: String) -> Result<String, StatusCode> {
     let salt = random_hex::<16>()?;
     let permit = store
         .workers

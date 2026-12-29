@@ -82,7 +82,7 @@ function assertMainUsesFinlandAndGermany(routing: Routing) {
   const main = routing.balancers.find((balancer) => balancer.tag === "bez-de");
   assert.deepEqual(main?.selector, ["fi-helsinki-relay", "smart-de-relay-mobile"]);
   assert.equal(main?.fallbackTag, "fi-helsinki-relay");
-  assert.equal(routeForHost(routing, "ordinary.example"), "bez-de");
+  assert.equal(routeForHost(routing, "ordinary.example"), "direct");
 }
 
 function assertGoogleUserExceptions(routing: Routing) {
@@ -94,7 +94,7 @@ function assertGoogleUserExceptions(routing: Routing) {
   assert.equal(routing.rules.find((rule) => rule.ip?.includes("8.8.8.8"))?.outboundTag, "direct");
 }
 
-test("macOS Smart Auto retains Finland and Germany for ordinary traffic", () => {
+test("macOS Smart Auto retains Finland and Germany for selected VPN traffic", () => {
   const generated = macosXraySubscription(bundle, secure, policy, "smart");
   const outbounds = generated.outbounds as Array<Record<string, unknown>>;
   const tags = outbounds.filter((outbound) => outbound.protocol === "vless").map((outbound) => String(outbound.tag));
@@ -178,7 +178,7 @@ test("enabled groups use the main reserve when their preferred country has no el
 });
 
 for (const action of ["disabled", "deleted"] as const) {
-  test(action + " non-exempt preset and ordinary group scopes use main while user direct exceptions remain", () => {
+  test(action + " preset scopes retain VPN while removed custom domains inherit Smart", () => {
     const {publication, preset, ordinary} = publicationWithEquivalentGroup();
     if (action === "disabled") {
       preset.enabled = false;
@@ -191,9 +191,10 @@ for (const action of ["disabled", "deleted"] as const) {
     const routing = generated.routing as Routing;
     assertMainUsesFinlandAndGermany(routing);
     assertGoogleUserExceptions(routing);
-    for (const host of ["openai.com", "generativelanguage.googleapis.com", "research.example"]) {
+    for (const host of ["openai.com", "generativelanguage.googleapis.com"]) {
       assert.equal(routeForHost(routing, host), "bez-de", host);
     }
+    assert.equal(routeForHost(routing, "research.example"), action === "deleted" ? "direct" : "bez-de");
     for (const tag of ["bez-ai-us", "bez-user-research"]) {
       assert.equal(routing.balancers.some((balancer) => balancer.tag === tag), false, tag);
     }
@@ -201,7 +202,7 @@ for (const action of ["disabled", "deleted"] as const) {
 }
 
 
-test("ordinary traffic never falls back to a US endpoint when FI and DE are absent", () => {
+test("the main VPN group never falls back to a US endpoint when FI and DE are absent", () => {
   const generated = macosXraySubscription({ ...bundle, endpoints: [relay("us-reality")] }, secure, policy, "smart");
   const routing = generated.routing as { balancers: Array<{tag:string; selector:string[]; fallbackTag:string}> };
   const general = routing.balancers.find((b) => b.tag === "bez-de");

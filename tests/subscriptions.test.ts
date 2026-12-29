@@ -689,7 +689,7 @@ test("macOS smart Xray config uses user-level proxies and sends SmartDNS proxy f
   assert.ok(!rules.some((rule) => rule.outboundTag === "direct" && Array.isArray(rule.domain) && rule.domain.includes("domain:ru")));
   assert.ok(rules.some((rule) => rule.outboundTag === "direct" && Array.isArray(rule.ip) && rule.ip.includes("192.168.0.0/16")));
   assert.ok(rules.some((rule) => rule.balancerTag === "bez-ai-us" && (rule.domain as string[]).includes("domain:antigravity.google")));
-  assert.equal(rules.at(-1)?.balancerTag, "bez-de");
+  assert.deepEqual(rules.at(-1), {type: "field", network: "tcp,udp", outboundTag: "direct"});
 });
 
 test("macOS all and ru AUTO use declared relays and public HY2 without broadening DE policy", () => {

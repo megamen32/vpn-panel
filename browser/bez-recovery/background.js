@@ -2,8 +2,55 @@ import { createController } from './controller.js';
 import { createNativeTransport } from './native-transport.js';
 import { createPresence } from './presence.js';
 import { createProxyController } from './proxy-controller.js';
+import { createSiteController } from './site-controller.js';
 
 const HOST = 'com.bezrabotnyi.bez.recovery';
+const voiceScripts = ['voice-content','voice'].map((id, i) => ({
+  id, matches:['https://claude.ai/*'], js:[`${id}.js`], runAt:'document_start', world:i ? 'MAIN' : 'ISOLATED',
+}));
+let activeVoice;
+async function setVoice(enabled) {
+  if (enabled) await chrome.scripting.registerContentScripts(voiceScripts);
+  else {
+    await chrome.scripting.unregisterContentScripts({ids:voiceScripts.map(s => s.id)});
+    activeVoice?.();
+  }
+  return true;
+}
+
+chrome.runtime.onConnect.addListener(port => {
+  const s = port.sender;
+  if (port.name !== 'voice' || s.id !== chrome.runtime.id || s.frameId !== 0 || !s.tab || s.origin !== 'https://claude.ai') return;
+  let closed = false, native, ready = false;
+  let renewal;
+  const close = () => { closed = true; clearInterval(renewal); if (ready) native.disconnect(); };
+  port.onDisconnect.addListener(close);
+  port.onMessage.addListener(async voice => {
+    if (native || !(await chrome.scripting.getRegisteredContentScripts({ids:['voice']})).length || closed || native) return;
+    activeVoice?.();
+    activeVoice = close;
+    native = chrome.runtime.connectNative(HOST);
+    const {ips} = voice;
+    let pending = voice, deadline;
+    const send = () => {
+      if (!closed) native.postMessage({version:1, op:'voice', id:crypto.randomUUID(), voice:pending});
+    };
+    const start = () => { deadline = Date.now() + 1800; send(); };
+    renewal = setInterval(start, 40000);
+    native.onMessage.addListener(reply => {
+      ready = true;
+      if (!closed && reply.status === 'busy' && Date.now() < deadline) {
+        setTimeout(send, 150);
+        return;
+      }
+      pending = {ips};
+      if (reply.status === 'unsupported') console.warn('Claude Voice: update Bez and its privileged helper, then re-enable Smart DNS.');
+      if (closed || !reply.ok) close();
+    });
+    native.onDisconnect.addListener(() => { closed = true; clearInterval(renewal); void chrome.runtime.lastError; port.disconnect(); });
+    start();
+  });
+});
 const SESSION_KEY = 'bezRecoverySessionV1';
 const AUTOMATIC_KEY = 'bezRecoveryAutomatic';
 const BROWSER_PROXY_KEY = 'bezBrowserProxyEnabledV1';
@@ -69,6 +116,14 @@ const controller = createController({
   paint,
 });
 
+const site = createSiteController({
+  now: () => Date.now(),
+  nativeMessage,
+  readTab: tabId => chrome.tabs.get(tabId),
+  reloadTab: tabId => chrome.tabs.reload(tabId),
+  wait: delay => new Promise(resolve => setTimeout(resolve, delay)),
+});
+
 const dispatch = event => { void controller.dispatch(event).catch(() => {}); };
 const requestEvent = (type, details) => ({ type, tabId: details.tabId, requestId: details.requestId, method: details.method, frameId: details.frameId, resourceType: details.type, url: details.url, error: details.error });
 const filter = { urls: ['https://*/*'], types: ['main_frame'] };
@@ -112,6 +167,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html') || !message || typeof message !== 'object') return false;
   const tabId = Number.isSafeInteger(message.tabId) && message.tabId >= 0 ? message.tabId : -1;
   const run = async () => {
+    if (message.type === 'set_voice' && typeof message.enabled === 'boolean') return setVoice(message.enabled).catch(() => false);
+    if (message.type === 'get_site') return site.inspect(tabId);
+    if (message.type === 'choose_site') return site.choose(tabId, message.host, message.choice);
     await controller.ready;
     if (message.type === 'get_view') return controller.view(tabId);
     if (message.type === 'connection') void hello(true);

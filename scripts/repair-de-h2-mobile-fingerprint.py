@@ -2,7 +2,7 @@
 """Change only the DE direct H2 client fingerprint after the 4G Chrome/Firefox ABA.
 
 Uses the existing protected secure config. No UUID/token is accepted or printed.
-Restart autovpnallowip.service after --apply to synchronize the live catalog.
+Restart bez-panel-server.service after --apply to synchronize the live catalog.
 """
 import argparse
 import copy
@@ -19,6 +19,8 @@ def main():
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     path = Path(os.environ.get('VPN_PANEL_SECURE_CONFIG', '/etc/vpn-panel/secure.json'))
+    if args.apply and path.is_symlink():
+        raise SystemExit("Legacy writer disabled for linked secure config")
     before = path.read_bytes()
     stat = path.stat()
     secure = json.loads(before)
@@ -60,7 +62,7 @@ def main():
     os.replace(candidate, path)
     assert json.loads(path.read_bytes()) == secure
     print('applied; protected backup=' + str(backup))
-    print('activate with config-only autovpnallowip.service restart; VPS transports unchanged')
+    print('activate with config-only bez-panel-server.service restart; VPS transports unchanged')
 
 
 if __name__ == '__main__':

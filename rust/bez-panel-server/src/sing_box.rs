@@ -48,7 +48,7 @@ pub(super) fn automatic(e: &Endpoint) -> bool {
 fn field<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v[k].as_str().filter(|s| !s.is_empty())
 }
-fn outbound(e: &Endpoint, uuid: &str, d: &Defaults) -> Option<Value> {
+pub(super) fn outbound(e: &Endpoint, uuid: &str, d: &Defaults) -> Option<Value> {
     let c = &e.config;
     let q = &c["query"];
     if e.kind == "hysteria2" {

@@ -96,7 +96,8 @@ def prepare(backup):
             fi["settings"]["clients"].append(private["fi_test_client"])
         save(backup / f"runtime-before-{target}.json", old)
     env = {**os.environ, "VPN_PANEL_SECURE_CONFIG": str(backup / "secure-candidate.json")}
-    result = subprocess.run(["/usr/local/bin/node", "--env-file=.env", "--import", "tsx", "src/cli/write-xray-relay-config.ts",
+    result = subprocess.run(["bash", "-c", 'set -ea; source .env; export VPN_PANEL_SECURE_CONFIG="$1"; shift; exec "$@"',
+        "relay-render", env["VPN_PANEL_SECURE_CONFIG"], env.get("BEZ_RELAYS_BIN", "/usr/local/lib/vpn-panel/bp-relays"), "write:xray-relay-config",
         str(backup / "canonical-generated.json"), "regional-relays"], cwd=ROOT, env=env, capture_output=True)
     if result.returncode:
         raise RuntimeError("Candidate generation failed; private diagnostics withheld")
@@ -121,6 +122,8 @@ def prepare(backup):
 
 
 def switch(backup, rollback=False):
+    if SECURE.is_symlink():
+        raise SystemExit("Legacy writer disabled for linked secure config")
     state = backup / "installed-source-sha256.json"
     if rollback and state.exists():
         expected = json.loads(state.read_text())

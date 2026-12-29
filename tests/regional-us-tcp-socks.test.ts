@@ -3,7 +3,7 @@ import test from "node:test";
 import type { DbPool } from "../src/db.js";
 import type { SecureConfig } from "../src/secure-config.js";
 import { regionalRelayServerConfig } from "../src/xray-configs.js";
-import { renderVpnTestPlan } from "../src/cli/render-vpn-test-plan.js";
+import { renderVpnTestPlan } from "./fixtures/vpn-plan.js";
 
 const pool = { query: async () => ({ rows: [{ id: "11111111-1111-4111-8111-111111111111", email: "qa" }] }) } as unknown as DbPool;
 const socksAddress = "203.0.113.50";

@@ -19,7 +19,7 @@ fn fixture_router(root: PathBuf) -> axum::Router {
 }
 
 #[tokio::test]
-async fn router_matches_fastify_public_geo_contract() {
+async fn router_matches_public_geo_contract() {
     let root = fixture_root();
     let cases: Value =
         serde_json::from_slice(&std::fs::read(root.join("contract.json")).unwrap()).unwrap();
@@ -78,7 +78,7 @@ async fn protected_paths_are_not_owned_by_candidate() {
 }
 
 #[tokio::test]
-async fn landing_uses_the_verified_html_with_fastify_content_type() {
+async fn landing_uses_the_verified_html_with_html_content_type() {
     let response = fixture_router(fixture_root())
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
         .await

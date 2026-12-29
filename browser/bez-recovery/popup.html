@@ -8,8 +8,18 @@
     <script type="module" src="popup.js"></script>
   </head>
   <body>
-    <header><img class="brand" src="icon-128.png" alt=""><div><h1>BezVPN</h1><p class="subtitle">Недоступные сайты через VPN</p></div></header>
+    <header><img class="brand" src="icon-128.png" alt=""><div><h1>BezVPN</h1><p class="subtitle">Маршрут сайтов в этом браузере</p></div></header>
     <main>
+      <section class="card" aria-labelledby="host">
+        <h2 id="host">Текущая вкладка</h2>
+        <p id="site-now" role="status" aria-live="polite">Узнаём маршрут сайта…</p>
+        <div id="site-buttons"></div>
+        <label id="site-country-row" class="setting" hidden><span>Страна выхода</span><select id="site-country"></select></label>
+        <p id="site-message" class="hint" role="status" aria-live="polite" hidden></p>
+        <button id="site-reset" type="button" class="link" hidden>Убрать моё правило</button>
+        <p id="status" role="status" aria-live="polite">Проверяем состояние…</p>
+        <button id="repair" type="button" disabled hidden>Попробовать через VPN</button>
+      </section>
       <section class="card" aria-labelledby="browser-title">
         <h2 id="browser-title">Chrome через BezVPN</h2>
         <p id="browser-proxy-status" role="status" aria-live="polite">Проверяем настройку Chrome…</p>
@@ -18,13 +28,9 @@
       </section>
       <label class="setting" for="automatic"><span>Пробовать VPN автоматически</span><input id="automatic" type="checkbox" role="switch" disabled></label>
       <p class="hint">Если VPN помогает, BezVPN один раз обновит страницу и сохранит временное правило.</p>
-      <section class="card" aria-labelledby="host">
-        <h2 id="host">Текущая вкладка</h2>
-        <p id="status" role="status" aria-live="polite">Проверяем состояние…</p>
-        <button id="repair" type="button" disabled>Попробовать через VPN</button>
-      </section>
       <div class="connection"><span id="connection" role="status">Проверяем связь с BezVPN…</span><button id="refresh" type="button" class="link">Проверить</button></div>
-      <p class="privacy">В клиент передаётся только домен. Cookies, адрес страницы и данные форм остаются в браузере. Повторяем только загрузку страниц (GET).</p>
+      <label class="setting"><span>Claude Voice (Mac)</span><input id="voice" type="checkbox" disabled></label>
+      <p class="privacy">Разрешить на claude.ai передачу адресов звонка и временного ключа ICE в BezVPN. После изменения перезагрузите вкладку. Cookies и данные форм остаются в браузере.</p>
     </main>
   </body>
 </html>

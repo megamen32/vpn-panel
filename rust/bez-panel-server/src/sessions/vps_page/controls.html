@@ -1,0 +1,257 @@
+    <script>
+    function vpsQ() {
+      const vps = new URLSearchParams(location.search).get('vps');
+      return vps ? '?vps=' + encodeURIComponent(vps) : '';
+    }
+
+    async function responseJson(response) {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+      return data;
+    }
+
+    function showToast(msg) {
+      const el = document.createElement('div');
+      el.textContent = msg;
+      el.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--success);color:#fff;padding:8px 20px;border-radius:8px;font-size:13px;font-weight:600;z-index:999';
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 2000);
+    }
+
+    async function deployServer(button) {
+      var node = (button && button.dataset && button.dataset.node) || 'this node';
+      if (!confirm('Deploy all endpoints to ' + node + '? The full Xray server config is regenerated from secure.json, pushed to this node and Xray restarts — manual config changes on the node are overwritten and the clients reconnect a few seconds later.')) return;
+      showToast('Deploying...');
+      try {
+        const r = await fetch('/api/admin/vps/deploy-server' + vpsQ(), {
+          method: 'POST',
+          credentials: 'include',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({}),
+        });
+        const data = await r.json();
+        if (data.ok) {
+          const ibList = (data.inbounds || []).map(ib => ib.tag + ':' + ib.port + ' (' + ib.clients + ' clients)').join(', ');
+          showToast('Deployed: ' + ibList);
+          setTimeout(() => location.reload(), 2000);
+        } else {
+          alert('Deploy failed: ' + (data.error || 'Unknown error'));
+        }
+      } catch(e) { alert('Deploy failed: ' + e); }
+    }
+
+    async function loadXrayConfig() {
+      try {
+        const r = await fetch('/api/admin/vps/xray/config' + vpsQ(), {credentials:'include'});
+        const text = await r.text();
+        document.getElementById('xray-config-editor').value = text;
+        document.getElementById('xray-config-card').style.display = 'block';
+      } catch(e) { alert('Failed to load config: ' + e); }
+    }
+
+    async function saveXrayConfig() {
+      const config = document.getElementById('xray-config-editor').value;
+      try {
+        const r = await fetch('/api/admin/vps/xray/config' + vpsQ(), {
+          method: 'POST',
+          credentials: 'include',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({config})
+        });
+        const result = await r.json();
+        if (result.ok) {
+          showToast('Config saved. Restarting...');
+          await fetch('/api/admin/vps/xray/restart' + vpsQ(), {method:'POST',credentials:'include'});
+          setTimeout(() => location.reload(), 3000);
+        } else {
+          alert('Validation failed: ' + (result.error || 'Unknown error'));
+        }
+      } catch(e) { alert('Failed to save config: ' + e); }
+    }
+
+    async function loadXrayLogs() {
+      try {
+        const vps = new URLSearchParams(location.search).get('vps');
+        const logUrl = vps ? '/api/admin/vps/xray/logs?lines=100&vps=' + encodeURIComponent(vps) : '/api/admin/vps/xray/logs?lines=100';
+        const r = await fetch(logUrl, {credentials:'include'});
+        const data = await responseJson(r);
+        const content = (data.logs || []).map(l => l.timestamp ? l.timestamp + '  ' + l.message : l.message).join('\n');
+        document.getElementById('xray-logs-content').textContent = content;
+        document.getElementById('xray-logs-card').style.display = 'block';
+      } catch(e) { alert('Failed to load logs: ' + e); }
+    }
+
+    async function checkXrayUpdate() {
+      const card = document.getElementById('xray-update-card');
+      const content = document.getElementById('xray-update-content');
+      card.style.display = 'block';
+        content.innerHTML = '<div style="color:var(--text-muted)">Checking for updates...</div>';
+      try {
+        const r = await fetch('/api/admin/vps/xray/check-update' + vpsQ(), {credentials:'include'});
+        const data = await responseJson(r);
+        if (data.error) {
+          content.innerHTML = '<div style="color:var(--error)">Error: ' + escapeHtml(data.error) + '</div>';
+          return;
+        }
+        const current = data.current_version || '';
+        const releases = data.releases || [];
+        const stable = releases.filter(r => !r.prerelease);
+        const pre = releases.filter(r => r.prerelease);
+
+        let html = '<div style="margin-bottom:12px;font-size:13px">Current: <strong>' + escapeHtml(current) + '</strong></div>';
+        html += '<div style="display:flex;gap:4px;margin-bottom:12px">';
+        html += '<button class="btn btn-sm btn-primary" id="tab-stable" onclick="showReleaseTab(&apos;stable&apos;)">Stable (' + stable.length + ')</button>';
+        html += '<button class="btn btn-sm btn-ghost" id="tab-pre" onclick="showReleaseTab(&apos;pre&apos;)">Pre-release (' + pre.length + ')</button>';
+        html += '</div>';
+        html += '<div id="releases-stable" class="release-list">';
+        html += renderReleases(stable, current);
+        html += '</div>';
+        html += '<div id="releases-pre" class="release-list" style="display:none">';
+        html += renderReleases(pre, current);
+        html += '</div>';
+        content.innerHTML = html;
+      } catch(e) {
+        content.innerHTML = '<div style="color:var(--error)">Failed to check: ' + escapeHtml(String(e)) + '</div>';
+      }
+    }
+
+    function renderReleases(list, current) {
+      if (!list.length) return '<div style="color:var(--text-muted);font-size:13px;padding:8px 0">No releases found</div>';
+      return list.map(r => {
+        const isCurrent = r.version === current;
+        const newer = versionNewer(r.version, current);
+        const tag = isCurrent ? '<span class="tag tag-info" style="margin-left:6px;font-size:10px">Installed</span>' :
+                    newer ? '<span class="tag tag-success" style="margin-left:6px;font-size:10px">Newer</span>' : '';
+        const date = r.published_at ? new Date(r.published_at).toLocaleDateString() : '';
+        let notes = '';
+        if (r.release_notes) {
+          const truncated = r.release_notes.length > 300 ? r.release_notes.slice(0, 300) + '...' : r.release_notes;
+          notes = '<details style="margin-top:6px"><summary style="cursor:pointer;font-size:11px;color:var(--text-secondary)">Release notes</summary><pre style="margin-top:4px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:11px;max-height:150px;overflow:auto;white-space:pre-wrap">' + escapeHtml(r.release_notes) + '</pre></details>';
+        }
+        const btn = isCurrent ? '' :
+          '<button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="performXrayUpdate(&apos;' + escapeHtml(r.version) + '&apos;)">Install v' + escapeHtml(r.version) + '</button>';
+        return '<div style="padding:10px 0;border-bottom:1px solid var(--border)">' +
+          '<div style="display:flex;align-items:center;gap:6px"><strong style="font-size:14px">v' + escapeHtml(r.version) + '</strong>' + tag +
+          '<span style="font-size:11px;color:var(--text-muted);margin-left:auto">' + date + '</span></div>' +
+          notes + btn + '</div>';
+      }).join('');
+    }
+
+    function versionNewer(a, b) {
+      const pa = a.split('.').map(Number);
+      const pb = b.split('.').map(Number);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const na = pa[i] || 0, nb = pb[i] || 0;
+        if (na > nb) return true;
+        if (na < nb) return false;
+      }
+      return false;
+    }
+
+    function showReleaseTab(tab) {
+      document.getElementById('releases-stable').style.display = tab === 'stable' ? 'block' : 'none';
+      document.getElementById('releases-pre').style.display = tab === 'pre' ? 'block' : 'none';
+      document.getElementById('tab-stable').className = tab === 'stable' ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-ghost';
+      document.getElementById('tab-pre').className = tab === 'pre' ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-ghost';
+    }
+
+    async function performXrayUpdate(version) {
+      if (!confirm('Update Xray to v' + version + '? Service will restart.')) return;
+      const content = document.getElementById('xray-update-content');
+      content.innerHTML = '<div style="color:var(--text-muted)">Downloading and installing v' + escapeHtml(version) + '... Do not close this page.</div>';
+      try {
+        const r = await fetch('/api/admin/vps/xray/update' + vpsQ(), {
+          method: 'POST',
+          credentials: 'include',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({version})
+        });
+        const data = await responseJson(r);
+        if (data.ok) {
+          content.innerHTML = '<div style="color:var(--success);font-weight:600;margin-bottom:8px">Update complete!</div>' +
+            '<div style="font-size:13px">Old: ' + escapeHtml(data.old_version||'?') + ' &rarr; New: <strong>' + escapeHtml(data.new_version||'?') + '</strong></div>';
+          setTimeout(() => location.reload(), 2000);
+        } else {
+          content.innerHTML = '<div style="color:var(--error);font-weight:600;margin-bottom:8px">Update failed</div>' +
+            '<div style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(data.error||'Unknown error') + '</div>' +
+            '<div style="margin-top:8px;font-size:12px;color:var(--text-muted)">Automatic rollback was attempted.</div>';
+        }
+      } catch(e) {
+        content.innerHTML = '<div style="color:var(--error)">Request failed: ' + escapeHtml(String(e)) + '</div>';
+      }
+    }
+
+    async function loadSingBoxLogs() {
+      try {
+        const r = await fetch('/api/admin/vps/sing-box/logs?lines=100' + vpsQ().replace('?', '&'), {credentials:'include'});
+        const data = await responseJson(r);
+        const content = (data.logs || []).map(l => l.timestamp ? l.timestamp + '  ' + l.message : l.message).join('\n');
+        document.getElementById('singbox-logs-content').textContent = content || 'No sing-box logs';
+        document.getElementById('singbox-logs-card').style.display = 'block';
+      } catch(e) { alert('Failed to load sing-box logs: ' + e.message); }
+    }
+
+    async function checkSingBoxUpdate() {
+      const card = document.getElementById('singbox-update-card');
+      const content = document.getElementById('singbox-update-content');
+      card.style.display = 'block';
+      content.innerHTML = '<div style="color:var(--text-muted)">Checking for sing-box updates...</div>';
+      try {
+        const r = await fetch('/api/admin/vps/sing-box/check-update' + vpsQ(), {credentials:'include'});
+        const data = await responseJson(r);
+        const current = data.current_version || '';
+        const releases = (data.releases || []).filter(r => !r.prerelease);
+        const html = '<div style="margin-bottom:12px">Current: <strong>' + escapeHtml(current) + '</strong></div>' +
+          (releases.length ? releases.map(r => '<div style="padding:8px 0;border-bottom:1px solid var(--border)"><strong>v' + escapeHtml(r.version) + '</strong>' +
+            (r.version === current ? ' <span class="tag tag-info">Installed</span>' : ' <button class="btn btn-primary btn-sm" onclick="performSingBoxUpdate(\'' + escapeHtml(r.version) + '\')">Install</button>') + '</div>').join('') :
+            '<div style="color:var(--text-muted)">No stable releases found</div>');
+        content.innerHTML = html;
+      } catch(e) { content.innerHTML = '<div style="color:var(--error)">Failed to check: ' + escapeHtml(String(e)) + '</div>'; }
+    }
+
+    async function performSingBoxUpdate(version) {
+      if (!confirm('Update sing-box to v' + version + '? Service will restart.')) return;
+      const content = document.getElementById('singbox-update-content');
+      content.innerHTML = '<div style="color:var(--text-muted)">Installing sing-box v' + escapeHtml(version) + '...</div>';
+      try {
+        const r = await fetch('/api/admin/vps/sing-box/update' + vpsQ(), {
+          method: 'POST', credentials: 'include', headers: {'Content-Type':'application/json'}, body: JSON.stringify({version})
+        });
+        const data = await responseJson(r);
+        if (!data.ok) throw new Error(data.error || 'Update failed');
+        content.innerHTML = '<div style="color:var(--success);font-weight:600">Update complete: ' + escapeHtml(data.old_version || '?') + ' → ' + escapeHtml(data.new_version || '?') + '</div>';
+        setTimeout(() => location.reload(), 2000);
+      } catch(e) { content.innerHTML = '<div style="color:var(--error)">Update failed: ' + escapeHtml(String(e)) + '</div>'; }
+    }
+
+    async function loadVpsProcesses() {
+      try {
+        const r = await fetch('/api/admin/vps/processes' + vpsQ(), {credentials:'include'});
+        const data = await r.json();
+        const text = (data.processes || []).map(p => {
+          return [p.user, p.pid, p.cpu, p.mem, p.command].filter(Boolean).join('\t');
+        }).join('\n');
+        document.getElementById('vps-processes-content').textContent = text || 'No process data';
+        document.getElementById('vps-processes-card').style.display = 'block';
+      } catch(e) { alert('Failed to load processes: ' + e); }
+    }
+
+    async function loadVpsConnections() {
+      try {
+        const r = await fetch('/api/admin/vps/connections' + vpsQ(), {credentials:'include'});
+        const data = await r.json();
+        const text = (data.connections || []).map(c => {
+          return [c.proto, c.local, c.foreign, c.state].filter(Boolean).join('\t');
+        }).join('\n');
+        document.getElementById('vps-connections-content').textContent = text || 'No connection data';
+        document.getElementById('vps-connections-card').style.display = 'block';
+      } catch(e) { alert('Failed to load connections: ' + e); }
+    }
+
+    function escapeHtml(s) {
+      const d = document.createElement('div');
+      d.textContent = s;
+      return d.innerHTML;
+    }
+
+    // ─── VPS Management ────────────────────────────────────────

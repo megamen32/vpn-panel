@@ -1,11 +1,9 @@
 # Native telemetry DDL
 
-Neither Rust nor TypeScript startup calls it yet.
 It uses the existing optional SQLx dependency and takes a caller-owned connection,
 not a connection string or configuration from the environment.
 
-Provenance: canonical public snapshot `1d81af82b0d2a2169771c91fdc95fc853c6825e0`,
-`src/migrations.ts:155–193,225–228,251–260`. Preserve the two CREATEs,
+Native schema: `src/telemetry_migration.sql`. Preserve the two CREATEs,
 four initial ancillary indexes, eight additive columns, then two matrix indexes.
 The helper runs all 16 statements in one transaction. Other tables, auth/bootstrap,
 catalog synchronization, permissions and routing are deliberately outside scope.

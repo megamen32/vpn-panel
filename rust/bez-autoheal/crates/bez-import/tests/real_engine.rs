@@ -149,6 +149,15 @@ fn a_server_of_every_protocol_opens_a_page() {
             .unwrap()
             .to_owned()
     };
+    // A pair for the encryption of VLESS itself: the server's and the client's.
+    let pair = output(&xray, &["vlessenc"]);
+    let half = |name: &str| {
+        pair.lines()
+            .find_map(|line| line.trim().strip_prefix(&format!("\"{name}\": \"")))
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_owned()
+    };
     let address = own_address();
     let decoy = free_port();
     let encoded = |text: String| base64::engine::general_purpose::STANDARD.encode(text);
@@ -178,6 +187,18 @@ fn a_server_of_every_protocol_opens_a_page() {
             "VLESS TCP",
             &|port| format!("vless://{ID}@{address}:{port}?type=tcp#x"),
             json!({"protocol": "vless", "settings": vless}),
+        ),
+        case(
+            "VLESS with its own encryption",
+            &|port| {
+                format!(
+                    "vless://{ID}@{address}:{port}?type=tcp&encryption={}&flow=xtls-rprx-vision#x",
+                    half("encryption")
+                )
+            },
+            json!({"protocol": "vless", "settings": {
+                "clients": [{"id": ID, "flow": "xtls-rprx-vision"}],
+                "decryption": half("decryption")}}),
         ),
         case(
             "VLESS WebSocket",

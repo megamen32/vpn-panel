@@ -99,8 +99,7 @@ async fn execute(
 ) -> Result<(), StatusCode> {
     let matrix = vars.contains_key("TARGETS");
     let (key, file) = script(matrix, bench);
-    let path = std::env::var_os(key)
-        .unwrap_or_else(|| format!("/home/vpnuser/apps/vpn-panel/scripts/{file}").into());
+    let path = std::env::var_os(key).unwrap_or_else(|| format!("scripts/{file}").into());
     let mut cmd = Command::new("/usr/bin/timeout");
     cmd.args(["-k", "5", if bench { "600" } else { "120" }])
         .kill_on_drop(true)

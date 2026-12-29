@@ -9,7 +9,7 @@ const release = {
   schema: "bez.release.v1",
   source: { repository: "megamen32/vpn-panel", commit: "a".repeat(40) },
   version: "1.2.0",
-  artifacts: { "dist/server.js": { sha256: "b".repeat(64), bytes: 123 } },
+  artifacts: {},
   privateMetadata: { token: "must-not-be-published", config: { password: "private-value" } },
 };
 

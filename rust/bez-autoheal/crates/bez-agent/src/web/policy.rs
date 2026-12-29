@@ -26,35 +26,9 @@ fn response(policy: Value) -> Value {
     let catalog = crate::native_cli::route_catalog_status().unwrap_or_else(|_| {
         json!({"schema":1,"available":false,"legacyFallback":false,"routes":[],"error":"Каталог выходов недоступен"})
     });
-    let codes = if catalog["available"] == true {
-        catalog["routes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| row["declared"]["exitCountry"].as_str())
-            .map(str::to_ascii_lowercase)
-            .collect::<std::collections::BTreeSet<_>>()
-    } else if catalog["legacyFallback"] == true {
-        crate::native_cli::state_dir()
-            .ok()
-            .and_then(|root| operations::read_json(&root.join("config.json")).ok())
-            .and_then(|config| config["outbounds"].as_array().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|row| row["tag"].as_str().map(str::to_owned))
-            .filter_map(|tag| bez_platform::policy::exit_country::known_exit_country(&tag))
-            .filter_map(|country| {
-                serde_json::to_value(country)
-                    .ok()?
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .collect()
-    } else {
-        std::collections::BTreeSet::new()
-    };
-    let countries = codes.into_iter().filter(|code| matches!(code.as_str(),"de"|"fi"|"us"))
-        .map(|code| json!({"label":match code.as_str(){"de"=>"Германия","fi"=>"Финляндия","us"=>"США",_=>""},"code":code}))
+    let countries = crate::native_cli::exit_countries(&catalog)
+        .into_iter()
+        .map(|country| json!({"label":country.label(),"code":country}))
         .collect::<Vec<_>>();
     json!({"revision":revision(&policy),"sites":policy["sites"],"groups":policy["groups"],
         "portablePolicy":{"schema":1,"sites":policy["sites"],"groups":policy["groups"]},

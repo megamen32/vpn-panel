@@ -239,12 +239,19 @@ fn group_probe(plan: Value) -> Value {
         .as_str()
         .filter(|url| Some(*url) != plan["reachUrl"].as_str())
         .map(|url| http_probe(url, &codes(&plan["checkCodes"]), PathKind::Socks(port)));
-    let ok = reach["state"] == "ok" && service.as_ref().is_none_or(|value| value["state"] == "ok");
+    let site = plan["siteUrl"]
+        .as_str()
+        .map(|url| http_probe(url, &codes(&plan["siteCodes"]), PathKind::Socks(port)));
+    let ok = reach["state"] == "ok"
+        && service
+            .iter()
+            .chain(&site)
+            .all(|value| value["state"] == "ok");
     let latency = service.as_ref().unwrap_or(&reach)["totalMs"].clone();
     let (limit, within_limit) = group_latency(&latency, &plan["maxLatencyMs"]);
     json!({"group":group,"endpoint":active,"state":if ok{"ok"}else{"error"},"latencyMs":latency,
         "limitMs":limit,"fast":ok&&within_limit,
-        "reach":reach,"service":service})
+        "reach":reach,"service":service,"site":site})
 }
 fn groups_good(probe: &Value) -> bool {
     probe["groups"]

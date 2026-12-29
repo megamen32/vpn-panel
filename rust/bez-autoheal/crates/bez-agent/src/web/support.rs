@@ -233,7 +233,11 @@ fn measurement_batches(receipt: &Value) -> std::collections::BTreeMap<String, Ve
         let valid = |value: &str| valid_tag(value) && value.as_bytes()[0].is_ascii_alphanumeric();
         let (Some(group), Some(endpoint), Some(reachable)) = (
             row["group"].as_str().filter(|v| valid(v)),
-            row["endpoint"].as_str().filter(|v| valid(v)),
+            // The panel measures its own servers. What other VPNs a person uses
+            // is not its business.
+            row["endpoint"]
+                .as_str()
+                .filter(|v| valid(v) && !bez_import::is_imported(v)),
             row["reachable"].as_bool(),
         ) else {
             continue;
@@ -700,6 +704,7 @@ mod tests {
             {"strategy":"maxspeed","group":"bez-ai-us","endpoint":"us-relay","reachable":true,"latencyMs":42,"speedMbps":12.5,"configToken":"must-not-leak","url":"https://private.example"},
             {"strategy":"leastping","group":"bez-de","endpoint":"de-relay","reachable":false,"latencyMs":90000,"speedMbps":-1},
             {"strategy":"shell","group":"bez-de","endpoint":"de-relay","reachable":true},
+            {"strategy":"leastping","group":"bez-de","endpoint":"import-0123456789abcdef","reachable":true,"latencyMs":42},
             {"strategy":"maxspeed","group":"invalid;command","endpoint":"de-relay","reachable":true}
         ]});
         let batches = measurement_batches(&receipt);
@@ -710,6 +715,8 @@ mod tests {
         let wire = serde_json::to_string(&batches).unwrap();
         assert!(!wire.contains("must-not-leak"));
         assert!(!wire.contains("private.example"));
+        // Servers of other VPNs stay between the person and those VPNs.
+        assert!(!wire.contains("import-"));
     }
 
     // Protects: the panel sees the real system and the latest failure, and

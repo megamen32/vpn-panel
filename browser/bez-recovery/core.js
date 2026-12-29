@@ -7,6 +7,8 @@ export const LIMITS = Object.freeze({
   cooldownMs: 300_000,
   staleMs: 1_800_000,
   jobMs: 45_000,
+  // A chosen route restarts the client; closing the port earlier could cut it short.
+  choiceMs: 120_000,
   maxExpirySeconds: 86_460,
 });
 

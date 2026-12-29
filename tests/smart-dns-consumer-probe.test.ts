@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyCurlProbe, loadRestrictedServicesCatalog } from "../src/restricted-services.js";
-import { buildProbeLanes, probeConsumerPath } from "../src/cli/probe-restricted-services.js";
+import { buildProbeLanes, probeConsumerPath } from "./fixtures/probe-evidence.js";
 
 test("HTTP 5xx stays an observed HTTP reply but never counts as successful service reachability", () => {
   const result = classifyCurlProbe(0, "503\t0.2\t192.0.2.1");

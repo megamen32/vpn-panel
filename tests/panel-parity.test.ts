@@ -1,7 +1,6 @@
-// Protects: whoever switches from the older server to the Rust one keeps the
-// same servers and settings, in every format and for every client. Both servers
-// get one temporary database, one configuration and the same questions.
-// BEZ_PANEL_BINARY names the built Rust server; without it there is nothing to compare.
+// Synthetic HTTP answers captured once from e98a5657, before retiring Fastify.
+// Only the greeting and unordered neighbours are normalized (see ask and settled).
+import { checkCatalog } from "./service-catalog-admin.test.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -90,19 +89,20 @@ async function until(ready: () => Promise<boolean>, child: ChildProcess, log: ()
   throw new Error(`a server did not start\n${log()}`);
 }
 
-test("the Rust server answers like the older one", { skip: !binary || !postgresAvailable, timeout: 90000 }, async () => {
+test("Rust HTTP subscriptions, authenticated client routes and catalog forms", { skip: !binary || !postgresAvailable, timeout: 90000 }, async () => {
   const folder = await mkdtemp(path.join(tmpdir(), "panel-parity-")), children: ChildProcess[] = [];
   const infra = JSON.parse(await readFile("config/infrastructure.example.json", "utf8"));
   infra.app.publicBaseUrl = base; infra.app.happProviderCode = "provider";
   infra.routing.controlDirectCidrs = ["203.0.113.7/32"]; infra.routing.subscriptionDirectDomains = ["example.test"];
   infra.catalog.additionalDeclaredExits = [{ id: "else", publicIp: "203.0.113.99", countryCode: "SE" }];
+  await writeFile(path.join(folder, "ru-domains.json"), JSON.stringify({ domains: ["domain:ru.example.test"] }));
   const secure = { server_configs: { "regional-relays": {}, ru: {}, de: {}, us: {}, fi: {} }, defaults: { fingerprint: "firefox", flow: "xtls-rprx-vision", sni: "ya.ru" }, nodes, happ: { provider_code: "provider" } };
   await writeFile(path.join(folder, "infra.json"), JSON.stringify(infra), { mode: 0o600 });
   await writeFile(path.join(folder, "secure.json"), JSON.stringify(secure), { mode: 0o600 });
+  process.env.VPN_PANEL_INFRA_CONFIG = path.join(folder, "infra.json");
   const { DEFAULT_SMART_DNS_POLICY } = await import("../src/smart-dns-policy.js");
   await writeFile(path.join(folder, "policy.json"), JSON.stringify(DEFAULT_SMART_DNS_POLICY));
-  process.env.VPN_PANEL_INFRA_CONFIG = path.join(folder, "infra.json");
-  const { runMigrations } = await import("../src/migrations.js");
+  const { runMigrations, syncCatalogFromSecureConfig } = await import("../src/migrations.js");
   try {
     await withPostgres(async pool => { try {
       await runMigrations(pool);
@@ -111,22 +111,28 @@ test("the Rust server answers like the older one", { skip: !binary || !postgresA
       await pool.query(`insert into vpn_clients(id,account_id,xray_uuid) values (60,50,$1),(61,51,'99999999-2222-4333-8444-555555555555')`, [uuid]);
       await pool.query(`insert into subscription_tokens(client_id,token) values (60,'token-first'),(61,'token-second')`);
       await pool.query(`insert into smart_dns_clients(account_id,client_id) values (50,'First_DNS')`);
+      const { loadSecureConfig } = await import("../src/secure-config.js");
+      await syncCatalogFromSecureConfig(pool, await loadSecureConfig(path.join(folder, "secure.json")));
+      await pool.query(`insert into accounts(id,login,display_name,password_hash,role) values (52,'fixture-admin','Admin','none','admin')`);
+      await pool.query(`insert into sessions(id,account_id,expires_at) values ('fixture-session',52,now()+interval '5 minutes')`);
+      await pool.query(`insert into happ_installs(account_id,install_code) values (50,'fixture-install')`);
+      const catalogFile = path.join(folder, "catalog.json");
       const { host, port, user, database } = pool.options as { host: string; port: number; user: string; database: string };
       const url = `postgres://${user}@${host}:${port}/${database}`;
       const shared = {
         PATH: process.env.PATH, HOME: folder, VPN_PANEL_INFRA_CONFIG: path.join(folder, "infra.json"), VPN_PANEL_SECURE_CONFIG: path.join(folder, "secure.json"),
         VPN_PANEL_HEALTH_API_KEY: key, MACOS_CONFIG_TOKEN: key, VPN_PANEL_SMART_DNS_POLICY: path.join(folder, "policy.json"),
-        VPN_PANEL_BEZ_RECOMMENDATIONS_PATH: path.join(folder, "absent.json"),
+        VPN_PANEL_SERVICE_CATALOG: catalogFile,
+        VPN_PANEL_BEZ_RECOMMENDATIONS_PATH: path.join(folder, "recommendations.json"),
       };
       const start = (program: string, args: string[], env: object) => {
         const child = spawn(program, args, { env: { ...shared, ...env }, stdio: ["ignore", "pipe", "pipe"] });
         let text = ""; for (const stream of [child.stdout, child.stderr]) stream.on("data", part => { text = (text + part).slice(-6000); });
         children.push(child); return { child, log: () => text };
       };
-      const [oldPort, newPort] = [await freePort(), await freePort()];
-      const older = start(process.execPath, ["--import", "tsx", "src/server.ts"], { DATABASE_URL: url, PORT: String(oldPort), VPN_PANEL_PUBLIC_BASE_URL: base, VPN_PANEL_ADMIN_PASSWORD: "fixture" });
+      const newPort = await freePort();
+      const expected = JSON.parse(await readFile("tests/fixtures/panel-http.json", "utf8"));
       const answers = (at: number) => async () => (await fetch(`http://127.0.0.1:${at}/sub/token-first/plain`, { signal: AbortSignal.timeout(3000) })).status === 200;
-      await until(answers(oldPort), older.child, older.log);
       const newer = start(path.resolve(binary!), [folder, String(newPort), base], { BEZ_PANEL_DATABASE_URL: url, BEZ_BOOTSTRAP_DIR: folder, BEZ_CLIENT_VERSION: "1.5.0", BEZ_DESKTOP_INSTALLERS_DIR: folder });
       await until(answers(newPort), newer.child, newer.log);
 
@@ -158,15 +164,29 @@ test("the Rust server answers like the older one", { skip: !binary || !postgresA
         ...formats.map(format => [`/sub/${token}/${format}`, ""]), [`/api/user/macos-config?token=${token}`, ""],
         ...client.map(page => [`/api/user/${page}`, token])]) as [string, string][];
       const different: string[] = [];
-      for (const [question, token] of questions) {
+      assert.equal(expected.length, questions.length);
+      for (const [index, [question, token]] of questions.entries()) {
         const headers = { "user-agent": "Happ/3.0", "x-hwid": "device-one", ...token && { authorization: `Bearer ${token}` } };
-        const [before, after] = [await ask(oldPort, question, headers), await ask(newPort, question, headers)];
+        const [before, after] = [expected[index], await ask(newPort, question, headers)];
 // Two equal refusals would prove nothing.
-        if (`${question}${token}`.includes("token-first")) assert.equal(before.status, question.endsWith("xray-config") ? 400 : 200, question);
+        if (`${question}${token}`.includes("token-first")) assert.equal(after.status, question.endsWith("xray-config") ? 400 : 200, question);
         const places = apart(before, after);
         if (places.length) different.push([`${question} ${token}: ${places.length}`, ...places.slice(0, Number(process.env.PARITY_PLACES ?? 12))].join("\n  "));
       }
+
       assert.equal(different.length, 0, `${different.length} of ${questions.length} answers differ\n\n${different.join("\n\n")}`);
+      const origin = `http://127.0.0.1:${newPort}`;
+      await checkCatalog(origin, catalogFile);
+      const sub = (format: string) => fetch(`${origin}/sub/token-first/${format}`, { headers: { hwid: format } });
+      for (const format of ["clash?mode=bad", "sing-box?mode=wrong", "happ-json?target=unknown"]) {
+        assert.equal((await sub(format)).status, 400, format);
+      }
+      const valid = ["clash", "sing-box", "happ", "v2ray", "happ-json?target=external-wireless-android", "happ-json?target=lan-server44"];
+      for (const format of valid) assert.equal((await sub(format)).status, 200, format);
+      const devices = await pool.query(`select hwid from happ_hwids where account_id=50`);
+      assert.deepEqual(devices.rows.map(row => row.hwid).sort(), [...valid].sort());
+      await pool.query(`delete from client_profiles where client_id=60`);
+      for (const format of ["clash", "sing-box"]) assert.equal((await sub(format)).status, 503, format);
     } finally {
       // The database waits for its clients to leave.
       for (const child of children) if (child.exitCode === null) { child.kill("SIGKILL"); await once(child, "exit"); }

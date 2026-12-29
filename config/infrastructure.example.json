@@ -2,6 +2,7 @@
   "version": 1,
   "app": {
     "publicBaseUrl": "https://vpn.example.com",
+    "certificateZone": "example.com",
     "fixedClientLogin": "bootstrap",
     "happProviderCode": "",
     "bootstrapFallbackIp": "",
@@ -140,6 +141,7 @@
     },
     {
       "id": "vusa",
+      "cdn2Host": "us-cdn2.example.net",
       "label": "USA VPN",
       "domain": "vusa.example.com",
       "publicIp": "192.0.2.10",
@@ -351,6 +353,18 @@
       ]
     }
   },
+  "regionalRelays": {
+    "address": "192.0.2.17",
+    "cdnZone": "example.net",
+    "names": {
+      "smart-de-relay": "smart-de.runet.example.com",
+      "full-de-relay": "full-de.runet.example.com",
+      "smart-us-relay": "smart-us.runet.example.com",
+      "full-us-relay": "full-us.runet.example.com",
+      "fi-helsinki-relay": "fi.runet.example.com"
+    },
+    "finlandExtraName": "fin.example.com"
+  },
   "announceNameOverrides": {},
   "networkMap": {
     "routerHost": "router.example.com",
@@ -359,8 +373,11 @@
     "resolverAddress": "10.77.0.12",
     "backupResolverAddress": "10.77.0.11",
     "publicDnsHost": "dns.example.com",
+    "publicDnsAddress": "192.0.2.17",
     "panelDisplayUrl": "vpn.example.com/admin",
     "bypassAddress": "10.77.0.13",
+    "standbyEdgeAddress": "10.77.0.40",
+    "testHostAddress": "10.77.0.43",
     "serverLabel": "Panel host",
     "paths": [
       {
@@ -393,7 +410,7 @@
     ],
     "services": [
       {
-        "unit": "autovpnallowip.service",
+        "unit": "bez-panel-server.service",
         "note": "Configured local service"
       },
       {

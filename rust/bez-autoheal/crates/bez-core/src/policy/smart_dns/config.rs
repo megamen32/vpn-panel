@@ -167,6 +167,11 @@ pub fn compile_smart_dns_config(
         json!({"inbound": listeners, "action": "hijack-dns"}),
         json!({"inbound": ["sites"], "ip_cidr": [format!("{SMART_DNS_SITE_IP}/32")], "action": "sniff", "sniffer": ["tls", "http"]}),
     ];
+    if platform == "macos" {
+        if let Some(input) = payload.get("claudeVoice") {
+            capture_voice(input, &mut inbounds[1], &mut route_rules)?;
+        }
+    }
     route_rules.extend(sites);
     route_rules.extend([
         json!({"inbound": ["sites"], "action": "resolve", "server": "upstream", "strategy": "ipv4_only"}),
@@ -185,12 +190,27 @@ pub fn compile_smart_dns_config(
             json!({"inbound": ["sites"], "port": [53], "action": "hijack-dns"}),
         );
     }
+    let mut outbounds = vec![
+        json!({"type":"direct","tag":"direct"}),
+        json!({"type":"socks","tag":"xray","server":SMART_DNS_LOCAL,"server_port":socks_port}),
+    ];
+    if platform == "macos" && !payload["voicePort"].is_null() {
+        let port = payload["voicePort"]
+            .as_u64()
+            .filter(|p| (1024..=65535).contains(p))
+            .ok_or_else(|| SmartDnsCompilerError::InvalidInput("invalid media port".into()))?;
+        inbounds.push(json!({"type":"tun","tag":"voice","address":["172.31.255.245/30"],"auto_route":false,"stack":"system"}));
+        outbounds.push(
+            json!({"type":"socks","tag":"voice","server":SMART_DNS_LOCAL,"server_port":port}),
+        );
+        route_rules.extend([("udp",3478),("tcp",443)].map(|(network,port)|json!({"inbound":["voice"],"network":network,"port":[port],"action":"route","outbound":"voice"})));
+    }
     Ok(json!({
         "log": {"level": "warn"},
         "experimental": {"cache_file": {"enabled": true, "path": cache_path.to_string_lossy(), "store_fakeip": true}},
         "dns": {"servers": [{"type": "https", "tag": "upstream", "server": SMART_DNS_UPSTREAM_IP, "tls": {"server_name": SMART_DNS_UPSTREAM_HOST}}, {"type": "fakeip", "tag": "virtual", "inet4_range": SMART_DNS_VIRTUAL_NET}], "rules": dns_rules, "final": "upstream", "independent_cache": true},
         "inbounds": inbounds,
-        "outbounds": [{"type": "direct", "tag": "direct"}, {"type": "socks", "tag": "xray", "server": SMART_DNS_LOCAL, "server_port": socks_port}],
+        "outbounds": outbounds,
         "route": {"final": "direct", "auto_detect_interface": true, "default_domain_resolver": "upstream", "rules": route_rules}
     }))
 }

@@ -188,6 +188,7 @@ func parseListen(b []byte, dst listenCfg) listenCfg {
 
 // runtime state (mutex-protected)
 type runtime struct {
+	discoveryKey                   []byte
 	policyMu                       sync.Mutex
 	syncMu                         sync.Mutex
 	syncCancel                     context.CancelFunc
@@ -499,6 +500,10 @@ func loadConfig(path string) (*config, *runtime, error) {
 		return nil, nil, err
 	}
 	rt := newRuntime()
+	rt.discoveryKey, err = discoverySeed(path)
+	if err != nil {
+		log.Print("SmartDNS discovery signing unavailable")
+	}
 	rt.privateDNSSuffixes = cfg.PrivateSuffixes
 	if cfg.FallbackEnabled {
 		rt.fallbackResolver, err = newFallbackDoTResolver(cfg.FallbackDNS, newFallbackHealthState())
@@ -1101,6 +1106,9 @@ func (rt *runtime) resolveContext(ctx context.Context, query []byte, clientID, p
 	if !ok {
 		return nil, fmt.Errorf("client disabled or unknown: %s", clientID)
 	}
+	if answer := rt.discoveryAnswer(query, q, profile, proto); answer != nil {
+		return answer, nil
+	}
 	if ips := rt.staticAForName(q.Name); len(ips) > 0 && q.QClass == 1 {
 		switch q.QType {
 		case 1:
@@ -1259,6 +1267,10 @@ func (d *dohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u, err := url.Parse(r.RequestURI)
 	if err != nil {
 		http.Error(w, "bad url", http.StatusBadRequest)
+		return
+	}
+	if u.Path == "/" && normalizeName(strings.Split(r.Host, ":")[0]) == discoveryHost {
+		d.discoveryPage(w, r)
 		return
 	}
 	if u.Path == "/status" {

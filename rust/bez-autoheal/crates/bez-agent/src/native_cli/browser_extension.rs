@@ -27,6 +27,10 @@ const FILES: &[(&str, &[u8])] = files![
     "presence.js",
     "proxy-controller.js",
     "proxy-core.js",
+    "site-controller.js",
+    "site-core.js",
+    "voice-content.js",
+    "voice.js",
 ];
 
 pub(super) fn folder(root: &Path) -> PathBuf {
@@ -165,9 +169,9 @@ mod tests {
         assert_eq!(state(5), State::NotPrepared);
         lay_out(&root).unwrap();
         assert_eq!(state(5), State::NotInstalled);
-        heard(&root, "0.3.0", false, 5).unwrap();
+        heard(&root, &carried_version(), false, 5).unwrap();
         assert_eq!(state(6), State::NoAccess);
-        heard(&root, "0.3.0", true, 7).unwrap();
+        heard(&root, &carried_version(), true, 7).unwrap();
         assert_eq!(state(8), State::Works);
         fs::write(folder(&root).join("core.js"), b"old").unwrap();
         assert!(!laid_out(&root));

@@ -4,6 +4,7 @@
 //! text reaches the engine as is. Every server is taken apart into known
 //! fields and built again, so a subscription cannot add rules, files or other
 //! settings to the client.
+pub mod answer;
 mod clash;
 mod fields;
 mod json;
@@ -15,7 +16,7 @@ mod yaml;
 use base64::Engine as _;
 use std::collections::BTreeSet;
 
-pub use render::{outbound, sing_box_outbound, tag, xray_outbound};
+pub use render::{is_imported, outbound, sing_box_outbound, tag, xray_outbound};
 
 const MAX_TEXT: usize = 4 * 1024 * 1024;
 const MAX_SERVERS: usize = 2_000;
@@ -107,6 +108,8 @@ pub struct Server {
     pub login: Login,
     pub transport: Transport,
     pub security: Security,
+    /// Of VLESS itself, on top of or instead of TLS.
+    pub encryption: Option<String>,
     /// Something the person should know although the server is taken.
     pub note: Option<&'static str>,
 }

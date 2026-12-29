@@ -9,7 +9,8 @@
 - **OS**: Ubuntu 22.04
 - **LAN**: 10.77.0.11 (MGTS), 10.77.4.52 (Beeline)
 - **Public**: 192.0.2.17
-- **Panel**: autovpnallowip.service → `node /home/vpnuser/apps/vpn-panel/dist/server.js`
+- **Panel**: `bez-panel-server.service` → `/usr/local/lib/vpn-panel/bez-panel-server`
+
 - **Local listen**: 127.0.0.1:3129
 - **Public**: `vpn.example.com` (nginx vhost on 443)
 - **OpenWrt DNS hijack** for `*.example.com` → 192.0.2.17

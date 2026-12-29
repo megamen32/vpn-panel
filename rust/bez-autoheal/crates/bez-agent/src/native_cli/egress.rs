@@ -39,19 +39,17 @@ fn guard_admission(
         ip: value.ip,
         country: value.country.clone(),
     });
-    egress::admit(
+    egress::admit_guard(
         fact.as_ref(),
-        &guard.deny_countries,
-        &guard.deny_ips,
+        Some(guard),
         observation
             .map(|value| value.checked_at_unix_ms)
             .unwrap_or(0),
         now,
         MAX_AGE_MS,
-        true,
     )
 }
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -699,6 +697,8 @@ fn finish_reconcile(root: &Path, result: Result<Value>) -> Result<Value> {
     }
 }
 mod groups;
+mod snapshot;
 pub(crate) use groups::*;
+pub(super) use snapshot::{guard_choice, guard_evidence, tcp_guard};
 #[cfg(test)]
 mod tests;

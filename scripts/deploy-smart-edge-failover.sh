@@ -4,6 +4,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source_dir="$script_dir/../deploy/router/transparent-smart-edge"
 pool_source="$script_dir/../deploy/router/dhcp/smart-dns-pool.sh"
 mode="${1:---check}"
+policy_exporter=("${BEZ_PANEL_BIN:-/usr/local/lib/vpn-panel/bez-panel-server}" export-smart-dns-policy --file "${VPN_PANEL_SMART_DNS_POLICY:-/etc/vpn-panel/smart-dns-policy.json}")
 router=root@10.77.0.10
 [[ "$mode" == --check || "$mode" == --apply || "$mode" == --update-controller ]] || { echo "usage: $0 [--check|--apply|--update-controller]" >&2; exit 2; }
 # A packaged source release may supply the exact revision exported by the
@@ -11,7 +12,7 @@ router=root@10.77.0.10
 if [[ "$mode" == --update-controller ]]; then
   expected_revision="${SMART_EDGE_POLICY_REVISION:-}"
   if [[ -z "$expected_revision" ]]; then
-    expected_revision="$("$script_dir/../node_modules/.bin/tsx" "$script_dir/../src/cli/export-smart-dns-policy.ts" --revision)"
+    expected_revision="$("${policy_exporter[@]}" --revision)"
   fi
   [[ "$expected_revision" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid canonical SmartDNS policy revision' >&2; exit 1; }
   exec bash "$script_dir/router-controller-update.sh" smart-edge "$router" "$expected_revision"
@@ -23,7 +24,7 @@ sh -n "$pool_source"
 ssh -o BatchMode=yes -o ConnectTimeout=5 "$router" 'set -e; for command in uci fw4 curl nc nslookup ip nft flock; do command -v "$command" >/dev/null; done; test -x /etc/init.d/dnsmasq; fw4 check >/dev/null 2>&1'
 # Whole config hashes must differ: ports, upstreams and credentials belong to
 # each target. Compare the authenticated, actually applied policy revision.
-expected_revision="$("$script_dir/../node_modules/.bin/tsx" "$script_dir/../src/cli/export-smart-dns-policy.ts" --revision)"
+expected_revision="$("${policy_exporter[@]}" --revision)"
 primary_revision="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -p 2228 root@10.77.0.12 'docker exec app_00000000_bezrabotnyi_transparent_smart_edge python3 /usr/bin/apply-smartdns-policy.py --status' | jq -er '.appliedPolicyRevision')"
 backup_revision="$("${SMART_EDGE_STANDBY_POLICY_BIN:-$script_dir/smart-edge-standby-policy.sh}" --status | jq -er '.appliedPolicyRevision')"
 [[ "$expected_revision" =~ ^[0-9a-f]{64}$ && "$primary_revision" == "$expected_revision" && "$backup_revision" == "$expected_revision" ]] || {

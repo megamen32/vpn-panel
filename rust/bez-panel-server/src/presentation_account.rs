@@ -422,6 +422,8 @@ pub enum AccountDnsView<'a> {
     EnabledWithProfile {
         profile: AccountDnsProfileLink<'a>,
         label: AccountDnsLabel<'a>,
+        /// The public resolver of this installation.
+        host: &'a str,
     },
 }
 
@@ -442,21 +444,28 @@ fn decode_dns_static(markup: &str) -> String {
 fn render_smart_dns(input: AccountDnsView<'_>) -> String {
     use super::super::presentation_shell::html_text;
 
-    let (profile, label) = match input {
+    let (profile, label, host) = match input {
         AccountDnsView::Absent => return String::new(),
         AccountDnsView::Disabled => return decode_dns_static(DNS_DISABLED),
         AccountDnsView::EnabledWithoutProfile => return decode_dns_static(DNS_WITHOUT_PROFILE),
-        AccountDnsView::EnabledWithProfile { profile, label } => (profile, label),
+        AccountDnsView::EnabledWithProfile {
+            profile,
+            label,
+            host,
+        } => (profile, label, host),
     };
     let href = html_text(profile.0 .0);
     let label = html_text(label.0);
+    let host = html_text(host);
     let slots = [
         ("__BEZ_ACCOUNT_DNS_HREF__", href.as_str()),
         ("__BEZ_ACCOUNT_DNS_HREF__", href.as_str()),
         ("__BEZ_ACCOUNT_DNS_HREF__", href.as_str()),
         ("__BEZ_ACCOUNT_DNS_HREF__", href.as_str()),
         ("__BEZ_ACCOUNT_DNS_LABEL__", label.as_str()),
+        ("__BEZ_DNS_HOST__", host.as_str()),
         ("__BEZ_ACCOUNT_DNS_LABEL__", label.as_str()),
+        ("__BEZ_DNS_HOST__", host.as_str()),
     ];
     let template = decode_dns_static(DNS_WITH_PROFILE);
     let (mut output, remaining) = slots.into_iter().fold(
@@ -511,6 +520,7 @@ mod smart_dns_tests {
                     label: AccountDnsLabel::parse(case["label"].as_str().unwrap())
                         .ok()
                         .unwrap(),
+                    host: "dns.example.com",
                 },
                 _ => panic!("unknown fixture"),
             };

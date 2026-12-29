@@ -1,0 +1,15 @@
+[Unit]
+Description=VPN Panel Hysteria2 transport
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=6
+[Service]
+ExecStart=/usr/local/bin/xray run -config /etc/vpn-panel/hysteria2.json
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+MemoryMax=192M
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target

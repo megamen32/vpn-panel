@@ -55,12 +55,12 @@ fn valid(name: &str, s: &str) -> bool {
         _ => length(s, 100),
     }
 }
-fn valid_event(e: &Value) -> bool {
+fn valid_event(e: &Value, test_host: &str) -> bool {
     let t = &e["target"];
     let locality = match (t.get("executionHostAddress"), t.get("executionLocality")) {
         (None, None) => true,
         (Some(Value::String(address)), Some(Value::String(loc))) => {
-            loc == if address == "10.77.0.43" {
+            loc == if !test_host.is_empty() && address == test_host {
                 "local"
             } else {
                 "non-local"
@@ -187,7 +187,7 @@ pub(super) async fn ingest(State(store): State<Store>, req: Request) -> Reply {
     let Json(e) = Json::<Value>::from_request(req, &())
         .await
         .map_err(|_| BAD)?;
-    if !valid_event(&e) {
+    if !valid_event(&e, &store.site.test_host) {
         return Ok((BAD,Json(json!({"error":"invalid telemetry event","detail":"invalid fields or inconsistent target dimensions"}))).into_response());
     }
     let mut tx = store.db.begin().await.map_err(|_| UNAVAILABLE)?;

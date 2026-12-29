@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import test from "node:test";
+import test, { before } from "node:test";
+
+process.env.VPN_PANEL_INFRA_CONFIG = path.resolve("config/infrastructure.example.json");
+const target = process.env.CARGO_TARGET_DIR || path.resolve(".tmp/haos-target");
+const renderer = process.env.HAOS_SMART_EDGE_TRANSPORT_RENDERER || path.join(target, "debug/bp-haos");
+before(() => {
+  if (!process.env.HAOS_SMART_EDGE_TRANSPORT_RENDERER) {
+    execFileSync("cargo", ["build", "--locked", "--manifest-path", "rust/bez-panel-server/Cargo.toml",
+      "--target-dir", target, "--bin", "bp-haos"]);
+  }
+});
 
 test("HAOS transport renders every newly enabled lane and remains idempotent", async () => {
   await mkdir(".tmp", { recursive: true });
@@ -15,7 +25,7 @@ test("HAOS transport renders every newly enabled lane and remains idempotent", a
     } }));
     await chmod(secure, 0o600);
     const render = (input: object) => {
-      const result = spawnSync("bash", ["-c", 'cat | "$1" --import tsx src/cli/render-haos-finland-transport.ts', "render-test", process.execPath], {
+      const result = spawnSync(renderer, [], {
         input: JSON.stringify(input), encoding: "utf8",
         env: { ...process.env, DATABASE_URL: "", VPN_PANEL_SECURE_CONFIG: secure }
       });
@@ -79,7 +89,7 @@ test("HAOS transport adds the dedicated authenticated Telegram smart-US outbound
       }
     } }));
     await chmod(secure, 0o600);
-    const result = spawnSync("bash", ["-c", 'cat | "$1" --import tsx src/cli/render-haos-finland-transport.ts', "render-test", process.execPath], {
+    const result = spawnSync(renderer, [], {
       input: JSON.stringify({ outbounds: [
         { type: "vless", tag: "de-cdn", server: "de.example", server_port: 443, tls: { enabled: true, utls: { enabled: true } }, transport: { type: "ws" } },
         { type: "urltest", tag: "de-regional", outbounds: ["de-cdn"] },
@@ -112,7 +122,7 @@ test("HAOS transport builds the Finland CDN lane once the front exists", async (
     } }));
     await chmod(secure, 0o600);
     const render = (input: object) => {
-      const result = spawnSync("bash", ["-c", 'cat | "$1" --import tsx src/cli/render-haos-finland-transport.ts', "render-test", process.execPath], {
+      const result = spawnSync(renderer, [], {
         input: JSON.stringify(input), encoding: "utf8",
         env: { ...process.env, DATABASE_URL: "", VPN_PANEL_SECURE_CONFIG: secure }
       });
@@ -171,7 +181,7 @@ test("HAOS adds the configured US Hysteria 2 leaf to OpenAI candidates without c
       us_hysteria_auth: "test-private-us-auth",
     } } };
     const save = async () => { await writeFile(secure, JSON.stringify(settings)); await chmod(secure, 0o600); };
-    const render = (input: object) => spawnSync("bash", ["-c", 'cat | "$1" --import tsx src/cli/render-haos-finland-transport.ts', "render-test", process.execPath], {
+    const render = (input: object) => spawnSync(renderer, [], {
       input: JSON.stringify(input), encoding: "utf8",
       env: { ...process.env, DATABASE_URL: "", VPN_PANEL_SECURE_CONFIG: secure },
     });
@@ -231,7 +241,7 @@ test("HAOS renders the canonical Cloudflare US front without bypassing the CDN",
       fi_public_key: "test-fi-key", fi_short_id: "test-fi-id",
     } } };
     const save = async () => { await writeFile(secure, JSON.stringify(settings)); await chmod(secure, 0o600); };
-    const render = (input: object) => spawnSync("bash", ["-c", 'cat | "$1" --import tsx src/cli/render-haos-finland-transport.ts', "render-test", process.execPath], {
+    const render = (input: object) => spawnSync(renderer, [], {
       input: JSON.stringify(input), encoding: "utf8",
       env: { ...process.env, DATABASE_URL: "", VPN_PANEL_SECURE_CONFIG: secure },
     });
@@ -295,7 +305,7 @@ test("re-render keeps installed regional AUTO leaves and does not grow Telegram 
       { inbound: ["lan-fi-http"], outbound: "fi-helsinki" },
     ] } };
     const render = (source: object) => {
-      const result = spawnSync("bash", ["-c", 'cat | "$1" --import tsx src/cli/render-haos-finland-transport.ts', "render-test", process.execPath], {
+      const result = spawnSync(renderer, [], {
         input: JSON.stringify(source), encoding: "utf8",
         env: { ...process.env, DATABASE_URL: "", VPN_PANEL_SECURE_CONFIG: secure },
       });
@@ -311,5 +321,19 @@ test("re-render keeps installed regional AUTO leaves and does not grow Telegram 
     assert.deepEqual(first.route.rules.find((rule: any) => rule.inbound?.includes("lan-fi-http")),
       { inbound: ["lan-fi-http"], outbound: "fi-regional" });
     assert.deepEqual(render(first), first);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("the explicit renderer reports parse failures without echoing protected input", async () => {
+  const dir = await mkdtemp(path.join(".tmp", "haos-auto-cli-"));
+  try {
+    const source = path.join(dir, "private.json");
+    await writeFile(source, "{private-secret-marker", { mode: 0o600 });
+    const result = spawnSync(renderer, [], { input: "{}", encoding: "utf8",
+      env: { ...process.env, DATABASE_URL: "", VPN_PANEL_SECURE_CONFIG: source } });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /invalid secure config/);
+    assert.equal(result.stderr.includes("private-secret-marker"), false);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

@@ -1,4 +1,94 @@
 use super::*;
+
+#[test]
+fn chatgpt_sites_refresh() {
+    for stale in [true, false] {
+        let root = fixture();
+        let mut source = base();
+        let selector = if stale {
+            "full:chatgpt.site"
+        } else {
+            "domain:chatgpt.site"
+        };
+        source["routing"]["rules"][2]["domain"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(selector));
+        write(&root, "config-base.json", &source);
+        write(
+            &root,
+            "site-routing.json",
+            &json!({"schema":2,"siteOverrides":{"mine.chatgpt.site":"direct"},"groupOverrides":{}}),
+        );
+        write(&root, "config.json", &source);
+        let mut publication = serde_json::to_value(recommended(&root, None).unwrap()).unwrap();
+        publication["schema"] = json!(2);
+        publication["revision"] = json!("2026-12-09.2");
+        if stale {
+            write(&root, "recommended-policy.json", &publication);
+        }
+        publication["revision"] = json!("2026-12-28.2");
+        let response = json!({"bezRecommendations":publication});
+        let apply = |dir: &Path| {
+            let config = super::super::materialize(dir, &source, "smart", "auto-maxspeed")?;
+            write(dir, "config.json", &config);
+            Ok(String::new())
+        };
+        if stale {
+            assert!(
+                super::super::apply_recommendations(&root, &response, |_| Err("offline".into()))
+                    .is_err()
+            );
+            assert_eq!(
+                optional_json(&root.join("recommended-policy.json"), json!({})).unwrap()
+                    ["revision"],
+                "2026-12-09.2"
+            );
+        } else {
+            apply(&root).unwrap();
+        }
+        super::super::apply_recommendations(&root, &response, apply).unwrap();
+        super::super::apply_recommendations(&root, &response, |_| panic!("redundant refresh"))
+            .unwrap();
+        let runtime = optional_json(&root.join("config.json"), json!({})).unwrap();
+        let dns = super::super::dns_rules(&source, &runtime);
+        for (host, target) in [
+            ("chatgpt.site", Some("bez-ai-us")),
+            (
+                "artem-merch-review.maha-grossomaha.chatgpt.site",
+                Some("bez-ai-us"),
+            ),
+            (
+                "artem-logo-keychains.maha-grossomaha.chatgpt.site",
+                Some("bez-ai-us"),
+            ),
+            ("new.deep.chatgpt.site", Some("bez-ai-us")),
+            ("notchatgpt.site", None),
+            ("child.cdn.workos.com", None),
+            ("mine.chatgpt.site", Some("direct")),
+        ] {
+            assert_eq!(first_target(&runtime, host).as_deref(), target, "{host}");
+            let action = dns
+                .iter()
+                .find(|r| {
+                    r[2].as_array().unwrap().contains(&json!(host))
+                        || r[1]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|s| host == s || host.ends_with(&format!(".{s}")))
+                })
+                .and_then(|r| r[0].as_str());
+            assert_eq!(
+                action,
+                target.map(|s| if s == "direct" { "direct" } else { "proxy" }),
+                "{host}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}
 fn fixture() -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "bez-group-policy-{}-{}",
@@ -174,7 +264,7 @@ fn group_off_on_survives_refresh_and_preserves_exact_and_protected_rules() {
     write(&root, "config.json", &enabled);
     assert_eq!(
         super::super::route_check(&root, "child.cdn.workos.com").unwrap()["target"],
-        "bez-de"
+        "direct"
     );
     fs::remove_dir_all(root).unwrap();
 }

@@ -47,13 +47,19 @@ fn exit_host<'a>(cfg: &'a Value, id: &str) -> Option<&'a str> {
     })?["host"]
         .as_str()
 }
-fn document(mut plan: Value, nodes: &[&Value], ips: &BTreeMap<String, String>) -> Value {
+fn document(
+    mut plan: Value,
+    nodes: &[&Value],
+    ips: &BTreeMap<String, String>,
+    relay: &str,
+) -> Value {
     let mut catalog:Vec<_>=nodes.iter().map(|n|{
         let id=n["id"].as_str().unwrap_or_default();
         json!({"id":id,"label":n["label"].as_str().unwrap_or(id),"kind":n["kind"],"address":n["address"],"port":n["port"],"enabled":true,"region":region(id)})
     }).collect();
-    if !catalog.iter().any(|v| v["id"] == FI) {
-        catalog.push(json!({"id":FI,"label":"🇫🇮 Helsinki, Finland","kind":"vless-reality","address":"192.0.2.17","port":443,"enabled":true,"region":"FI"}))
+    // An installation without regional relays has no such exit to test.
+    if !relay.is_empty() && !catalog.iter().any(|v| v["id"] == FI) {
+        catalog.push(json!({"id":FI,"label":"🇫🇮 Helsinki, Finland","kind":"vless-reality","address":relay,"port":443,"enabled":true,"region":"FI"}))
     }
     let expected=catalog.iter().map(|v|{
         let id=v["id"].as_str().unwrap_or_default();
@@ -84,9 +90,11 @@ pub(crate) async fn render(args: Vec<PathBuf>) -> io::Result<()> {
         return Err(io::Error::other("secure config permissions"));
     }
     let cfg: Value = serde_json::from_reader(file.into_std().await)?;
-    let infra = std::env::var_os("VPN_PANEL_INFRA_CONFIG")
-        .unwrap_or_else(|| "private/infrastructure.json".into());
-    let inventory: Value = serde_json::from_slice(&tokio::fs::read(infra).await?)?;
+    let inventory: Value =
+        serde_json::from_slice(&tokio::fs::read(bez_panel_server::operator::path()).await?)?;
+    let relay = inventory["regionalRelays"]["address"]
+        .as_str()
+        .unwrap_or_default();
     let invalid = || io::Error::other("invalid test plan configuration");
     let retired = inventory["catalog"]["retiredEndpointIds"]
         .as_array()
@@ -125,7 +133,7 @@ pub(crate) async fn render(args: Vec<PathBuf>) -> io::Result<()> {
     if !plan.is_object() {
         return Err(invalid());
     }
-    dns::save(path, document(plan, &nodes, &ips))
+    dns::save(path, document(plan, &nodes, &ips, relay))
         .await
         .map_err(|_| io::Error::other("test plan save"))
 }

@@ -60,11 +60,18 @@ fi
 
 # Verified Finland Reality transport via server-100's working SOCKS over a local SSH forward.
 
-if [[ -n "${VPN_PANEL_SECURE_CONFIG:-}" ]]; then
-  (cd "$panel_dir" && VPN_PANEL_SECURE_CONFIG="$VPN_PANEL_SECURE_CONFIG" LAN_SMART_EDGE_LISTEN_IP="$listen_ip" LAN_SMART_EDGE_TPROXY=1 LAN_SMART_EDGE_INCLUDE_FI=1 LAN_SMART_EDGE_FI_MODE=reality ./node_modules/.bin/tsx src/cli/render-lan-smart-edge.ts > "$work_dir/config.json")
-else
-  (cd "$panel_dir" && sudo -n env VPN_PANEL_SECURE_CONFIG=/etc/vpn-panel/secure.json LAN_SMART_EDGE_LISTEN_IP="$listen_ip" LAN_SMART_EDGE_TPROXY=1 LAN_SMART_EDGE_INCLUDE_FI=1 LAN_SMART_EDGE_FI_MODE=reality ./node_modules/.bin/tsx src/cli/render-lan-smart-edge.ts > "$work_dir/config.json")
-fi
+(
+  cd "$panel_dir"
+  bin="${BEZ_PANEL_BIN:-/usr/local/lib/vpn-panel/bez-panel-server}"
+  export LAN_SMART_EDGE_LISTEN_IP="$listen_ip" LAN_SMART_EDGE_TPROXY=1 LAN_SMART_EDGE_INCLUDE_FI=1 LAN_SMART_EDGE_FI_MODE=reality
+  export VPN_PANEL_INFRA_CONFIG="${VPN_PANEL_INFRA_CONFIG:-$panel_dir/private/infrastructure.json}"
+  if [[ -n "${VPN_PANEL_SECURE_CONFIG:-}" ]]; then
+    "$bin" render-deploy lan44
+  else
+    export VPN_PANEL_SECURE_CONFIG=/etc/vpn-panel/secure.json
+    sudo -n --preserve-env=DATABASE_URL,VPN_PANEL_SECURE_CONFIG,VPN_PANEL_INFRA_CONFIG,LAN_SMART_EDGE_LISTEN_IP,LAN_SMART_EDGE_SOURCE_CONFIG,LAN_SMART_EDGE_REGIONAL_CONFIG,LAN_SMART_EDGE_TPROXY,LAN_SMART_EDGE_INCLUDE_FI,LAN_SMART_EDGE_FI_MODE "$bin" render-deploy lan44
+  fi
+) > "$work_dir/config.json"
 docker run --rm -v "$work_dir/config.json:/etc/xray/config.json:ro" "$image" xray run -test -config /etc/xray/config.json
 if $dry_run; then
   echo "server-44 LAN Smart Edge + Telegram TPROXY config validates"
