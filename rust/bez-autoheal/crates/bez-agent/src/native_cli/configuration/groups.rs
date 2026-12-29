@@ -263,12 +263,19 @@ fn from_panel(root: &Path) -> Result<Value> {
     )
 }
 /// What stands under the person's own rules: those of the author they follow,
-/// or the recommendations of the panel.
+/// and under them the recommendations of the panel.
 fn published(root: &Path) -> Result<Value> {
-    match super::following::received(root)? {
-        Some(policy) => Ok(serde_json::to_value(policy)?),
-        None => from_panel(root),
+    let mut panel = from_panel(root)?;
+    if let Some(author) = super::following::received(root)? {
+        let lower: sites::SitePolicy = serde_json::from_value(json!({
+            "sites":panel.get("sites").cloned().unwrap_or_else(||json!({})),
+            "groups":panel.get("groups").cloned().unwrap_or_else(||json!([]))
+        }))?;
+        let both = bez_platform::policy::follow::above(&author, &lower);
+        panel["sites"] = serde_json::to_value(both.sites)?;
+        panel["groups"] = serde_json::to_value(both.groups)?;
     }
+    Ok(panel)
 }
 pub(super) fn recommended(root: &Path, base: Option<&Value>) -> Result<sites::SitePolicy> {
     under(root, base, &published(root)?)
@@ -302,18 +309,18 @@ fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
         // Retain their owned groups and full site map during import.
         let old: sites::SitePolicy = serde_json::from_value(local)?;
         sites::validate_site_policy(&old)?;
-        desired["sites"] = serde_json::to_value(&old.sites)?;
+        desired["sites"] = json!({});
         let overrides = old
             .groups
             .iter()
             .map(|group| (group.id.clone(), json!({"owned":true,"values":group})))
             .collect::<serde_json::Map<_, _>>();
-        json!({"schema":2,"siteOverrides":{},"groupOverrides":overrides})
+        json!({"schema":2,"siteOverrides":old.sites,"groupOverrides":overrides})
     };
-    for (host, value) in local["siteOverrides"]
+    let own_sites = local["siteOverrides"]
         .as_object()
-        .ok_or("invalid site overrides")?
-    {
+        .ok_or("invalid site overrides")?;
+    for (host, value) in own_sites {
         if value.is_null() {
             desired["sites"]
                 .as_object_mut()
@@ -373,6 +380,10 @@ fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
             continue;
         }
         let values = entry["values"].as_object().ok_or("invalid group patch")?;
+        let inherited = groups
+            .get(id)
+            .and_then(|group| group["domains"].as_array().cloned())
+            .unwrap_or_default();
         if entry["owned"] == true {
             let mut value = Value::Object(values.clone());
             value["id"] = json!(id);
@@ -387,7 +398,18 @@ fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
         if entry["owned"] == true || values.contains_key("domains") {
             local_ids.push(id.clone());
             if let Some(group) = groups.get(id) {
-                claimed.extend(group["domains"].as_array().into_iter().flatten().cloned());
+                let domains = group["domains"].as_array().into_iter().flatten();
+                claimed.extend(domains.clone().cloned());
+                // A domain that this person put into a group is not taken out
+                // of it by somebody else's rule for the single site.
+                if let Some(sites) = desired["sites"].as_object_mut() {
+                    for host in domains.filter(|host| !inherited.contains(host)) {
+                        let host = host.as_str().unwrap_or("");
+                        if !own_sites.contains_key(host) {
+                            sites.remove(host);
+                        }
+                    }
+                }
             }
         }
     }

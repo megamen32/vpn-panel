@@ -86,8 +86,13 @@ pub(super) fn share_after_sync(
 ) -> Result<Step> {
     let saved = load(root)?;
     let known = &response["sharedPolicy"];
+    let id: Option<AuthorId> = serde_json::from_value(known["id"].clone()).unwrap_or(None);
+    // What another account received says nothing about this one.
+    let same = saved.id.is_none() || saved.id == id;
     let sharing = Sharing {
-        id: serde_json::from_value(known["id"].clone()).unwrap_or(None),
+        id,
+        sent: saved.sent.clone().filter(|_| same),
+        sent_at_ms: saved.sent_at_ms.filter(|_| same),
         active: known["active"] == true,
         ..saved.clone()
     };

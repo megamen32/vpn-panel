@@ -21,3 +21,10 @@ fn only_valid_sites_and_groups_are_accepted() {
         assert!(accepted(&base(), &sites, &groups).is_none(), "{sites}");
     }
 }
+
+#[test]
+fn a_group_name_is_as_long_as_the_client_allows() {
+    let groups = |letters: usize| json!([{"id":"work","name":"🙂".repeat(letters),"domains":["work.example"],"country":"auto","strategy":"leastping"}]);
+    assert!(accepted(&base(), &json!({}), &groups(80)).is_some());
+    assert!(accepted(&base(), &json!({}), &groups(81)).is_none());
+}

@@ -100,3 +100,24 @@ fn a_failed_sending_is_shown_and_repeated() {
     assert!(sharing_status(&root).unwrap()["error"].is_null());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_new_account_starts_without_the_receipt_of_the_old_one() {
+    let root = fixture();
+    let other = |active: bool| json!({"bezRecommendations":{},"sharedPolicy":{"id":"0000-0000-0001","active":active}});
+    set_sharing(&root, &choice(true)).unwrap();
+    share_after_sync(&root, &panel(false), |_| Ok(())).unwrap();
+    // The same rules are owed to the new account too.
+    let sent = share_after_sync(&root, &other(true), |sent| {
+        assert!(sent.is_some());
+        Ok(())
+    });
+    assert_eq!(sent.unwrap(), Step::Send);
+    set_sharing(&root, &choice(false)).unwrap();
+    // What the first account gives out was not sent by it from here.
+    assert_eq!(
+        share_after_sync(&root, &panel(true), never).unwrap(),
+        Step::Nothing
+    );
+    fs::remove_dir_all(root).unwrap();
+}

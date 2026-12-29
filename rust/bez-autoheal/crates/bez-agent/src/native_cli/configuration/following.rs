@@ -133,7 +133,11 @@ fn start_with(
         Answer::Failed(reason) => return Err(format!("Подписаться не вышло: {reason}").into()),
         Answer::Found(_) => {}
     }
-    let next = Following::new(author).after(answer, now_ms()?);
+    // Following the same person again takes nothing away either.
+    let now = load(root)?.filter(|now| now.author == author);
+    let next = now
+        .unwrap_or_else(|| Following::new(author))
+        .after(answer, now_ms()?);
     if let Some(reason) = &next.error {
         return Err(format!("Подписаться не вышло: {reason}").into());
     }
