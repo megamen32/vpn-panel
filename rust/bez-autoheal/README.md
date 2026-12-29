@@ -43,7 +43,7 @@ bounded TCP/TLS/HTTP probes через локальные Xray SOCKS-входы.
 тот же подтверждённый commit. Перезапуск процесса остаётся за systemd и не
 выполняется скрыто из autoheal.
 
-Для canonical `vpn-panel-private` непрерывный `Runtime::run` подключается только
+Для canonical `vpn-panel` непрерывный `Runtime::run` подключается только
 после выбора одного owner-а для конкретного маршрута. One-shot dispatcher
 остаётся границей для существующего scheduler-а. На переходном этапе macOS
 Bez Python сохраняет свой route owner, а server-100 Xray route может работать

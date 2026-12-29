@@ -27,9 +27,17 @@ mod browser;
 mod browser_extension;
 pub(crate) use browser_extension::refresh as refresh_browser_extension;
 mod configuration;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod direct_watch;
+#[cfg(target_os = "macos")]
+pub(crate) use direct_watch::run as watch_direct_sites;
 mod egress;
 mod first_choice;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
+pub(crate) mod full_tunnel;
+// Android opens the tunnel itself: no administrator takes part.
+#[cfg(target_os = "android")]
+#[path = "native_cli/android_tunnel.rs"]
 pub(crate) mod full_tunnel;
 mod healing;
 mod invitation;
@@ -42,6 +50,10 @@ pub(crate) use log_limits::{own_logs, shorten_logs};
 mod smart_dns_probe;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub(crate) use launchctl_state::disabled as desktop_service_disabled;
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub(crate) use android::{keep_engine, program as android_program};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -68,6 +80,8 @@ mod verification;
 mod windows;
 // One set of system actions: every system answers to the same names, so the
 // shared code never asks which one it runs on.
+#[cfg(target_os = "android")]
+use android as system;
 #[cfg(target_os = "linux")]
 use linux as system;
 #[cfg(target_os = "macos")]
@@ -326,6 +340,7 @@ pub fn is_command(args: &[String]) -> bool {
             | "custom-policy"
             | "update"
             | "policy-sync"
+            | "policy-share"
             | "source"
             | "decisions"
             | "heal"
@@ -375,6 +390,7 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["vpn"]
             | ["vpn", "status" | "kill-switch"]
             | ["route-check", _]
+            | ["policy-share"]
             | ["custom", "show" | "path"]
             | ["heal"]
             | ["heal", "status" | "list"]
@@ -624,6 +640,11 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             root.join("bundle-offline").exists(),
         ),
         ["policy-sync"] => configuration::policy_sync(&root),
+        ["policy-share"] => Ok(format!("{}\n", configuration::sharing_status(&root)?)),
+        ["policy-share", "set", choice] => Ok(format!(
+            "{}\n",
+            configuration::set_sharing(&root, &serde_json::from_str(choice)?)?
+        )),
         ["exit-country", profile, country, ai] => set_country(&root, profile, country, ai),
         ["site-policy", value] => {
             configuration::write_site_policy(&root, &serde_json::from_str(value)?)
@@ -739,11 +760,15 @@ fn restart_daemon(root: &Path) -> Result<()> {
     ensure_daemon(root)
 }
 pub(crate) fn native_runner() -> Result<PathBuf> {
+    #[cfg(target_os = "android")]
+    return android::program(bez_platform::policy::release::disk_name(TUNNEL_PROGRAM));
+    #[cfg(not(target_os = "android"))]
     native_runner_for(
         &std::env::current_exe()?,
         &crate::runtime_cli::runtime_root()?,
     )
 }
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn native_runner_for(executable: &Path, store: &Path) -> Result<PathBuf> {
     // An updater can still be the previous immutable executable after the
     // pointer switched. Resolve the accepted store again on rollback as well.
@@ -887,6 +912,7 @@ pub fn restore_runtime_consumers(previous: &mut RuntimeConsumers) -> Result<()> 
 }
 #[cfg(target_os = "macos")]
 pub use macos_runtime::Reconciler as MacRuntimeReconciler;
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn native_runner_at(executable: &Path) -> Result<PathBuf> {
     let executable = executable.canonicalize()?;
     Ok(executable

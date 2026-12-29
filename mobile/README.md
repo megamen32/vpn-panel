@@ -1,0 +1,60 @@
+# BezVPN for Android
+
+The application is a window around the page that every BezVPN shows, and the
+place where Android opens the tunnel. Everything else is the common client:
+
+| Part | What it does |
+| --- | --- |
+| `android/Main.java` | the window: opens the page, shows the question of Android, saves a report |
+| `android/Tunnel.java` | the VPN service: keeps the client running, opens and closes the tunnel, the notification |
+| `android/Client.java` | starts the common client and presses the buttons of its page |
+| `android/Network.java` | writes down which network the phone is on |
+| `libbezvpn.so` | `bezvpn serve` from `rust/bez-autoheal`, the same as on a computer |
+| `libbezvpn-engine.so` | keeps Xray running and hands the tunnel to it |
+| `libxray.so`, `libcurl.so` | Xray, the only engine, and curl, which Android does not have |
+
+They are programs. Android agrees to run only files that came with the
+application and are named like libraries.
+
+## How it works
+
+The service starts the client, and the client answers on 127.0.0.1:28110. Other
+applications can reach that address too, so it answers only to a request with
+the key that the service made up at the start.
+
+The client asks the application through the socket `files/bezvpn/application.sock`,
+one word at a time: `permit` (may we be a VPN?), `open` (the answer comes with
+the open tunnel) and `close`. Xray reads the tunnel itself. The application is
+outside its own tunnel, so nothing goes in circles.
+
+Names get an address from 198.18.0.0/15 at once, and Xray decides by the name:
+through the VPN or directly. Home addresses always go directly.
+
+The parts of the client that only Android needs are
+`native_cli/android.rs`, `native_cli/android_tunnel.rs`, `runtime_cli/android.rs`,
+`bin/native_xray/android_tun.rs`, `policy/android_tunnel.rs` and
+`adapters/android_network.rs`.
+
+## Known limits
+
+- The local SOCKS and HTTP addresses, 127.0.0.1:28108 and 28109, have no
+  password. Another application of the phone can use them.
+- There are no updates from the page yet: install the new file over the old one.
+- Subscriptions with TUIC servers work without those servers, Xray has no TUIC.
+
+## Build on Linux x86_64
+
+You need JDK 17, Rust 1.82.0 with the target `aarch64-linux-android`, and the
+Android SDK with `platforms;android-35`, `build-tools;35.0.0` and
+`ndk;27.2.12479018`. The rest is downloaded and compared with `dependencies.sh`.
+
+    ANDROID_HOME=/opt/android BEZ_RELEASE_VERSION=1.6.0 ./build.sh /tmp/out
+
+| Variable | Meaning |
+| --- | --- |
+| `BEZ_MOBILE_ARCH=x64` | for the emulator |
+| `BEZ_HOME_SITE` | the site whose sign-in the page offers |
+| `BEZ_KEYSTORE`, `BEZ_KEYSTORE_PASSWORD_FILE` | the key of a release; a test key otherwise |
+| `BEZ_DEBUGGABLE=1` | lets `adb shell run-as` look inside |
+
+Android updates an application only with the same key. Keep the key of a release.

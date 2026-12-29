@@ -99,7 +99,7 @@ fn bind_to_card(socket: libc::c_int, card: &std::ffi::CStr) -> io::Result<()> {
     }
     Ok(())
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn bind_to_card(socket: libc::c_int, card: &std::ffi::CStr) -> io::Result<()> {
     let name = card.to_bytes_with_nul();
     // SAFETY: the pointer refers to a live value of the stated size.
@@ -231,6 +231,13 @@ fn path_works(desktop: &DesktopSnapshot, mode: &str) -> bool {
         "smart-dns" => smart_dns_probe::verify().is_ok(),
         #[cfg(not(target_os = "macos"))]
         "smart-dns" => any_parallel(&SITES, |url| site_opens(url, None)),
+        // This app is outside its own tunnel, so it asks the engine behind it.
+        #[cfg(target_os = "android")]
+        "vpn" => {
+            vpn_status().is_ok_and(|tunnel| tunnel.running() == Some(true))
+                && path_works(desktop, "local")
+        }
+        #[cfg(not(target_os = "android"))]
         "vpn" => any_parallel(&SITES, |url| site_opens(url, None)),
         "global" | "local" => {
             let proxy = if desktop.proxy_mode == "socks" {

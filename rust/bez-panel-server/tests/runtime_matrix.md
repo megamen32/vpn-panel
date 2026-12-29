@@ -4,7 +4,7 @@ Run `rust/bez-panel-server/tests/runtime_matrix.sh` from the repository root as 
 
 ## HTTP inventory at c58db685
 
-`routes.txt` freezes the 143 public method/path pairs at c58db685. Update it deliberately when the API changes. The runner prints each anonymous status and checks the private listener separately. Counts exclude implicit HEAD and framework fallbacks.
+`routes.txt` freezes the 144 public method/path pairs at c58db685. Update it deliberately when the API changes. The runner prints each anonymous status and checks the private listener separately. Counts exclude implicit HEAD and framework fallbacks.
 
 | Public source | GET | POST | PUT | PATCH | DELETE |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -20,7 +20,7 @@ Run `rust/bez-panel-server/tests/runtime_matrix.sh` from the repository root as 
 
 | Listener | Rust registration | Acceptance |
 | --- | --- | --- |
-| Panel loopback (deployment 30129) | `main.rs` + `sessions::configure` | All 143 method/path pairs including the shared sync endpoint |
+| Panel loopback (deployment 30129) | `main.rs` + `sessions::configure` | All 144 method/path pairs including the shared sync endpoint |
 | Optional SmartDNS (default 30130) | `sessions.rs` sync router | Only GET `/api/internal/smart-dns/clients`; missing key 401, fixture bearer 200, POST 405, other panel paths 404 |
 
 Both ports are ephemeral loopback ports in the test. The public sweep uses anonymous requests and verifies dispatch, including 404 responses from a matched handler via an unsupported verb. It does not certify response bodies or successful privileged operations on every route. The four nested runtime/release GETs disappear without `BEZ_NATIVE_RUNTIMES_DIR` and `BEZ_RELEASES_DIR`; the test supplies both plus package, bootstrap and secure catalog fixtures.

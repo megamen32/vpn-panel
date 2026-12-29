@@ -576,7 +576,9 @@ fn process_status(pid: u32) -> Result<String> {
         found.pid, found.parent, found.owner, found.name
     ))
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "android")]
+use super::android::process_status;
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn process_status(pid: u32) -> Result<String> {
     checked(
         Path::new("/bin/ps"),

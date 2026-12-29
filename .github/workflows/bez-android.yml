@@ -1,0 +1,65 @@
+name: Bez Android
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "rust/bez-autoheal/**"
+      - ".github/workflows/bez-android.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "rust/bez-autoheal/**"
+      - ".github/workflows/bez-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.82.0"
+
+jobs:
+  application:
+    if: ${{ github.event.repository.private == false }}
+    name: android-${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-linux-android
+          - arch: x64
+            target: x86_64-linux-android
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the supported Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "${{ matrix.target }}"
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - name: Install the Android SDK
+        run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" > /dev/null
+
+      # Signed for tests: only the owner of the key can make a release.
+      - name: Build the application
+        run: |
+          version=$(sed -n 's/.*BEZ_CLIENT_VERSION *= *"\([0-9.]*\)".*/\1/p' src/bez-version.ts)
+          JAVA_HOME=$JAVA_HOME_17_X64 PATH=$JAVA_HOME_17_X64/bin:$PATH ANDROID_NDK_HOME= \
+            BEZ_RELEASE_VERSION=$version BEZ_MOBILE_ARCH=${{ matrix.arch }} \
+            mobile/build.sh "$RUNNER_TEMP/out"

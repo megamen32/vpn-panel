@@ -1,4 +1,7 @@
 //! Native macOS TUN broker and user-owned Xray supervisor. Xray stays in Go.
+#[cfg(target_os = "android")]
+#[path = "native_xray/android_tun.rs"]
+mod android_tun;
 #[path = "native_xray/guard.rs"]
 mod guard;
 #[cfg(target_os = "macos")]

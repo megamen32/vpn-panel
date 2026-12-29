@@ -57,6 +57,8 @@ pub fn host_platform() -> Result<&'static str, String> {
         ("macos", "x86_64") => Ok("macos-x64"),
         ("linux", "x86_64") => Ok("linux-x64"),
         ("linux", "aarch64") => Ok("linux-arm64"),
+        ("android", "aarch64") => Ok("android-arm64"),
+        ("android", "x86_64") => Ok("android-x64"),
         ("windows", "x86_64") => Ok("windows-x64"),
         ("windows", "aarch64") => Ok("windows-arm64"),
         _ => Err("unsupported native runtime platform".to_owned()),

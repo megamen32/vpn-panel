@@ -1,7 +1,11 @@
 //! Native desktop lifecycle and verified complete-client updates.
-#[cfg(unix)]
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(all(unix, not(target_os = "android")))]
 mod command;
 mod engine_files;
+#[cfg(target_os = "android")]
+pub(crate) use android::prepare;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -18,8 +22,10 @@ mod signed_update;
 #[cfg(windows)]
 mod windows;
 use crate::native_cli::{self, Error, Result};
+#[cfg(target_os = "android")]
+use android as system;
 use bez_platform::runtime_update::{self, Manifest};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 pub(crate) use command::keep_command;
 #[cfg(target_os = "linux")]
 use linux as system;
@@ -53,6 +59,11 @@ const TRAY_LABEL: &str = "com.bezrabotnyi.bez-tray";
 #[cfg(windows)]
 const UPDATE_LABEL: &str = "com.bezrabotnyi.bez-auto-update";
 pub fn supports(args: &[String]) -> bool {
+    // The application replaces the programs, and the person opens the page.
+    #[cfg(target_os = "android")]
+    if !android::knows(args) {
+        return false;
+    }
     matches!(
         args.first().map(String::as_str),
         Some("runtime" | "web" | "tray" | "upgrade" | "auto-update" | "setup-privileges")
