@@ -11,6 +11,9 @@ const PAGE: &str = include_str!("presentation_assets/join.html");
 /// The choice of a file, the same on both pages with files.
 pub const CHOOSE: &str = include_str!("presentation_assets/choose.js");
 const SECTION: &str = include_str!("presentation_assets/account-invite.html");
+/// The settings that a link may carry, in the language of each page.
+const SETTINGS: &str = include_str!("presentation_assets/invite-settings.html");
+const ADMIN_SETTINGS: &str = include_str!("presentation_assets/invite-settings-admin.html");
 const SCRIPT: &str = include_str!("../../../scripts/desktop/join-linux.sh");
 
 pub struct Code(String);
@@ -84,9 +87,10 @@ pub fn read_by(version: &str) -> bool {
     matches!((parts.next(), parts.next()), (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= (1, 5))
 }
 
-pub fn page(state: InviteState, installers: &[&str]) -> String {
+pub fn page(state: InviteState, installers: &[&str], settings: &str) -> String {
     PAGE.replacen("__STATE__", state.name(), 1)
         .replacen("__READY__", &installers.join(" "), 1)
+        .replacen("__SETTINGS__", &html_text(settings), 1)
         .replacen("__CHOOSE__", CHOOSE, 1)
 }
 
@@ -127,6 +131,10 @@ pub fn section(account: &str, admin: bool) -> String {
         ("__FAILED__", failed),
         ("__COPY__", copy),
         ("__ACCOUNT__", &html_text(account)),
+        (
+            "__SETTINGS__",
+            if admin { ADMIN_SETTINGS } else { SETTINGS }.trim_end(),
+        ),
     ]
     .into_iter()
     .fold(SECTION.trim_end().to_owned(), |html, (mark, value)| {
@@ -168,7 +176,12 @@ mod tests {
 
     #[test]
     fn nothing_is_left_unfilled() {
-        let page = page(InviteState::Fresh, &["windows-x64", "linux-x64"]);
+        let page = page(
+            InviteState::Fresh,
+            &["windows-x64", "linux-x64"],
+            "Германия <1>",
+        );
+        assert!(page.contains("Германия &lt;1&gt;"));
         assert!(page.contains(r#"data-state="fresh" data-ready="windows-x64 linux-x64""#));
         let link = "https://panel.example/join/ZZZZ-ZZZZ-ZZZZ-ZZZZ";
         let script = linux_script(Some(link), &format!("{link}/download"));
