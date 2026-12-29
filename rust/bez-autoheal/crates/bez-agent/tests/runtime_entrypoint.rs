@@ -115,6 +115,41 @@ fn native_mac_readbacks_use_installed_facts_without_touching_shadow_state() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// An arbitrary local listener must not claim a configured VPN engine. The
+/// native Linux observation requires an owned engine, not merely a TCP port.
+#[cfg(target_os = "linux")]
+#[test]
+fn status_formats_agree_when_unrelated_listener_is_not_the_engine() {
+    use std::net::TcpListener;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socks_port = listener.local_addr().unwrap().port();
+    let dir = std::env::temp_dir().join(format!(
+        "bez-status-unrelated-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("state"), "mode=smart\n").unwrap();
+    std::fs::write(dir.join("endpoint"), "auto\n").unwrap();
+    std::fs::write(dir.join("proxy-mode"), "mode=http\n").unwrap();
+    let http_port = if socks_port == 28109 {28110} else {28109};
+    std::fs::write(dir.join("ports"), format!("socks={socks_port}\nhttp={http_port}\n")).unwrap();
+    let human = bez().env("BEZ_DESKTOP_STATE_DIR", &dir).arg("status").output().unwrap();
+    let machine = bez().env("BEZ_DESKTOP_STATE_DIR", &dir).args(["status", "--json"]).output().unwrap();
+    assert!(human.status.success(), "{}", String::from_utf8_lossy(&human.stderr));
+    assert!(machine.status.success(), "{}", String::from_utf8_lossy(&machine.stderr));
+    let human = String::from_utf8(human.stdout).unwrap();
+    let machine: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    assert_eq!(machine["health"]["socksListening"], true);
+    assert_eq!(machine["connection"], "off");
+    assert_eq!(machine["running"], false);
+    assert_eq!(machine["connectionStatus"], "Выключено");
+    assert!(human.contains("Состояние: выключен\n"));
+    assert!(human.contains("Подключение: Выключено\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn version_matches_installed_cli_and_auto_updater_contract() {
     let output = bez().arg("version").output().unwrap();
