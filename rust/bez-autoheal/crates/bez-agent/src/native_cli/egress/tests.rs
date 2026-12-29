@@ -9,7 +9,7 @@ fn guards_precede_direct_but_allow_private_canary_and_start_blocked() {
    "routing":{"balancers":[],"rules":[{"ruleTag":"bez-api","outboundTag":"api"},
    {"ruleTag":"bez-canary-node-foreign","inboundTag":["probe"],"outboundTag":"foreign"},
    {"ruleTag":"direct-sites","domain":["domain:claude.ai"],"outboundTag":"direct"}]}});
-    materialize_guards(&mut config, &policy()).unwrap();
+    materialize_guards(&mut config, &policy(), &Default::default()).unwrap();
     let rules = config["routing"]["rules"].as_array().unwrap();
     assert_eq!(rules[1]["ruleTag"], "bez-canary-node-foreign");
     assert_eq!(rules[2]["network"], "udp");
@@ -23,6 +23,7 @@ fn guards_precede_direct_but_allow_private_canary_and_start_blocked() {
     materialize_guards(
         &mut config,
         &bez_platform::policy::site_rules::SitePolicy::default(),
+        &Default::default(),
     )
     .unwrap();
     assert!(!enabled(&config));
@@ -39,9 +40,15 @@ fn a_site_the_person_sends_directly_leaves_its_guarded_group() {
     }
     let mut config = json!({"outbounds":[{"tag":"direct","protocol":"freedom"}],
         "routing":{"balancers":[],"rules":[{"ruleTag":"bez-api","outboundTag":"api"}]}});
+    // Without consent the saved direct rule changes nothing.
+    materialize_guards(&mut config, &policy, &Default::default()).unwrap();
+    assert_eq!(config["routing"]["rules"].as_array().unwrap().len(), 3);
+    let consent = ["cdn.claude.ai", "claude.ai", "example.org"]
+        .map(|site| SiteHost::parse(site).unwrap())
+        .into();
     // Twice: a second build must not add the rule again.
-    materialize_guards(&mut config, &policy).unwrap();
-    materialize_guards(&mut config, &policy).unwrap();
+    materialize_guards(&mut config, &policy, &consent).unwrap();
+    materialize_guards(&mut config, &policy, &consent).unwrap();
     let rules = config["routing"]["rules"].as_array().unwrap();
     assert_eq!(rules.len(), 4);
     assert_eq!(rules[1]["ruleTag"], GUARDED_DIRECT);
@@ -59,7 +66,7 @@ fn materializer_rejects_reserved_blocker_collision_and_duplicate() {
         ],
     ] {
         let mut config = json!({"outbounds":blockers,"routing":{"balancers":[],"rules":[]}});
-        assert!(materialize_guards(&mut config, &policy()).is_err());
+        assert!(materialize_guards(&mut config, &policy(), &Default::default()).is_err());
     }
 }
 

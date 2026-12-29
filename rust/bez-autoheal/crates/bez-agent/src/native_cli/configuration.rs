@@ -456,7 +456,11 @@ pub(super) fn materialize(
         Some(port)
     };
     bez_platform::policy::system_route::materialize(&mut config, &system_groups, system_port)?;
-    super::egress::materialize_guards(&mut config, &effective)?;
+    super::egress::materialize_guards(
+        &mut config,
+        &effective,
+        &site_policy::unguarded_sites(root)?,
+    )?;
     if cfg!(target_os = "macos") && profile == "smart" {
         let hosts = optional_json(&root.join("claude-voice.json"), json!([]))?;
         let sticky = effective.groups.iter().find(|g| {

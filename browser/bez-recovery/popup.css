@@ -16,6 +16,11 @@ h2 { font-size: 15px; margin: 0 0 10px; overflow-wrap: anywhere; }
 #site-way[data-way="proxy"] { color: #6a54c9; }
 #site-way[data-way="direct"] { color: #1b7560; }
 #site-detail { line-height: 1.5; margin: -8px 0 14px; }
+.confirm p { margin: 0 0 12px; line-height: 1.5; font-size: 13px; }
+.confirm .link { display: block; margin: 8px auto 0; color: #b3362b; }
+#hosts-list .asking { display: block; }
+#hosts-list .asking div { margin-bottom: 8px; }
+#hosts-list .asking button + button { background: none; color: #b3362b; }
 #hosts-title + .hint { margin-top: 0; }
 #hosts-list { list-style: none; margin: 14px 0 0; padding: 0; max-height: 248px; overflow-y: auto; }
 #hosts-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid #e0e5ef; }
@@ -51,7 +56,7 @@ details .setting { margin-top: 12px; }
   details, select, #hosts-list li { border-color: #344158; }
   #site-way[data-way="proxy"] { color: #c3b5ff; }
   #site-way[data-way="direct"] { color: #7fd6bf; }
-  #hosts-list .failed { color: #ff9d92; }
+  #hosts-list .failed, .confirm .link, #hosts-list .asking button + button { color: #ff9d92; }
   option { background: #202838; }
   .link { color: #c3b5ff; }
   .plain, #hosts-list button { color: #d8cfff; background: #322c55; }

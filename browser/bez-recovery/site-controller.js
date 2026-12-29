@@ -59,8 +59,9 @@ export function createSiteController(io) {
 
   /** Several names at once. The page is not reloaded: the person may change a few more. */
   async function many(hosts, choice) {
+    const known = choice === undefined || choice === 'direct' || choice === 'proxy' || choice === 'default' || (choice === 'direct-unguarded' && hosts?.length === 1);
     const clean = Array.isArray(hosts) && hosts.length > 0 && hosts.length <= MAX_HOSTS && hosts.every(host => typeof host === 'string' && siteHost(`https://${host}/`) === host);
-    if (!clean || (choice !== undefined && choice !== 'direct' && choice !== 'proxy')) return { status: 'error', sites: null };
+    if (!clean || !known) return { status: 'error', sites: null };
     if (choice && changing) return { status: 'busy', sites: null };
     const request = sitesRequest(nextId(), hosts, choice);
     if (choice) changing = hosts[0];

@@ -42,6 +42,7 @@ export function createHostsPanel(tabId, send) {
   let pageHost = null;
   let siteRoute;
   let state = null;
+  let asking = null;
 
   function render() {
     if (!state) return;
@@ -49,18 +50,29 @@ export function createHostsPanel(tabId, send) {
     const all = followSite(state.seen, siteRoute, state.routes);
     open.hidden = state.open;
     panel.hidden = !state.open;
+    const scrolled = list.scrollTop;
     list.replaceChildren(...rows.map(({ host, failed, way, button }) => {
       const row = element('li', '');
       const words = element('div', '');
-      const press = element('button', button.label);
-      press.type = 'button';
-      press.disabled = state.busy;
-      press.setAttribute('aria-label', `${host}: ${button.label}`);
-      press.onclick = () => { void hosts.choose([host], button.choice); };
-      words.append(element('b', host), element('span', failed ? `не загрузился, ${way}` : way, failed ? 'failed' : ''));
-      row.append(words, press);
+      const press = (label, act) => {
+        const made = Object.assign(element('button', label), { type: 'button', disabled: state.busy, onclick: act });
+        made.setAttribute('aria-label', `${host}: ${label}`);
+        return made;
+      };
+      const choose = () => { asking = null; void hosts.choose([host], button.choice); };
+      const ask = to => () => { asking = to; render(); };
+      if (asking === host && button.warning) {
+        row.className = 'asking';
+        words.append(element('b', host), element('span', button.warning));
+        row.append(words, press('Оставить через VPN', ask(null)), press('Всё равно напрямую', choose));
+      } else {
+        words.append(element('b', host), element('span', failed ? `не загрузился, ${way}` : way, failed ? 'failed' : ''));
+        row.append(words, press(button.label, button.warning ? ask(host) : choose));
+      }
       return row;
     }));
+    list.scrollTop = scrolled;
+    list.querySelector('.asking')?.scrollIntoView({ block: 'nearest' });
     const text = state.busy ? 'Меняем путь…' : hostsMessage({ status: state.status, count: rows.length, changed: state.changed, choice: state.choice, sites: state.last });
     message.textContent = text;
     message.hidden = !text;

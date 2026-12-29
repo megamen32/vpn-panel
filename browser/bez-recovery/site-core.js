@@ -3,7 +3,7 @@ import { normalizeTarget } from './core.js';
 
 const ROUTES = new Set(['proxy', 'direct', 'block', 'conditional']);
 const STATUSES = new Set(['ready', 'busy', 'disabled', 'unsupported', 'error', 'invalid_request']);
-const CHOICE = /^(?:direct|proxy|default|only-[a-z]{2})$/u;
+const CHOICE = /^(?:direct|direct-unguarded|proxy|default|only-[a-z]{2})$/u;
 const text = (value, limit = 120) => typeof value === 'string' && value.length > 0 && value.length <= limit;
 const optional = value => value === null || text(value);
 
@@ -48,22 +48,33 @@ const WAY = { proxy: 'Через VPN', direct: 'Напрямую', block: 'За�
 const lower = way => way[0].toLowerCase() + way.slice(1);
 /** The one route worth offering: the other one. A closed site can only be opened. */
 export const otherChoice = route => route === 'proxy' ? 'direct' : 'proxy';
+const labelOf = site => site.countries.find(row => row.code === site.country)?.label;
+/**
+ * Leaving a country check shows the site the real country, so one press must not
+ * do it: `warning` is shown first and a second press sends the choice.
+ */
+export function wayOut(site) {
+  const choice = otherChoice(site.route);
+  const guard = site.held ? `Группа «${site.held}» пускает этот сайт только из разрешённой страны.` : site.country ? `Для этого сайта выбрано «только ${labelOf(site) ?? site.country.toUpperCase()}».` : '';
+  return choice === 'direct' && guard
+    ? { choice: 'direct-unguarded', warning: `${guard} Напрямую защита не действует: сайт увидит вашу настоящую страну и адрес.` }
+    : { choice, warning: '' };
+}
 const OPEN = { proxy: 'Открывать через VPN', direct: 'Открывать напрямую' };
 
 /** `bypass`: Chrome goes past BezVPN, so the rule describes nothing yet. */
 export function siteModel(site, bypass = false) {
   if (!site) return { way: '', detail: '', button: null, canReset: false, countries: [], country: '' };
-  const label = site.countries.find(row => row.code === site.country)?.label;
+  const label = labelOf(site);
   const rule = lower(WAY[site.route]) + (label ? `, только ${label}` : '');
-  const choice = otherChoice(site.route);
   const [way, detail] = !site.running ? ['BezVPN выключен', `Когда включите, сайт пойдёт ${rule}.`]
     : bypass ? ['Мимо BezVPN', `Выбрано для сайта: ${rule}. Подействует, когда Chrome пойдёт через BezVPN.`]
       : [WAY[site.route] + (label ? `, только ${label}` : ''), ''];
-  return { way, detail, button: { choice, label: OPEN[choice] }, canReset: site.chosen, countries: site.countries, country: site.country ?? '' };
+  return { way, detail, button: { ...wayOut(site), label: OPEN[otherChoice(site.route)] }, canReset: site.chosen, countries: site.countries, country: site.country ?? '' };
 }
 
 /** Saved, but the site goes the old way: something stronger decides. */
-export const ignored = (choice, site) => (choice === 'direct' || choice === 'proxy') && Boolean(site) && site.route !== choice;
+export const ignored = (choice, site) => Boolean(site) && (choice === 'proxy' || choice === 'direct' || choice === 'direct-unguarded') && site.route !== choice.replace('-unguarded', '');
 
 export function siteMessage(status, site, choice) {
   if (status === 'busy') return 'BezVPN занят другой операцией. Попробуйте через несколько секунд.';
@@ -77,7 +88,7 @@ export function siteMessage(status, site, choice) {
   if (ignored(choice, site)) return 'Ваш выбор сохранён, но в профиле BezVPN есть правило сильнее, поэтому путь прежний.';
   if (site?.running && site.exitConfirmed === false) return 'Сайт закрыт, пока BezVPN не подтвердит выход в этой стране. Если это не проходит, выберите другую страну.';
   if (site?.held && site.route === 'direct') return `Сайт видит вашу настоящую страну: группа «${site.held}», которая её проверяет, для него отключена.`;
-  if (site?.held) return `Группа «${site.held}» следит, чтобы сайт открывался только из разрешённой страны. Напрямую он увидит вашу настоящую страну.`;
+  if (site?.held) return `Группа «${site.held}» следит, чтобы сайт открывался только из разрешённой страны.`;
   if (site?.group) return `Так задано группой «${site.group}». Ваш выбор здесь важнее.`;
   if (site?.route === 'conditional') return 'Путь зависит от адреса сервера или вида соединения.';
   return '';

@@ -57,7 +57,14 @@ fn change(root: &Path, hosts: &[SiteHost], choice: Option<SiteChoice>) -> Result
         let recommended = configuration::recommended_site_policy(root)?;
         match choose_all(&policy, &recommended, hosts, choice) {
             Ok(next) => {
-                configuration::write_site_policy(root, &serde_json::to_value(next)?)?;
+                configuration::write_site_choice(
+                    root,
+                    &serde_json::to_value(next)?,
+                    configuration::Consent {
+                        hosts,
+                        given: choice == SiteChoice::DirectUnguarded,
+                    },
+                )?;
             }
             // The view names the group that decides.
             Err(ChoiceError::Held(_) | ChoiceError::NotACountry) => {

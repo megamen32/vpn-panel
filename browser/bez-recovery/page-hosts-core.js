@@ -1,5 +1,5 @@
 /** Pure list of the names a page takes its parts from, and what can be done with them. */
-import { ignored, otherChoice, siteHost } from './site-core.js';
+import { ignored, otherChoice, siteHost, wayOut } from './site-core.js';
 
 export const MAX_HOSTS = 64;
 const WAY = { proxy: 'через VPN', direct: 'напрямую', block: 'закрыт правилом', conditional: 'по-разному' };
@@ -26,12 +26,11 @@ export function orderHosts(seen, pageHost) {
 export function hostRows(seen, pageHost, routes) {
   return orderHosts(seen, pageHost).filter(host => routes[host]).map(host => {
     const site = routes[host];
-    const choice = otherChoice(site.route);
     return {
       host,
       failed: seen[host] === 'failed',
       way: WAY[site.route] + (site.held ? `, группа «${site.held}»` : ''),
-      button: { choice, label: TO[choice] },
+      button: { ...wayOut(site), label: TO[otherChoice(site.route)] },
     };
   });
 }
@@ -42,7 +41,7 @@ export function hostRows(seen, pageHost, routes) {
  */
 export function followSite(seen, siteRoute, routes) {
   if (siteRoute !== 'proxy' && siteRoute !== 'direct') return null;
-  const hosts = Object.keys(seen).filter(host => routes[host] && routes[host].route !== siteRoute && !(routes[host].held && siteRoute === 'direct'));
+  const hosts = Object.keys(seen).filter(host => routes[host] && routes[host].route !== siteRoute && !(siteRoute === 'direct' && wayOut(routes[host]).warning));
   return hosts.length < 2 ? null : { hosts, choice: siteRoute, label: `Остальные ${hosts.length} тоже ${WAY[siteRoute]}` };
 }
 

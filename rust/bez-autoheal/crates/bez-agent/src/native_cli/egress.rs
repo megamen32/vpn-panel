@@ -462,6 +462,7 @@ pub(super) const GUARDED_DIRECT: &str = "bez-site-direct-guarded";
 pub(super) fn materialize_guards(
     config: &mut Value,
     policy: &bez_platform::policy::site_rules::SitePolicy,
+    unguarded: &std::collections::BTreeSet<bez_platform::policy::site_rules::SiteHost>,
 ) -> Result<()> {
     use bez_platform::policy::site_rules::{domain_in_scope, SiteRoute};
     let rules = config["routing"]["rules"]
@@ -514,7 +515,8 @@ pub(super) fn materialize_guards(
                 && tag != "bez-dns-no-host"
         })
         .unwrap_or(rules.len());
-    // A site the person sends directly leaves its group. The rule for direct
+    // A site leaves its group only with the consent of the person: a direct rule
+    // saved long ago or received from someone else does not lift the check. The rule for direct
     // sites stands lower, where the guard would have taken the site already.
     // Its tag is another one: the engine refuses rules with equal tags.
     let own = policy
@@ -522,6 +524,7 @@ pub(super) fn materialize_guards(
         .iter()
         .filter(|(host, route)| {
             **route == SiteRoute::Direct
+                && unguarded.contains(*host)
                 && groups
                     .iter()
                     .any(|g| g.domains.iter().any(|d| domain_in_scope(host, d)))

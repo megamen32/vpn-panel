@@ -464,6 +464,7 @@ fn a_site_choice_is_one_of_the_known_words_and_belongs_to_its_operation() {
     for (word, choice) in [
         (None, None),
         (Some("direct"), Some(SiteChoice::Direct)),
+        (Some("direct-unguarded"), Some(SiteChoice::DirectUnguarded)),
         (Some("proxy"), Some(SiteChoice::Proxy)),
         (Some("default"), Some(SiteChoice::Default)),
         (Some("only-us"), Some(SiteChoice::Only(ExitCountry::Us))),
@@ -510,7 +511,11 @@ fn the_names_of_a_page_are_asked_and_changed_together() {
             choice: None
         }
     );
-    assert!(parse(names, Some("only-us")).is_err());
+    for word in ["only-us", "direct-unguarded"] {
+        assert!(parse(names.clone(), Some(word)).is_err());
+    }
+    let one = serde_json::json!(["a.org"]);
+    assert!(parse(one, Some("direct-unguarded")).is_ok());
     let many = (0..=MAX_SITES)
         .map(|n| format!("n{n}.org"))
         .collect::<Vec<_>>();

@@ -23,7 +23,8 @@ test('only a route other than the current one is offered', () => {
   // Never two buttons and never none: a closed or mixed route can be opened through the VPN.
   assert.deepEqual(labels(site({ route: 'conditional' })), ['proxy']);
   assert.deepEqual(labels(site({ route: 'block' })), ['proxy']);
-  assert.deepEqual(labels(site({ route: 'proxy', held: 'AI' })), ['direct']);
+  assert.deepEqual(labels(site({ route: 'proxy', held: 'AI' })), ['direct-unguarded']);
+  assert.deepEqual(labels(site({ route: 'direct', held: 'AI' })), ['proxy']);
   assert.equal(siteModel(site()).canReset, false);
   assert.equal(siteModel(site({ chosen: true })).canReset, true);
   assert.equal(siteModel(site({ route: 'proxy', country: 'us' })).way, 'Через VPN, только США');
@@ -35,6 +36,11 @@ test('the window does not say "through the VPN" when Chrome goes past it', () =>
   const past = siteModel(site({ route: 'proxy' }), true);
   assert.equal(past.way, 'Мимо BezVPN');
   assert.match(past.detail, /через VPN/);
+});
+
+test('a checked country is left only after a warning', () => {
+  for (const guarded of [{ held: 'AI' }, { country: 'us' }]) assert.match(siteModel(site({ route: 'proxy', ...guarded })).button.warning, /настоящую страну/);
+  assert.equal(siteModel(site({ route: 'proxy' })).button.warning, '');
 });
 
 test('a route that stayed the same after a choice is explained', () => {

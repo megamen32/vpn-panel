@@ -361,6 +361,7 @@ fn parse_extension(value: &Value) -> Option<(String, bool)> {
 fn parse_choice(value: &Value) -> Option<SiteChoice> {
     match value.as_str()? {
         "direct" => Some(SiteChoice::Direct),
+        "direct-unguarded" => Some(SiteChoice::DirectUnguarded),
         "proxy" => Some(SiteChoice::Proxy),
         "default" => Some(SiteChoice::Default),
         other => ExitCountry::parse(other.strip_prefix("only-")?)
@@ -491,14 +492,21 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
             }
         }
         Some("sites") if object.len() == 4 + usize::from(object.contains_key("choice")) => {
+            let hosts = parse_hosts(&value["hosts"]).ok_or_else(invalid)?;
+            // A warning is about one site, and so is the consent.
+            let single = hosts.len() == 1;
             Action::Sites {
-                hosts: parse_hosts(&value["hosts"]).ok_or_else(invalid)?,
+                hosts,
                 choice: object
                     .get("choice")
                     .map(|value| {
                         // A country would close many sites at once.
                         parse_choice(value)
-                            .filter(|choice| !matches!(choice, SiteChoice::Only(_)))
+                            .filter(|choice| match choice {
+                                SiteChoice::Only(_) => false,
+                                SiteChoice::DirectUnguarded => single,
+                                _ => true,
+                            })
                             .ok_or_else(invalid)
                     })
                     .transpose()?,

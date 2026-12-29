@@ -15,6 +15,9 @@ const COUNTRY_GROUP: &str = "only-";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteChoice {
     Direct,
+    /// Directly although its country is checked. Asked for in so many words:
+    /// the site will see the real country, so a slip must not be enough.
+    DirectUnguarded,
     Proxy,
     /// Forget the person's choice and follow the recommendations again.
     Default,
@@ -79,7 +82,8 @@ pub fn chosen_country(policy: &SitePolicy, host: &SiteHost) -> Option<ExitCountr
 }
 
 /// A group that lets this site out only through a checked country. The person
-/// can still send the site directly; another country is chosen for the group.
+/// can still send the site directly, after a warning; another country is chosen
+/// for the group.
 pub fn held_by<'a>(policy: &'a SitePolicy, host: &SiteHost) -> Option<&'a SiteGroup> {
     policy
         .groups
@@ -100,8 +104,14 @@ pub fn choose(
     choice: SiteChoice,
 ) -> Result<SitePolicy, ChoiceError> {
     let held = held_by(policy, host).map(|group| group.name.clone());
-    if let (Some(name), SiteChoice::Only(_)) = (&held, choice) {
-        return Err(ChoiceError::Held(name.clone()));
+    let guard = held
+        .clone()
+        .or_else(|| chosen_country(policy, host).map(|country| country.label().to_owned()));
+    match (choice, &held, &guard) {
+        (SiteChoice::Only(_), Some(name), _) | (SiteChoice::Direct, _, Some(name)) => {
+            return Err(ChoiceError::Held(name.clone()));
+        }
+        _ => {}
     }
     let mut next = policy.clone();
     for group in &mut next.groups {
@@ -111,7 +121,7 @@ pub fn choose(
     }
     next.sites.remove(host);
     match choice {
-        SiteChoice::Direct => {
+        SiteChoice::Direct | SiteChoice::DirectUnguarded => {
             next.sites.insert(host.clone(), SiteRoute::Direct);
         }
         // The group already leads through the VPN and checks the exit.
@@ -275,7 +285,7 @@ mod tests {
             chosen_country(&moved, &host("b.org")),
             Some(ExitCountry::Us)
         );
-        let direct = after(&american, "a.org", SiteChoice::Direct);
+        let direct = after(&american, "a.org", SiteChoice::DirectUnguarded);
         assert!(direct.groups.is_empty());
         assert_eq!(direct.sites[&host("a.org")], SiteRoute::Direct);
         assert_eq!(after(&direct, "a.org", us), american);
@@ -299,7 +309,12 @@ mod tests {
     fn a_checked_site_goes_directly_or_back_to_its_group() {
         let none = SitePolicy::default();
         let american = after(&none, "a.org", SiteChoice::Only(ExitCountry::Us));
-        let direct = after(&american, "mail.a.org", SiteChoice::Direct);
+        for site in ["a.org", "mail.a.org"] {
+            // One slip, also among many sites, leaves the check in place.
+            let hosts = [host("b.org"), host(site)];
+            assert!(choose_all(&american, &none, &hosts, SiteChoice::Direct).is_err());
+        }
+        let direct = after(&american, "mail.a.org", SiteChoice::DirectUnguarded);
         assert_eq!(direct.sites[&host("mail.a.org")], SiteRoute::Direct);
         assert_eq!(direct.groups, american.groups);
         assert_eq!(after(&direct, "mail.a.org", SiteChoice::Proxy), american);

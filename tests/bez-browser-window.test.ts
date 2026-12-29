@@ -42,6 +42,9 @@ test('names with a checked country are not sent directly in bulk', () => {
   const seen = { 'b.org': 'ok', 'c.org': 'ok', 'ai.org': 'ok' };
   const routes = { 'b.org': site('b.org', 'proxy'), 'c.org': site('c.org', 'proxy'), 'ai.org': site('ai.org', 'proxy', 'AI') };
   assert.deepEqual(followSite(seen, 'direct', routes)?.hosts, ['b.org', 'c.org']);
+  const own = { ...routes, 'b.org': { ...routes['b.org'], country: 'us' } };
+  assert.equal(followSite(seen, 'direct', own), null, 'a country chosen for one name counts too');
+  assert.match((hostRows(seen, 'a.org', routes)[0] as any).button.warning, /настоящую/);
   assert.equal(followSite(seen, 'conditional', routes), null);
   assert.match(hostsMessage({ status: 'ready', count: 1, changed: true, choice: 'direct', sites: [routes['b.org']] } as any), /правило сильнее/);
 });
@@ -75,6 +78,6 @@ test('several names are one request and a wrong list is never sent', async () =>
   });
   const answer = await controller.many(['b.org', 'c.org'], 'proxy');
   assert.deepEqual(answer.sites.map((row: any) => row.route), ['proxy', 'proxy']);
-  for (const [hosts, choice] of [[[], undefined], [['localhost'], undefined], [['https://b.org'], undefined], [['b.org'], 'only-us'], ['b.org', undefined]] as any[]) assert.equal((await controller.many(hosts, choice)).status, 'error');
+  for (const [hosts, choice] of [[[], undefined], [['localhost'], undefined], [['https://b.org'], undefined], [['b.org'], 'only-us'], [['b.org', 'c.org'], 'direct-unguarded'], ['b.org', undefined]] as any[]) assert.equal((await controller.many(hosts, choice)).status, 'error');
   assert.equal(sent.length, 1);
 });

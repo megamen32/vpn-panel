@@ -18,6 +18,11 @@
           <p id="site-detail" hidden></p>
         </div>
         <button id="site-choice" type="button" class="main" hidden></button>
+        <div id="site-confirm" class="confirm" role="alertdialog" aria-labelledby="site-warning" hidden>
+          <p id="site-warning"></p>
+          <button id="site-stay" type="button" class="main">Оставить через VPN</button>
+          <button id="site-leave" type="button" class="link">Всё равно открывать напрямую</button>
+        </div>
         <label id="site-country-row" class="setting" hidden><span>Страна выхода</span><select id="site-country"></select></label>
         <p id="site-message" class="hint" role="status" aria-live="polite" hidden></p>
         <button id="site-reset" type="button" class="link" hidden>Убрать моё правило</button>

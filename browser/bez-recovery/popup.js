@@ -32,6 +32,10 @@ const siteLabel = document.querySelector('#site-label');
 const siteWay = document.querySelector('#site-way');
 const siteDetail = document.querySelector('#site-detail');
 const siteChoice = document.querySelector('#site-choice');
+const siteConfirm = document.querySelector('#site-confirm');
+const siteWarning = document.querySelector('#site-warning');
+const siteStay = document.querySelector('#site-stay');
+const siteLeave = document.querySelector('#site-leave');
 const siteCountryRow = document.querySelector('#site-country-row');
 const siteCountry = document.querySelector('#site-country');
 const siteNote = document.querySelector('#site-message');
@@ -43,6 +47,7 @@ let busy = false;
 let enableProxy = false;
 let bypass = false;
 let hosts = null;
+let confirming = false;
 
 function say(element, text) {
   element.textContent = text;
@@ -58,7 +63,11 @@ function renderSite() {
   say(siteWay, siteBusy ? 'Меняем путь…' : model.way);
   siteWay.dataset.way = siteBusy || bypass || !site?.running ? '' : site.route;
   say(siteDetail, siteBusy ? '' : usable ? model.detail : 'Для этой страницы путь не выбирается.');
-  siteChoice.hidden = !model.button;
+  confirming = confirming && !siteBusy && Boolean(model.button?.warning);
+  siteConfirm.hidden = !confirming;
+  siteWarning.textContent = model.button?.warning ?? '';
+  siteLeave.dataset.choice = model.button?.choice ?? '';
+  siteChoice.hidden = !model.button || confirming;
   siteChoice.disabled = siteBusy;
   siteChoice.textContent = model.button?.label ?? '';
   siteChoice.dataset.choice = model.button?.choice ?? '';
@@ -69,7 +78,7 @@ function renderSite() {
   siteCountry.value = model.country;
   siteReset.hidden = !model.canReset;
   siteReset.disabled = siteBusy;
-  say(siteNote, siteBusy || !usable ? '' : siteMessage(result, site, siteAnswer.choice));
+  say(siteNote, siteBusy || !usable || confirming ? '' : siteMessage(result, site, siteAnswer.choice));
 }
 
 async function loadSite() {
@@ -142,7 +151,15 @@ repair.addEventListener('click', () => { void action({ type: 'repair_tab' }); })
 refresh.addEventListener('click', () => { void action({ type: 'connection' }); });
 browserProxy.addEventListener('click', () => { void action({ type: 'set_browser_proxy', value: enableProxy }); });
 
-siteChoice.addEventListener('click', () => { if (siteChoice.dataset.choice) void chooseSite(siteChoice.dataset.choice); });
+siteChoice.addEventListener('click', () => {
+  if (siteModel(siteAnswer?.site).button?.warning) {
+    confirming = true;
+    renderSite();
+    siteStay.focus();
+  } else if (siteChoice.dataset.choice) void chooseSite(siteChoice.dataset.choice);
+});
+siteStay.addEventListener('click', () => { confirming = false; renderSite(); siteChoice.focus(); });
+siteLeave.addEventListener('click', () => { void chooseSite(siteLeave.dataset.choice); });
 siteCountry.addEventListener('change', () => { void chooseSite(siteCountry.value ? `only-${siteCountry.value}` : 'proxy'); });
 siteReset.addEventListener('click', () => { void chooseSite('default'); });
 
