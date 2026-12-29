@@ -466,6 +466,15 @@
     #site-route { display:block; margin-top:14px; font-size:16px; overflow-wrap:anywhere; }
     #site-route:empty { display:none; }
     #site-check .notice { margin-top:4px; }
+    #site-diagnosis { margin-top:16px; border-top:1px solid var(--line); padding-top:14px; }
+    #site-diagnosis h3 { font-size:15px; overflow-wrap:anywhere; }
+    #site-diagnosis .site-fine { margin-top:8px; color:var(--muted); font-size:13px; }
+    #site-diagnosis .site-problem { margin-top:12px; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+    #site-diagnosis .site-problem strong { display:block; font-size:14px; color:var(--warn); }
+    #site-diagnosis dl { display:grid; grid-template-columns:minmax(0,160px) minmax(0,1fr); gap:6px 14px; margin:14px 0; font-size:13px; line-height:1.5; }
+    #site-diagnosis dt { color:var(--muted); }
+    #site-diagnosis dd { margin:0; overflow-wrap:anywhere; }
+    @media (max-width:560px) { #site-diagnosis dl { grid-template-columns:minmax(0,1fr); gap:0; } #site-diagnosis dd { margin-bottom:8px; } }
     #site-list { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
     #site-saved { border-top:1px solid var(--line); margin-top:12px; padding-top:10px; }
     #site-saved summary { cursor:pointer; font-size:13px; color:var(--muted); }
@@ -590,7 +599,8 @@
     <section id="site-check"><h2>Как открывается сайт?</h2>
 <form id="site-form"><label for="site-address">Адрес сайта</label><div class="controls"><input type="text" inputmode="url" id="site-address" placeholder="youtube.com" autocomplete="off" autocapitalize="off" spellcheck="false" required><button class="secondary" type="submit">Проверить</button></div></form>
 <div id="site-answer" role="status" aria-live="polite"><strong id="site-route"></strong><p id="site-result" class="notice"></p></div>
-<div id="site-actions" class="controls" hidden><button type="button" class="primary" data-site-action="proxy">Открывать через VPN</button><button type="button" class="primary" data-site-action="direct">Открывать напрямую</button><button type="button" class="secondary" data-site-action="default">Убрать моё правило</button></div>
+<div id="site-actions" class="controls" hidden><button type="button" class="primary" data-site-action="proxy">Открывать через VPN</button><button type="button" class="primary" data-site-action="direct">Открывать напрямую</button><button type="button" class="secondary" data-site-action="default">Убрать моё правило</button><button type="button" class="secondary" id="site-why">Почему так?</button></div>
+<div id="site-diagnosis" aria-live="polite" hidden></div>
 <a class="quality-details-link" href="#site-settings">Мои правила для сайтов</a></section>
     <section id="dashboard-quality" class="dashboard-quality">
   <div class="quality-heading"><div><h2>Качество подключения</h2><p id="dashboard-chart-context">Читаем замеры…</p></div>
@@ -3241,9 +3251,48 @@ function showSite(result) {
   siteAddress.value=result.host;
   showSiteAnswer(siteAnswer(result,current?.running), siteReason(result) + (result.activeRoute ? " · " + result.activeRoute : ""));
   const choices=siteChoices(result);
-  for(const button of siteActions.querySelectorAll("button")) button.hidden=!choices.includes(button.dataset.siteAction);
+  for(const button of siteActions.querySelectorAll("[data-site-action]")) button.hidden=!choices.includes(button.dataset.siteAction);
   siteActions.hidden=false;
 }
+const siteDiagnosis=document.getElementById("site-diagnosis"), siteWhy=document.getElementById("site-why");
+function hideDiagnosis(){siteDiagnosis.hidden=true;siteDiagnosis.replaceChildren();siteWhy.disabled=false;}
+function siteNode(tag,text,className){const node=document.createElement(tag);node.textContent=text;if(className)node.className=className;return node;}
+function siteSpeed(value){return value==null?"—":value.toFixed(value<10?1:0).replace(".",",")+" Мбит/с";}
+// All sentences come from the client, so every device tells the same story.
+function diagnosisNodes(found){
+  const nodes=[siteNode("h3",found.title)];
+  if(!found.problems.length)nodes.push(siteNode("p","Проблем не видно.","site-fine"));
+  for(const problem of found.problems){
+    const box=siteNode("div","","site-problem");
+    box.append(siteNode("strong",problem.title),siteNode("span",problem.detail));nodes.push(box);
+  }
+  const path=document.createElement("dl");
+  for(const line of found.path)path.append(siteNode("dt",line.label),siteNode("dd",line.text));
+  nodes.push(path);
+  if(found.servers.length>1){
+    const table=siteNode("table","","quality-table"),head=document.createElement("tr"),body=document.createElement("tbody");
+    for(const name of ["Сервер","Ответ","Скорость"]){const cell=siteNode("th",name);cell.scope="col";head.append(cell);}
+    for(const server of found.servers){
+      const row=document.createElement("tr"),name=siteNode("td",server.name);
+      if(server.active)name.append(siteNode("span","сейчас","history-role"));
+      row.append(name,siteNode("td",server.latencyMs==null?"—":server.latencyMs+" мс"),siteNode("td",siteSpeed(server.speedMbps)));body.append(row);
+    }
+    const top=document.createElement("thead");top.append(head);table.append(top,body);nodes.push(table);
+  }
+  return nodes;
+}
+async function explainSite(){
+  const host=inspectedSite,epoch=siteEpoch;
+  if(!host||siteSaving)return;
+  siteWhy.disabled=true;siteDiagnosis.hidden=false;
+  siteDiagnosis.replaceChildren(siteNode("p","Проверяем путь, выход и скорость. Это займёт до 20 секунд.","site-fine"));
+  let nodes;
+  try{nodes=diagnosisNodes(await request("/api/site-diagnosis",{address:host}));}
+  catch(e){nodes=[siteNode("p","Не получилось проверить: "+e.message,"site-fine")];}
+  if(epoch!==siteEpoch)return;
+  siteDiagnosis.replaceChildren(...nodes);siteWhy.disabled=false;
+}
+siteWhy.addEventListener("click",explainSite);
 async function loadSiteList(){
  const list=document.getElementById("site-list");
  try{const data=await request("/api/site-rules");list.replaceChildren();
@@ -3260,7 +3309,7 @@ async function querySite(action){
  if(!address)return;
  const epoch=++siteEpoch;
  siteSaving=action!=="check";siteAddress.disabled=siteSaving;
- siteActions.hidden=true;
+ siteActions.hidden=true;hideDiagnosis();
  showSiteAnswer("",siteSaving?"Применяем правило…":"Проверяем правила…");
  try{const r=await request("/api/site-rule",{address,action});if(epoch!==siteEpoch)return;showSite(r);
  if(siteSaving&&document.getElementById("site-saved").open)await loadSiteList();
@@ -3271,7 +3320,7 @@ async function querySite(action){
  finally{if(epoch===siteEpoch){siteSaving=false;siteAddress.disabled=false;}}
 }
 document.getElementById("site-form").addEventListener("submit",ev=>{ev.preventDefault();querySite("check");});
-siteAddress.addEventListener("input",()=>{siteEpoch++;inspectedSite=null;siteActions.hidden=true;showSiteAnswer("","");});
+siteAddress.addEventListener("input",()=>{siteEpoch++;inspectedSite=null;siteActions.hidden=true;hideDiagnosis();showSiteAnswer("","");});
 siteActions.addEventListener("click",ev=>{const button=ev.target.closest("[data-site-action]");if(button)querySite(button.dataset.siteAction);});
 document.getElementById("site-saved").addEventListener("toggle",ev=>{if(ev.target.open)loadSiteList();});
 function friendRule(kind,key,title,shared){

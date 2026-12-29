@@ -163,7 +163,7 @@ fn site_trace_host(host: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
 }
-fn trace_once(proxy: SocketAddr, url: &str) -> Result<ObservedEgress> {
+pub(super) fn trace_once(proxy: SocketAddr, url: &str) -> Result<ObservedEgress> {
     let body = checked(
         Path::new("/usr/bin/curl"),
         &[
