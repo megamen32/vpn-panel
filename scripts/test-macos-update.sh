@@ -121,7 +121,7 @@ tr '#' '%' < "$build/new/bezvpn-setup" > "$releases/files/$(sum "$build/new/bezv
 refused "a system file that is not the signed one" "не тот, что подписан"
 lay "$build/new"; echo 'touch /tmp/taken-over' >> "$given/bezvpn-setup"
 offer "a system file that is not the signed one" "не тот, что подписан" "$given"
-lay "$build/new"; ln -sf /etc/master.passwd "$given/sing-box"
+lay "$build/new"; ln -sf /etc/master.passwd "$given/xray"
 offer "a link instead of a file" "не читается" "$given"
 offer "nothing at all" "не читается" "$work/nothing"
 publish release 0.9.0 "$(printf '3%.0s' {1..40})" "$build/new"
@@ -158,6 +158,8 @@ settled() { package_is "$second" && tidy; }
 soon 90 settled || fail "the system part is not the new one"
 for file in "$build/new"/*; do
   name=$(basename "$file")
+  # Only in the list, for clients before 1.6.0.
+  [[ $name != sing-box ]] || continue
   [[ $(sum "$file") == "$(sum "$system/runtime/$name")" ]] || fail "the system part has another $name"
 done
 [[ -z $(find "$system/runtime" \( ! -user root -o -perm -020 -o -perm -002 \) -print) ]] || fail "somebody else may change the system part"
