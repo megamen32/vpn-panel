@@ -51,6 +51,13 @@ pub(super) async fn own(store: &Store, token: &str) -> Result<Value, StatusCode>
     }))
 }
 
+/// Whose rules this installation offers to those who follow nobody:
+/// `VPN_PANEL_DEFAULT_AUTHOR` is an ID like any other.
+pub(super) fn default_author() -> Option<AuthorId> {
+    let id = std::env::var("VPN_PANEL_DEFAULT_AUTHOR").ok()?;
+    AuthorId::read(&id)
+}
+
 /// Knowing the ID is the permission: there are 60 random bits in it.
 pub(super) async fn read(
     State(ctx): State<Arc<Context>>,

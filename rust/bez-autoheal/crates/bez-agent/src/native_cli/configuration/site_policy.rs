@@ -411,6 +411,7 @@ fn panel_sync(root: &Path) -> Result<String> {
     super::route_catalog::sync_from_policy(root, &value, revision.as_deref())?;
     super::route_catalog::sync_endpoint_labels(root, &value);
     super::tailscale::sync_gateway_policy(root, &value)?;
+    take_offer(root, &value)?;
     let message = apply_recommendations(root, &value, refresh_routes)?;
     let shared = share_after_sync(root, &value, |body| send_to_panel(&conf, body))?;
     Ok(match shared {

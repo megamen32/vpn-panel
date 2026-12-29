@@ -72,7 +72,36 @@ fn own_rules_stand_above_the_author_and_unfollowing_returns_everything() {
     );
     assert!(stop_with(&root, fine).unwrap()["author"].is_null());
     assert_eq!(sites_of(&root), before);
-    assert!(!root.join(FILE).exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_offered_author_is_followed_until_the_person_unfollows() {
+    let root = fixture(json!({"example.org":"proxy"}));
+    let before = sites_of(&root);
+    let home = Some("https://vpn.example");
+    let offer = json!({"defaultAuthor":ID,"sharedPolicy":{"id":"0000-0000-0001"}});
+    let own = json!({"defaultAuthor":ID,"sharedPolicy":{"id":ID}});
+    offer_with(&root, &own, home, fine).unwrap();
+    assert!(following(&root).unwrap().is_none());
+
+    offer_with(&root, &offer, home, fine).unwrap();
+    let rules = json!({"example.org":"direct","new.example":"direct"});
+    sync_with(&root, says(rules), fine).unwrap();
+    assert_eq!(following_status(&root).unwrap()["byDefault"], true);
+    assert_eq!(
+        sites_of(&root),
+        json!({"example.org":"proxy","new.example":"direct","panel.example":"direct"})
+    );
+    // A panel without the setting takes its offer back.
+    offer_with(&root, &json!({}), home, fine).unwrap();
+    assert_eq!(sites_of(&root), before);
+
+    offer_with(&root, &offer, home, fine).unwrap();
+    stop_with(&root, fine).unwrap();
+    offer_with(&root, &offer, home, |_| panic!("nothing changes")).unwrap();
+    assert!(following(&root).unwrap().is_none());
+    assert_eq!(sites_of(&root), before);
     fs::remove_dir_all(root).unwrap();
 }
 

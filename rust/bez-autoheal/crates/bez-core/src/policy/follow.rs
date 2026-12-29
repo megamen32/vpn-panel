@@ -133,6 +133,56 @@ pub struct Following {
     pub received_at_ms: Option<u64>,
     #[serde(default)]
     pub error: Option<String>,
+    /// The panel offered this author, the person has not chosen anybody.
+    #[serde(default)]
+    pub by_default: bool,
+}
+
+/// What this computer remembers about following. No choice at all means that
+/// the author offered by the panel is followed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Choice {
+    Following(Following),
+    /// The person has unfollowed, and no offer changes that.
+    Unfollowed {
+        unfollowed: bool,
+    },
+}
+
+impl Choice {
+    pub fn following(self) -> Option<Following> {
+        match self {
+            Self::Following(now) => Some(now),
+            Self::Unfollowed { .. } => None,
+        }
+    }
+}
+
+/// The offer of the panel counts only for a person who has not chosen: it is
+/// followed, replaced and dropped together with the setting of the panel.
+/// Nobody is offered their own rules.
+pub fn with_offer(
+    now: Option<Choice>,
+    offer: Option<Author>,
+    own: Option<&AuthorId>,
+) -> Option<Choice> {
+    let chosen = match &now {
+        None => false,
+        Some(Choice::Following(now)) => !now.by_default,
+        Some(Choice::Unfollowed { .. }) => true,
+    };
+    if chosen {
+        return now;
+    }
+    let author = offer.filter(|author| Some(&author.id) != own)?;
+    match now {
+        Some(Choice::Following(now)) if now.author == author => Some(Choice::Following(now)),
+        _ => Some(Choice::Following(Following {
+            by_default: true,
+            ..Following::new(author)
+        })),
+    }
 }
 
 /// One set of rules above another. The upper one decides for everything it
@@ -190,6 +240,7 @@ impl Following {
             active: false,
             received_at_ms: None,
             error: None,
+            by_default: false,
         }
     }
     /// A silent panel or an author who stopped takes nothing away: rules leave
@@ -207,6 +258,7 @@ impl Following {
                 received_at_ms: Some(now_ms),
                 error: None,
                 author: self.author,
+                by_default: self.by_default,
             },
             Answer::Unknown => Self {
                 active: false,
@@ -301,6 +353,44 @@ mod tests {
         }
         let again = offline.after(found(rules("proxy")), 8);
         assert!(again.active && again.policy == rules("proxy"));
+    }
+
+    #[test]
+    fn an_offer_of_the_panel_never_replaces_a_choice() {
+        let offered = |id: AuthorId| {
+            Some(Author {
+                site: "https://vpn.example".into(),
+                id,
+            })
+        };
+        let other = AuthorId::from_random([1; 12]);
+        let first = with_offer(None, offered(id()), None);
+        let Some(Choice::Following(now)) = first.clone() else {
+            panic!("the offer is followed");
+        };
+        assert!(now.by_default && now.author.id == id());
+        // Rules that came survive the same offer, and the offer is not a choice.
+        let kept = Some(Choice::Following(now.after(found(rules("direct")), 5)));
+        assert_eq!(with_offer(kept.clone(), offered(id()), None), kept);
+        let moved = with_offer(kept.clone(), offered(other.clone()), None).unwrap();
+        assert_eq!(moved.following().unwrap().author.id, other);
+        assert_eq!(with_offer(kept, None, None), None);
+        // The author does not follow themselves.
+        assert_eq!(with_offer(None, offered(id()), Some(&id())), None);
+
+        for choice in [
+            Choice::Following(Following::new(author())),
+            Choice::Unfollowed { unfollowed: true },
+        ] {
+            let saved = json!(choice);
+            assert_eq!(serde_json::from_value::<Choice>(saved).unwrap(), choice);
+            for offer in [offered(other.clone()), None] {
+                assert_eq!(
+                    with_offer(Some(choice.clone()), offer, None),
+                    Some(choice.clone())
+                );
+            }
+        }
     }
 
     #[test]

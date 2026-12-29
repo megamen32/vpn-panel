@@ -3342,7 +3342,7 @@ function renderFollowing(data){
   document.getElementById("following-form").hidden=!!data.author;
   document.getElementById("following-now").hidden=!data.author;
   if(data.author){
-    document.getElementById("following-who").textContent="Вы подписаны на "+(data.name?"«"+data.name+"», ID ":"")+data.author+" ("+data.site+")";
+    document.getElementById("following-who").textContent="Вы подписаны на "+(data.name?"«"+data.name+"», ID ":"")+data.author+" ("+data.site+")"+(data.byDefault?". Эту подписку предлагает ваш сайт, от неё можно отказаться.":"");
     const rows=[...data.groups.map(groupLine),...data.sites.map(site=>site.host+" · "+routeWord(site.route))].map(text=>{const row=document.createElement("p");row.className="friend-rule";row.textContent=text;return row});
     document.getElementById("following-rules").replaceChildren(...rows);
     document.getElementById("following-list").hidden=!rows.length;
