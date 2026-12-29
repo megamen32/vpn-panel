@@ -75,7 +75,10 @@ done
 cmp -s "$review/a/output/reference.json" "$review/b/output/reference.json" || { echo "Two reference captures differed"; exit 1; }
 printf '[extend]\nuseDefault = true\n' > "$review/scan/gitleaks-default.toml"
 : > "$review/scan/empty-gitleaksignore"
-if ! timeout 40s docker run --rm --network none --user "$uid:$gid" --cap-drop ALL \
+# The pinned v8.24.3 scanner has no internal timeout flag. Bound the
+# entire Docker invocation instead; never interpret failure as a clean scan.
+scan_status=0
+timeout 30s docker run --rm --network none --user "$uid:$gid" --cap-drop ALL \
     --security-opt no-new-privileges=true --pids-limit 32 --memory 256m --cpus 1 \
     --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m \
     --mount "type=bind,source=$review/a/output,target=/scan,readonly" \
@@ -83,10 +86,14 @@ if ! timeout 40s docker run --rm --network none --user "$uid:$gid" --cap-drop AL
     "$GITLEAKS_IMAGE" dir /scan/reference.json --no-banner --no-color --redact \
     --ignore-gitleaks-allow --config /report/gitleaks-default.toml \
     --gitleaks-ignore-path /report/empty-gitleaksignore --report-format json \
-    --report-path /report/gitleaks.json --timeout 30 --exit-code 3 > "$review/gitleaks.log" 2>&1; then
-  echo "Reference scan not clean or unavailable; no output released."
-  exit 1
-fi
+    --report-path /report/gitleaks.json --exit-code 3 > "$review/gitleaks.log" 2>&1 || scan_status=$?
+case "$scan_status" in
+  0) ;;
+  3) echo "Reference scanner reported findings; no output released."; exit 1 ;;
+  124|137) echo "Reference scanner timed out or was killed; no output released."; exit 1 ;;
+  125|126|127) echo "Reference scanner could not start; no output released."; exit 1 ;;
+  *) echo "Reference scanner failed (exit $scan_status); no output released."; exit 1 ;;
+esac
 python3 - "$review" <<'PY'
 import collections,hashlib,json,pathlib,sys
 root=pathlib.Path(sys.argv[1]); f=root/'a/output/reference.json'

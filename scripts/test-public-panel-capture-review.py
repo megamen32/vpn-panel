@@ -1,6 +1,8 @@
 """Static tests only; never start a capture or a GitHub workflow."""
 import hashlib
 import importlib.util
+import os
+import tempfile
 from pathlib import Path
 import subprocess
 import unittest
@@ -72,6 +74,43 @@ class ReviewOnlyCapture(unittest.TestCase):
         self.assertNotIn("sysctl", review)
         self.assertNotIn("sudo apt", review)
         self.assertIn("docker version", review)
+
+    def test_pinned_scanner_v8243_cli_is_bounded_without_unsupported_flag(self):
+        run = (ROOT / "scripts/review-public-panel-capture.sh").read_text()
+        scanner = run.split('source=$review/a/output,target=/scan,readonly', 1)[0]
+        self.assertIn("timeout 30s docker run --rm --network none", scanner)
+        self.assertNotIn("--timeout", run)
+        self.assertIn("--exit-code 3", run)
+        self.assertIn("--ignore-gitleaks-allow", run)
+        self.assertIn("--report-path /report/gitleaks.json", run)
+        self.assertIn('> "$review/gitleaks.log" 2>&1', run)
+        self.assertNotIn('cat "$review/gitleaks.log"', run)
+        self.assertNotIn('tee "$review/gitleaks.log"', run)
+
+    def test_scanner_failure_status_never_exposes_log_or_reaches_clean_summary(self):
+        run = (ROOT / "scripts/review-public-panel-capture.sh").read_text()
+        scanner = run[run.index("scan_status=0"):run.index('python3 - "$review"')]
+        # Exercise only the exact shell gate with an inert timeout stub.
+        # No Docker process, capture, secret scan or real source is accessed.
+        stub = """
+set -eu
+timeout() { printf '%s\n' 'SYNTHETIC_LOG_NOT_PUBLIC' >&2; return "$TEST_SCAN_STATUS"; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for status, marker in ((0,"CLEAN_GATE_REACHED"), (3,"reported findings"),
+                                   (124,"timed out"), (137,"timed out"),
+                                   (125,"could not start"), (1,"failed (exit 1)")):
+                with self.subTest(status=status):
+                    result = subprocess.run(
+                        ["bash", "-c", stub+scanner+'echo CLEAN_GATE_REACHED\n'],
+                        env={**os.environ,"review":tmp,"uid":"1000","gid":"1000",
+                             "GITLEAKS_IMAGE":"synthetic","TEST_SCAN_STATUS":str(status)},
+                        text=True,capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, 0 if status==0 else 1)
+                    self.assertIn(marker,result.stdout)
+                    self.assertNotIn("SYNTHETIC_LOG_NOT_PUBLIC",result.stdout+result.stderr)
+                    self.assertEqual("CLEAN_GATE_REACHED" in result.stdout,status==0)
 
 
 
