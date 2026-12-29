@@ -20,11 +20,16 @@ test("endpoint renderer keeps co-located services on loopback and remote service
   assert.match(server100, /Target: server-100; listener profile: haproxy-loopback\./);
   assert.match(server88, /Target: server-88; listener profile: lan-canary\./);
   assert.match(server44, /Target: server-44; listener profile: lan-canary\./);
-  assert.match(server88, /upstream svc_whisper \{\n    server 127\.0\.0\.1:7653;/);
-  assert.match(server88, /upstream svc_cockpit_88 \{\n    server 127\.0\.0\.1:9090;/);
-  assert.match(server44, /upstream svc_cockpit_44 \{\n    server 127\.0\.0\.1:9090;/);
+  assert.match(server88, /upstream svc_app \{\n    server 127\.0\.0\.1:8001;/);
+  assert.match(server88, /upstream svc_console \{\n    server 127\.0\.0\.1:8003;/);
+  // A service that may enter through one server only is named as unavailable elsewhere.
+  assert.match(server100, /upstream svc_api \{\n    server 10\.77\.0\.40:8002;\n\}/);
+  for (const profile of [server88, server44]) {
+    assert.doesNotMatch(profile, /upstream svc_api/);
+    assert.match(profile, /# api: unavailable/);
+  }
   for (const profile of [server100, server44]) {
-    assert.match(profile, /upstream svc_whisper \{\n    server 10\.77\.0\.41:7653;/);
+    assert.match(profile, /upstream svc_app \{\n    server 10\.77\.0\.41:8001;/);
   }
 });
 
@@ -40,47 +45,11 @@ test("server-100 keeps its HAProxy source profile while the endpoint registry va
 test("HAOS recovery-Nginx map keeps public services direct and excludes managed services", () => {
   const map = readFileSync(recoveryMap, "utf8");
   const topology = JSON.parse(readFileSync(new URL("../deploy/public-ingress/topology.json", import.meta.url), "utf8"));
-  const whisper = topology.ingressServicePlacement.services.find((service: any) => service.id === "whisper");
-  assert.match(map, /^whisper\.example\.com http:\/\/10\.77\.0\.41:7653;$/m);
-  assert.match(map, /^books\.example\.com http:\/\/10\.77\.0\.41:32741;$/m);
-  assert.match(map, /^download\.example\.com http:\/\/10\.77\.0\.41:8000;$/m);
-  assert.match(map, /^mcp\.example\.com http:\/\/10\.77\.0\.40:9001;$/m);
-  assert.match(map, /^gptadminmcp\.example\.com http:\/\/10\.77\.0\.40:9001;$/m);
-  assert.match(map, /^became\.example\.com http:\/\/10\.77\.0\.40:9001;$/m);
-  assert.doesNotMatch(map, /svc_gptadmin_node_api/);
-  assert.match(map, /^quorum44-node\.example\.com http:\/\/10\.77\.0\.40:9001;$/m);
-  assert.match(map, /^quorum88-node\.example\.com http:\/\/10\.77\.0\.41:9001;$/m);
-  assert.doesNotMatch(map, /cockpit/);
-  assert.deepEqual(whisper.health.expectedStatus, [200]);
-});
-
-test("renderer keeps GPTAdmin virtual children on the sole writer44 without inventing ingress placements", () => {
-  const server100 = readFileSync(endpointProfile("server-100"), "utf8");
-  const server88 = readFileSync(endpointProfile("server-88"), "utf8");
-  const server44 = readFileSync(endpointProfile("server-44"), "utf8");
-
-  assert.match(server100, /upstream svc_gptadmin_mcp \{\n    server 10\.77\.0\.40:9001;\n\}/);
-  for (const profile of [server88, server44]) {
-    assert.doesNotMatch(profile, /upstream svc_gptadmin_mcp/);
-    assert.match(profile, /gptadmin-mcp: unavailable/);
-  }
-});
-
-test("GPTAdmin public node ingress covers both recovery and dedicated peer routes", () => {
-  const topology = JSON.parse(readFileSync(new URL("../deploy/public-ingress/topology.json", import.meta.url), "utf8"));
-  const services = topology.ingressServicePlacement.services;
-  const canonical = services.find((value: any) => value.id === "gptadmin-node-api");
-  const peer44 = services.find((value: any) => value.id === "gptadmin-quorum-44");
-  const peer88 = services.find((value: any) => value.id === "gptadmin-quorum-88");
-
-  assert.deepEqual(canonical.placements, ["server-44"]);
-  assert.deepEqual(canonical.hostnames, ["mcp.example.com", "gptadminmcp.example.com", "became.example.com"]);
-  assert.equal(canonical.port, 9001);
-  assert.equal(canonical.recoveryAuth, "anonymous");
-  assert.deepEqual(peer44.placements, ["server-44"]);
-  assert.deepEqual(peer88.placements, ["server-88"]);
-  assert.equal(peer44.recoveryAuth, "anonymous");
-  assert.equal(peer88.recoveryAuth, "anonymous");
+  const app = topology.ingressServicePlacement.services.find((service: any) => service.id === "app");
+  assert.match(map, /^app\.example\.com http:\/\/10\.77\.0\.41:8001;$/m);
+  assert.match(map, /^files\.example\.com http:\/\/10\.77\.0\.11:8006;$/m);
+  assert.doesNotMatch(map, /console|team/);
+  assert.deepEqual(app.health.expectedStatus, [200]);
 });
 
 function renderWithTopology(
@@ -99,19 +68,19 @@ function renderWithTopology(
 
 test("declared replicas render all real endpoints and a named recovery upstream", () => {
   const topology = JSON.parse(readFileSync(new URL("../deploy/public-ingress/topology.json", import.meta.url), "utf8"));
-  const service = topology.ingressServicePlacement.services.find((value: any) => value.id === "whisper");
+  const service = topology.ingressServicePlacement.services.find((value: any) => value.id === "app");
   service.placements = ["server-100", "server-44", "server-88"];
   const output = mkdtempSync(join(tmpdir(), "nginx-real-replicas-"));
   const result = renderWithTopology(topology, output, "--write");
   assert.equal(result.status, 0, result.stderr);
   const profile = readFileSync(join(output, "server-100.conf"), "utf8");
-  assert.match(profile, /server 127\.0\.0\.1:7653 max_fails=1 fail_timeout=3s;/);
-  assert.match(profile, /server 10\.77\.0\.40:7653 max_fails=1 fail_timeout=3s;/);
-  assert.match(profile, /server 10\.77\.0\.41:7653 max_fails=1 fail_timeout=3s;/);
-  assert.match(readFileSync(join(output, "haos-recovery-public.map"), "utf8"), /^whisper\.example\.com http:\/\/svc_whisper;$/m);
+  assert.match(profile, /server 127\.0\.0\.1:8001 max_fails=1 fail_timeout=3s;/);
+  assert.match(profile, /server 10\.77\.0\.40:8001 max_fails=1 fail_timeout=3s;/);
+  assert.match(profile, /server 10\.77\.0\.41:8001 max_fails=1 fail_timeout=3s;/);
+  assert.match(readFileSync(join(output, "haos-recovery-public.map"), "utf8"), /^app\.example\.com http:\/\/svc_app;$/m);
   const recovery = readFileSync(join(output, "haos-recovery-upstreams.conf"), "utf8");
-  assert.match(recovery, /upstream svc_whisper/);
-  assert.match(recovery, /10\.77\.0\.11:7653/);
+  assert.match(recovery, /upstream svc_app/);
+  assert.match(recovery, /10\.77\.0\.11:8001/);
 });
 
 test("a topology-only nginx node receives an endpoint profile without renderer changes", () => {
@@ -125,7 +94,7 @@ test("a topology-only nginx node receives an endpoint profile without renderer c
     nginxListenerProfile: "future-safe-profile",
   };
   topology.ingressServicePlacement.services
-    .find((service: any) => service.id === "whisper")
+    .find((service: any) => service.id === "app")
     .allowedIngressNodes.push("server-77");
   const outputDirectory = mkdtempSync(join(tmpdir(), "nginx-endpoints-server77-"));
 
@@ -133,7 +102,7 @@ test("a topology-only nginx node receives an endpoint profile without renderer c
   assert.equal(writeResult.status, 0, `${writeResult.stdout}\n${writeResult.stderr}`);
   const server77 = readFileSync(join(outputDirectory, "server-77.conf"), "utf8");
   assert.match(server77, /Target: server-77; listener profile: future-safe-profile\./);
-  assert.match(server77, /upstream svc_whisper \{\n    server 10\.77\.0\.41:7653;/);
+  assert.match(server77, /upstream svc_app \{\n    server 10\.77\.0\.41:8001;/);
 
   const checkResult = renderWithTopology(topology, outputDirectory);
   assert.equal(checkResult.status, 0, `${checkResult.stdout}\n${checkResult.stderr}`);
@@ -142,7 +111,7 @@ test("a topology-only nginx node receives an endpoint profile without renderer c
 test("renderer rejects malformed topology rather than guessing placement", () => {
   const base = JSON.parse(readFileSync(new URL("../deploy/public-ingress/topology.json", import.meta.url), "utf8"));
   const invalidCases = [
-    { mutate: (topology: any) => { topology.ingressServicePlacement.services[1].id = "whisper"; }, message: "duplicate service id" },
+    { mutate: (topology: any) => { topology.ingressServicePlacement.services[1].id = "app"; }, message: "duplicate service id" },
     { mutate: (topology: any) => { topology.ingressServicePlacement.nodes["server-88"].lanAddress = "192.168.2.999"; }, message: "invalid LAN address" },
     { mutate: (topology: any) => { delete topology.ingressServicePlacement.nodes["server-88"].lanAddress; }, message: "invalid LAN address" },
     { mutate: (topology: any) => { topology.ingressServicePlacement.nodes["server-44"].lanAddress = topology.ingressServicePlacement.nodes["server-88"].lanAddress; }, message: "duplicate LAN address" },
@@ -158,7 +127,7 @@ test("renderer rejects malformed topology rather than guessing placement", () =>
     { mutate: (topology: any) => { topology.ingressServicePlacement.nodes["server-44"].lanMacAddress = topology.ingressServicePlacement.nodes["server-88"].lanMacAddress; }, message: "duplicate LAN MAC address" },
     { mutate: (topology: any) => { topology.ingressServicePlacement.services[0].placements.push(topology.ingressServicePlacement.services[0].placements[0]); }, message: "distinct nonempty placements" },
     { mutate: (topology: any) => { topology.ingressServicePlacement.services[0].allowedIngressNodes.push("missing-node"); }, message: "unknown node" },
-    { mutate: (topology: any) => { topology.ingressServicePlacement.services.find((service: any) => service.id === "whisper").recoveryAuth = "cookie"; }, message: "recoveryAuth" },
+    { mutate: (topology: any) => { topology.ingressServicePlacement.services.find((service: any) => service.id === "app").recoveryAuth = "cookie"; }, message: "recoveryAuth" },
   ];
 
   for (const invalid of invalidCases) {
@@ -192,18 +161,18 @@ test("renderer does not confuse the HAOS recovery-Nginx map with a standard upst
   assert.match(`${result.stdout}\n${result.stderr}`, /haos\.conf/);
 });
 
-test("OmniRoute recovery is server-100 only and declares no server-44 replica", () => {
+test("a service with one owner gets no recovery replica", () => {
   const topology = JSON.parse(readFileSync(new URL("../deploy/public-ingress/topology.json", import.meta.url), "utf8"));
-  const service = topology.ingressServicePlacement.services.find((item: any) => item.id === "omniroute");
+  const service = topology.ingressServicePlacement.services.find((item: any) => item.id === "files");
   assert.deepEqual(service.placements, ["server-100"]);
   assert.equal(service.replicaMode, undefined);
-  const output = mkdtempSync(join(tmpdir(), "omniroute-server-100-only-"));
+  const output = mkdtempSync(join(tmpdir(), "one-owner-"));
   const result = renderWithTopology(topology, output, "--write");
   assert.equal(result.status, 0, result.stderr);
   const recovery = readFileSync(join(output, "haos-recovery-upstreams.conf"), "utf8");
-  assert.doesNotMatch(recovery, /svc_omniroute/);
-  assert.doesNotMatch(recovery, /10\.77\.0\.40:20128/);
-  assert.match(readFileSync(join(output, "haos-recovery-public.map"), "utf8"), /^omniroute\.example\.com http:\/\/10\.77\.0\.11:20128;$/m);
+  assert.doesNotMatch(recovery, /svc_files/);
+  assert.doesNotMatch(recovery, /10\.77\.0\.40:8006/);
+  assert.match(readFileSync(join(output, "haos-recovery-public.map"), "utf8"), /^files\.example\.com http:\/\/10\.77\.0\.11:8006;$/m);
 });
 
 test("renderer accepts a configured LAN CIDR independently of the bundled topology", () => {
