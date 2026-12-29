@@ -211,6 +211,24 @@ with server(version) as proc:
         call(report,'demo-token',payload,202)
         call(report,'demo-token',{**payload,'checkedAt':stamp(-2),'strategy':'leastping'},202)
         assert subprocess.check_output(['psql','-XAtc',"select account_id,strategy,samples->0->>'endpoint' from bez_endpoint_reports"],text=True).strip()=='1|maxspeed|us-hysteria2'
+        hints='/api/user/bez-network-hints'
+        known=['hint-one','hint-two']
+        subprocess.run(['psql','-Xqv','ON_ERROR_STOP=1','-c',"insert into endpoints(id,label,kind,address,port,profile_id) select id,id,'vless','hint.invalid',443,'hint' from unnest(array['hint-one','hint-two']) id"],check=True)
+        def waits(kind,*values):
+            return dict(kind=kind,waits=dict(zip(known,values)))
+        call(hints,data=dict(networks=[]),status=401)
+        for bad in [dict(),dict(networks=[waits('home',500)]),dict(networks=[waits('wifi',0)]),dict(networks=[waits('wifi')]),dict(networks=[{**waits('wifi',500),'key':'x'}]),dict(networks=[],account=1),dict(networks=[waits('wifi',500)]*9)]:
+            call(hints,'demo-token',bad,400)
+        assert json.loads(call(hints,'demo-token',dict(networks=[])))==dict(ok=True,kinds={})
+        call(hints,'demo-token',dict(networks=[waits('wifi',100,300),dict(kind='wifi',waits={'not-a-server':10})]))
+        told=json.loads(call(hints,'demo-token',dict(networks=[waits('wifi',10000),waits('cellular',700)])))
+        assert told['kinds']==dict(wifi={known[0]:1000,known[1]:300},cellular={known[0]:700}),told
+        assert subprocess.check_output(['psql','-XAtc',"select string_agg(column_name,',' order by ordinal_position) from information_schema.columns where table_name='bez_network_hints'"],text=True).strip()=='day,kind,endpoint_id,voices,log_wait'
+        subprocess.run(['psql','-Xqc',"update bez_network_hints set day=day-61 where kind='wifi'"],check=True)
+        assert json.loads(call(hints,'demo-token',dict(networks=[])))['kinds']==dict(cellular={known[0]:700})
+        call(hints,'demo-token',dict(networks=[waits('ethernet',50)]))
+        assert subprocess.check_output(['psql','-XAtc',"select string_agg(distinct kind,',') from bez_network_hints"],text=True).strip()=='cellular,ethernet'
+        subprocess.run(['psql','-Xqc',"delete from endpoints where profile_id='hint'"],check=True)
         personal='/api/user/bez-installer/macos-arm64/'
         call(personal+'self',data={},origin='https://invalid.test',status=403)
         call(personal+'2',data={},status=403)

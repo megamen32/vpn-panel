@@ -1,6 +1,6 @@
 # Server 44 Smart Edge standby
 
-> Superseded on 2026-12-25: the live standby runs in k3s at 192.168.2.254, see
+> Superseded on 2026-12-25: the live standby runs in k3s at 10.77.0.54, see
 > `deploy/k3s/smart-edge-standby/README.md`. The container on server-44 is stopped and
 > kept only for rollback; do not run the deploy script with `--apply`.
 

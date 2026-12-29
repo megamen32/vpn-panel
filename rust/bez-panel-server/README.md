@@ -64,7 +64,7 @@ runs the router HTTP test with fake SSH. It needs Bash, Python 3, curl, PostgreS
 Keep the repository configuration and test assets available. No Node installation,
 server source from the retired backend, live credentials or shared database is required.
 
-`tests/routes.txt` records the 143 public method/path pairs. The private listener
+`tests/routes.txt` records the 144 public method/path pairs. The private listener
 must reject unrelated routes and require a bearer key for SmartDNS sync.
 `tests/http_fixture.py` loads native startup and endpoint audit SQL; accounts
 and deployment also load `src/telemetry_migration.sql`. Session tests cover

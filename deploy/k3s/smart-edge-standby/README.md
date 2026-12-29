@@ -1,6 +1,6 @@
 # Запасной Smart Edge (VPN) в k3s
 
-С 25.12.2026 запас живёт в k3s, namespace `vpn`, адрес 192.168.2.254 (MetalLB, пул
+С 25.12.2026 запас живёт в k3s, namespace `vpn`, адрес 10.77.0.54 (MetalLB, пул
 `vpn-standby`). Две копии: server-88 и server-44. Основа прежняя: Home Assistant
 10.77.0.12. Между ними выбирает роутер (`/usr/sbin/smart-edge-failover`).
 

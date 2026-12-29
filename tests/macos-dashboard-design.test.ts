@@ -149,6 +149,6 @@ test("the first page shows the client's own answer and never calls a running pro
 test("the first page speaks about servers without the words of the program", () => {
   const dashboard = web.split('<div id="dashboard" data-page>')[1].split('<div id="settings"')[0];
   assert.doesNotMatch(dashboard, /P90|P25|прогон|маршрут|Local|Smart|Auto|Bez /);
-  for (const action of ["connect", "for-browser", "repair", "automatic"])
+  for (const action of ["connect", "for-browser", "repair", "improve", "automatic"])
     assert.match(web, new RegExp('[{ ]"?' + action + '"?: "'));
 });

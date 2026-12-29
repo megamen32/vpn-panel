@@ -103,14 +103,14 @@ if command=='ip':
 if command=='uci':
  args=[x for x in args if x!='-q']
  if args[0]=='changes':sys.exit(0)
- values={'firewall.vpn_panel_transparent_https.dest_ip':'192.168.2.254',
+ values={'firewall.vpn_panel_transparent_https.dest_ip':'10.77.0.54',
  'firewall.vpn_panel_transparent_https.dest_port':'2443',
- 'dhcp.@dnsmasq[0].server':'10.77.0.12 192.168.2.254#2053',
+ 'dhcp.@dnsmasq[0].server':'10.77.0.12 10.77.0.54#2053',
  'dhcp.@dnsmasq[0].allservers':'1','dhcp.@dnsmasq[0].noresolv':'1'}
  if args[0]=='get':print(values[args[1]]);sys.exit(0)
  sys.exit(2)
 if command=='nft':
- assert args==['list','table','inet','fw4'];print('dnat ip to 192.168.2.254:2443');sys.exit(0)
+ assert args==['list','table','inet','fw4'];print('dnat ip to 10.77.0.54:2443');sys.exit(0)
 if command=='fw4':sys.exit(0 if args==['check'] else 2)
 if command=='flock':
  if len(args)!=2 or args[0] not in ('-n','-u') or not args[1].isdigit():sys.exit(2)

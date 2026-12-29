@@ -100,7 +100,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
     section(`vpn_panel_haos_${region}_proxy_return`, `3${suffix}`);
     section(`vpn_panel_public_${region}_proxy`, `13${suffix}`);
   }
-  const dhcp = { "dhcp.@dnsmasq[0].server": "10.77.0.12 192.168.2.254#2053", "dhcp.@dnsmasq[0].allservers": "1", "dhcp.@dnsmasq[0].noresolv": "1", "dhcp.@dnsmasq[0].rebind_protection": "1" };
+  const dhcp = { "dhcp.@dnsmasq[0].server": "10.77.0.12 10.77.0.54#2053", "dhcp.@dnsmasq[0].allservers": "1", "dhcp.@dnsmasq[0].noresolv": "1", "dhcp.@dnsmasq[0].rebind_protection": "1" };
   await writeFile(path.join(root, "config/firewall"), JSON.stringify(firewall));
   await writeFile(path.join(root, "config/dhcp"), JSON.stringify(dhcp));
   await writeFile(path.join(root, "route"), "default via 10.77.0.12 dev br-lan\n");
@@ -198,7 +198,7 @@ test("two failed primary cycles switch paths without DNS reload; twelve healthy 
   assert.equal(backup["firewall.vpn_panel_transparent_https.dest_port"], "2443");
   for (const [region, suffix] of Object.entries(regions)) {
     for (const ending of ["", "_return"]) {
-      assert.equal(backup[`firewall.vpn_panel_haos_${region}_proxy${ending}.dest_ip`], "192.168.2.254");
+      assert.equal(backup[`firewall.vpn_panel_haos_${region}_proxy${ending}.dest_ip`], "10.77.0.54");
       assert.equal(backup[`firewall.vpn_panel_haos_${region}_proxy${ending}.dest_port`], `23${suffix}`);
     }
     assert.equal(backup[`firewall.vpn_panel_public_${region}_proxy.dest_port`], `63${suffix}`);
@@ -295,7 +295,7 @@ test("healthy unchanged target repairs recreated dynamic fields once, then avoid
   await writeFile(path.join(f.root, "config/firewall"), JSON.stringify(config));
   f.success("--once");
   const repaired = await f.read("config/firewall");
-  assert.equal(repaired["firewall.vpn_panel_public_de_proxy.dest_ip"], "192.168.2.254");
+  assert.equal(repaired["firewall.vpn_panel_public_de_proxy.dest_ip"], "10.77.0.54");
   assert.equal(repaired["firewall.vpn_panel_public_de_proxy.dest_port"], "63128");
   const reloads = (await f.calls()).filter((c) => c[0] === "fw4" && c[1] === "reload").length;
   f.success("--once");
@@ -304,7 +304,7 @@ test("healthy unchanged target repairs recreated dynamic fields once, then avoid
 
 test("DNS health requires a real A answer even when the edge listener is reachable", async (t) => {
   const f = await fixture(t);
-  const server = "Server:\t192.168.2.254:2053\nAddress:\t192.168.2.254:2053\n";
+  const server = "Server:\t10.77.0.54:2053\nAddress:\t10.77.0.54:2053\n";
   await f.realProbes(`${server}\nName:\texample.org\nAddress: 104.20.23.154\n`);
   f.success("--force", "backup", "--dry-run");
   assert.ok((await f.calls()).some((call) => call[0] === "nc"));
@@ -338,7 +338,7 @@ test("status distinguishes checking from switching without reading staged UCI", 
   });
   try {
     await once(owner.stdout!, "data");
-    const staged = { ...f.firewall, "firewall.vpn_panel_transparent_https.dest_ip": "192.168.2.254" };
+    const staged = { ...f.firewall, "firewall.vpn_panel_transparent_https.dest_ip": "10.77.0.54" };
     await writeFile(path.join(f.root, "firewall.pending"), JSON.stringify(staged));
     await writeFile(path.join(f.root, "state/status"), "primary checking\n");
     assert.equal(f.success("--status"), "active=primary\nphase=checking\n");

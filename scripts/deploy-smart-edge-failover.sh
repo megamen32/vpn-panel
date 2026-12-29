@@ -55,7 +55,7 @@ done
 smart_dns_pool_lock
 [ -z "$(uci -q changes firewall)$(uci -q changes dhcp)" ] || { echo 'Pending UCI changes; migration refused' >&2; exit 1; }
 cp -p /etc/config/dhcp "$backup/dhcp"
-for target in '10.77.0.12' '192.168.2.254:2053'; do
+for target in '10.77.0.12' '10.77.0.54:2053'; do
     nslookup chatgpt.com "$target" | grep -q '203.0.113.1' || { echo "DNS probe failed: $target" >&2; exit 1; }
     nslookup example.org "$target" >/dev/null 2>&1 || { echo "Direct DNS probe failed: $target" >&2; exit 1; }
 done
