@@ -60,9 +60,4 @@ class FailoverTest(unittest.TestCase):
   (self.r/'fail-reload').touch();self.run_cmd('--force-ha',False);self.assertEqual(json.loads((self.r/'config').read_text()),self.original)
  def test_failed_forced_target_is_rejected(self):
   self.health(False,True);self.run_cmd('--force-ha',False);self.assertEqual(self.target(),'10.77.0.11')
- def test_overlay_idempotent_preserves_recovery(self):
-  spec=importlib.util.spec_from_file_location('overlay',ROOT/'scripts/haos-primary-overlay.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
-  canonical=(ROOT/'deploy/haos/recovery-haproxy/haproxy.cfg').read_text()
-  live='global\n    maxconn 2048\nfrontend recovery_https_tcp\n    bind :8443\n    use_backend be_runet_vpn if sni_runet_vpn\n    default_backend be_100_https\nbackend be_100_https\n    mode tcp\n    server old 10.77.0.11:443 check\nbackend keep_auth\n    server auth 127.0.0.1:18991 check\n'
-  result=m.render(live,canonical);self.assertEqual(m.render(result,canonical),result);self.assertIn('backend keep_auth\n    server auth 127.0.0.1:18991 check',result);self.assertIn('10.77.0.12:23447',result);self.assertIn('10.77.0.11:14443 send-proxy-v2',result)
 if __name__=='__main__':unittest.main()

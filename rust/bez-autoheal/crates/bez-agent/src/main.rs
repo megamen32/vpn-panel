@@ -853,19 +853,10 @@ fn native_desktop_snapshot() -> Result<Option<DesktopSnapshot>, Box<dyn std::err
 }
 
 fn print_status() -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(desktop) = native_desktop_snapshot()? {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "schema": "bez.native.status.v1",
-                "connection": desktop.observed_connection(),
-                "desktop": desktop,
-                "health": {
-                    "source": "installed-macos-readback",
-                    "socksListening": desktop.socks_listening
-                }
-            }))?
-        );
+    if let Some(root) = native_desktop_state_dir() {
+        let status = native_cli::json_status(&root)
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+        println!("{}", serde_json::to_string_pretty(&status)?);
         return Ok(());
     }
     Err(native_cli::NOT_SET_UP.into())

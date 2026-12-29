@@ -10,7 +10,7 @@ Use a feature branch and a pull request. CI uses standard GitHub-hosted runners 
 
 ## What must not be published
 
-Real addresses, server names, router layout, open ports, the list of servers, account names, keys and passwords belong to the operator's private configuration. In `deploy/`, `infra/`, `scripts/` and `src/` write an example value instead: `example.com` stands for the owner's domain, `10.77.0.x` for the home network, `192.0.2.x` for servers. Use `example.org` where the real example site is meant. `scripts/render-operator.py` turns the example values into real ones for a deployment.
+Real addresses, server names, router layout, open ports, the list of servers, account names, keys and passwords belong to the operator's private configuration. In `deploy/`, `infra/`, `scripts/` and `src/` write an example value instead: `example.com` stands for the owner's domain, `10.77.0.x` for the home network, `192.0.2.x` for servers. Use `example.org` where the real example site is meant. `scripts/render-operator.py` turns the example values into real ones for a deployment. The map of the public entry (`deploy/public-ingress/`, the three HAProxy files) is a small example here. The real map and files that serve one installation only live in that operator's private folder, which `--overlay` lays over the tree.
 
 Before every push run the check. With the operator's private file it also finds real values that CI cannot know:
 
