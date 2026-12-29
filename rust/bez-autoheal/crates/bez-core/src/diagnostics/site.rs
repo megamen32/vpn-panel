@@ -240,13 +240,10 @@ fn silent(facts: &Facts) -> Option<Problem> {
             "Сайт сейчас не открывается",
             error.detail(),
         )),
-        (Ok(()), Some(code @ (403 | 429 | 451 | 500..=599))) => Some(problem(
+        (Ok(()), Some(code @ (451 | 500..=599))) => Some(problem(
             Trouble::SiteRefuses,
             "Сайт отвечает отказом",
-            format!(
-                "Связь есть, но сайт вернул код {code}. Программам он так отвечает и без причины, \
-                 поэтому проверьте его в браузере."
-            ),
+            format!("Связь есть, но сайт вернул код {code}."),
         )),
         _ => None,
     }
@@ -393,6 +390,11 @@ fn opened(facts: &Facts) -> Option<String> {
         .first_byte_ms
         .map_or(String::new(), |ms| format!(" за {ms} мс"));
     Some(match opened.code {
+        // Sites ask a program to prove that it is a person; a browser passes.
+        Some(code @ (403 | 429)) => format!(
+            "Связь есть, сайт ответил{time}. Проверочной программе он отказал (код {code}), \
+             в браузере обычно открывается."
+        ),
         Some(code) => format!("Сайт ответил{time}, код {code}."),
         None => format!("Сайт ответил{time}."),
     })

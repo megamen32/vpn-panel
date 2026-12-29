@@ -148,10 +148,15 @@ fn every_way_not_to_open_has_its_own_words() {
     });
     assert_eq!(codes(&facts), [Trouble::SiteSilent]);
     facts.opened = Some(Opened {
-        code: Some(403),
+        code: Some(502),
         ..Opened::default()
     });
     assert_eq!(codes(&facts), [Trouble::SiteRefuses]);
+    facts.opened = Some(Opened {
+        code: Some(403),
+        ..Opened::default()
+    });
+    assert_eq!(codes(&facts), [], "claude.ai answers so to every program");
     facts.opened = None;
     facts.closed = true;
     facts.active = None;

@@ -148,12 +148,18 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
     let target = decision["target"].as_str().unwrap_or_default();
     let group = group_tag(target, &policy);
     let automatic = desktop.selected_endpoint.starts_with("auto");
+    let entrances = bez_probes::xray_config::probe_map(&config).unwrap_or_default();
     let members = if automatic {
         autoheal::configured_groups(&config)
             .remove(&group)
             .unwrap_or_default()
     } else {
-        vec![desktop.selected_endpoint.clone()]
+        // Chosen by hand, it still may be worth knowing that another is faster.
+        entrances
+            .keys()
+            .filter(|id| *id != bez_platform::policy::system_route::TAG)
+            .cloned()
+            .collect()
     };
     let network = crate::web::current_network_context();
     let since = egress::now_ms().saturating_sub(DAY_MS);
@@ -199,12 +205,10 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
         facts.active = selected.filter(|id| id != CLOSED);
     }
     let common = SocketAddr::from(([127, 0, 0, 1], desktop.socks_port));
-    let own = facts.active.as_ref().and_then(|id| {
-        bez_probes::xray_config::probe_map(&config)
-            .ok()?
-            .get(id)
-            .copied()
-    });
+    let own = facts
+        .active
+        .as_ref()
+        .and_then(|id| entrances.get(id).copied());
     let country = |proxy: SocketAddr, name: &str| {
         egress::trace_once(proxy, &format!("https://{name}/cdn-cgi/trace"))
             .ok()
