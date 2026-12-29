@@ -56,16 +56,8 @@ fn object(pairs: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     )
 }
 
-/// The server as the client uses it: by the main engine, or through sing-box
-/// where the main engine cannot.
-pub fn outbound(server: &Server) -> Option<Value> {
-    xray_outbound(server).or_else(|| {
-        let mark = fingerprint(&identity(server));
-        bez_domain::second_engine::door(&tag(server), &mark, sing_box_outbound(server)?)
-    })
-}
-
-pub fn xray_outbound(server: &Server) -> Option<Value> {
+/// The server as the engine uses it.
+pub fn outbound(server: &Server) -> Value {
     let vnext = |user: Value| {
         json!({"vnext": [{
             "address": server.address, "port": server.port, "users": [user]
@@ -101,17 +93,16 @@ pub fn xray_outbound(server: &Server) -> Option<Value> {
             "hysteria",
             json!({"version": 2, "address": server.address, "port": server.port}),
         ),
-        Login::Tuic { .. } => return None,
     };
-    Some(json!({
+    json!({
         "tag": tag(server),
         "protocol": protocol,
         "settings": settings,
-        "streamSettings": xray_stream(server),
-    }))
+        "streamSettings": stream(server),
+    })
 }
 
-fn xray_stream(server: &Server) -> Value {
+fn stream(server: &Server) -> Value {
     let (network, options) = match (&server.login, &server.transport) {
         (Login::Hysteria2 { password, .. }, _) => (
             "hysteria",
@@ -213,124 +204,4 @@ fn xray_stream(server: &Server) -> Value {
         .into_iter()
         .flatten(),
     )
-}
-
-pub fn sing_box_outbound(server: &Server) -> Option<Value> {
-    if server.encryption.is_some() {
-        return None;
-    }
-    let (kind, login) = match &server.login {
-        Login::Vless { id, flow } => (
-            "vless",
-            vec![
-                ("uuid", json!(id)),
-                ("flow", json!(flow)),
-                ("packet_encoding", json!("xudp")),
-            ],
-        ),
-        Login::Vmess { id, cipher } => (
-            "vmess",
-            vec![("uuid", json!(id)), ("security", json!(cipher))],
-        ),
-        Login::Trojan { password } => ("trojan", vec![("password", json!(password))]),
-        Login::Shadowsocks { method, password } => (
-            "shadowsocks",
-            vec![("method", json!(method)), ("password", json!(password))],
-        ),
-        Login::Hysteria2 { password, obfs } => (
-            "hysteria2",
-            vec![
-                ("password", json!(password)),
-                (
-                    "obfs",
-                    obfs.as_ref().map_or(
-                        Value::Null,
-                        |password| json!({"type": "salamander", "password": password}),
-                    ),
-                ),
-            ],
-        ),
-        Login::Tuic {
-            id,
-            password,
-            congestion,
-        } => (
-            "tuic",
-            vec![
-                ("uuid", json!(id)),
-                ("password", json!(password)),
-                ("congestion_control", json!(congestion)),
-            ],
-        ),
-    };
-    let transport = match &server.transport {
-        Transport::Tcp => Value::Null,
-        Transport::WebSocket { path, host } => object([
-            ("type", json!("ws")),
-            ("path", json!(path)),
-            (
-                "headers",
-                match host.as_str() {
-                    "" => Value::Null,
-                    host => json!({"Host": host}),
-                },
-            ),
-        ]),
-        Transport::HttpUpgrade { path, host } => object([
-            ("type", json!("httpupgrade")),
-            ("path", json!(path)),
-            ("host", json!(host)),
-        ]),
-        Transport::Grpc { service } => {
-            object([("type", json!("grpc")), ("service_name", json!(service))])
-        }
-        Transport::Xhttp { .. } => return None,
-    };
-    let quic = matches!(server.login, Login::Hysteria2 { .. } | Login::Tuic { .. });
-    let browser = |fingerprint: &str| {
-        if quic {
-            Value::Null
-        } else {
-            json!({"enabled": true, "fingerprint": fingerprint})
-        }
-    };
-    let tls = match &server.security {
-        Security::None => Value::Null,
-        Security::Tls {
-            name,
-            alpn,
-            fingerprint,
-        } => object([
-            ("enabled", json!(true)),
-            ("server_name", json!(name)),
-            ("alpn", json!(alpn)),
-            ("utls", browser(fingerprint)),
-        ]),
-        Security::Reality {
-            name,
-            key,
-            short_id,
-            fingerprint,
-            ..
-        } => object([
-            ("enabled", json!(true)),
-            ("server_name", json!(name)),
-            ("utls", browser(fingerprint)),
-            (
-                "reality",
-                json!({"enabled": true, "public_key": key, "short_id": short_id}),
-            ),
-        ]),
-    };
-    Some(object(
-        [
-            ("type", json!(kind)),
-            ("tag", json!(tag(server))),
-            ("server", json!(server.address)),
-            ("server_port", json!(server.port)),
-        ]
-        .into_iter()
-        .chain(login)
-        .chain([("transport", transport), ("tls", tls)]),
-    ))
 }

@@ -12,19 +12,15 @@ const LARGEST_FILE: u64 = 256 * 1024 * 1024;
 
 /// Programs of the client, replaced together.
 pub const PROGRAMS: [&str; 4] = ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"];
+/// Carries the proxy and, for the administrator's part, the full VPN.
+pub const XRAY: &str = "xray";
 /// The engine and the lists it reads.
-pub const ENGINE: [&str; 3] = ["xray", "geoip.dat", "geosite.dat"];
-/// Speaks to servers that Xray cannot reach, and carries the full VPN on the
-/// Mac.
-pub const TUNNEL: &str = "sing-box";
-/// Which file of the version carries the tunnel for the administrator's part.
-pub fn carrier(platform: &str) -> &'static str {
-    if is_mac(platform) {
-        TUNNEL
-    } else {
-        "xray"
-    }
-}
+pub const ENGINE: [&str; 3] = [XRAY, "geoip.dat", "geosite.dat"];
+/// Clients before 1.6 refuse a version without this file and run it once before
+/// they take the version. So every list names it, and no client of today
+/// fetches it.
+// REMOVE_AFTER(2027-06-30): nobody updates from 1.5 any more.
+pub const SING_BOX: &str = "sing-box";
 /// Sets up the administrator's part of the Mac.
 pub const MAC_SYSTEM: &str = "bez-setup-root";
 /// The whole installer of the Mac. Clients of 1.5 leave it alone; 1.4.5 opens
@@ -79,18 +75,11 @@ fn numbers(version: &str) -> Option<[u64; 3]> {
 fn is_mac(platform: &str) -> bool {
     platform.starts_with("macos-")
 }
-/// What the client itself runs next to its programs. On the Mac the full VPN
-/// belongs to the administrator's part alone.
-pub fn engine(platform: &str) -> impl Iterator<Item = &'static str> {
-    ENGINE
-        .into_iter()
-        .chain((!is_mac(platform)).then_some(TUNNEL))
-}
 /// Which files a system gets.
 pub fn parts(platform: &str) -> impl Iterator<Item = &'static str> {
     PROGRAMS
         .into_iter()
-        .chain(engine(platform))
+        .chain(ENGINE)
         .chain(is_mac(platform).then_some(MAC_SYSTEM))
 }
 fn is_plain_name(name: &str) -> bool {
@@ -158,7 +147,7 @@ impl Release {
         }
         release
             .parts
-            .retain(|name, _| name == TUNNEL || parts(platform).any(|known| known == name));
+            .retain(|name, _| parts(platform).any(|known| known == name));
         Ok(release)
     }
 }
@@ -257,7 +246,7 @@ mod tests {
         assert_eq!(read(&good).unwrap(), good);
         assert!(Release::read(&serde_json::to_vec(&good).unwrap(), "linux-arm64").is_err());
         let broken: [fn(&mut Release); 7] = [
-            |list| drop(list.parts.remove("sing-box")),
+            |list| drop(list.parts.remove("xray")),
             |list| {
                 drop(
                     list.parts
@@ -276,14 +265,16 @@ mod tests {
             assert!(read(&list).is_err(), "{list:?}");
         }
     }
-    // Protects: a client of today can take a version that has one more file.
+    // Protects: a client of today can take a version that has one more file,
+    // whether for a later client or for an earlier one, and does not fetch it.
     #[test]
-    fn a_file_of_a_later_version_is_left_for_it() {
-        let good = release("1.5.0");
-        let mut later = good.clone();
-        let part = later.parts["bez"].clone();
-        later.parts.insert("bez-something-new".into(), part);
-        assert_eq!(read(&later).unwrap(), good);
+    fn a_file_of_another_version_is_left_for_it() {
+        let good = release("1.6.0");
+        for name in ["bez-something-new", SING_BOX] {
+            let mut more = good.clone();
+            more.parts.insert(name.into(), more.parts["bez"].clone());
+            assert_eq!(read(&more).unwrap(), good);
+        }
     }
     // Protects: nobody can bring an old version with a known hole back.
     #[test]
@@ -324,13 +315,20 @@ mod tests {
         assert!(is_program("/runtime/bez-native-xray", TUNNEL_PROGRAM));
         assert!(!is_program("/runtime/not-bezvpn-engine", TUNNEL_PROGRAM));
         assert_eq!(file_name("windows-x64", "geoip.dat"), "geoip.dat");
-        assert_eq!(file_name("linux-x64", "sing-box"), "sing-box");
+        assert_eq!(file_name("windows-x64", SING_BOX), "sing-box.exe");
     }
+    // Protects: every system runs the same engine and no second one.
     #[test]
-    fn the_client_of_the_mac_does_not_take_the_administrators_files() {
-        assert!(!engine("macos-arm64").any(|name| name == TUNNEL));
-        assert!(!parts("macos-arm64").any(|name| name == TUNNEL));
-        assert!(engine("linux-x64").any(|name| name == TUNNEL));
-        assert!(!parts("linux-x64").any(|name| name == MAC_SYSTEM));
+    fn every_system_gets_one_engine() {
+        for platform in PLATFORMS {
+            assert!(ENGINE
+                .iter()
+                .all(|name| parts(platform).any(|part| part == *name)));
+            assert!(!parts(platform).any(|part| part == SING_BOX));
+            assert_eq!(
+                parts(platform).any(|part| part == MAC_SYSTEM),
+                is_mac(platform)
+            );
+        }
     }
 }

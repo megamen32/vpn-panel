@@ -4,9 +4,9 @@
 use super::*;
 use crate::native_cli::{lost_on_the_way, ProcessResult, BREATH, TRIES};
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
-use bez_platform::policy::release::{carrier, TUNNEL_PROGRAM};
+use bez_platform::policy::release::TUNNEL_PROGRAM;
 use bez_platform::policy::release::{
-    engine, file_name, offer, Offer, Place, Release, ENGINE, PROGRAMS,
+    file_name, offer, Offer, Place, Release, ENGINE, PROGRAMS, XRAY,
 };
 use bez_platform::release_files::{self, is_part, read, trusted, LIST, SIGNATURE};
 
@@ -51,7 +51,7 @@ impl Found {
     fn give_to_administrator(&self) -> Result<()> {
         native_cli::full_tunnel::renew(&self.release, |folder| {
             self.lay_list(folder)?;
-            for part in [TUNNEL_PROGRAM, carrier(&self.release.platform)] {
+            for part in [TUNNEL_PROGRAM, XRAY] {
                 let from = installed(&self.release, part).ok_or("клиент не установлен")?;
                 fs::copy(from, folder.join(file_name(&self.release.platform, part)))?;
             }
@@ -213,13 +213,10 @@ pub(super) fn find(here: &Here) -> Result<Option<Found>> {
 /// The engine is the one of this version. Its lists change on their own, with
 /// the settings of the account, so they only have to be there.
 pub(super) fn engine_is(release: &Release, bin: &Path) -> bool {
-    engine_parts(release).all(|part| {
+    ENGINE.into_iter().all(|part| {
         let path = bin.join(file_name(&release.platform, part));
         path.is_file() && (part.ends_with(".dat") || is_part(release, part, &path))
     })
-}
-fn engine_parts(release: &Release) -> impl Iterator<Item = &'static str> + '_ {
-    engine(&release.platform).filter(|part| release.parts.contains_key(*part))
 }
 fn installed(release: &Release, part: &str) -> Option<PathBuf> {
     let name = file_name(&release.platform, part);
@@ -333,7 +330,7 @@ pub(super) fn gather(found: &Found, stage: &Path) -> Result<Vec<String>> {
     let downloads = fetch(found)?;
     let engine = stage.join(NEW_ENGINE);
     fs::create_dir_all(&engine)?;
-    let own = || PROGRAMS.into_iter().chain(engine_parts(release));
+    let own = || PROGRAMS.into_iter().chain(ENGINE);
     for name in own() {
         let program = PROGRAMS.contains(&name);
         let folder = if program { stage } else { &engine };
@@ -371,11 +368,10 @@ pub(super) fn gather(found: &Found, stage: &Path) -> Result<Vec<String>> {
     )?;
     // A program for another system or a damaged one says so before anything
     // is replaced.
-    for part in engine_parts(release).filter(|part| !part.ends_with(".dat")) {
-        let program = engine.join(file_name(&release.platform, part));
-        checked(&program.to_string_lossy(), &["version"], None, 20)?;
-    }
-    Ok(engine_parts(release)
+    let program = engine.join(file_name(&release.platform, XRAY));
+    checked(&program.to_string_lossy(), &["version"], None, 20)?;
+    Ok(ENGINE
+        .into_iter()
         .map(|part| file_name(&release.platform, part))
         .collect())
 }

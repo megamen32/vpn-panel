@@ -25,6 +25,7 @@ fn direct(outbounds: &[Value]) -> Option<&str> {
 
 /// The engine's configuration while the tunnel is on.
 pub fn engine(source: &Value) -> Result<Value, String> {
+    let source = &bez_domain::reserve::past_tunnels(source.clone());
     let outbounds = source["outbounds"]
         .as_array()
         .ok_or("в настройках ядра нет серверов")?;

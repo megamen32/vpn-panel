@@ -2,23 +2,6 @@ use bez_platform::adapters::macos_xray::SmartSlots;
 use serde_json::json;
 
 #[test]
-fn smart_rejects_secondary_transport_before_startup() {
-    let source = json!({
-        "inbounds":[{"tag":"socks-in","listen":"127.0.0.1","protocol":"socks","port":12080}],
-        "outbounds":[{"tag":"reserve","bezBeyond":{"type":"tuic","server":"example.org"}}],
-        "routing":{"rules":[]}
-    });
-    let error = bez_platform::adapters::macos_xray::prepare_smart_tun(
-        &serde_json::to_vec(&source).unwrap(),
-        "en0",
-        &json!([]),
-        &[],
-    )
-    .unwrap_err();
-    assert_eq!(error, "unsupported Xray Smart transport: tuic (reserve)");
-}
-
-#[test]
 fn local_dns_sockets_share_allocations() {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream, UdpSocket};
