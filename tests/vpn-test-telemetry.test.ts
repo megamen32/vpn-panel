@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import type { DbPool } from "../src/db.js";
 import { endpointScore, getVpnTestEndpointDetail, getVpnTestEndpointScores, parseVpnTestEvent, recordVpnTestEvent } from "../src/vpn-test-telemetry.js";
 import { executionLocalityForHostAddress, networkClassForWireMethod } from "../src/vpn-test-contract.js";
 
-test("only the Mac at 10.77.0.43 is local endpoint telemetry", () => {
+process.env.VPN_PANEL_INFRA_CONFIG = fileURLToPath(new URL("../config/infrastructure.example.json", import.meta.url));
+
+test("only the configured test host is local endpoint telemetry", () => {
   assert.equal(executionLocalityForHostAddress("10.77.0.43"), "local");
   assert.equal(executionLocalityForHostAddress("10.77.0.11"), "non-local");
   assert.equal(executionLocalityForHostAddress("10.77.0.40"), "non-local");

@@ -159,12 +159,11 @@ func discoverLocalIPs() map[string]struct{} {
 // for, which is what makes a connection to it a loop.
 //
 // The interface list is a snapshot, and a snapshot goes stale: on 2026-11-01
-// vpn2's public address changed from 198.51.100.40 to 192.0.2.15 while the
-// edge process had been running since 2026-09-16. The old snapshot did not
-// contain the new address, so `tg.example.com` - which resolves to the
-// host's own address - passed the guard and the edge dialled its own :443,
-// recursing one ClientHello forever at ~28 000 connections a minute. That
-// pinned the single vCPU at 88-98 % and left the name unanswered
+// a host's public address changed while the edge process had been running since
+// 2026-09-16. The old snapshot did not contain the new address, so a name that
+// resolves to the host's own address passed the guard and the edge dialled its
+// own :443, recursing one ClientHello forever at ~28 000 connections a minute.
+// That pinned the single vCPU at 88-98 % and left the name unanswered
 // (inc_4fa1420049dc4df493910cb5d375e593).
 //
 // So the check does two things. It consults a snapshot that is refreshed on a

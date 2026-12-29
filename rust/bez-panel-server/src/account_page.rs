@@ -153,10 +153,12 @@ async fn read(
     let dns = match enabled {
         None => AccountDnsView::Absent,
         Some(false) => AccountDnsView::Disabled,
+        Some(true) if c.store.site.dns_host.is_empty() => AccountDnsView::EnabledWithoutProfile,
         Some(true) => AccountDnsView::EnabledWithProfile {
             profile: AccountDnsProfileLink::parse(&profile).map_err(|_| UNAVAILABLE)?,
             label: AccountDnsLabel::parse(label.as_deref().ok_or(UNAVAILABLE)?)
                 .map_err(|_| UNAVAILABLE)?,
+            host: &c.store.site.dns_host,
         },
     };
     let qr = AccountQrReference::parse(&token).map_err(|_| UNAVAILABLE)?;

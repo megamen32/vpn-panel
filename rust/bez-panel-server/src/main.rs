@@ -35,6 +35,22 @@ fn args() -> io::Result<(PathBuf, u16, String)> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
     #[cfg(feature = "subscription-pg-sqlx")]
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsStr::new("refresh-router-desync-list")])
+    {
+        return sessions::router_desync::scheduled().await;
+    }
+    #[cfg(feature = "subscription-pg-sqlx")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("render-deploy")) {
+        return sessions::deploy_cli::run(&std::env::args().nth(2).unwrap_or_default()).await;
+    }
+    #[cfg(feature = "subscription-pg-sqlx")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("reconcile-vps-registry"))
+    {
+        return sessions::reconcile_vps::run().await;
+    }
+    #[cfg(feature = "subscription-pg-sqlx")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("render-test-plan")) {
         return sessions::test_plan::render(
             std::env::args_os().skip(2).map(PathBuf::from).collect(),
@@ -46,6 +62,10 @@ async fn main() -> io::Result<()> {
         == Some(std::ffi::OsStr::new("export-smart-dns-policy"))
     {
         return sessions::dns::export(std::env::args_os().skip(2)).await;
+    }
+    #[cfg(feature = "subscription-pg-sqlx")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("converge-router-lan")) {
+        return sessions::converge::run().await;
     }
     let (asset_root, port, public_base_url) = args()?;
     let catalog = packages::catalog(

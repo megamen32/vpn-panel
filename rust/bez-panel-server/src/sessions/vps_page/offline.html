@@ -1,0 +1,54 @@
+
+      function editVps(id) {
+        const vps = vpsData.find(v => v.id === id);
+        if (!vps) return;
+        document.getElementById('vps-edit-id').value = vps.id;
+        document.getElementById('vps-label').value = vps.label || '';
+        document.getElementById('vps-host').value = vps.host || '';
+        document.getElementById('vps-port').value = vps.port || 22;
+        document.getElementById('vps-username').value = vps.username || 'root';
+        document.getElementById('vps-password').value = '';
+        document.getElementById('vps-key').value = '';
+        document.getElementById('vps-edit-form').style.display = 'block';
+      }
+      async function saveVps() {
+        const editId = document.getElementById('vps-edit-id').value;
+        const body = {
+          id: editId || undefined,
+          label: document.getElementById('vps-label').value.trim(),
+          host: document.getElementById('vps-host').value.trim(),
+          port: parseInt(document.getElementById('vps-port').value) || 22,
+          username: document.getElementById('vps-username').value.trim() || 'root',
+          password: document.getElementById('vps-password').value,
+          private_key: document.getElementById('vps-key').value,
+        };
+        if (!body.host) return alert('Host is required');
+        if (!body.label) return alert('Label is required');
+        try {
+          const r = await fetch('/api/admin/vps/config', {
+            method: editId ? 'PUT' : 'POST',
+            credentials: 'include',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(body),
+          });
+          const data = await r.json();
+          if (data.ok) { setTimeout(() => location.reload(), 500); }
+          else { alert('Error: ' + (data.error || 'Unknown')); }
+        } catch(e) { alert('Failed: ' + e); }
+      }
+      async function deleteVps(id, label) {
+        if (!confirm('Delete VPS "' + label + '"? This cannot be undone.')) return;
+        try {
+          const r = await fetch('/api/admin/vps/config', {
+            method: 'DELETE',
+            credentials: 'include',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({id}),
+          });
+          const data = await r.json();
+          if (data.ok) { setTimeout(() => location.reload(), 500); }
+          else { alert('Error: ' + (data.error || 'Unknown')); }
+        } catch(e) { alert('Failed: ' + e); }
+      }
+      </script>
+    </div>

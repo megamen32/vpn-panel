@@ -6,7 +6,7 @@
 // Provides:
 //
 //	DoH (HTTP)   on :8053     — /dns-query/<client-id>[?dns=base64] (GET/POST)
-//	DoT (TLS)    on :8853     — SNI: <client-id>.dns.example.com
+//	DoT (TLS)    on :8853     — SNI: <client-id>.<baseDotName>
 //	UDP (plain)  on :5353     — best-effort CID from `clientsByIP` lookup
 //	                              keyed on the requesting source IP (router
 //	                              hands out unique IPs per device). Falls back
@@ -188,6 +188,7 @@ func parseListen(b []byte, dst listenCfg) listenCfg {
 
 // runtime state (mutex-protected)
 type runtime struct {
+	discoveryKey                   []byte
 	policyMu                       sync.Mutex
 	syncMu                         sync.Mutex
 	syncCancel                     context.CancelFunc
@@ -488,7 +489,8 @@ func loadConfig(path string) (*config, *runtime, error) {
 		cfg.BackupDoH = proxyDoHCfg{URLHost: "dns.google", Path: "/dns-query", Port: 443, TimeoutMS: 5000}
 	}
 	if cfg.BaseDotName == "" {
-		cfg.BaseDotName = "dns.example.com"
+		// Without it only /dns-query/<client-id> can name a client.
+		log.Print("SmartDNS baseDotName is not set: clients cannot be identified by host name")
 	}
 	if cfg.LocalDefaultRoute == "" {
 		cfg.LocalDefaultRoute = "direct"
@@ -499,6 +501,10 @@ func loadConfig(path string) (*config, *runtime, error) {
 		return nil, nil, err
 	}
 	rt := newRuntime()
+	rt.discoveryKey, err = discoverySeed(path)
+	if err != nil {
+		log.Print("SmartDNS discovery signing unavailable")
+	}
 	rt.privateDNSSuffixes = cfg.PrivateSuffixes
 	if cfg.FallbackEnabled {
 		rt.fallbackResolver, err = newFallbackDoTResolver(cfg.FallbackDNS, newFallbackHealthState())
@@ -539,7 +545,7 @@ func loadConfig(path string) (*config, *runtime, error) {
 	rt.hardDomains = toSetLower(cfg.HardDirectDom)
 
 	// clientsByIP: normalize keys through normalizeIP so users can write
-	// "192.168.2.10" or "::ffff:192.168.2.10" etc.
+	// "10.0.0.10" or "::ffff:10.0.0.10" etc.
 	for ip, cid := range cfg.ClientsByIP {
 		ip = normalizeIP(ip)
 		if ip == "" || cid == "" {
@@ -1101,6 +1107,9 @@ func (rt *runtime) resolveContext(ctx context.Context, query []byte, clientID, p
 	if !ok {
 		return nil, fmt.Errorf("client disabled or unknown: %s", clientID)
 	}
+	if answer := rt.discoveryAnswer(query, q, profile, proto); answer != nil {
+		return answer, nil
+	}
 	if ips := rt.staticAForName(q.Name); len(ips) > 0 && q.QClass == 1 {
 		switch q.QType {
 		case 1:
@@ -1261,6 +1270,10 @@ func (d *dohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad url", http.StatusBadRequest)
 		return
 	}
+	if u.Path == "/" && normalizeName(strings.Split(r.Host, ":")[0]) == discoveryHost {
+		d.discoveryPage(w, r)
+		return
+	}
 	if u.Path == "/status" {
 		d.handleStatus(w, r)
 		return
@@ -1278,7 +1291,7 @@ func (d *dohServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// The client identity comes either from the path
 	// (/dns-query/<client-id>) or from the host name
-	// (<client-id>.dns.example.com). The host form carries the identity
+	// (<client-id>.<baseDotName>). The host form carries the identity
 	// exactly the way the DoT listener reads it from SNI.
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) == 0 || parts[0] != "dns-query" {

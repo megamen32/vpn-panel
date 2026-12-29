@@ -53,7 +53,12 @@ fn xml(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
 }
-fn profile(login: &str, client: &str, smart: bool) -> String {
+fn profile(
+    site: &bez_panel_server::operator::Site,
+    login: &str,
+    client: &str,
+    smart: bool,
+) -> String {
     let client = if smart {
         format!("smart-{client}")
     } else {
@@ -79,6 +84,8 @@ fn profile(login: &str, client: &str, smart: bool) -> String {
         xml(login.trim_end())
     );
     let url = xml(&component(client));
+    let host = xml(&site.dns_host);
+    let address = xml(&site.dns_address);
     let dns = uuid(&format!("dns:{client}"));
     let config = uuid(&format!("profile:{client}"));
     format!(
@@ -88,8 +95,8 @@ fn profile(login: &str, client: &str, smart: bool) -> String {
 <key>PayloadContent</key><array><dict>
 <key>DNSSettings</key><dict>
 <key>DNSProtocol</key><string>HTTPS</string>
-<key>ServerURL</key><string>https://dns.example.com/dns-query/{url}</string>
-<key>ServerAddresses</key><array><string>192.0.2.17</string></array>
+<key>ServerURL</key><string>https://{host}/dns-query/{url}</string>
+<key>ServerAddresses</key><array><string>{address}</string></array>
 </dict>
 <key>PayloadDescription</key><string>Use BezVPN Smart DNS over HTTPS.</string>
 <key>PayloadDisplayName</key><string>{name}</string>
@@ -125,6 +132,10 @@ pub(super) async fn mobile(
         Some("smart") => true,
         _ => return Err(StatusCode::BAD_REQUEST),
     };
+    let site = &c.store.site;
+    if site.dns_host.is_empty() || site.dns_address.is_empty() {
+        return Err(UNAVAILABLE);
+    }
     let Some(id) = subscription(&c.store, &token).await? else {
         return Ok((StatusCode::NOT_FOUND, "subscription not found").into_response());
     };
@@ -145,7 +156,7 @@ pub(super) async fn mobile(
             (header::CONTENT_DISPOSITION, disposition.as_str()),
             (header::CONTENT_TYPE, "application/x-apple-aspen-config"),
         ],
-        profile(&login, &client, smart),
+        profile(site, &login, &client, smart),
     )
         .into_response())
 }

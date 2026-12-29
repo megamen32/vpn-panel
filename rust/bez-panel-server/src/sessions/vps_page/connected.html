@@ -1,0 +1,106 @@
+
+
+    function showAddVps() {
+      document.getElementById('vps-edit-id').value = '';
+      document.getElementById('vps-label').value = '';
+      document.getElementById('vps-host').value = '';
+      document.getElementById('vps-port').value = '22';
+      document.getElementById('vps-username').value = 'root';
+      document.getElementById('vps-password').value = '';
+      document.getElementById('vps-key').value = '';
+      document.getElementById('vps-edit-form').style.display = 'block';
+    }
+
+    function editVps(id) {
+      const vps = vpsData.find(v => v.id === id);
+      if (!vps) return;
+      document.getElementById('vps-edit-id').value = vps.id;
+      document.getElementById('vps-label').value = vps.label || '';
+      document.getElementById('vps-host').value = vps.host || '';
+      document.getElementById('vps-port').value = vps.port || 22;
+      document.getElementById('vps-username').value = vps.username || 'root';
+      document.getElementById('vps-password').value = '';
+      document.getElementById('vps-key').value = '';
+      document.getElementById('vps-edit-form').style.display = 'block';
+    }
+
+    function cancelVpsEdit() {
+      document.getElementById('vps-edit-form').style.display = 'none';
+    }
+
+    async function saveVps() {
+      const editId = document.getElementById('vps-edit-id').value;
+      const body = {
+        id: editId || undefined,
+        label: document.getElementById('vps-label').value.trim(),
+        host: document.getElementById('vps-host').value.trim(),
+        port: parseInt(document.getElementById('vps-port').value) || 22,
+        username: document.getElementById('vps-username').value.trim() || 'root',
+        password: document.getElementById('vps-password').value,
+        private_key: document.getElementById('vps-key').value,
+      };
+      if (!body.host) return alert('Host is required');
+      if (!body.label) return alert('Label is required');
+      try {
+        const r = await fetch('/api/admin/vps/config' + (editId ? '' : ''), {
+          method: editId ? 'PUT' : 'POST',
+          credentials: 'include',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(body),
+        });
+        const data = await r.json();
+        if (data.ok) {
+          showToast('VPS saved. Reloading...');
+          setTimeout(() => location.reload(), 1000);
+        } else {
+          alert('Error: ' + (data.error || 'Unknown'));
+        }
+      } catch(e) { alert('Failed: ' + e); }
+    }
+
+    async function deleteVps(id, label) {
+      if (!confirm('Delete VPS "' + label + '"? This cannot be undone.')) return;
+      try {
+        const r = await fetch('/api/admin/vps/config', {
+          method: 'DELETE',
+          credentials: 'include',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({id}),
+        });
+        const data = await r.json();
+        if (data.ok) {
+          showToast('VPS deleted. Redirecting...');
+          setTimeout(() => location.href = '/admin/vps', 1000);
+        } else {
+          alert('Error: ' + (data.error || 'Unknown'));
+        }
+      } catch(e) { alert('Failed: ' + e); }
+    }
+
+    // ─── Auto-refresh Xray status ─────────────────────────────
+    let _autoRefresh = null;
+    function startAutoRefresh() {
+      if (_autoRefresh) return;
+      _autoRefresh = setInterval(async () => {
+        try {
+          const r = await fetch('/api/admin/vps/xray/status' + vpsQ(), {credentials: 'include'});
+          const data = await r.json();
+          if (data.xray) {
+            const dot = document.querySelector('.health-status-dot');
+            const tag = dot?.parentElement?.querySelector('.tag');
+            if (dot) dot.className = 'health-status-dot ' + (data.xray.running ? 'alive' : 'dead');
+            if (tag) {
+              tag.className = 'tag ' + (data.xray.running ? 'tag-success' : 'tag-error');
+              tag.textContent = data.xray.running ? 'Running' : 'Stopped';
+            }
+          }
+        } catch(e) { /* silently ignore */ }
+      }, 15000);
+    }
+    // Start auto-refresh when page is idle
+    setTimeout(startAutoRefresh, 30000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { clearInterval(_autoRefresh); _autoRefresh = null; }
+      else if (!document.hidden) startAutoRefresh();
+    });
+    </script>

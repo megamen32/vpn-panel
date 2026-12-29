@@ -37,7 +37,7 @@ for arg in "$@"; do
 done
 
 echo "Generating regional relay config"
-(cd "$REPO_DIR" && sudo env DATABASE_URL="$DATABASE_URL" "$REPO_DIR/node_modules/.bin/tsx" src/cli/write-xray-relay-config.ts "$XRAY_CANONICAL" regional-relays)
+(cd "$REPO_DIR" && sudo --preserve-env=DATABASE_URL "${BEZ_RELAYS_BIN:-/usr/local/lib/vpn-panel/bp-relays}" write:xray-relay-config "$XRAY_CANONICAL" regional-relays)
 for endpoint in smart-de-relay full-de-relay smart-us-relay full-us-relay fi-helsinki-relay; do
   expected="$(psql "$DATABASE_URL" -At -c "select count(*) from client_profiles where endpoint_id='$endpoint'")"
   # The owner-retained QA identity is stored in secure.json, not a subscription.

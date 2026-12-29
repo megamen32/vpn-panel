@@ -13,8 +13,7 @@ const AI: &str = include_str!("../../../deploy/haos/transparent-smart-edge-addon
 
 /// The same file as the older server reads.
 pub(super) fn file() -> std::ffi::OsString {
-    std::env::var_os("VPN_PANEL_INFRA_CONFIG")
-        .unwrap_or_else(|| "/home/vpnuser/apps/vpn-panel/private/infrastructure.json".into())
+    bez_panel_server::operator::path()
 }
 
 pub(super) struct Greetings {

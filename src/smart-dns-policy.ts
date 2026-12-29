@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { withFileLock, writeJsonAtomically } from "./atomic-json.js";
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { getInfrastructureConfig } from "./infrastructure-config.js";
 import { applyOpenAiLanPolicy } from "./openai-lan-policy.js";
 import {
   migrateLegacySmartDnsPolicyToRoutingRules,
@@ -59,11 +60,13 @@ export interface SmartDnsRouteCheck {
   };
 }
 
-const directSuffixes = [
-  "ru", "su", "xn--p1ai", "vk.com", "local", "lan", "example.com", "z.ai",
+/** The names of an installation come from its infrastructure file; without them only public sites are listed. */
+const { directSuffixes: ownSuffixes, directDomains: ownDomains } = getInfrastructureConfig().routing;
+const directSuffixes = ownSuffixes.length ? ownSuffixes : [
+  "ru", "su", "xn--p1ai", "vk.com", "local", "lan", "z.ai",
   "github.com", "github.io", "githubcopilot.com", "githubassets.com", "githubusercontent.com",
 ];
-const directDomains = ["vpn2.example.com", "vusa.example.com", "server-44", "localhost"];
+const directDomains = ownDomains.length ? ownDomains : ["localhost"];
 const vpn2Suffixes = [
   ...PROTECTED_PROXY_SUFFIXES, "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "oaistatsig.com", "openaimerge.com", "workos.com", "workoscdn.com", "openrouter.ai", "default.exp-tas.com", "claude.ai", "claude.com", "claudeusercontent.com", "anthropic.com", "spotify.com", "scdn.co", "spotifycdn.com", "sponsor.ajay.app", "notion.com", "notion.so", "notion.site", "notion-static.com", "notionusercontent.com", "notion-status.com", "qoder.com", "minimax.io",
 ];

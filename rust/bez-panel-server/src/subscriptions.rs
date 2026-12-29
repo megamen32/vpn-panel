@@ -3,6 +3,8 @@ use super::{dns, Store, UNAVAILABLE};
 mod account_page;
 #[path = "clash.rs"]
 mod clash;
+#[path = "deploy_sing_box.rs"]
+pub(super) mod deploy_sing_box;
 #[path = "happ.rs"]
 mod happ;
 #[path = "server_data.rs"]
@@ -66,11 +68,18 @@ pub(super) async fn configure(
     let Some(path) = std::env::var_os("VPN_PANEL_SECURE_CONFIG") else {
         return Ok(app);
     };
-    let secure = serde_json::from_slice(&tokio::fs::read(path).await?)?;
     let infra = serde_json::from_slice(&tokio::fs::read(server_data::file()).await?)?;
     let broken = || std::io::Error::other("invalid infrastructure configuration");
     let greetings = server_data::greetings(&infra).ok_or_else(broken)?;
     let catalog = server_data::catalog(&infra).ok_or_else(broken)?;
+    let secure = serde_json::from_value(
+        bez_panel_server::catalog_sync::sync_catalog_from_secure_config(
+            &store.db,
+            std::path::Path::new(&path),
+            &infra,
+        )
+        .await?,
+    )?;
     let state = Arc::new(Context {
         catalog,
         geo,

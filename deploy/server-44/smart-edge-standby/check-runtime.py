@@ -18,7 +18,7 @@ DNS_PROBE = r'''
 import ipaddress, json, secrets, socket, struct, sys
 host, port, qtype, transport = sys.argv[1:]
 ident=secrets.randbits(16)
-question=b''.join(bytes([len(label)])+label.encode() for label in 'example.com'.split('.'))+b'\0'+struct.pack('!HH',int(qtype),1)
+question=b''.join(bytes([len(label)])+label.encode() for label in 'example.org'.split('.'))+b'\0'+struct.pack('!HH',int(qtype),1)
 query=struct.pack('!HHHHHH',ident,0x100,1,0,0,0)+question
 family=socket.AF_INET6 if ':' in host else socket.AF_INET
 with socket.socket(family,socket.SOCK_DGRAM if transport=='udp' else socket.SOCK_STREAM) as sock:
@@ -54,7 +54,7 @@ def name_at(offset):
   if length==0:return '.'.join(labels).lower(),end if end is not None else offset
   labels.append(response[offset:offset+length].decode('ascii')); offset+=length
 question_name,offset=name_at(12)
-if offset+4>len(response) or question_name!='example.com' or struct.unpack('!HH',response[offset:offset+4])!=(int(qtype),1):
+if offset+4>len(response) or question_name!='example.org' or struct.unpack('!HH',response[offset:offset+4])!=(int(qtype),1):
  raise RuntimeError('response question does not match the direct control query')
 offset+=4; addresses=[]; aliases={}
 for _ in range(answers):
@@ -72,7 +72,7 @@ for _ in range(answers):
   aliases[owner]=target
  offset=end
 if int(qtype)==1:
- owners={'example.com'}
+ owners={'example.org'}
  for _ in range(len(aliases)):
   owners.update(target for owner,target in aliases.items() if owner in owners)
  relevant=[address for owner,address in addresses if owner in owners]

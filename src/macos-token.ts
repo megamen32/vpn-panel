@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
 /**
- * Capability token for the bootstrap rootless macOS client.
+ * Capability token for the rootless macOS client.
  *
  * It lives in the environment, not in source: it is a real credential, and a
  * literal here would travel into every clone, mirror and build context.

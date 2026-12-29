@@ -1,9 +1,5 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import test from "node:test";
 import {
   HAOS_REGIONAL_AUTO, regionalAutoLeavesFromNative, withRegionalAutoLeaves, type JsonObject,
@@ -127,20 +123,4 @@ test("AUTO candidates cannot inject a bypass or a wrong-country leaf", () => {
   const input = sourceFixture();
   (input.outbounds as any[]).find((item) => item.tag === "de-regional").outbounds.push("us-panel-auto");
   assert.throws(() => withRegionalAutoLeaves(input, leaves), /wrong-country relay/);
-});
-
-test("the explicit renderer reports parse failures without echoing protected input", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "haos-auto-cli-"));
-  try {
-    const source = path.join(dir, "private.json");
-    await writeFile(source, "{private-secret-marker", { mode: 0o600 });
-    const result = spawnSync(process.execPath, [
-      "--import", "tsx", "src/cli/render-haos-regional-autoheal.ts",
-      "--input", source, "--output", path.join(dir, "candidate.json"),
-    ], { encoding: "utf8", env: { ...process.env, DATABASE_URL: "" } });
-    assert.notEqual(result.status, 0);
-    assert.equal(result.stdout, "");
-    assert.match(result.stderr, /operation failed/);
-    assert.equal(result.stderr.includes("private-secret-marker"), false);
-  } finally { await rm(dir, { recursive: true, force: true }); }
 });

@@ -192,64 +192,28 @@ pub(super) fn native_vpn_probe(root: &Path) -> Result<()> {
 }
 pub(crate) fn vpn_on(root: &Path, requested: &str) -> Result<()> {
     check_stop()?;
+    if !matches!(requested, "auto" | "xray") {
+        return Err("macOS VPN requires Xray (auto|xray)".into());
+    }
     ensure_daemon(root)?;
-    let native = match requested {
-        "xray" => true,
-        "sing-box" => false,
-        "auto" => native_runner()?.is_file() && privileged("native-check", None, 4).is_ok(),
-        _ => return Err("VPN backend must be auto|xray|sing-box".into()),
-    };
-    if native && native_interface(root)?.is_some() {
+    if native_interface(root)?.is_some() {
         return Ok(());
     }
-    if native && !native_runner()?.is_file() {
+    if !native_runner()?.is_file() {
         return Err("native Xray runner is not installed".into());
     }
+    privileged("native-check", None, 4)?;
     dns_off(root)?;
     let previous_job = read_file(&xray_job()?, MAX_FILE, false)?;
     let previous_native = xray_job_is_native()?;
     let previous_legacy = legacy_vpn_loaded()?;
     let action = (|| -> Result<()> {
-        if native {
-            privileged("native-check", None, 4)?;
-            if previous_legacy {
-                privileged("vpn-off", None, 30)?;
-            }
-            write_xray_job(root, true)?;
-            restart_daemon(root)?;
-            native_vpn_probe(root)?;
-        } else {
-            if previous_native {
-                write_xray_job(root, false)?;
-                restart_daemon(root)?;
-            }
-            let d = DesktopSnapshot::read(root)?;
-            privileged("vpn-on", Some(format!("{}\n", d.socks_port).as_bytes()), 35)?;
-            if !legacy_vpn_loaded()? {
-                return Err("VPN activation was not verified".into());
-            }
-            let r = run(
-                Path::new("/usr/bin/curl"),
-                &[
-                    "-q",
-                    "--noproxy",
-                    "*",
-                    "-4",
-                    "-fsS",
-                    "--max-time",
-                    "8",
-                    "--output",
-                    "/dev/null",
-                    "https://www.google.com/generate_204",
-                ],
-                None,
-                10,
-            )?;
-            if r.status != 0 {
-                return Err("VPN traffic check failed".into());
-            }
+        if previous_legacy {
+            privileged("vpn-off", None, 30)?;
         }
-        Ok(())
+        write_xray_job(root, true)?;
+        restart_daemon(root)?;
+        native_vpn_probe(root)
     })();
     if let Err(error) = action {
         let rollback = (|| -> Result<()> {

@@ -203,7 +203,7 @@ haos_stack_observation() {
     # SERVFAIL still proves the local resolver responds; upstream outages are
     # handled by endpoint selection rather than repeated LAN restarts.
     command -v dig >/dev/null 2>&1 || { log 'local DNS probe unavailable'; return 0; }
-    for name in example.com github.com; do
+    for name in example.org github.com; do
         if dig +time=3 +tries=1 "@$haos_host" "$name" A | grep -q 'HEADER'; then
             local_ok=true
             return 0

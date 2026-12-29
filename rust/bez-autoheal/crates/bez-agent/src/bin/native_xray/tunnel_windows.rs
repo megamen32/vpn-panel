@@ -4,17 +4,14 @@ use super::{Names, Result, PROTOCOL};
 use crate::windows_job::Job;
 use bez_core::policy::doors::doors;
 use bez_core::policy::full_tunnel::{Request, System, CARD, LONGEST_REQUEST};
-use bez_core::policy::tunnel_xray::Place;
 use bez_platform::adapters::windows_doors;
 use bez_platform::adapters::windows_native as os;
 use bez_platform::adapters::windows_network;
 use bez_platform::adapters::windows_service::{self as services, Service, Stop};
 use bez_platform::tunnel_files as files;
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
-use std::net::IpAddr;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -22,23 +19,13 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub(super) const PLACE: System = System::Windows;
-pub(super) const ENGINE_NAME: &str = "xray.exe";
-/// What versions before 1.6 have left here, see `tunnel_carrier`.
-pub(super) const EARLIER_NAME: &str = "sing-box.exe";
-/// Xray opens the card through this library, which has to lie beside it. It is
-/// the one that comes with this Xray, signed by its author.
-const CARD_DRIVER: &str = "wintun.dll";
-#[cfg(target_arch = "aarch64")]
-const DRIVER: &[u8] = include_bytes!("../../../../../assets/wintun/arm64/wintun.dll");
-#[cfg(not(target_arch = "aarch64"))]
-const DRIVER: &[u8] = include_bytes!("../../../../../assets/wintun/x64/wintun.dll");
-const LOG: &str = "carrier.log";
+pub(super) const SING_BOX_NAME: &str = "sing-box.exe";
 pub(super) const PROGRAM_NAME: &str = "tunnel.exe";
 /// For whom the services were installed: `arrange` gives them the same rights.
 const USER: &str = "user";
 /// The first start also installs the driver of the tunnel's network card.
 pub(super) const SLOWEST_START: Duration = Duration::from_secs(30);
-pub(super) const NOT_OPENED: &str = "ядро не открыло туннель, причина в файле carrier.log";
+pub(super) const NOT_OPENED: &str = "sing-box не открыл туннель";
 const NO_WINDOW: u32 = 0x0800_0000;
 
 pub(super) fn programs() -> Result<PathBuf> {
@@ -124,29 +111,25 @@ pub(super) fn ipv6() -> bool {
     std::net::UdpSocket::bind("[::1]:0").is_ok()
 }
 pub(super) fn card_ready() -> bool {
-    // The name server is set last, after the addresses and the routes.
-    windows_network::card_number(CARD)
-        .is_some_and(|card| !windows_network::name_servers(card).is_empty())
-}
-pub(super) fn card_is_here() -> bool {
-    windows_network::card_is_here(CARD)
+    windows_network::card_exists(CARD)
 }
 /// The card comes with its name server.
 pub(super) fn names() -> Names {
     Names::GoThrough
 }
-/// The card and all its settings go away together with the carrier, only the kill
+/// The card and all its settings go away together with sing-box, only the kill
 /// switch stays until somebody opens it.
 pub(super) fn clean() -> Result<()> {
     windows_doors::remove()
 }
-/// The carrier itself forbids the other cards to ask for names.
+/// sing-box itself forbids the other cards to ask for names.
 pub(super) fn hold_names(_request: &Request) -> Result<()> {
     Ok(())
 }
 pub(super) fn release_names() {}
-pub(super) fn resolvers() -> Vec<IpAddr> {
-    windows_network::outer_name_servers()
+/// Nobody here has to be caught: sing-box forbids Windows to ask past it.
+pub(super) fn resolvers() -> Vec<std::net::IpAddr> {
+    Vec::new()
 }
 /// Who may leave besides the home network: the tunnel's card and the engine.
 #[derive(Default)]
@@ -164,11 +147,8 @@ impl Doors {
         if self.kept.as_ref() == Some(&now) {
             return Ok(());
         }
-        let folder = programs()?;
-        let programs = [ENGINE_NAME, EARLIER_NAME]
-            .map(|name| folder.join(name))
+        let programs = [programs()?.join(SING_BOX_NAME)]
             .into_iter()
-            .filter(|program| program.is_file())
             .chain(now.1.clone())
             .map(|path| path.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
@@ -177,51 +157,24 @@ impl Doors {
         Ok(())
     }
 }
-/// The card with the internet: Xray is tied to it, so what it sends past the VPN
-/// stays out of its own tunnel.
-pub(super) fn way() -> Option<String> {
-    windows_network::card()
-}
-
-pub(super) fn place_of(way: Option<&str>) -> Place<'_> {
-    Place::Windows { way }
-}
-/// Xray itself leads packets into its card.
-pub(super) fn lead_in(_: &Request, _: &BTreeSet<IpAddr>) -> Result<()> {
-    Ok(())
-}
-pub(super) fn lead_out() {}
-/// After an update Xray carries the tunnel, and what it replaced goes away.
-pub(super) fn forget_earlier() -> Result<()> {
-    if !programs()?.join(ENGINE_NAME).is_file() {
-        return Ok(());
-    }
-    match fs::remove_file(programs()?.join(EARLIER_NAME)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
-        _ => Ok(()),
-    }
-}
-
-/// Windows ends the carrier together with this process.
+/// Windows ends sing-box together with this process.
 pub(super) struct Lifetime(#[allow(dead_code)] Job);
 impl Lifetime {
     pub(super) fn of(child: &Child) -> Result<Self> {
         Job::own(child).map(Self)
     }
 }
-/// A service has nobody to talk to: the carrier writes into the folder of the
-/// service, only about this start.
 pub(super) fn prepare(command: &mut Command) {
     command.creation_flags(NO_WINDOW);
-    let log = state().and_then(|folder| {
-        let _ = fs::remove_file(folder.join("sing-box.log"));
-        let log = fs::File::create(folder.join(LOG)).map_err(|error| error.to_string())?;
-        let same = log.try_clone().map_err(|error| error.to_string())?;
-        Ok((log, same))
-    });
-    if let Ok((log, same)) = log {
-        command.stdout(log).stderr(same);
+}
+/// A service has nobody to talk to: sing-box writes into its own folder, only
+/// about this start.
+pub(super) fn keep_log(settings: &mut Value) {
+    const LOG: &str = "sing-box.log";
+    if let Ok(folder) = state() {
+        let _ = fs::remove_file(folder.join(LOG));
     }
+    settings["log"]["output"] = LOG.into();
 }
 pub(super) fn ask_to_end(child: &mut Child) {
     let _ = child.kill();
@@ -302,11 +255,11 @@ fn allow(folder: &Path, user: &str, user_may: &str) -> Result<()> {
         ],
     )
 }
-fn install(engine: &str, user: &str) -> Result<()> {
+fn install(sing_box: &str, user: &str) -> Result<()> {
     if !is_user(user) {
         return Err("неизвестный пользователь".into());
     }
-    let engine = super::released_engine(engine)?;
+    let engine = super::sing_box(sing_box)?;
     let own = std::env::current_exe()
         .and_then(fs::read)
         .map_err(|error| error.to_string())?;
@@ -321,11 +274,10 @@ fn install(engine: &str, user: &str) -> Result<()> {
     }
     allow(&state()?, user, "RX")?;
     allow(&wishes, user, "M")?;
-    place(&programs.join(ENGINE_NAME), &engine, 0)?;
+    place(&programs.join(SING_BOX_NAME), &engine, 0)?;
     place(&programs.join(PROGRAM_NAME), &own, 0)?;
     place(&programs.join(USER), user.as_bytes(), 0)?;
-    arrange()?;
-    forget_earlier()
+    arrange()
 }
 /// A service of this program that `user` may start and stop.
 fn keep_service(name: &str, shown: &str, word: &str, start: &str, user: &str) -> Result<()> {
@@ -337,14 +289,9 @@ fn keep_service(name: &str, shown: &str, word: &str, start: &str, user: &str) ->
     call("sc.exe", &[&[action, name], words.as_slice()].concat())?;
     call("sc.exe", &["sdset", name, &rights(user)])
 }
-/// Everything around the two programs, as this version wants it. The service does
-/// not work meanwhile, so nobody holds the library.
+/// Everything around the two programs, as this version wants it.
 fn arrange() -> Result<()> {
     let programs = programs()?;
-    let driver = programs.join(CARD_DRIVER);
-    if fs::read(&driver).map_or(true, |found| found != DRIVER) {
-        place(&driver, DRIVER, 0)?;
-    }
     let user = fs::read_to_string(programs.join(USER)).map_err(|error| error.to_string())?;
     if !is_user(&user) {
         return Err("неизвестный пользователь".into());
@@ -392,8 +339,8 @@ pub fn execute(arguments: &[&str]) -> Result<()> {
         ["renew"] => services::dispatch::<Updater>(),
         ["arrange"] => arrange(),
         ["ready"] => Ok(()),
-        ["install", engine, user] => {
-            let done = install(engine, user);
+        ["install", sing_box, user] => {
+            let done = install(sing_box, user);
             if let Err(reason) = &done {
                 // This window is hidden, the client reads the reason there.
                 let _ = place(&state()?.join("install-error.txt"), reason.as_bytes(), 0);
@@ -401,7 +348,7 @@ pub fn execute(arguments: &[&str]) -> Result<()> {
             done
         }
         ["uninstall"] => uninstall(),
-        _ => Err("Usage: tunnel serve|install ENGINE USER|uninstall".into()),
+        _ => Err("Usage: tunnel serve|install SING_BOX USER|uninstall".into()),
     }
 }
 

@@ -18,6 +18,23 @@ Edit the file before starting the service. Missing files, invalid JSON, duplicat
 
 Git stores regular files as 0644. After checking out a private configuration, apply `chmod 600` before starting a service. Never include private configuration or plaintext replacement rules in a public export.
 
+## Build the deployment files
+
+`deploy/`, `infra/`, `scripts/` and `src/` carry documentation addresses such as `10.77.0.10` and `vpn2.example.com`. A second private file says what they are in the real installation:
+
+```json
+{"version": 1, "values": {"10.77.0.10": "172.20.0.1", "example.com": "your-domain.test"}}
+```
+
+`scripts/render-operator.py` writes a separate tree with the real values, and deployment runs from that tree:
+
+```sh
+scripts/render-operator.py --values /your/private/location/operator-values.json \
+  --overlay /your/private/location/files --output /srv/vpn-release
+```
+
+One entry covers the plain value, its escaped forms in regular expressions and its form with dashes. `--overlay` is optional and lays installation-only files, such as the list of servers, over the tree with their permissions. Files under `private/` are never copied from the checkout. Keep both private. In these folders use `example.org` when a script really means the public example site, because `example.com` stands for the operator's domain.
+
 ## Fields
 
 | Field | Purpose |
@@ -28,7 +45,8 @@ Git stores regular files as 0644. After checking out a private configuration, ap
 | `vpsRegistry` | VPS identities, aliases, countries, transport addresses, relay relationships, and deployment metadata. |
 | `macosIpByHost` | Operator-controlled bootstrap DNS map for macOS clients. |
 | `smartEdgePresets` | Explicit edge targets, local listeners, SNI routes, and capabilities. |
-| `networkMap` | LAN/router/resolver addresses, local services, labels, and explanatory paths. |
+| `regionalRelays` | Public address and names of the regional relays. |
+| `networkMap` | LAN/router/resolver addresses, the standby edge (`standbyEdgeAddress`), the computer whose measurements count as local (`testHostAddress`), local services, labels, and explanatory paths. |
 | `announceNameOverrides` | Optional personal display names. An empty object uses ordinary account display names. |
 | `routing` | Independent policy lists for native routing, protected control domains and CIDRs, subscription bootstrap exceptions, private DNS suffixes, and optional Tailscale/home-network settings. |
 

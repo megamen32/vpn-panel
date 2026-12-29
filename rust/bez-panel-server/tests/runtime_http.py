@@ -23,11 +23,11 @@ def get(path, token, status):
 
 env = os.environ
 assert 'pg_virtualenv.' in env['PGSYSCONFDIR'] and 'regress' in sql('show cluster_name')
-sql('''create table accounts(id bigint, enabled boolean);
-create table vpn_clients(id bigint, account_id bigint, enabled boolean);
-create table subscription_tokens(client_id bigint, token text, enabled boolean, last_used_at timestamptz);
-insert into accounts values(1,true); insert into vpn_clients values(2,1,true);
-insert into subscription_tokens values(2,'test-sub',true,null);''')
+from http_fixture import setup_panel
+setup_panel()
+sql('''insert into accounts(login,display_name,password_hash,role) values('demo','Demo','none','user');
+insert into vpn_clients(id,account_id,xray_uuid) values(2,1,gen_random_uuid());
+insert into subscription_tokens(client_id,token) values(2,'test-sub');''')
 url = f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'], safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 with tempfile.TemporaryDirectory(dir=env['PGSYSCONFDIR']) as root:
     rev = 'b'*40

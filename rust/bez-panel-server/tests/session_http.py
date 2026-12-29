@@ -29,16 +29,13 @@ assert 'pg_virtualenv.' in env['PGSYSCONFDIR'] and 'regress' in sql('show cluste
 password = hashlib.scrypt(b'p+ss', salt=b'0'*32, n=16384, r=8, p=1).hex()
 policy = Path(env['PGSYSCONFDIR'])/'rules.json'
 policy.write_text('{"rules":[]}')
-sql(f"""create table accounts(id bigserial primary key, login text, role text, enabled boolean, password_hash text, display_name text default 'Demo', created_at timestamptz default now());
-create table smart_dns_clients(account_id bigint,client_id text,enabled boolean);
-create table vpn_clients(account_id bigint,enabled boolean);
-insert into smart_dns_clients values(1,'demo',true),(2,'other',true);
-insert into vpn_clients values(1,true),(2,true);
-create table endpoint_health(endpoint_id text primary key, latency_ms int, speed_mbps numeric(6,1),exit_ip text,
-pass_count int,fail_count int,sites jsonb,checked_at timestamptz);
-create table sessions(id text primary key, account_id bigint references accounts, expires_at timestamptz);
-insert into accounts(login,role,enabled,password_hash)
-select role,role,true,'scrypt${'0'*32}${password}' from (values ('user'),('admin')) t(role);""")
+from http_fixture import setup_panel
+setup_panel()
+sql(f"""insert into accounts(login,role,display_name,password_hash)
+select role,role,'Demo','scrypt${'0'*32}${password}' from (values ('user'),('admin')) t(role);
+insert into smart_dns_clients(account_id,client_id) values(1,'demo'),(2,'other');
+insert into vpn_clients(account_id,xray_uuid) select id,gen_random_uuid() from accounts;
+insert into endpoints(id,label,kind,address,port,profile_id) values('a','A','vless','a.invalid',443,'a');""")
 url = f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'], safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 with socket.socket() as sock:
     sock.bind(('127.0.0.1',0))

@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import Fastify from "fastify";
 import { macosBezWebUiPython } from "../src/macos-installer.js";
 import { BEZ_SUPPORT, supportActionsFor } from "../src/bez-support-contract.js";
-import { deviceStateSchema, supportPollSchema, supportDeviceId, registerBezSupportRoutes, bezDeviceReportsCard, deviceSummary, olderVersion } from "../src/bez-support.js";
-import type { DbPool } from "../src/db.js";
+import { deviceStateSchema, supportPollSchema, supportDeviceId, bezDeviceReportsCard, deviceSummary, olderVersion } from "../src/bez-support.js";
 
 test("support shares only the bounded product vocabulary and minimized status",()=>{
   assert.ok(supportActionsFor("macos").includes("repair"));
@@ -19,19 +17,6 @@ test("support shares only the bounded product vocabulary and minimized status",(
   const key="a".repeat(64);
   assert.notEqual(supportDeviceId(key),key);
   assert.ok(supportPollSchema.safeParse({deviceKey:key,installation:"1b042a42-69d9-49cb-8319-d78409d36e01",consentUntil:new Date().toISOString(),state}).success);
-});
-
-test("anonymous clients and cross-origin admin requests cannot create support actions",async()=>{
-  const app=Fastify();
-  const pool={query(){throw new Error("unauthenticated request touched database");}} as unknown as DbPool;
-  registerBezSupportRoutes(app,{pool,baseUrl:"https://vpn.example.test"});
-  try {
-    const state={platform:"macos",version:"1.2.3",running:true,profile:"smart",connection:"http"};
-    const p={installation:"1b042a42-69d9-49cb-8319-d78409d36e01",state};
-    assert.equal((await app.inject({method:"POST",url:"/api/user/bez-device-status",payload:p})).statusCode,401);
-    assert.equal((await app.inject({method:"POST",url:"/api/user/bez-support/poll",payload:{...p,deviceKey:"a".repeat(64),consentUntil:new Date(Date.now()+60000).toISOString()}})).statusCode,401);
-    assert.equal((await app.inject({method:"POST",url:"/api/admin/users/1/bez-support/"+"a".repeat(64),headers:{origin:"https://other.example.test"},payload:{action:"check"}})).statusCode,403);
-  } finally {await app.close();}
 });
 
 test("Mac support requires local consent, ignores unknown or stale offers, revokes, and respects telemetry off",()=>{

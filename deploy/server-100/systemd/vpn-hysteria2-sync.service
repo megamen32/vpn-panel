@@ -7,6 +7,6 @@ Type=oneshot
 User=vpnuser
 WorkingDirectory=/home/vpnuser/apps/vpn-panel
 EnvironmentFile=/home/vpnuser/apps/vpn-panel/.env
-ExecStart=/usr/local/bin/node scripts/deploy-hysteria2.mjs --apply
+ExecStart=/usr/local/lib/vpn-panel/bez-hy-sync --apply
 TimeoutStartSec=120
 UMask=0077

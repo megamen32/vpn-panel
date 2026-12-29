@@ -54,7 +54,7 @@ trap 'rm -f "$tmp_config"' EXIT
 if [[ -z "${DATABASE_URL:-}" && -f "$panel_dir/.env" ]]; then
   set -a; source "$panel_dir/.env"; set +a
 fi
-(cd "$panel_dir" && TELEGRAM_TPROXY_ENABLE=1 TELEGRAM_BASE_CONFIG="$edge_base_config" "$panel_dir/node_modules/.bin/tsx" src/cli/_gen-server88-config.ts >"$tmp_config")
+(cd "$panel_dir" && TELEGRAM_TPROXY_ENABLE=1 TELEGRAM_BASE_CONFIG="$edge_base_config" "${BEZ_PANEL_BIN:-/usr/local/lib/vpn-panel/bez-panel-server}" render-deploy server88 >"$tmp_config")
 python3 -m json.tool "$tmp_config" >/dev/null
 
 scp "$tmp_config" "$edge_ssh:/tmp/xray.telegram.new.json"

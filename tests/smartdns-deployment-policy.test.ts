@@ -52,3 +52,21 @@ test("the retired protected-policy helper stays retired", async () => {
   // enforced in the policy layer, which is the only writer of the rules.
   await assert.rejects(() => access(path.resolve("scripts/sync-smartdns-protected-policy.py")));
 });
+
+test("the panel unit resolves Smart Edge state and deployment files from its release root", async () => {
+  const unit = await readFile("deploy/bez-panel-server.service", "utf8");
+  const service = unit.split("[Service]")[1].split(/\n\[/)[0];
+  const root = service.match(/^EnvironmentFile=-([^\n]+)\/release\/version\.env$/m)?.[1];
+  assert.ok(root && path.isAbsolute(root), "missing absolute release/version.env path");
+  const cwd = service.match(/^WorkingDirectory=(.+)$/m)?.[1] ?? "/";
+
+  for (const file of ["data/smart-edge-state.json", "data/smart-edge-targets.json"]) {
+    assert.equal(path.resolve(cwd, file), path.join(root, file));
+  }
+  // Resolve deployed assets against the checkout, including in isolated CI archives.
+  for (const file of ["scripts/smartedge-go/go.mod", "infra/smart-edge/smart-edge.service"]) {
+    const relative = path.relative(root, path.resolve(cwd, file));
+    assert.equal(relative, file);
+    await access(relative);
+  }
+});

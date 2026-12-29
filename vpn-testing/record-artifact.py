@@ -51,7 +51,7 @@ def main():
     result = json.loads(path.read_text())
     events = artifact_events(result, path, os.environ.get('REMOTE_TELEMETRY_DISABLED', '1') == '1')
     for event in events:
-        request = urllib.request.Request(os.environ.get('LOCAL_TELEMETRY_URL', 'http://127.0.0.1:30129/api/telemetry/vpn-tests/events'),
+        request = urllib.request.Request(os.environ.get('LOCAL_TELEMETRY_URL', 'http://127.0.0.1:30139/api/telemetry/vpn-tests/events'),
             data=json.dumps(event).encode(), headers={'Authorization': 'Bearer ' + os.environ['TELEMETRY_API_KEY'],
             'Content-Type': 'application/json'})
         with urllib.request.urlopen(request, timeout=10) as response:

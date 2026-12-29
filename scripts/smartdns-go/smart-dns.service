@@ -1,6 +1,6 @@
 [Unit]
 Description=VPN Panel Smart DNS DoH/DoT gateway (Go)
-After=network-online.target autovpnallowip.service
+After=network-online.target bez-panel-server.service
 Wants=network-online.target
 
 [Service]

@@ -1,0 +1,53 @@
+{
+  "landing": "d1aac3bd564e9e42982ea482afa8806d2c237276cb96c5fff12ac9fbbf5a3a86",
+  "login": [
+    [
+      "admin",
+      "",
+      "4b712696ab2393e014162e5ecae843f36a707e5d1b95c7a94b9966850d71fdc2"
+    ],
+    [
+      "admin",
+      "Try again",
+      "1c98d3120b46febbc958fd7526e9be8e948286cc21e4d3a23a365ff0536c9118"
+    ],
+    [
+      "admin",
+      "A < B & \"C\" 'D' > E __BEZ_LOGIN_ACTION_45B4__",
+      "5e5ca15b5433047915527dbe668165d103771a7dbddc0980a9220a93072f7c20"
+    ],
+    [
+      "user",
+      "",
+      "205151a3267914c3136cfd1b76519ceb7940522947c2aee7394c35432f69f3e0"
+    ],
+    [
+      "user",
+      "Try again",
+      "a58022e7ed49fde0ea27d34bddc259ca1dd4b460c3cfb5983c13cfea90974a2c"
+    ],
+    [
+      "user",
+      "A < B & \"C\" 'D' > E __BEZ_LOGIN_ACTION_45B4__",
+      "0de18f293ac38fef4d03d793eaa04adb213a96f01dac5205fb1f73b206e68a24"
+    ]
+  ],
+  "install": [
+    [
+      "https://example.invalid/",
+      "95ed349b3ba0525457ada9747dab48db5e0d5e768c8606379fedeae1823b27a7"
+    ],
+    [
+      "https://example.invalid:8443/prefix&name///",
+      "10b56188838750aac2f3e0804564c7559bc0cf8bece90a2d0ad3814362a4b018"
+    ],
+    [
+      "http://[::1]:8080/",
+      "fc7c113a6356ad12f66fac401737f315b451ab9800ce4340b8e548e60c4f96af"
+    ],
+    [
+      "https://example.invalid/a%20b",
+      "c7191abae4d350e3d56cd26c6661b1e1ddc1f5c38d7ece299d0cdfbf1e90f52d"
+    ]
+  ]
+}

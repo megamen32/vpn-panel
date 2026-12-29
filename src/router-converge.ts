@@ -1,38 +1,3 @@
-// Keep the router in the state the panel defines.
-//
-// The router is a thin node: it applies what the panel sends and nothing
-// else. The panel host is the strong node, so the reconciliation runs here,
-// on a timer, and repairs the router — instead of letting the router run
-// watchdogs that guard a topology it no longer has.
-//
-// Three things are reconciled, all of them part of the LAN path:
-//   1. the firewall redirects that hand the LAN traffic to the HAOS edge,
-//   2. the DNS policy the router accepts from the LAN resolver,
-//   3. the DNS handoff itself — upstream, rebind guard and DHCP option 6.
-//
-// The router used to guard (1) and (2) with two watchdogs of its own. One of
-// them rewrote the upstream to the panel host, which is the node that no
-// longer serves DNS, so both are gone and this job took their place.
-
-import { execFile, spawn } from "node:child_process";
-import { promisify } from "node:util";
-
-import { openWrtLocalAddressDomains } from "./openwrt-smart-dns.js";
-import { loadSmartDnsPolicy } from "./smart-dns-policy.js";
-
-const execFileAsync = promisify(execFile);
-
-/** SSH alias of the router in the panel host's ~/.ssh/config. */
-export function routerHost(): string {
-  return process.env.VPN_PANEL_ROUTER_HOST || "router";
-}
-
-/** Fixed, non-interactive SSH options. */
-export const ROUTER_SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
-
-const READ_TIMEOUT_MS = 20_000;
-const WRITE_TIMEOUT_MS = 120_000;
-
 /** The HAOS add-on that owns the LAN resolver and the SNI gateway. */
 export const LAN_EDGE_HOST = process.env.VPN_PANEL_LAN_EDGE_HOST || "10.77.0.12";
 
@@ -318,26 +283,6 @@ export function dnsSettingsApplyCommands(changed: string[], required: DnsSetting
   return commands;
 }
 
-export interface ConvergeReport {
-  ok: boolean;
-  changed: string[];
-  steps: string[];
-  message: string;
-  domains: number;
-  policyFile: string;
-  upstream: string;
-}
-
-/** Read a value from the router, empty when it is not set. */
-async function routerRead(command: string, timeoutMs = READ_TIMEOUT_MS): Promise<string> {
-  const { stdout } = await execFileAsync("ssh", [...ROUTER_SSH_OPTIONS, routerHost(), command], {
-    timeout: timeoutMs,
-    maxBuffer: 8 * 1024 * 1024,
-    env: process.env,
-  });
-  return stdout;
-}
-
 /** Run a command on the router, optionally feeding it something on stdin. */
 export function routerMutationScript(command: string): string {
   return [
@@ -355,62 +300,6 @@ export function routerMutationScript(command: string): string {
     command,
   ].join("\n");
 }
-
-/** Serialize the whole write transaction with the router failover controller. */
-function routerExec(
-  command: string,
-  input: string,
-  timeoutMs = READ_TIMEOUT_MS,
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn("ssh", [...ROUTER_SSH_OPTIONS, routerHost(), routerMutationScript(command)], { env: process.env });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error("router SSH timed out"));
-    }, timeoutMs);
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code: code ?? 0, stdout, stderr });
-    });
-    if (child.stdin) {
-      child.stdin.on("error", () => {
-        /* the remote side may close stdin early; the exit code carries the truth */
-      });
-      child.stdin.end(input);
-    }
-  });
-}
-
-/** The domains the panel policy gives to the LAN resolver. */
-export async function policyDomains(): Promise<string[]> {
-  const policy = await loadSmartDnsPolicy();
-  return openWrtLocalAddressDomains(policy);
-}
-
-const READ_SECTIONS = [
-  "echo ---FAILOVER---",
-  `if [ -f '${FAILOVER_ENABLED_FILE}' ]; then echo enabled=1; fi`,
-  "echo ---FIREWALL---",
-  "uci -q show firewall 2>/dev/null || true",
-  "echo ---SETTINGS---",
-  "printf 'noresolv=%s\\n' \"$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || true)\"",
-  "printf 'server=%s\\n' \"$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)\"",
-  "printf 'confdir=%s\\n' \"$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null || true)\"",
-  "printf 'dhcp_option=%s\\n' \"$(uci -q get dhcp.lan.dhcp_option 2>/dev/null || true)\"",
-  "echo ---POLICY---",
-  `cat '${POLICY_FILE}' 2>/dev/null || true`,
-  "echo ---RULES---",
-  `cat '${POLICY_RULES_FILE}' 2>/dev/null || true`,
-].join("; ");
 
 function section(dump: string, name: string): string {
   const match = new RegExp(`---${name}---([\\s\\S]*?)(?=---[A-Z]+---|$)`).exec(dump);
@@ -434,13 +323,6 @@ export interface RouterState {
   firewallDiff: { missing: string[]; changed: RedirectDiff[] };
   settingsChanged: string[];
   policyChanged: boolean;
-}
-
-/** Read the router and compare it with the state the panel defines. */
-export async function inspectRouterLan(): Promise<RouterState> {
-  const domains = await policyDomains();
-  const dump = await routerRead(READ_SECTIONS);
-  return inspectRouterLanDump(domains, dump);
 }
 
 /** Compare a captured router snapshot without changing its active failover lane. */
@@ -489,99 +371,5 @@ export function inspectRouterLanDump(domains: string[], dump: string): RouterSta
     firewallDiff,
     settingsChanged: diffDnsSettings(currentSettings, requiredSettings),
     policyChanged,
-  };
-}
-
-/**
- * Bring the router to the state the panel defines: the LAN redirects to the
- * HAOS edge, the DNS policy the router accepts from the LAN resolver, and the
- * DNS handoff that points the router at the edge.
- *
- * Everything is idempotent: nothing is written when the router already
- * matches, and the firewall is only reloaded and dnsmasq only restarted when
- * something actually changed.
- */
-export async function convergeRouterLan(): Promise<ConvergeReport> {
-  const changed: string[] = [];
-  const steps: string[] = [];
-
-  const state = await inspectRouterLan();
-  const { domains, required, requiredSettings, firewallDiff: diff } = state;
-
-  // 1. The firewall redirects of the LAN path.
-  if (diff.missing.length || diff.changed.length) {
-    const commands = firewallApplyCommands(diff, required);
-    const applied = await routerExec(
-      `cp -a /etc/config/firewall /etc/config/firewall.bak_converge && ${commands.join(" && ")} && uci commit firewall && /etc/init.d/firewall reload`,
-      "",
-      WRITE_TIMEOUT_MS,
-    );
-    if (applied.code !== 0) {
-      return {
-        ok: false,
-        changed,
-        steps,
-        message: `firewall rules were not applied: ${applied.stderr.trim() || `exit ${applied.code}`}`,
-        domains: domains.length,
-        policyFile: POLICY_FILE,
-        upstream: requiredSettings.server,
-      };
-    }
-    for (const sectionName of diff.missing) changed.push(`redirect ${sectionName}`);
-    for (const item of diff.changed) changed.push(`redirect ${item.section}.${item.field}`);
-    steps.push(`firewall: applied ${diff.missing.length + diff.changed.length} change(s) and reloaded fw4`);
-  } else {
-    steps.push("firewall: already in the wanted state");
-  }
-
-  // 2. The DNS settings of the handoff to the edge.
-  const settingsChanged = state.settingsChanged;
-
-  // 3. The DNS policy the router accepts from the LAN resolver.
-  const wantedRules = renderRulesFile(domains);
-  const policyChanged = state.policyChanged;
-
-  if (!settingsChanged.length && !policyChanged) {
-    steps.push(`dns: already current (${domains.length} domains, upstream ${requiredSettings.server})`);
-    return {
-      ok: true,
-      changed,
-      steps,
-      message: changed.length ? `repaired: ${changed.join(", ")}` : "router already matched the panel",
-      domains: domains.length,
-      policyFile: POLICY_FILE,
-      upstream: requiredSettings.server,
-    };
-  }
-
-  const script = dnsApplyScript(requiredSettings);
-  const applied = await routerExec(script, wantedRules, WRITE_TIMEOUT_MS);
-  if (applied.code !== 0) {
-    return {
-      ok: false,
-      changed,
-      steps,
-      message: `dns was not applied: ${applied.stderr.trim() || `exit ${applied.code}`}`,
-      domains: domains.length,
-      policyFile: POLICY_FILE,
-      upstream: requiredSettings.server,
-    };
-  }
-  if (settingsChanged.length) changed.push(`dns ${settingsChanged.join(",")}`);
-  if (policyChanged) changed.push(`policy ${POLICY_FILE}`);
-  steps.push(
-    `dns: wrote ${domains.length} domains, upstream ${requiredSettings.server}${
-      settingsChanged.length ? `, changed ${settingsChanged.join(",")}` : ""
-    } and restarted dnsmasq`,
-  );
-
-  return {
-    ok: true,
-    changed,
-    steps,
-    message: changed.length ? `repaired: ${changed.join(", ")}` : "router already matched the panel",
-    domains: domains.length,
-    policyFile: POLICY_FILE,
-    upstream: requiredSettings.server,
   };
 }

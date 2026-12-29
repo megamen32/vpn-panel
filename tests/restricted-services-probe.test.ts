@@ -12,7 +12,7 @@ import {
   skippedProbe,
   writeStatusAtomically,
   type ProbeStatusDocument,
-} from "../src/cli/probe-restricted-services.js";
+} from "./fixtures/probe-evidence.js";
 
 function failedAttempt(attempt: number, error = "curl timeout"): ReturnType<typeof curlAttemptEvidence> {
   return curlAttemptEvidence(attempt, "2026-07-17T00:00:00.000Z", 8_000, 28, "000\t8.000\t", error);

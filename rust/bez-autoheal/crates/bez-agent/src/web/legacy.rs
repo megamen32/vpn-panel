@@ -107,9 +107,7 @@ pub(super) fn status(mut snapshot: Value) -> Value {
     state["vpn"] = vpn_projection(
         vpn.as_ref().ok(),
         crate::native_cli::vpn_installed(),
-        // Only the Mac has two carriers of the tunnel to choose from.
-        cfg!(target_os = "macos")
-            && crate::native_cli::native_runner().is_ok_and(|runner| runner.is_file()),
+        crate::native_cli::native_runner().is_ok_and(|runner| runner.is_file()),
     );
     let offer = json!(crate::native_cli::vpn_offer());
     for name in ["killSwitch", "setup", "setupHere"] {

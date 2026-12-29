@@ -327,6 +327,7 @@ mod tests {
                     label: AccountDnsLabel::parse(case["dns"]["label"].as_str().unwrap())
                         .ok()
                         .unwrap(),
+                    host: "dns.example.com",
                 },
                 _ => panic!("unknown synthetic DNS state"),
             };

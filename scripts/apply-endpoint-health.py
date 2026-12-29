@@ -329,7 +329,8 @@ def main() -> int:
         new_hash = hashlib.sha256("\n".join(working).encode()).hexdigest()
         old_hash = state_path.read_text().strip() if state_path.exists() else ""
         if new_hash != old_hash:
-            subprocess.run(["sudo", "systemctl", "restart", "autovpnallowip.service"], check=False)
+            service = os.environ.get("VPN_PANEL_SERVICE") or "bez-panel-server.service"
+            subprocess.run(["sudo", "systemctl", "restart", service], check=True)
             state_path.write_text(new_hash + "\n", encoding="utf-8")
     return 0
 

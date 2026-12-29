@@ -10,7 +10,7 @@
 #   2. Moves Xray Reality inbound from public port to internal port
 #   3. Tests from server-100 via Docker Xray client
 #   4. If port blocked, auto-tries fallback ports
-#   5. On success: updates secure.json, rebuilds VPN Panel, restarts service
+#   5. On success: updates secure.json, restarts service
 #
 # Rollback:
 #   bash scripts/deploy-reality-443.sh rollback
@@ -27,7 +27,8 @@ XRAY_CONFIG="/usr/local/etc/xray/config.json"
 NGINX_CONF="/etc/nginx/nginx.conf"
 NGINX_SITES_DIR="/etc/nginx/sites-enabled"
 SECURE_JSON="/etc/vpn-panel/secure.json"
-PANEL_DIR="/home/vpnuser/apps/vpn-panel"
+if [[ -L "$SECURE_JSON" ]]; then echo "Legacy writer disabled for linked secure config" >&2; exit 1; fi
+PANEL_SERVICE="${VPN_PANEL_SERVICE:-bez-panel-server.service}"
 XRAY_IMAGE="teddysun/xray:26.6.1"
 TEST_UUID=""
 TEST_PUBKEY=""
@@ -449,9 +450,7 @@ with open('$SECURE_JSON', 'w') as f:
     json.dump(d, f, indent=2)
 print('secure.json restored')
 "
-    log "Rebuilding VPN Panel..."
-    cd "$PANEL_DIR" && npm run build 2>&1 | tail -3
-    sudo systemctl restart autovpnallowip.service 2>/dev/null || log "  restart service manually"
+    sudo systemctl restart "$PANEL_SERVICE" 2>/dev/null || log "  restart service manually"
   fi
 
   log "Rollback complete."
@@ -481,15 +480,11 @@ with open('$SECURE_JSON', 'w') as f:
 print('secure.json updated')
 "
 
-  log "Rebuilding VPN Panel..."
-  cd "$PANEL_DIR"
-  npm run build 2>&1 | tail -5
-
   log "Restarting VPN Panel service..."
-  if sudo systemctl restart autovpnallowip.service 2>/dev/null; then
+  if sudo systemctl restart "$PANEL_SERVICE" 2>/dev/null; then
     log "  service restarted OK"
   else
-    log "  WARNING: could not restart. Run: sudo systemctl restart autovpnallowip.service"
+    log "  WARNING: could not restart. Run: sudo systemctl restart $PANEL_SERVICE"
   fi
 
   log ""

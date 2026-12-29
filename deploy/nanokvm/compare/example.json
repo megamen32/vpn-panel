@@ -1,0 +1,9 @@
+{
+  "listen":"127.0.0.1", "dns_port":10530, "https_port":14443, "proxy_port":11080,
+  "resolver":"127.0.0.1", "resolver_port":15353,
+  "routes":[{
+    "suffixes":["selected.test"], "server":"192.0.2.1", "port":443,
+    "uuid":"12345678-1234-4234-8234-123456789012", "sni":"cover.test",
+    "key":"CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "short_id":"0123456789abcdef"
+  }]
+}

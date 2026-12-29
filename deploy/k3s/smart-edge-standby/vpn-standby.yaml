@@ -46,7 +46,7 @@ spec:
   revisionHistoryLimit: 5
   strategy:
     type: RollingUpdate
-    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
   selector:
     matchLabels: {app: smart-edge-standby}
   template:
@@ -64,6 +64,7 @@ spec:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
           - topologyKey: kubernetes.io/hostname
+            matchLabelKeys: [pod-template-hash]
             labelSelector:
               matchLabels: {app: smart-edge-standby}
         nodeAffinity:
@@ -77,7 +78,7 @@ spec:
         nameservers: ["10.77.0.10", "8.8.8.8"]
       initContainers:
       - name: config
-        image: 10.77.0.41:5000/vpn-smart-edge@sha256:9047e5609c34fbd29299ddd89ec32a1b16844a1034b324c4d402bd3431a093b1
+        image: 10.77.0.41:5000/vpn-smart-edge@sha256:736fb3b94bc705e11ad7b93e8b1ad3eafcce5aa0bedd1958e5ba13bed88fd7a3
         imagePullPolicy: IfNotPresent
         command: ["sh", "-ec", "umask 077; for f in config.json singbox.json proxy-users.json options.json; do cat /config/$f > /data/$f; done"]
         volumeMounts:
@@ -85,7 +86,7 @@ spec:
         - {name: data, mountPath: /data}
       containers:
       - name: smart-edge
-        image: 10.77.0.41:5000/vpn-smart-edge@sha256:9047e5609c34fbd29299ddd89ec32a1b16844a1034b324c4d402bd3431a093b1
+        image: 10.77.0.41:5000/vpn-smart-edge@sha256:736fb3b94bc705e11ad7b93e8b1ad3eafcce5aa0bedd1958e5ba13bed88fd7a3
         imagePullPolicy: IfNotPresent
         command: ["/usr/bin/run.sh"]
         securityContext:
@@ -136,7 +137,10 @@ spec:
           failureThreshold: 6
         volumeMounts:
         - {name: data, mountPath: /data}
+        - {name: discovery, mountPath: /data/runtime-config.json.discovery-seed, subPath: seed, readOnly: true}
       volumes:
+      - name: discovery
+        secret: {secretName: smart-edge-discovery, defaultMode: 0400}
       - name: config
         secret:
           secretName: smart-edge-config

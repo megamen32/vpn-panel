@@ -1,0 +1,4131 @@
+[
+  {
+    "secure": {
+      "defaults": {
+        "sni": "example.org",
+        "flow": "vision",
+        "domain_strategy": "AsIs",
+        "fingerprint": "chrome",
+        "de_host": "vpn2.example.com",
+        "us_host": "vusa.example.com",
+        "us_cdn2_host": "us-cdn2.example.net",
+        "fi_host": "fi-vpn.example.com",
+        "addresses": {
+          "vpn2.example.com": "192.0.2.15"
+        }
+      },
+      "nodes": [
+        {
+          "id": "de-reality",
+          "address": "reality.example",
+          "enabled": true
+        },
+        {
+          "id": "de-xhttp",
+          "address": "xhttp.example",
+          "enabled": true
+        },
+        {
+          "id": "de-cdn",
+          "address": "cdn.example",
+          "enabled": true
+        },
+        {
+          "id": "de-cdn2",
+          "address": "cdn2.example",
+          "enabled": true
+        },
+        {
+          "id": "de-grpc",
+          "address": "grpc.example",
+          "enabled": true
+        },
+        {
+          "id": "de-httpupgrade",
+          "address": "httpupgrade.example",
+          "enabled": true
+        },
+        {
+          "id": "de-direct-ws",
+          "address": "direct-ws.example",
+          "enabled": true
+        },
+        {
+          "id": "de-xhttp-h2",
+          "address": "xhttp-h2.example",
+          "enabled": true
+        }
+      ],
+      "server_configs": {
+        "ru": {
+          "relay_uuid": "relay"
+        },
+        "de": {
+          "relay_uuid": "demo"
+        }
+      }
+    },
+    "clients": {
+      "de-direct": [
+        {
+          "id": "fake",
+          "email": "de-direct"
+        }
+      ],
+      "de-xhttp": [
+        {
+          "id": "fake",
+          "email": "de-xhttp"
+        }
+      ],
+      "de-cdn": [
+        {
+          "id": "fake",
+          "email": "de-cdn"
+        }
+      ],
+      "de-cdn2": [
+        {
+          "id": "fake",
+          "email": "de-cdn2"
+        }
+      ],
+      "de-grpc": [
+        {
+          "id": "fake",
+          "email": "de-grpc"
+        }
+      ],
+      "de-httpupgrade": [
+        {
+          "id": "fake",
+          "email": "de-httpupgrade"
+        }
+      ],
+      "de-direct-ws": [
+        {
+          "id": "fake",
+          "email": "de-direct-ws"
+        }
+      ],
+      "de-xhttp-h2": [
+        {
+          "id": "fake",
+          "email": "de-xhttp-h2"
+        }
+      ]
+    },
+    "id": "de",
+    "config": {
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "de-reality",
+          "port": 23443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "de-direct",
+                "flow": "vision"
+              },
+              {
+                "id": "demo",
+                "email": "ru-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "de-xhttp",
+          "listen": "127.0.0.1",
+          "port": 20080,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "de-xhttp"
+              },
+              {
+                "id": "demo",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "xhttp",
+            "security": "none",
+            "sockopt": {
+              "trustedXForwardedFor": [
+                "X-Forwarded-For"
+              ]
+            },
+            "xhttpSettings": {
+              "host": "xhttp.example",
+              "path": "/xhttp",
+              "mode": "auto"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "de-cdn",
+          "listen": "127.0.0.1",
+          "port": 20081,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "de-cdn"
+              },
+              {
+                "id": "demo",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "none",
+            "sockopt": {
+              "trustedXForwardedFor": [
+                "X-Forwarded-For"
+              ]
+            },
+            "wsSettings": {
+              "path": "/cdn-ws",
+              "host": "cdn.example"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "de-cdn2",
+          "listen": "127.0.0.1",
+          "port": 20084,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "de-cdn2"
+              },
+              {
+                "id": "demo",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "none",
+            "sockopt": {
+              "trustedXForwardedFor": [
+                "X-Forwarded-For"
+              ]
+            },
+            "wsSettings": {
+              "path": "/cdn2-ws",
+              "host": "cdn2.example"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "de-grpc",
+          "listen": "127.0.0.1",
+          "port": 20082,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "de-grpc"
+              },
+              {
+                "id": "demo",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "grpc",
+            "security": "none",
+            "grpcSettings": {
+              "serviceName": "/grpc",
+              "multiMode": true
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "de-httpupgrade",
+          "listen": "127.0.0.1",
+          "port": 20083,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "de-httpupgrade"
+              },
+              {
+                "id": "demo",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "none",
+            "httpupgradeSettings": {
+              "host": "httpupgrade.example",
+              "path": "/hup"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "api",
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": ""
+          }
+        },
+        {
+          "tag": "de-direct-ws",
+          "listen": "127.0.0.1",
+          "port": 20085,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "de-direct-ws"
+              },
+              {
+                "id": "demo",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "none",
+            "sockopt": {
+              "trustedXForwardedFor": [
+                "X-Forwarded-For"
+              ]
+            },
+            "wsSettings": {
+              "path": "/direct-ws",
+              "host": "direct-ws.example"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "de-xhttp-h2",
+          "listen": "0.0.0.0",
+          "port": 28443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "de-xhttp-h2"
+              },
+              {
+                "id": "demo",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "xhttp",
+            "security": "tls",
+            "tlsSettings": {
+              "certificates": [
+                {
+                  "certificateFile": "/etc/letsencrypt/live/vpn2.example.com/fullchain.pem",
+                  "keyFile": "/etc/letsencrypt/live/vpn2.example.com/privkey.pem"
+                }
+              ],
+              "alpn": [
+                "h2",
+                "http/1.1"
+              ]
+            },
+            "sockopt": {
+              "trustedXForwardedFor": [
+                "\u0000"
+              ]
+            },
+            "xhttpSettings": {
+              "host": "xhttp-h2.example",
+              "path": "/xhttp-h2",
+              "mode": "stream-up",
+              "h2": true
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "direct",
+          "protocol": "freedom"
+        },
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        }
+      ],
+      "api": {
+        "services": [
+          "HandlerService",
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "stats": {},
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserUplink": true,
+            "statsUserDownlink": true,
+            "statsUserOnline": true
+          }
+        },
+        "system": {
+          "statsInboundUplink": true,
+          "statsInboundDownlink": true,
+          "statsOutboundUplink": true,
+          "statsOutboundDownlink": true
+        }
+      },
+      "routing": {
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "secure": {
+      "defaults": {
+        "sni": "example.org",
+        "flow": "vision",
+        "domain_strategy": "AsIs",
+        "fingerprint": "chrome",
+        "de_host": "vpn2.example.com",
+        "us_host": "vusa.example.com",
+        "us_cdn2_host": "us-cdn2.example.net",
+        "fi_host": "fi-vpn.example.com",
+        "addresses": {
+          "vpn2.example.com": "192.0.2.15"
+        }
+      },
+      "nodes": [
+        {
+          "id": "us-reality",
+          "address": "reality.example",
+          "enabled": true
+        },
+        {
+          "id": "us-xhttp",
+          "address": "xhttp.example",
+          "enabled": true
+        },
+        {
+          "id": "us-cdn",
+          "address": "cdn.example",
+          "enabled": true
+        },
+        {
+          "id": "us-cdn2",
+          "address": "cdn2.example",
+          "enabled": true
+        },
+        {
+          "id": "us-grpc",
+          "address": "grpc.example",
+          "enabled": true
+        },
+        {
+          "id": "us-httpupgrade",
+          "address": "httpupgrade.example",
+          "enabled": true
+        },
+        {
+          "id": "us-direct-ws",
+          "address": "direct-ws.example",
+          "enabled": true
+        },
+        {
+          "id": "us-xhttp-h2",
+          "address": "xhttp-h2.example",
+          "enabled": true
+        }
+      ],
+      "server_configs": {
+        "ru": {
+          "relay_uuid": "relay"
+        },
+        "de": {
+          "relay_uuid": "demo"
+        }
+      }
+    },
+    "clients": {
+      "all": [
+        {
+          "id": "fake",
+          "email": "all"
+        }
+      ]
+    },
+    "id": "us",
+    "config": {
+      "log": {
+        "access": "none",
+        "error": "none",
+        "loglevel": "none",
+        "dnsLog": false
+      },
+      "inbounds": [
+        {
+          "tag": "us-reality",
+          "listen": "127.0.0.1",
+          "port": 23443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "all",
+                "flow": "vision"
+              },
+              {
+                "id": "relay",
+                "email": "ru-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "www.google.com:443",
+              "xver": 0,
+              "serverNames": [
+                "www.google.com",
+                "google.com"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "us-cdn",
+          "listen": "127.0.0.1",
+          "port": 20081,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "all"
+              },
+              {
+                "id": "relay",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "none",
+            "sockopt": {
+              "trustedXForwardedFor": [
+                "X-Forwarded-For"
+              ]
+            },
+            "wsSettings": {
+              "path": "/cdn-ws",
+              "host": "cdn.example"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "us-httpupgrade",
+          "listen": "127.0.0.1",
+          "port": 20083,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "all"
+              },
+              {
+                "id": "relay",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "none",
+            "httpupgradeSettings": {
+              "host": "httpupgrade.example",
+              "path": "/hup"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "us-cdn2",
+          "listen": "127.0.0.1",
+          "port": 20084,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "all"
+              },
+              {
+                "id": "relay",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "none",
+            "sockopt": {
+              "trustedXForwardedFor": [
+                "X-Forwarded-For"
+              ]
+            },
+            "wsSettings": {
+              "path": "/cdn2-ws",
+              "host": "cdn2.example"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "us-direct-ws",
+          "listen": "127.0.0.1",
+          "port": 20085,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "all"
+              },
+              {
+                "id": "relay",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "none",
+            "sockopt": {
+              "trustedXForwardedFor": [
+                "X-Forwarded-For"
+              ]
+            },
+            "wsSettings": {
+              "path": "/direct-ws",
+              "host": "direct-ws.example"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "us-xhttp-h2",
+          "listen": "0.0.0.0",
+          "port": 28443,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "all"
+              },
+              {
+                "id": "relay",
+                "email": "ru-relay"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "xhttp",
+            "security": "tls",
+            "tlsSettings": {
+              "certificates": [
+                {
+                  "certificateFile": "/etc/letsencrypt/live/vusa.example.com/fullchain.pem",
+                  "keyFile": "/etc/letsencrypt/live/vusa.example.com/privkey.pem"
+                }
+              ],
+              "alpn": [
+                "h2",
+                "http/1.1"
+              ]
+            },
+            "sockopt": {
+              "trustedXForwardedFor": [
+                "\u0000"
+              ]
+            },
+            "xhttpSettings": {
+              "host": "xhttp-h2.example",
+              "path": "/xhttp-h2",
+              "mode": "stream-up",
+              "h2": true
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "api",
+          "listen": "127.0.0.1",
+          "port": 10085,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "address": ""
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "direct",
+          "protocol": "freedom"
+        },
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        }
+      ],
+      "api": {
+        "services": [
+          "HandlerService",
+          "StatsService"
+        ],
+        "tag": "api"
+      },
+      "stats": {},
+      "policy": {
+        "levels": {
+          "0": {
+            "statsUserUplink": true,
+            "statsUserDownlink": true,
+            "statsUserOnline": true
+          }
+        },
+        "system": {
+          "statsInboundUplink": true,
+          "statsInboundDownlink": true,
+          "statsOutboundUplink": true,
+          "statsOutboundDownlink": true
+        }
+      },
+      "routing": {
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "api"
+            ],
+            "outboundTag": "api"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "secure": {
+      "defaults": {
+        "sni": "example.org",
+        "flow": "vision",
+        "domain_strategy": "AsIs",
+        "fingerprint": "chrome",
+        "de_host": "vpn2.example.com",
+        "us_host": "vusa.example.com",
+        "us_cdn2_host": "us-cdn2.example.net",
+        "fi_host": "fi-vpn.example.com",
+        "addresses": {
+          "vpn2.example.com": "192.0.2.15"
+        }
+      },
+      "nodes": [],
+      "server_configs": {
+        "ru": {
+          "relay_uuid": "relay"
+        },
+        "de": {
+          "relay_uuid": "demo"
+        }
+      }
+    },
+    "clients": {
+      "ru-smart-relay": [
+        {
+          "id": "fake",
+          "email": "ru-smart-relay"
+        }
+      ]
+    },
+    "id": "ru",
+    "config": {
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "ru-smart-relay",
+          "port": 23445,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "ru-smart-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "to-de-httpupgrade",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            }
+          }
+        },
+        {
+          "tag": "to-de-ws",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/direct-ws",
+              "host": "vpn2.example.com"
+            }
+          }
+        },
+        {
+          "tag": "to-de-reality-firefox",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "example.org",
+              "fingerprint": "firefox",
+              "publicKey": "",
+              "shortId": ""
+            }
+          }
+        },
+        {
+          "tag": "direct-ru",
+          "protocol": "freedom"
+        },
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "AsIs",
+        "balancers": [
+          {
+            "tag": "de-auto",
+            "selector": [
+              "to-de-httpupgrade",
+              "to-de-ws",
+              "to-de-reality-firefox"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "network": "tcp",
+            "port": "443",
+            "domain": [
+              "full:speed.cloudflare.com"
+            ],
+            "balancerTag": "de-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "domain": [
+              "geosite:ru-inside"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "de-auto"
+          }
+        ]
+      },
+      "observatory": {
+        "subjectSelector": [
+          "to-de-httpupgrade",
+          "to-de-ws",
+          "to-de-reality-firefox"
+        ],
+        "probeUrl": "https://www.gstatic.com/generate_204",
+        "probeInterval": "30s"
+      }
+    }
+  },
+  {
+    "secure": {
+      "defaults": {
+        "sni": "example.org",
+        "flow": "vision",
+        "domain_strategy": "AsIs",
+        "fingerprint": "chrome",
+        "de_host": "vpn2.example.com",
+        "us_host": "vusa.example.com",
+        "us_cdn2_host": "us-cdn2.example.net",
+        "fi_host": "fi-vpn.example.com",
+        "addresses": {
+          "vpn2.example.com": "192.0.2.15"
+        }
+      },
+      "nodes": [],
+      "server_configs": {
+        "ru": {
+          "relay_uuid": "relay"
+        },
+        "de": {
+          "relay_uuid": "demo"
+        }
+      }
+    },
+    "clients": {
+      "ru-smart-relay": [
+        {
+          "id": "fake",
+          "email": "ru-smart-relay"
+        }
+      ]
+    },
+    "id": "ru-smart",
+    "config": {
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "ru-smart-relay",
+          "port": 23445,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "ru-smart-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "to-de-httpupgrade",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            }
+          }
+        },
+        {
+          "tag": "to-de-ws",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/direct-ws",
+              "host": "vpn2.example.com"
+            }
+          }
+        },
+        {
+          "tag": "to-de-reality-firefox",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "example.org",
+              "fingerprint": "firefox",
+              "publicKey": "",
+              "shortId": ""
+            }
+          }
+        },
+        {
+          "tag": "direct-ru",
+          "protocol": "freedom"
+        },
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "AsIs",
+        "balancers": [
+          {
+            "tag": "de-auto",
+            "selector": [
+              "to-de-httpupgrade",
+              "to-de-ws",
+              "to-de-reality-firefox"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "network": "tcp",
+            "port": "443",
+            "domain": [
+              "full:speed.cloudflare.com"
+            ],
+            "balancerTag": "de-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "domain": [
+              "geosite:ru-inside"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "de-auto"
+          }
+        ]
+      },
+      "observatory": {
+        "subjectSelector": [
+          "to-de-httpupgrade",
+          "to-de-ws",
+          "to-de-reality-firefox"
+        ],
+        "probeUrl": "https://www.gstatic.com/generate_204",
+        "probeInterval": "30s"
+      }
+    }
+  },
+  {
+    "secure": {
+      "defaults": {
+        "sni": "example.org",
+        "flow": "vision",
+        "domain_strategy": "AsIs",
+        "fingerprint": "chrome",
+        "de_host": "vpn2.example.com",
+        "us_host": "vusa.example.com",
+        "us_cdn2_host": "us-cdn2.example.net",
+        "fi_host": "fi-vpn.example.com",
+        "addresses": {
+          "vpn2.example.com": "192.0.2.15"
+        }
+      },
+      "nodes": [],
+      "server_configs": {
+        "ru": {
+          "relay_uuid": "relay"
+        },
+        "de": {
+          "relay_uuid": "demo"
+        }
+      }
+    },
+    "clients": {
+      "ru-full-relay": [
+        {
+          "id": "fake",
+          "email": "ru-full-relay"
+        }
+      ]
+    },
+    "id": "ru-full",
+    "config": {
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "ru-full-relay",
+          "port": 23444,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "ru-full-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "to-de-httpupgrade",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            }
+          }
+        },
+        {
+          "tag": "to-de-ws",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/direct-ws",
+              "host": "vpn2.example.com"
+            }
+          }
+        },
+        {
+          "tag": "to-de-reality-firefox",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "example.org",
+              "fingerprint": "firefox",
+              "publicKey": "",
+              "shortId": ""
+            }
+          }
+        },
+        {
+          "tag": "direct-ru",
+          "protocol": "freedom"
+        },
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "AsIs",
+        "balancers": [
+          {
+            "tag": "de-auto",
+            "selector": [
+              "to-de-httpupgrade",
+              "to-de-ws",
+              "to-de-reality-firefox"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-full-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "de-auto"
+          }
+        ]
+      },
+      "observatory": {
+        "subjectSelector": [
+          "to-de-httpupgrade",
+          "to-de-ws",
+          "to-de-reality-firefox"
+        ],
+        "probeUrl": "https://www.gstatic.com/generate_204",
+        "probeInterval": "30s"
+      }
+    }
+  },
+  {
+    "secure": {
+      "defaults": {
+        "sni": "example.org",
+        "flow": "vision",
+        "domain_strategy": "AsIs",
+        "fingerprint": "chrome",
+        "de_host": "vpn2.example.com",
+        "us_host": "vusa.example.com",
+        "us_cdn2_host": "us-cdn2.example.net",
+        "fi_host": "fi-vpn.example.com",
+        "addresses": {
+          "vpn2.example.com": "192.0.2.15"
+        }
+      },
+      "nodes": [],
+      "server_configs": {
+        "ru": {
+          "relay_uuid": "relay"
+        },
+        "de": {
+          "relay_uuid": "demo"
+        }
+      }
+    },
+    "clients": {
+      "ru-smart-relay": [
+        {
+          "id": "fake",
+          "email": "ru-smart-relay"
+        }
+      ],
+      "ru-full-relay": [
+        {
+          "id": "fake",
+          "email": "ru-full-relay"
+        }
+      ]
+    },
+    "id": "ru-combined",
+    "config": {
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "ru-full-relay",
+          "port": 23444,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "ru-full-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "ru-smart-relay",
+          "port": 23445,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "ru-smart-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "to-de-httpupgrade",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            }
+          }
+        },
+        {
+          "tag": "to-de-ws",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/direct-ws",
+              "host": "vpn2.example.com"
+            }
+          }
+        },
+        {
+          "tag": "to-de-reality-firefox",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "example.org",
+              "fingerprint": "firefox",
+              "publicKey": "",
+              "shortId": ""
+            }
+          }
+        },
+        {
+          "tag": "direct-ru",
+          "protocol": "freedom"
+        },
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "AsIs",
+        "balancers": [
+          {
+            "tag": "de-auto",
+            "selector": [
+              "to-de-httpupgrade",
+              "to-de-ws",
+              "to-de-reality-firefox"
+            ],
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-full-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "de-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "network": "tcp",
+            "port": "443",
+            "domain": [
+              "full:speed.cloudflare.com"
+            ],
+            "balancerTag": "de-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "domain": [
+              "geosite:ru-inside"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "ru-smart-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "de-auto"
+          }
+        ]
+      },
+      "observatory": {
+        "subjectSelector": [
+          "to-de-httpupgrade",
+          "to-de-ws",
+          "to-de-reality-firefox"
+        ],
+        "probeUrl": "https://www.gstatic.com/generate_204",
+        "probeInterval": "30s"
+      }
+    }
+  },
+  {
+    "secure": {
+      "defaults": {
+        "sni": "example.org",
+        "flow": "vision",
+        "domain_strategy": "AsIs",
+        "fingerprint": "chrome",
+        "de_host": "vpn2.example.com",
+        "us_host": "vusa.example.com",
+        "us_cdn2_host": "us-cdn2.example.net",
+        "fi_host": "fi-vpn.example.com",
+        "addresses": {
+          "vpn2.example.com": "192.0.2.15"
+        }
+      },
+      "nodes": [],
+      "server_configs": {
+        "ru": {
+          "relay_uuid": "relay"
+        },
+        "de": {
+          "relay_uuid": "demo"
+        }
+      }
+    },
+    "clients": {
+      "full-de-relay": [
+        {
+          "id": "fake",
+          "email": "full-de-relay"
+        }
+      ],
+      "smart-de-relay": [
+        {
+          "id": "fake",
+          "email": "smart-de-relay"
+        }
+      ],
+      "full-us-relay": [
+        {
+          "id": "fake",
+          "email": "full-us-relay"
+        }
+      ],
+      "smart-us-relay": [
+        {
+          "id": "fake",
+          "email": "smart-us-relay"
+        }
+      ]
+    },
+    "id": "regional-relays",
+    "config": {
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "full-de-relay",
+          "port": 23444,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "full-de-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "smart-de-relay",
+          "port": 23445,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "smart-de-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "full-us-relay",
+          "port": 23446,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "full-us-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "smart-us-relay",
+          "port": 23447,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "smart-us-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "to-de-httpupgrade",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            }
+          }
+        },
+        {
+          "tag": "to-de-ws",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/direct-ws",
+              "host": "vpn2.example.com"
+            }
+          }
+        },
+        {
+          "tag": "to-de-reality-firefox",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "example.org",
+              "fingerprint": "firefox",
+              "publicKey": "",
+              "shortId": ""
+            }
+          }
+        },
+        {
+          "tag": "to-us-cdn2",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "us-cdn2.example.net",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vusa.example.com",
+              "fingerprint": "ios",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/cdn2-ws",
+              "host": "us-cdn2.example.net"
+            }
+          }
+        },
+        {
+          "tag": "direct-ru",
+          "protocol": "freedom"
+        },
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        }
+      ],
+      "routing": {
+        "domainStrategy": "AsIs",
+        "balancers": [
+          {
+            "tag": "de-auto",
+            "selector": [
+              "to-de-httpupgrade",
+              "to-de-ws",
+              "to-de-reality-firefox"
+            ],
+            "fallbackTag": "to-de-httpupgrade",
+            "strategy": {
+              "type": "leastPing"
+            }
+          },
+          {
+            "tag": "us-auto",
+            "selector": [
+              "to-us-cdn2"
+            ],
+            "fallbackTag": "to-us-cdn2",
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-de-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "de-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "network": "tcp",
+            "port": "443",
+            "domain": [
+              "full:speed.cloudflare.com"
+            ],
+            "balancerTag": "de-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "domain": [
+              "geosite:ru-inside"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "de-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-us-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "us-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "network": "tcp",
+            "port": "443",
+            "domain": [
+              "full:speed.cloudflare.com"
+            ],
+            "balancerTag": "us-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "domain": [
+              "geosite:ru-inside"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "us-auto"
+          }
+        ]
+      },
+      "observatory": {
+        "subjectSelector": [
+          "to-de-httpupgrade",
+          "to-de-ws",
+          "to-de-reality-firefox",
+          "to-us-cdn2"
+        ],
+        "probeUrl": "https://www.gstatic.com/generate_204",
+        "probeInterval": "30s"
+      }
+    }
+  },
+  {
+    "secure": {
+      "defaults": {
+        "sni": "example.org",
+        "flow": "vision",
+        "domain_strategy": "AsIs",
+        "fingerprint": "chrome",
+        "de_host": "vpn2.example.com",
+        "us_host": "vusa.example.com",
+        "us_cdn2_host": "us-cdn2.example.net",
+        "fi_host": "fi-vpn.example.com",
+        "addresses": {
+          "vpn2.example.com": "192.0.2.15"
+        }
+      },
+      "nodes": [],
+      "server_configs": {
+        "ru": {
+          "relay_uuid": "relay"
+        },
+        "de": {
+          "relay_uuid": "demo"
+        },
+        "regional-relays": {
+          "fi_address": "fi.example",
+          "fi_relay_uuid": "fi",
+          "fi_public_key": "example",
+          "fi_short_id": "aa",
+          "fi_tcp_dialer_socks_port": "1081",
+          "us_transport": "hysteria2",
+          "us_hysteria_auth": "dummy",
+          "us_address": "us.example",
+          "us_tcp_socks_address": "test.example",
+          "smart_aivpn_enabled": true,
+          "smart_aivpn_us_udp": true,
+          "proxy5_us_auto_enabled": true,
+          "geo_auto_enabled": true
+        }
+      }
+    },
+    "clients": {
+      "full-de-relay": [
+        {
+          "id": "fake",
+          "email": "full-de-relay"
+        }
+      ],
+      "smart-de-relay": [
+        {
+          "id": "fake",
+          "email": "smart-de-relay"
+        }
+      ],
+      "full-us-relay": [
+        {
+          "id": "fake",
+          "email": "full-us-relay"
+        }
+      ],
+      "smart-us-relay": [
+        {
+          "id": "fake",
+          "email": "smart-us-relay"
+        }
+      ],
+      "fi-helsinki-relay": [
+        {
+          "id": "fake",
+          "email": "fi-helsinki-relay"
+        }
+      ]
+    },
+    "id": "regional-relays",
+    "config": {
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "full-de-relay",
+          "port": 23444,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "full-de-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "smart-de-relay",
+          "port": 23445,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "smart-de-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "full-us-relay",
+          "port": 23446,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "full-us-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "smart-us-relay",
+          "port": 23447,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "smart-us-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "fi-helsinki-relay",
+          "port": 23448,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "fi-helsinki-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "to-de-httpupgrade",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            }
+          }
+        },
+        {
+          "tag": "to-de-ws",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/direct-ws",
+              "host": "vpn2.example.com"
+            }
+          }
+        },
+        {
+          "tag": "to-de-reality-firefox",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "example.org",
+              "fingerprint": "firefox",
+              "publicKey": "",
+              "shortId": ""
+            }
+          }
+        },
+        {
+          "tag": "to-us-hysteria2",
+          "protocol": "hysteria",
+          "settings": {
+            "version": 2,
+            "address": "us.example",
+            "port": 24443
+          },
+          "streamSettings": {
+            "network": "hysteria",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vusa.example.com",
+              "alpn": [
+                "h3"
+              ]
+            },
+            "hysteriaSettings": {
+              "version": 2,
+              "auth": "dummy"
+            }
+          }
+        },
+        {
+          "tag": "to-fi-reality",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "fi.example",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "fi",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "www.google.com",
+              "fingerprint": "chrome",
+              "publicKey": "example",
+              "shortId": "aa"
+            },
+            "sockopt": {
+              "dialerProxy": "to-fi-ssh-dialer"
+            }
+          }
+        },
+        {
+          "tag": "to-fi-ssh-dialer",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 1081
+              }
+            ]
+          }
+        },
+        {
+          "tag": "to-us-socks-via-fi",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "test.example",
+                "port": 1085
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "none",
+            "sockopt": {
+              "dialerProxy": "to-fi-reality"
+            }
+          }
+        },
+        {
+          "tag": "direct-ru",
+          "protocol": "freedom"
+        },
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        },
+        {
+          "tag": "to-us-geo-auto",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 21180
+              }
+            ]
+          }
+        },
+        {
+          "tag": "to-de-geo-auto",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 21184
+              }
+            ]
+          }
+        },
+        {
+          "tag": "to-fi-geo-auto",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 21186
+              }
+            ]
+          }
+        },
+        {
+          "tag": "to-us-proxy5-auto",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 21180
+              }
+            ]
+          }
+        },
+        {
+          "tag": "to-fi-aivpn",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 21080
+              }
+            ]
+          }
+        },
+        {
+          "tag": "smart-de-httpupgrade-via-aivpn",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            },
+            "sockopt": {
+              "dialerProxy": "to-fi-aivpn"
+            }
+          }
+        },
+        {
+          "tag": "smart-us-socks-via-aivpn",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "test.example",
+                "port": 1085
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "none",
+            "sockopt": {
+              "dialerProxy": "to-fi-aivpn"
+            }
+          }
+        },
+        {
+          "tag": "smart-us-cdn2-via-aivpn",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "us-cdn2.example.net",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "us.example",
+              "fingerprint": "ios",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/cdn2-ws",
+              "host": "us-cdn2.example.net"
+            },
+            "sockopt": {
+              "dialerProxy": "to-fi-aivpn"
+            }
+          }
+        }
+      ],
+      "routing": {
+        "domainStrategy": "AsIs",
+        "balancers": [
+          {
+            "tag": "de-auto",
+            "selector": [
+              "to-de-httpupgrade",
+              "to-de-ws",
+              "to-de-reality-firefox"
+            ],
+            "fallbackTag": "to-de-httpupgrade",
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-de-relay"
+            ],
+            "network": "tcp",
+            "outboundTag": "to-de-geo-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-de-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "de-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "network": "tcp",
+            "port": "443",
+            "domain": [
+              "full:speed.cloudflare.com"
+            ],
+            "outboundTag": "to-de-geo-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "domain": [
+              "geosite:ru-inside"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "network": "tcp",
+            "outboundTag": "to-de-geo-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "network": "tcp,udp",
+            "outboundTag": "smart-de-httpupgrade-via-aivpn"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-us-relay"
+            ],
+            "network": "tcp",
+            "outboundTag": "to-us-geo-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-us-relay"
+            ],
+            "network": "tcp",
+            "outboundTag": "to-us-socks-via-fi"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-us-relay"
+            ],
+            "network": "udp",
+            "outboundTag": "to-us-hysteria2"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "network": "tcp",
+            "port": "443",
+            "domain": [
+              "full:speed.cloudflare.com"
+            ],
+            "outboundTag": "to-us-geo-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "domain": [
+              "geosite:ru-inside"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "network": "tcp",
+            "outboundTag": "to-us-geo-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "network": "tcp",
+            "outboundTag": "to-us-proxy5-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "network": "udp",
+            "outboundTag": "smart-us-cdn2-via-aivpn"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "fi-helsinki-relay"
+            ],
+            "network": "tcp",
+            "outboundTag": "to-fi-geo-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "fi-helsinki-relay"
+            ],
+            "network": "tcp,udp",
+            "outboundTag": "to-fi-reality"
+          }
+        ]
+      },
+      "observatory": {
+        "subjectSelector": [
+          "to-de-httpupgrade",
+          "to-de-ws",
+          "to-de-reality-firefox"
+        ],
+        "probeUrl": "https://www.gstatic.com/generate_204",
+        "probeInterval": "30s"
+      }
+    }
+  },
+  {
+    "secure": {
+      "defaults": {
+        "sni": "example.org",
+        "flow": "vision",
+        "domain_strategy": "AsIs",
+        "fingerprint": "chrome",
+        "de_host": "vpn2.example.com",
+        "us_host": "vusa.example.com",
+        "us_cdn2_host": "us-cdn2.example.net",
+        "fi_host": "fi-vpn.example.com",
+        "addresses": {
+          "vpn2.example.com": "192.0.2.15"
+        }
+      },
+      "nodes": [],
+      "server_configs": {
+        "ru": {
+          "relay_uuid": "relay"
+        },
+        "de": {
+          "relay_uuid": "demo"
+        },
+        "regional-relays": {
+          "fi_address": "fi.example",
+          "fi_relay_uuid": "fi",
+          "fi_public_key": "example",
+          "fi_short_id": "aa",
+          "fi_tcp_dialer_socks_port": "1081",
+          "us_transport": "hysteria2",
+          "us_hysteria_auth": "dummy",
+          "us_address": "us.example",
+          "us_tcp_socks_address": "test.example",
+          "smart_aivpn_enabled": true,
+          "smart_aivpn_us_udp": true,
+          "proxy5_us_auto_enabled": true,
+          "geo_auto_enabled": false,
+          "tailscale_autoheal_enabled": true,
+          "fi_tailscale_address": "100.64.1.1",
+          "us_tailscale_address": "100.64.1.2",
+          "de_tailscale_address": "100.64.1.3"
+        }
+      }
+    },
+    "clients": {
+      "full-de-relay": [
+        {
+          "id": "fake",
+          "email": "full-de-relay"
+        }
+      ],
+      "smart-de-relay": [
+        {
+          "id": "fake",
+          "email": "smart-de-relay"
+        }
+      ],
+      "full-us-relay": [
+        {
+          "id": "fake",
+          "email": "full-us-relay"
+        }
+      ],
+      "smart-us-relay": [
+        {
+          "id": "fake",
+          "email": "smart-us-relay"
+        }
+      ],
+      "fi-helsinki-relay": [
+        {
+          "id": "fake",
+          "email": "fi-helsinki-relay"
+        }
+      ]
+    },
+    "id": "regional-relays",
+    "config": {
+      "log": {
+        "loglevel": "warning"
+      },
+      "inbounds": [
+        {
+          "tag": "full-de-relay",
+          "port": 23444,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "full-de-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "smart-de-relay",
+          "port": 23445,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "smart-de-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "full-us-relay",
+          "port": 23446,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "full-us-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "smart-us-relay",
+          "port": 23447,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "smart-us-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        },
+        {
+          "tag": "fi-helsinki-relay",
+          "port": 23448,
+          "protocol": "vless",
+          "settings": {
+            "clients": [
+              {
+                "id": "fake",
+                "email": "fi-helsinki-relay",
+                "flow": "vision"
+              }
+            ],
+            "decryption": "none"
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "show": false,
+              "dest": "127.0.0.1:8443",
+              "xver": 0,
+              "serverNames": [
+                "example.org"
+              ],
+              "privateKey": "",
+              "shortIds": []
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls",
+              "quic"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "to-de-httpupgrade",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            }
+          }
+        },
+        {
+          "tag": "to-de-ws",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/direct-ws",
+              "host": "vpn2.example.com"
+            }
+          }
+        },
+        {
+          "tag": "to-de-reality-firefox",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "example.org",
+              "fingerprint": "firefox",
+              "publicKey": "",
+              "shortId": ""
+            }
+          }
+        },
+        {
+          "tag": "to-us-hysteria2",
+          "protocol": "hysteria",
+          "settings": {
+            "version": 2,
+            "address": "us.example",
+            "port": 24443
+          },
+          "streamSettings": {
+            "network": "hysteria",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vusa.example.com",
+              "alpn": [
+                "h3"
+              ]
+            },
+            "hysteriaSettings": {
+              "version": 2,
+              "auth": "dummy"
+            }
+          }
+        },
+        {
+          "tag": "to-fi-reality",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "fi.example",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "fi",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "www.google.com",
+              "fingerprint": "chrome",
+              "publicKey": "example",
+              "shortId": "aa"
+            },
+            "sockopt": {
+              "dialerProxy": "to-fi-ssh-dialer"
+            }
+          }
+        },
+        {
+          "tag": "to-fi-ssh-dialer",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 1081
+              }
+            ]
+          }
+        },
+        {
+          "tag": "to-us-socks-via-fi",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "test.example",
+                "port": 1085
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "none",
+            "sockopt": {
+              "dialerProxy": "to-fi-reality"
+            }
+          }
+        },
+        {
+          "tag": "to-de-httpupgrade-tailnet",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "100.64.1.3",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            }
+          }
+        },
+        {
+          "tag": "to-fi-reality-tailnet",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "100.64.1.1",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "fi",
+                    "encryption": "none",
+                    "flow": "vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "www.google.com",
+              "fingerprint": "chrome",
+              "publicKey": "example",
+              "shortId": "aa"
+            }
+          }
+        },
+        {
+          "tag": "to-us-hysteria2-tailnet",
+          "protocol": "hysteria",
+          "settings": {
+            "version": 2,
+            "address": "100.64.1.2",
+            "port": 24443
+          },
+          "streamSettings": {
+            "network": "hysteria",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vusa.example.com",
+              "alpn": [
+                "h3"
+              ]
+            },
+            "hysteriaSettings": {
+              "version": 2,
+              "auth": "dummy"
+            }
+          }
+        },
+        {
+          "tag": "direct-ru",
+          "protocol": "freedom"
+        },
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        },
+        {
+          "tag": "to-us-proxy5-auto",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 21180
+              }
+            ]
+          }
+        },
+        {
+          "tag": "to-fi-aivpn",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "127.0.0.1",
+                "port": 21080
+              }
+            ]
+          }
+        },
+        {
+          "tag": "smart-de-httpupgrade-via-aivpn",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "192.0.2.15",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "httpupgrade",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "vpn2.example.com",
+              "fingerprint": "chrome"
+            },
+            "httpupgradeSettings": {
+              "host": "vpn2.example.com",
+              "path": "/hup"
+            },
+            "sockopt": {
+              "dialerProxy": "to-fi-aivpn"
+            }
+          }
+        },
+        {
+          "tag": "smart-us-socks-via-aivpn",
+          "protocol": "socks",
+          "settings": {
+            "servers": [
+              {
+                "address": "test.example",
+                "port": 1085
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "none",
+            "sockopt": {
+              "dialerProxy": "to-fi-aivpn"
+            }
+          }
+        },
+        {
+          "tag": "smart-us-cdn2-via-aivpn",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "us-cdn2.example.net",
+                "port": 443,
+                "users": [
+                  {
+                    "id": "relay",
+                    "encryption": "none"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "ws",
+            "security": "tls",
+            "tlsSettings": {
+              "serverName": "us.example",
+              "fingerprint": "ios",
+              "alpn": [
+                "http/1.1"
+              ]
+            },
+            "wsSettings": {
+              "path": "/cdn2-ws",
+              "host": "us-cdn2.example.net"
+            },
+            "sockopt": {
+              "dialerProxy": "to-fi-aivpn"
+            }
+          }
+        }
+      ],
+      "routing": {
+        "domainStrategy": "AsIs",
+        "balancers": [
+          {
+            "tag": "de-auto",
+            "selector": [
+              "to-de-httpupgrade",
+              "to-de-ws",
+              "to-de-reality-firefox",
+              "to-de-httpupgrade-tailnet"
+            ],
+            "fallbackTag": "to-de-httpupgrade-tailnet",
+            "strategy": {
+              "type": "leastPing"
+            }
+          },
+          {
+            "tag": "fi-auto",
+            "selector": [
+              "to-fi-reality",
+              "to-fi-reality-tailnet"
+            ],
+            "fallbackTag": "to-fi-reality-tailnet",
+            "strategy": {
+              "type": "leastPing"
+            }
+          },
+          {
+            "tag": "us-auto",
+            "selector": [
+              "to-us-hysteria2",
+              "to-us-hysteria2-tailnet"
+            ],
+            "fallbackTag": "to-us-hysteria2-tailnet",
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-de-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "de-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "network": "tcp",
+            "port": "443",
+            "domain": [
+              "full:speed.cloudflare.com"
+            ],
+            "outboundTag": "smart-de-httpupgrade-via-aivpn"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "domain": [
+              "geosite:ru-inside"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-de-relay"
+            ],
+            "network": "tcp,udp",
+            "outboundTag": "smart-de-httpupgrade-via-aivpn"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-us-relay"
+            ],
+            "network": "tcp",
+            "balancerTag": "us-auto",
+            "outboundTag": "to-us-socks-via-fi"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "full-us-relay"
+            ],
+            "network": "udp",
+            "balancerTag": "us-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "network": "tcp",
+            "port": "443",
+            "domain": [
+              "full:speed.cloudflare.com"
+            ],
+            "outboundTag": "to-us-proxy5-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "domain": [
+              "geosite:ru-inside"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "ip": [
+              "geoip:ru"
+            ],
+            "outboundTag": "direct-ru"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "network": "tcp",
+            "outboundTag": "to-us-proxy5-auto"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "smart-us-relay"
+            ],
+            "network": "udp",
+            "balancerTag": "us-auto",
+            "outboundTag": "smart-us-cdn2-via-aivpn"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "fi-helsinki-relay"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "fi-auto"
+          }
+        ]
+      },
+      "observatory": {
+        "subjectSelector": [
+          "to-de-httpupgrade",
+          "to-de-ws",
+          "to-de-reality-firefox",
+          "to-us-hysteria2",
+          "to-de-httpupgrade-tailnet",
+          "to-fi-reality-tailnet",
+          "to-fi-reality",
+          "to-us-hysteria2-tailnet"
+        ],
+        "probeUrl": "https://www.gstatic.com/generate_204",
+        "probeInterval": "30s"
+      }
+    }
+  }
+]

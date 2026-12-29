@@ -57,8 +57,9 @@ pub(super) async fn detail(
             .fetch_one(&s.db),
         happ_admin::provider()
     );
-    let data: Value =
+    let mut data: Value =
         serde_json::from_str(&details.map_err(|_| UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+    data["dnsHost"] = s.site.dns_host.as_str().into();
     let html = bez_panel_server::presentation_dashboard::detail(
         &s.base,
         &with_grants(&s, account.clone())?,

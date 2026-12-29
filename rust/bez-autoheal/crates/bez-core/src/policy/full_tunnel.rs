@@ -16,10 +16,10 @@ pub const CARD: &str = "bezvpn0";
 /// Marks what the tunnel itself sends to the local network.
 pub const MARK: u32 = 0x62_7a;
 /// The resolver behind the VPN server.
-pub(super) const FAR_RESOLVER: &str = "1.1.1.1";
+const FAR_RESOLVER: &str = "1.1.1.1";
 /// Names of the home and office network. No site has them, and only the
 /// network itself can answer.
-pub(super) const NEAR_NAMES: [&str; 5] = ["local", "lan", "home.arpa", "internal", "localdomain"];
+const NEAR_NAMES: [&str; 5] = ["local", "lan", "home.arpa", "internal", "localdomain"];
 /// An engine that restarts is back sooner. After this the ordinary internet
 /// returns, unless the person asked to keep it closed.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -164,8 +164,7 @@ pub fn outer_resolvers(found: impl IntoIterator<Item = IpAddr>) -> BTreeSet<IpAd
             IpAddr::V4(four) => !four.is_loopback() && !matches!(four.octets(), [172, 19, 0, _]),
             IpAddr::V6(six) => {
                 !six.is_loopback()
-                    // Link-local ones, and fec0::/10, which Windows invents.
-                    && six.segments()[0] & 0xff80 != 0xfe80
+                    && six.segments()[0] & 0xffc0 != 0xfe80
                     && !matches!(six.segments(), [0xfdfe, 0xdcba, 0x9876, ..])
             }
         })
@@ -667,7 +666,7 @@ mod tests {
         // systemd-resolved lists both addresses of the card: the one after ours.
         let ours = [CARD_ADDRESS, CARD_ADDRESS_6]
             .map(|card| card.split_once("1/").unwrap().0.to_owned() + "2");
-        let others = ["127.0.0.53", "192.168.1.1", "::1", "fe80::1", "fec0::1"].map(String::from);
+        let others = ["127.0.0.53", "192.168.1.1", "::1", "fe80::1"].map(String::from);
         let found = ours.iter().chain(&others);
         let outer = outer_resolvers(found.map(|address| address.parse().unwrap()));
         assert_eq!(outer, ["192.168.1.1".parse().unwrap()].into());

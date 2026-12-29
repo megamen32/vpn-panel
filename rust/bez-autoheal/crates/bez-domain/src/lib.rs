@@ -5,7 +5,6 @@
 
 pub mod reserve;
 pub mod second_engine;
-pub mod xray_settings;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

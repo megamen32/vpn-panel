@@ -59,15 +59,6 @@ fn start(engine: &Path, folder: &Path, name: &str, config: &Value) -> Engine {
     )
 }
 
-/// Xray 26.12 trusts its own list of authorities, and the one of this test is
-/// known to the system alone.
-fn trusting(mut outbound: Value) -> Value {
-    if let Some(tls) = outbound["streamSettings"].get_mut("tlsSettings") {
-        tls["useSystemCA"] = json!(true);
-    }
-    outbound
-}
-
 fn wait_for(port: u16) {
     let until = Instant::now() + Duration::from_secs(10);
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -347,7 +338,7 @@ fn a_server_of_every_protocol_opens_a_page() {
     let outbounds = found
         .servers
         .iter()
-        .map(|server| trusting(bez_import::outbound(server).unwrap()))
+        .map(|server| bez_import::outbound(server).unwrap())
         .collect::<Vec<_>>();
     let entries = cases.iter().map(|_| free_port()).collect::<Vec<_>>();
     let inbounds = entries
@@ -372,12 +363,7 @@ fn a_server_of_every_protocol_opens_a_page() {
     let beyond = bez_domain::second_engine::config(&client, None).unwrap();
     let _beyond = start(&sing_box, &folder, "beyond.json", &beyond);
     wait_for(bez_domain::second_engine::PORT);
-    let _client = start(
-        &xray,
-        &folder,
-        "client.json",
-        &bez_domain::xray_settings::for_engine(client),
-    );
+    let _client = start(&xray, &folder, "client.json", &client);
     entries.iter().copied().for_each(wait_for);
 
     let site = site();

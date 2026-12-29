@@ -113,10 +113,8 @@ test("endpoint health deployment is preview-first, least-privilege, and reversib
 
 test("operator deploy can render the secret-backed test plan before the ACL repair is applied", async () => {
   const script = await readFile(new URL("../scripts/deploy-all.sh", import.meta.url), "utf8");
-  assert.match(
-    script,
-    /sudo env DATABASE_URL="\$DATABASE_URL" "\$PANEL_DIR\/node_modules\/\.bin\/tsx" src\/cli\/render-vpn-test-plan\.ts/,
-  );
+  assert.match(script, /panel_cli render-test-plan /);
+  assert.match(script, /render-test-plan:\*[^]*! -r "\$\{VPN_PANEL_SECURE_CONFIG[^]*sudo -n --preserve-env=/);
 });
 
 test("health rollback restores disabled and enabled timer states", async () => {

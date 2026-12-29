@@ -14,17 +14,8 @@ const LARGEST_FILE: u64 = 256 * 1024 * 1024;
 pub const PROGRAMS: [&str; 4] = ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"];
 /// The engine and the lists it reads.
 pub const ENGINE: [&str; 3] = ["xray", "geoip.dat", "geosite.dat"];
-/// Speaks to servers that Xray cannot reach, and carries the full VPN on the
-/// Mac.
+/// Carries the full VPN where the system needs it.
 pub const TUNNEL: &str = "sing-box";
-/// Which file of the version carries the tunnel for the administrator's part.
-pub fn carrier(platform: &str) -> &'static str {
-    if is_mac(platform) {
-        TUNNEL
-    } else {
-        "xray"
-    }
-}
 /// Sets up the administrator's part of the Mac.
 pub const MAC_SYSTEM: &str = "bez-setup-root";
 /// The whole installer of the Mac. Clients of 1.5 leave it alone; 1.4.5 opens
@@ -90,8 +81,7 @@ pub fn engine(platform: &str) -> impl Iterator<Item = &'static str> {
 pub fn parts(platform: &str) -> impl Iterator<Item = &'static str> {
     PROGRAMS
         .into_iter()
-        .chain(ENGINE)
-        .chain([TUNNEL])
+        .chain(engine(platform))
         .chain(is_mac(platform).then_some(MAC_SYSTEM))
 }
 fn is_plain_name(name: &str) -> bool {
@@ -159,7 +149,7 @@ impl Release {
         }
         release
             .parts
-            .retain(|name, _| parts(platform).any(|known| known == name));
+            .retain(|name, _| name == TUNNEL || parts(platform).any(|known| known == name));
         Ok(release)
     }
 }
@@ -330,7 +320,7 @@ mod tests {
     #[test]
     fn the_client_of_the_mac_does_not_take_the_administrators_files() {
         assert!(!engine("macos-arm64").any(|name| name == TUNNEL));
-        assert!(parts("macos-arm64").any(|name| name == TUNNEL));
+        assert!(!parts("macos-arm64").any(|name| name == TUNNEL));
         assert!(engine("linux-x64").any(|name| name == TUNNEL));
         assert!(!parts("linux-x64").any(|name| name == MAC_SYSTEM));
     }

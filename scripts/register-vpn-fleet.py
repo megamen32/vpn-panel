@@ -5,6 +5,8 @@ import json, os, pathlib, sys, datetime
 root = pathlib.Path(__file__).resolve().parent.parent
 fleet = json.loads((root / 'deploy/vpn-fleet.json').read_text())
 path = pathlib.Path(os.environ.get('VPN_PANEL_SECURE_CONFIG', '/etc/vpn-panel/secure.json'))
+if path.is_symlink():
+    raise SystemExit("Legacy writer disabled for linked secure config")
 before = path.read_bytes()
 stat = path.stat()
 secure = json.loads(before)

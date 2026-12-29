@@ -112,7 +112,7 @@ def https_status(url, *options):
 
 def verify_site_route():
     # Test the TLS route, not whether the site's WAF accepts the HTTP request.
-    if not any(re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+", item) and item != LOCAL for item in dig("example.com")):
+    if not any(re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+", item) and item != LOCAL for item in dig("example.org")):
         raise RuntimeError("Smart DNS не разрешает публичные домены")
     answers = dig("chatgpt.com")
     network = ipaddress.IPv4Network(VIRTUAL_NET)
@@ -477,7 +477,7 @@ case "$1" in
     bez_native_dns_trusted || { echo "bez: untrusted native DNS controller" >&2; exit 1; }
     exec "$support/runtime/bezvpn-dns" check --owner-uid __BEZ_PROXY_UID__
     ;;
-  dns-on|dns-off|dns-service-on|dns-service-off|dns-sync-hosts|dns-health-config)
+  dns-on|dns-off|dns-service-on|dns-service-off|dns-sync-hosts|dns-health-config|dns-voice)
     bez_native_dns_trusted || { echo "bez: untrusted native DNS controller" >&2; exit 1; }
     exec "$support/runtime/bezvpn-dns" "${"$"}{1#dns-}" --owner-uid __BEZ_PROXY_UID__
     ;;

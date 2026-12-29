@@ -115,6 +115,7 @@ def site_group_tag(group):
     return group.get("routingTag") or "bez-user-"+group["id"]
 
 def site_group_selector(config, group, domain):
+    if group["id"]=="bez-ai-us" and domain=="chatgpt.site":return "domain:"+domain
     selectors={value for rule in config.get("routing",{}).get("rules",[])
                if rule.get("balancerTag")==site_group_tag(group) and not rule.get("inboundTag")
                for value in rule.get("domain",[]) if value in ("full:"+domain,"domain:"+domain)}

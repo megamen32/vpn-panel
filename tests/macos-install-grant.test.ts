@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import fastify from "fastify";
 import type { DbPool } from "../src/db.js";
 import { issueMacosInstallGrant, MACOS_INSTALL_GRANT_TTL_SECONDS, redeemMacosInstallGrant } from "../src/macos-install-grant.js";
-import { registerMacosRoutes } from "../src/macos-api.js";
-import type { SecureConfig } from "../src/secure-config.js";
 
 const T = 1795500000;
 const keyA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -77,35 +74,4 @@ test("malformed, oversized, expired and implausibly future grants are rejected b
   assert.throws(() => issueMacosInstallGrant("16", keyA, { now: T, ttlSeconds: MACOS_INSTALL_GRANT_TTL_SECONDS + 1 }));
   assert.throws(() => issueMacosInstallGrant("016", keyA));
   assert.throws(() => issueMacosInstallGrant("9223372036854775808", keyA));
-});
-
-test("only a bearer on GET /install/bez redeems a grant and resulting CLI embeds the permanent credential", async () => {
-  const { pool, reads } = fixture();
-  const grant = issueMacosInstallGrant("16", keyA);
-  const app = fastify();
-  registerMacosRoutes(app, { baseUrl: "https://vpn.example", pool, secure: {} as SecureConfig });
-  try {
-    const allowed = await app.inject({ method: "GET", url: "/install/bez", headers: { authorization: "Bearer " + grant } });
-    assert.equal(allowed.statusCode, 200);
-    assert.equal(allowed.headers["cache-control"], "no-store");
-    assert.equal(allowed.body.includes(keyA), true);
-    assert.equal(allowed.body.includes(grant), false);
-    assert.equal(allowed.body.includes(keyB), false);
-    const headers = { authorization: "Bearer " + grant };
-    for (const url of ["/install/bez/version", "/api/user/client-xray-config?mode=smart", "/api/user/macos-xray-config?mode=smart",
-      "/api/user/client-policy", "/install/bez?token=" + encodeURIComponent(grant)]) {
-      const denied = await app.inject({ method: "GET", url, headers });
-      assert.equal(denied.statusCode, 401, url.split("?")[0]);
-      assert.equal(denied.body.includes(keyA), false);
-      assert.equal(denied.body.includes(grant), false);
-    }
-    const head = await app.inject({ method: "HEAD", url: "/install/bez", headers });
-    assert.equal(head.statusCode, 401);
-    assert.equal(reads.lookup, 1);
-    const legacy = await app.inject({ method: "GET", url: "/install/bez", headers: { authorization: "Bearer " + keyA } });
-    assert.equal(legacy.statusCode, 200);
-    assert.equal(legacy.body.includes(keyA), true);
-  } finally {
-    await app.close();
-  }
 });

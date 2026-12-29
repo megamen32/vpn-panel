@@ -6,11 +6,11 @@ import { server88FixtureInputs } from "./fixtures/server88-config.js";
 
 test("server-88 generator consumes only the durable active projection after LAN lanes", async () => {
   const [source, assembler] = await Promise.all([
-    readFile(new URL("../src/cli/_gen-server88-config.ts", import.meta.url), "utf8"),
+    readFile(new URL("../rust/bez-panel-server/src/deploy_cli.rs", import.meta.url), "utf8"),
     readFile(new URL("../src/server88-config.ts", import.meta.url), "utf8"),
   ]);
-  assert.match(source, /const activeProjection\s*=\s*await loadActiveServiceCatalogProjection\(\)/);
-  assert.match(source, /renderServer88Config\(base, regional,[\s\S]*serviceCatalog: activeProjection/);
+  assert.match(source, /VPN_PANEL_SERVICE_CATALOG_ACTIVE_PROJECTION/);
+  assert.match(source, /lan::assemble\(base, &generated, &cfg, projection.as_ref\(\)\)/);
   assert.doesNotMatch(source + assembler, /loadServiceCatalog|loadRestrictedServicesCatalog|restricted-services/);
   const { base, regional } = server88FixtureInputs();
   const generated = renderServer88Config(base, regional, { serviceCatalog: {

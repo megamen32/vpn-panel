@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getInfrastructureConfig } from "./infrastructure-config.js";
 
 /** The runtime client or daemon that owns the tested connection. */
 export const vpnTestClientSchema = z.enum(["xray", "sing-box", "smartdns"]);
@@ -17,14 +18,13 @@ export type VpnTestAccessMethod = z.infer<typeof vpnTestAccessMethodSchema>;
 export type VpnTestWireMethod = z.infer<typeof vpnTestWireMethodSchema>;
 export type VpnTestHostRole = z.infer<typeof vpnTestHostRoleSchema>;
 
-/** The only execution host considered local for endpoint telemetry. */
-export const VPN_TEST_LOCAL_HOST_ADDRESS = "10.77.0.43";
-
 export type VpnTestExecutionLocality = "local" | "non-local";
 
 /** Classify an execution host independently of the traffic network class. */
 export function executionLocalityForHostAddress(address: string): VpnTestExecutionLocality {
-  return address === VPN_TEST_LOCAL_HOST_ADDRESS ? "local" : "non-local";
+  // The computer whose own measurements count as local, from the configuration.
+  const local = getInfrastructureConfig().networkMap.testHostAddress;
+  return local !== "" && address === local ? "local" : "non-local";
 }
 
 /** Keep optional host-locality telemetry unambiguous while accepting historical events. */

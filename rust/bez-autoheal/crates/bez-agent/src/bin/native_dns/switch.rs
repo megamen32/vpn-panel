@@ -22,24 +22,15 @@ impl Context {
         } else {
             input.clone()
         };
-        let config =
-            compile_smart_dns_config(&payload, "macos", &support("smart-dns-cache.db"), socks)
-                .map_err(|error| error.to_string())?;
+        let config = json!({"rules":payload["rules"],"socksPort":socks,"voicePort":payload["voicePort"],"native":true,
+            "claudeVoice":payload.get("claudeVoice").cloned().unwrap_or_else(||json!([]))});
+        bez_platform::adapters::macos_xray::SmartSlots::new(&config, "[]")?;
         let settings = self.settings()?;
         let snapshot = support("smart-dns-network.plist");
         let plist = daemon(LABEL);
         if exists(&snapshot) && exists(&plist) {
             let existing = read_json(&support("smart-dns.json"))?;
-            let native_sites = existing
-                .get("inbounds")
-                .and_then(Value::as_array)
-                .is_some_and(|items| {
-                    items.iter().any(|value| {
-                        value.get("tag").and_then(Value::as_str) == Some("sites")
-                            && value.get("type").and_then(Value::as_str) == Some("tun")
-                    })
-                });
-            if !native_sites {
+            if existing["native"] != true {
                 self.disable(None)?;
             }
         }
@@ -49,6 +40,8 @@ impl Context {
                 "Незавершённая настройка Smart DNS. Выключите Smart DNS и повторите.".into(),
             );
         }
+        let previous = support("smart-dns-previous.json");
+        remove(&previous)?;
         let pending = PendingActivation::new(
             was_active,
             self.snapshot()?,
@@ -68,6 +61,24 @@ impl Context {
         let result = (|| {
             if !was_active {
                 self.start_engine(&config)?;
+            } else {
+                let old = read_json(&support("smart-dns.json"))?;
+                let mut stable = old.clone();
+                stable["claudeVoice"] = config["claudeVoice"].clone();
+                let restart = stable != config || !loaded(LABEL)?;
+                if restart || old != config {
+                    save(&previous, old.to_string().as_bytes(), 0o600)?;
+                }
+                if restart {
+                    self.start_engine(&config)?;
+                } else if old != config {
+                    voice::rotate(&config["claudeVoice"], u64::MAX)?;
+                    save(
+                        &support("smart-dns.json"),
+                        config.to_string().as_bytes(),
+                        0o600,
+                    )?;
+                }
             }
             self.cancellation()?;
             if !self
@@ -123,6 +134,7 @@ impl Context {
             self.cancellation()?;
             self.install_watch(false, &settings)?;
             remove(&support("smart-dns-pending.json"))?;
+            let _ = remove(&previous);
             Ok(())
         })();
         if let Err(error) = result {
@@ -136,27 +148,25 @@ impl Context {
     }
     pub(super) fn start_engine(&self, config: &Value) -> Result<()> {
         let config_path = support("smart-dns.json");
+        if loaded(LABEL)? {
+            run(
+                "/bin/launchctl",
+                &["bootout", &service(LABEL)],
+                None,
+                Duration::from_secs(8),
+            )?;
+        }
         save(
             &config_path,
             &serde_json::to_vec(config).map_err(|e| e.to_string())?,
             0o600,
-        )?;
-        run(
-            ENGINE,
-            &[
-                "check",
-                "-c",
-                config_path.to_str().ok_or("Invalid DNS config path")?,
-            ],
-            None,
-            Duration::from_secs(8),
         )?;
         self.cancellation()?;
         let plist = daemon(LABEL);
         save_plist(
             &plist,
             &json!({
-                "Label": LABEL, "ProgramArguments": [ENGINE, "run", "-c", config_path],
+                "Label": LABEL, "ProgramArguments": [BINARY, "smart"],
                 "RunAtLoad": true, "KeepAlive": true,
                 "StandardOutPath": "/Library/Logs/BezVPN-smart-dns.log",
                 "StandardErrorPath": "/Library/Logs/BezVPN-smart-dns.log"
@@ -178,7 +188,7 @@ impl Context {
             None,
             Duration::from_secs(8),
         )?;
-        for _ in 0..6 {
+        for _ in 0..24 {
             self.cancellation()?;
             if self
                 .dig(PROBE, false, None)?
@@ -240,6 +250,10 @@ impl Context {
         remove(&daemon(LABEL))?;
         for name in [
             "smart-dns.json",
+            "smart-device",
+            "smart-forward.json",
+            "voice-lease.json",
+            "smart-dns-previous.json",
             "smart-dns-global",
             "smart-dns-health-start",
             "smart-dns-health-next",
@@ -259,6 +273,16 @@ impl Context {
         if !pending.before_active {
             self.disable(None)?;
         } else {
+            let previous = support("smart-dns-previous.json");
+            if exists(&previous) {
+                if let Err(error) = self.start_engine(&read_json(&previous)?) {
+                    self.disable(None)?;
+                    remove(&path)?;
+                    return Err(error);
+                }
+                remove(&previous)?;
+                flush_dns();
+            }
             let current = self.snapshot()?;
             for selected in pending.newly_selected(&current) {
                 self.disable(Some(selected))?;

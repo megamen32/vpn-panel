@@ -77,13 +77,6 @@ unsafe extern "system" {
     ) -> u32;
     fn ConvertInterfaceAliasToLuid(alias: *const u16, luid: *mut u64) -> u32;
     fn GetIpInterfaceEntry(row: *mut Interface) -> u32;
-    fn GetAdaptersAddresses(
-        family: u32,
-        flags: u32,
-        reserved: *const c_void,
-        addresses: *mut Adapter,
-        size: *mut u32,
-    ) -> u32;
     fn ConvertInterfaceLuidToAlias(luid: *const u64, alias: *mut u16, length: usize) -> u32;
 }
 fn address(value: &Address) -> Result<IpAddr, String> {
@@ -119,98 +112,6 @@ pub fn card_number(name: &str) -> Option<u64> {
     let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
     let mut luid = 0;
     (unsafe { ConvertInterfaceAliasToLuid(name.as_ptr(), &mut luid) } == 0).then_some(luid)
-}
-/// The part of IP_ADAPTER_ADDRESSES_LH that is read here.
-#[repr(C)]
-struct Adapter {
-    head: u64,
-    next: *const Adapter,
-    before: [*const c_void; 4],
-    name_server: *const NameServer,
-    between: [*const c_void; 2],
-    alias: *const u16,
-    physical: [u8; 8],
-    numbers: [u32; 6],
-    zones: [u32; 16],
-    prefix: *const c_void,
-    speeds: [u64; 2],
-    wins: *const c_void,
-    gateway: *const c_void,
-    metrics: [u32; 2],
-    luid: u64,
-}
-const _: [(); 48] = [(); std::mem::offset_of!(Adapter, name_server)];
-const _: [(); 72] = [(); std::mem::offset_of!(Adapter, alias)];
-const _: [(); 112] = [(); std::mem::offset_of!(Adapter, zones)];
-const _: [(); 224] = [(); std::mem::offset_of!(Adapter, luid)];
-/// IP_ADAPTER_DNS_SERVER_ADDRESS_XP.
-#[repr(C)]
-struct NameServer {
-    head: u64,
-    next: *const NameServer,
-    address: *const u8,
-    length: i32,
-}
-/// Looks at every network card that is here now.
-fn adapters<T>(look: impl Fn(&Adapter) -> T) -> Vec<T> {
-    // Leave out the addresses of other kinds: they are not read.
-    const FLAGS: u32 = 0x1 | 0x2 | 0x4;
-    const TOO_SMALL: u32 = 111;
-    let mut size = 32 * 1024;
-    // u64 keeps the start aligned for the structures inside.
-    let mut buffer = Vec::<u64>::new();
-    let mut code = TOO_SMALL;
-    for _ in 0..4 {
-        buffer = vec![0; size as usize / 8 + 1];
-        size = (buffer.len() * 8) as u32;
-        code = unsafe {
-            GetAdaptersAddresses(0, FLAGS, ptr::null(), buffer.as_mut_ptr().cast(), &mut size)
-        };
-        if code != TOO_SMALL {
-            break;
-        }
-    }
-    if code != 0 {
-        return Vec::new();
-    }
-    let first = buffer.as_ptr().cast::<Adapter>();
-    // SAFETY: Windows filled the buffer with lists that end with a null, and
-    // the buffer outlives every look at them.
-    std::iter::successors(unsafe { first.as_ref() }, |now| unsafe {
-        now.next.as_ref()
-    })
-    .map(look)
-    .collect()
-}
-/// Whether the card is here. Windows knows its name a little longer.
-pub fn card_is_here(name: &str) -> bool {
-    card_number(name).is_some_and(|card| adapters(|adapter| adapter.luid == card).contains(&true))
-}
-/// Whom Windows asks for names through this network card.
-pub fn name_servers(card: u64) -> Vec<IpAddr> {
-    adapters(|adapter| (adapter.luid == card).then(|| servers_of(adapter)))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .collect()
-}
-fn servers_of(adapter: &Adapter) -> Vec<IpAddr> {
-    // SAFETY: the list belongs to the adapter that is looked at.
-    let first = unsafe { adapter.name_server.as_ref() };
-    std::iter::successors(first, |now| unsafe { now.next.as_ref() })
-        .filter_map(|server| {
-            let mut found = Address { bytes: [0; 28] };
-            let length = usize::try_from(server.length).ok()?.min(found.bytes.len());
-            unsafe { ptr::copy_nonoverlapping(server.address, found.bytes.as_mut_ptr(), length) };
-            address(&found).ok()
-        })
-        .collect()
-}
-/// The same of the card that carries the internet when our own is left out.
-pub fn outer_name_servers() -> Vec<IpAddr> {
-    outer_card()
-        .map(|(card, _)| name_servers(card))
-        .unwrap_or_default()
 }
 pub fn card_exists(name: &str) -> bool {
     card_number(name).is_some()

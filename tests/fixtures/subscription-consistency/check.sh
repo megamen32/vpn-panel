@@ -8,8 +8,6 @@ scratch="$(mktemp -d "$repository/.tmp/subscription-consistency.XXXXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 export TMPDIR="$scratch"
 rustc --edition 2021 "$here/native.rs" -o "$scratch/native"
-node "$here/legacy.mjs" > "$scratch/legacy.txt"
 "$scratch/native" > "$scratch/native.txt"
-diff -u "$here/expected.txt" "$scratch/legacy.txt"
-diff -u "$scratch/legacy.txt" "$scratch/native.txt"
+diff -u "$here/expected.txt" "$scratch/native.txt"
 printf 'Subscription consistency: 3 offline fixtures passed.\n'

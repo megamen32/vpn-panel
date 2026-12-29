@@ -135,7 +135,7 @@ test("--check performs only read-only remote capability and source checks", asyn
     const result = spawnSync("bash", [deploy, "--check"], {
       cwd: root,
       encoding: "utf8",
-      env: { ...process.env, SSH_BIN: fakeSsh, SSH_LOG: log },
+      env: { ...process.env, SSH_BIN: fakeSsh, SSH_LOG: log, HAOS_SMART_EDGE_TRANSPORT_RENDERER: "/bin/true" },
     });
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /CHECK OK/);
@@ -200,6 +200,7 @@ cat >/dev/null || true
       encoding: "utf8",
       env: {
         ...process.env, SSH_BIN: fakeSsh, SMART_EDGE_STANDBY_POLICY_BIN: await fakeStandbyPolicy(path.dirname(fakeSsh)), SSH_LOG: log, DIG_BIN: fakeDig, CURL_BIN: fakeCurl,
+        HAOS_SMART_EDGE_TRANSPORT_RENDERER: await fixtureRenderer(bin),
         VPN_PANEL_SECURE_CONFIG: secure, VPN_PANEL_ENV_PATH: panelEnv, DATABASE_URL: "",
         LAN_SMART_DNS_PUBLIC_EDGE_IP: "203.0.113.1",
       },
@@ -264,6 +265,7 @@ cat >/dev/null || true
       encoding: "utf8",
       env: {
         ...process.env, SSH_BIN: fakeSsh, SMART_EDGE_STANDBY_POLICY_BIN: await fakeStandbyPolicy(path.dirname(fakeSsh)), SSH_LOG: log, DIG_BIN: fakeDig, CURL_BIN: fakeCurl,
+        HAOS_SMART_EDGE_TRANSPORT_RENDERER: await fixtureRenderer(bin),
         VPN_PANEL_SECURE_CONFIG: secure, VPN_PANEL_ENV_PATH: panelEnv, DATABASE_URL: "",
         LAN_SMART_DNS_PUBLIC_EDGE_IP: "203.0.113.9",
       },
@@ -282,3 +284,12 @@ cat >/dev/null || true
     await rm(fixture, { recursive: true, force: true });
   }
 });
+
+async function fixtureRenderer(bin: string) {
+  const renderer = path.join(bin, "bp-haos");
+  await writeFile(renderer, `#!/bin/sh
+test "$#" = 1 && test "$1" = "--env-file=$VPN_PANEL_ENV_PATH" || exit 2
+jq -e 'select(.outbounds | length > 0)'
+`, { mode: 0o700 });
+  return renderer;
+}

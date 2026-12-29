@@ -48,7 +48,7 @@ def render_dns(src, policy, lan_ip=LAN_IP, fake_ip=FAKE_IP,
         raise ValueError("PROTECTED_RULES_MISSING")
     base={
         "defaultClientId":"home-intel",
-        "baseDotName":src.get("baseDotName",operator_text("portableHaosIntel.baseDotName", "dns.example.com", env="BEZ_PORTABLE_BASE_DOT_NAME")),
+        "baseDotName":src.get("baseDotName") or operator_text("portableHaosIntel.baseDotName", env="BEZ_PORTABLE_BASE_DOT_NAME", required=True),
         "dohListen":{"host":"127.0.0.1","port":18053,"profile":"local"},
         "dotListen":{"host":"127.0.0.1","port":18853,"profile":"local"},
         "udpListen":{"host":lan_ip,"port":dns_port,"profile":"local"},

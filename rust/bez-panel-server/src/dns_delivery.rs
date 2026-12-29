@@ -1,10 +1,9 @@
 use super::{admin::*, *};
 use axum::{extract::Request, http::header};
 use std::{
-    fs::{File, OpenOptions},
-    io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    fs::File,
+    io,
+    path::PathBuf,
     process::{Command, Stdio},
 };
 use tokio::sync::Mutex;
@@ -20,55 +19,16 @@ fn enabled() -> bool {
     std::env::var_os("VPN_PANEL_HAOS_POLICY_SCRIPT").is_some()
         && std::env::var("VPN_PANEL_HAOS_POLICY_SYNC").as_deref() != Ok("0")
 }
-fn atomic(path: &Path, doc: &Value) -> io::Result<()> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".{}.tmp", rand::random::<u64>()));
-    let temp = PathBuf::from(name);
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temp)?;
-    let result = (|| {
-        serde_json::to_writer(&mut file, doc)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        std::fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(temp);
-    }
-    result
-}
 pub(in crate::sessions) async fn save(path: PathBuf, doc: Value) -> Result<(), StatusCode> {
-    tokio::task::spawn_blocking(move || atomic(&path, &doc))
+    tokio::task::spawn_blocking(move || bez_panel_server::private_json::atomic(&path, &doc))
         .await
         .map_err(|_| UNAVAILABLE)?
         .map_err(|_| UNAVAILABLE)
 }
 pub(in crate::sessions) async fn lock(path: PathBuf) -> Result<File, StatusCode> {
-    tokio::task::spawn_blocking(move || -> io::Result<File> {
-        let mut name = path.into_os_string();
-        name.push(".lock");
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(name)?;
-        // The parent keeps the same open file description until the save completes.
-        if !Command::new("flock")
-            .args(["-x", "-w", "10", "0"])
-            .stdin(file.try_clone()?)
-            .status()?
-            .success()
-        {
-            return Err(io::Error::other("policy lock unavailable"));
-        }
-        Ok(file)
-    })
-    .await
-    .map_err(|_| UNAVAILABLE)?
-    .map_err(|_| UNAVAILABLE)
+    bez_panel_server::private_json::lock(path)
+        .await
+        .map_err(|_| UNAVAILABLE)
 }
 fn receipt(output: &str, revision: &str) -> Option<Value> {
     let row = output

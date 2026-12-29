@@ -7,6 +7,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use bez_panel_server::{
+    operator::{self, Site},
     presentation::{login_page, LoginKind},
     session_admission::*,
 };
@@ -17,6 +18,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 #[path = "accounts.rs"]
 mod accounts;
+#[path = "admin_deploy.rs"]
+mod admin_deploy;
 #[path = "bootstrap.rs"]
 mod bootstrap;
 #[path = "catalog.rs"]
@@ -25,12 +28,23 @@ mod catalog;
 mod cert;
 #[path = "checks.rs"]
 mod checks;
+#[path = "converge.rs"]
+pub(crate) mod converge;
 #[path = "dashboard.rs"]
 mod dashboard;
+#[path = "deploy_cli.rs"]
+pub(crate) mod deploy_cli;
 #[path = "devices.rs"]
 mod devices;
 #[path = "dns.rs"]
 pub(crate) mod dns;
+mod dns_page;
+mod edge_admin;
+#[path = "engine_control.rs"]
+mod engine_control;
+mod engine_read;
+#[path = "engine_upgrade.rs"]
+mod engine_upgrade;
 #[path = "gateway.rs"]
 mod gateway;
 #[path = "geo_auto.rs"]
@@ -41,18 +55,28 @@ mod happ_admin;
 mod health;
 #[path = "probe.rs"]
 mod probe;
+pub(crate) mod reconcile_vps;
+#[path = "router_desync.rs"]
+pub(crate) mod router_desync;
 #[path = "subscriptions.rs"]
 mod subscriptions;
 #[path = "telemetry.rs"]
 mod telemetry;
 #[path = "test_plan.rs"]
 pub(crate) mod test_plan;
+mod vps_io;
+mod vps_page;
+#[path = "vps_registry.rs"]
+mod vps_registry;
+#[path = "xray_generate.rs"]
+mod xray_generate;
 
 #[derive(Clone)]
 struct Store {
     checks: checks::Jobs,
     probe: probe::Registry,
     base: Arc<str>,
+    site: Arc<Site>,
     results: Arc<std::path::PathBuf>,
     mac_key: Option<Arc<str>>,
     policy: Arc<std::path::PathBuf>,
@@ -61,6 +85,9 @@ struct Store {
     workers: Arc<Semaphore>,
 }
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+
+#[path = "startup.rs"]
+mod startup;
 
 async fn telemetry_tables(db: &PgPool) -> Result<(), sqlx::Error> {
     let mut connection = db.acquire().await?;
@@ -82,10 +109,6 @@ pub async fn configure(
         .connect_with(options)
         .await
         .map_err(|_| std::io::Error::other("panel database unavailable"))?;
-    if let Err(error) = telemetry_tables(&db).await {
-        // Without them telemetry answers 503. Subscriptions do not need them.
-        eprintln!("telemetry tables are not ready: {error}");
-    }
     let app = crate::runtime::configure(app, db.clone());
     let app = crate::releases::configure(app);
     let routes = Router::<Store>::new()
@@ -110,6 +133,13 @@ pub async fn configure(
         checks: Default::default(),
         probe: Default::default(),
         base: Arc::from(base.as_str()),
+        site: Arc::new(
+            operator::load()
+                .await?
+                .as_ref()
+                .map(operator::site)
+                .unwrap_or_default(),
+        ),
         results: Arc::new(
             std::env::var_os("BEZ_TEST_RESULTS_ROOT")
                 .map(std::path::PathBuf::from)
@@ -119,12 +149,7 @@ pub async fn configure(
             .ok()
             .filter(|s| !s.is_empty())
             .map(Arc::from),
-        policy: Arc::new(
-            std::env::var_os("VPN_PANEL_SMART_DNS_POLICY")
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "/etc/vpn-panel/smart-dns-policy.json".into())
-                .into(),
-        ),
+        policy: router_desync::policy_path(),
         db,
         health_key: std::env::var("VPN_PANEL_HEALTH_API_KEY")
             .ok()
@@ -132,6 +157,11 @@ pub async fn configure(
             .map(Arc::from),
         workers: Arc::new(Semaphore::new(4)),
     };
+    startup::initialize(&store).await?;
+    if let Err(error) = telemetry_tables(&store.db).await {
+        // Without them telemetry answers 503. Subscriptions do not need them.
+        eprintln!("telemetry tables are not ready: {error}");
+    }
     let sync = Router::new()
         .route("/api/internal/smart-dns/clients", get(dns::sync))
         .with_state(store.clone());
@@ -159,10 +189,14 @@ pub async fn configure(
     }
     dns::resume(&store).await?;
     let admin = accounts::routes()
+        .merge(engine_upgrade::routes())
+        .merge(vps_io::routes())
         .route("/api/admin/service-catalog/plan", get(catalog::preview))
         .route("/api/admin/service-catalog", post(catalog::edit))
         .route("/admin/tests", get(dashboard::tests))
         .route("/admin/network", get(dashboard::network::page))
+        .route("/admin/vps", get(vps_page::page))
+        .merge(admin_deploy::routes(admin_deploy::root()?))
         .route("/api/admin/endpoint-health/check", post(checks::start))
         .route(
             "/api/admin/endpoint-health/check/status",
@@ -179,11 +213,17 @@ pub async fn configure(
         .route("/api/admin/probe/results", get(probe::results))
         .route("/admin/users/:id", get(dashboard::detail))
         .merge(happ_admin::routes())
+        .merge(vps_registry::routes())
+        .merge(xray_generate::routes())
+        .merge(engine_control::routes())
+        .merge(router_desync::routes())
+        .merge(edge_admin::routes())
         .route(
             "/api/admin/endpoint-health/targets/:id",
             axum::routing::patch(test_plan::set),
         )
         .route("/api/admin/geo-auto/status", get(geo_auto::read))
+        .route("/admin/smart-dns", get(dns_page::page))
         .route("/admin/smart-dns/allowlist", get(gateway::page))
         .route("/api/admin/smart-dns/allowlist/add", post(gateway::update))
         .route(
@@ -209,6 +249,7 @@ pub async fn configure(
             }),
         )
         .merge(devices::routes())
+        .merge(engine_read::routes())
         .route("/api/admin/smart-dns/policy", post(dns::write))
         .route("/api/admin/smart-dns/apply", post(dns::write))
         .route("/api/admin/smart-dns/quick-vpn-route", post(dns::write))

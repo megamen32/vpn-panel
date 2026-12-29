@@ -889,9 +889,9 @@ PAGE = r'''<!doctype html>
       <div id="custom-policy-editor">
       <h3>Свои правила Custom</h3>
       <p class="hint" id="custom-status" role="status">Читаем локальные правила…</p>
-      <p class="hint">По одному домену в строке. <code>example.com</code> включает домен и поддомены, <code>=example.com</code> совпадает точно. В Custom свои правила идут первыми в порядке «блокировать → напрямую → через VPN».</p>
+      <p class="hint">По одному домену в строке. <code>example.org</code> включает домен и поддомены, <code>=example.org</code> совпадает точно. В Custom свои правила идут первыми в порядке «блокировать → напрямую → через VPN».</p>
       <div class="smart-grid">
-        <div class="field"><label for="block-domains">Блокировать</label><textarea id="block-domains" spellcheck="false" placeholder="ads.example.com"></textarea></div>
+        <div class="field"><label for="block-domains">Блокировать</label><textarea id="block-domains" spellcheck="false" placeholder="ads.example.org"></textarea></div>
         <div class="field"><label for="direct-domains">Напрямую</label><textarea id="direct-domains" spellcheck="false" placeholder="example.ru"></textarea></div>
         <div class="field"><label for="proxy-domains">Через VPN</label><textarea id="proxy-domains" spellcheck="false" placeholder="chatgpt.com"></textarea></div>
       </div>

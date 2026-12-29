@@ -158,6 +158,8 @@ def main() -> None:
     parser.add_argument("--de", default="100.64.77.11")
     parser.add_argument("--us", default="100.64.77.12")
     args = parser.parse_args()
+    if args.apply and SECURE.is_symlink():
+        raise SystemExit("Legacy writer disabled for linked secure config")
     pairs = {"de": valid_tailnet_ip(args.de), "us": valid_tailnet_ip(args.us)}
     BACKUPS.mkdir(parents=True, exist_ok=True)
     os.chmod(BACKUPS, 0o700)

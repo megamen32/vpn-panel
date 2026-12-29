@@ -6,12 +6,11 @@ import { renderServer88Config } from "../src/server88-config.js";
 import { loadTelegramTransparentLaneConfig } from "../src/telegram-transparent-lane.js";
 import { server88FixtureInputs } from "./fixtures/server88-config.js";
 
-const generatorUrl = new URL("../src/cli/_gen-server88-config.ts", import.meta.url);
+const generatorUrl = new URL("../rust/bez-panel-server/src/deploy_cli.rs", import.meta.url);
 
 test("server-88 generator keeps Telegram TPROXY opt-in and wires the candidate renderer", async () => {
   const source = await readFile(generatorUrl, "utf8");
-  assert.match(source, /process\.env\.TELEGRAM_TPROXY_ENABLE === "1"\s*\? await loadTelegramTransparentLaneConfig\(\)\s*: undefined/);
-  assert.match(source, /renderServer88Config\(base, regional,[\s\S]*telegramLane,/);
+  assert.match(source, /if path\("TELEGRAM_TPROXY_ENABLE", "0"\) == "1" \{\s*telegram::candidate\(doc,/);
   const { base, regional } = server88FixtureInputs();
   base.inbounds = (base.inbounds as Array<{ tag: string }>).filter((inbound) => inbound.tag !== "in-tproxy-telegram");
   const unselected = renderServer88Config(base, regional);
@@ -27,8 +26,7 @@ test("server-88 generator keeps Telegram TPROXY opt-in and wires the candidate r
 test("server-88 generator does not unconditionally add the Telegram TPROXY inbound", async () => {
   const source = await readFile(generatorUrl, "utf8");
 
-  assert.doesNotMatch(source, /generated\.inbounds\.push\(\{[\s\S]*in-tproxy-telegram/);
-  assert.doesNotMatch(source, /in-tproxy-telegram[\s\S]*TELEGRAM_TPROXY_ENABLE.*if/s);
+  assert.match(source, /telegram::candidate\(doc, [^\n]+\s*\} else \{\s*doc\s*\}/);
 });
 
 test("Telegram TPROXY policy artifacts are guarded and reversible", async () => {

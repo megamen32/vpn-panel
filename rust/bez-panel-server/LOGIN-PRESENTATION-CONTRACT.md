@@ -1,3 +1,5 @@
+> Historical migration notes. For current ownership, startup and tests see [README](README.md).
+
 # GET /login staging contract
 
 The native panel binary still returns 404 for this path. The candidate

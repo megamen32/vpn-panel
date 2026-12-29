@@ -1,0 +1,372 @@
+{
+  "false": {
+    "secure": {
+      "nodes": [],
+      "server_configs": {
+        "regional-relays": {
+          "proxy5_us_auto_enabled": false,
+          "private_key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+          "short_ids": [
+            "0123"
+          ],
+          "telegram_proxy5_client": {
+            "id": "fixture"
+          }
+        }
+      }
+    },
+    "expected.json": {
+      "inbounds": [
+        {
+          "tag": "in-lan-smart-tls",
+          "port": 443,
+          "listen": "192.0.2.44"
+        },
+        {
+          "tag": "in-lan-smart-http",
+          "port": 80,
+          "listen": "192.0.2.44"
+        },
+        {
+          "tag": "in-tproxy-telegram",
+          "listen": "0.0.0.0",
+          "port": 12555,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "network": "tcp,udp",
+            "followRedirect": true
+          },
+          "streamSettings": {
+            "sockopt": {
+              "tproxy": "tproxy"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "to-us-cdn2"
+        },
+        {
+          "tag": "to-fi-ssh-dialer",
+          "protocol": "socks"
+        },
+        {
+          "tag": "to-fi-reality",
+          "streamSettings": {
+            "security": "reality",
+            "sockopt": {
+              "dialerProxy": "to-fi-ssh-dialer"
+            }
+          }
+        }
+      ],
+      "routing": {
+        "balancers": [
+          {
+            "tag": "us-auto",
+            "selector": [
+              "missing",
+              "to-us-cdn2"
+            ]
+          },
+          {
+            "tag": "telegram-auto",
+            "selector": [
+              "to-fi-reality",
+              "to-us-cdn2"
+            ],
+            "fallbackTag": "to-fi-reality",
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "in-tproxy-telegram"
+            ],
+            "network": "tcp,udp",
+            "balancerTag": "telegram-auto",
+            "comment": "vpn-panel:telegram-transparent-lane"
+          },
+          {
+            "type": "field",
+            "outboundTag": "direct"
+          }
+        ]
+      },
+      "observatory": {
+        "subjectSelector": [
+          "other",
+          "to-us-cdn2",
+          "to-fi-reality"
+        ],
+        "enableConcurrency": true,
+        "probeUrl": "https://t.me/s/telegram",
+        "probeInterval": "30s"
+      },
+      "metadata": {
+        "lane": "telegram-transparent",
+        "liveApply": false,
+        "routerMode": "ipset+policy-routing",
+        "rollbackRequired": true
+      }
+    }
+  },
+  "true": {
+    "secure": {
+      "nodes": [],
+      "server_configs": {
+        "regional-relays": {
+          "proxy5_us_auto_enabled": true,
+          "private_key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+          "short_ids": [
+            "0123"
+          ],
+          "telegram_proxy5_client": {
+            "id": "fixture"
+          }
+        }
+      }
+    },
+    "expected.json": {
+      "inbounds": [
+        {
+          "tag": "in-lan-smart-tls",
+          "port": 443,
+          "listen": "192.0.2.44"
+        },
+        {
+          "tag": "in-lan-smart-http",
+          "port": 80,
+          "listen": "192.0.2.44"
+        },
+        {
+          "tag": "in-tproxy-telegram",
+          "listen": "0.0.0.0",
+          "port": 12555,
+          "protocol": "dokodemo-door",
+          "settings": {
+            "network": "tcp,udp",
+            "followRedirect": true
+          },
+          "streamSettings": {
+            "sockopt": {
+              "tproxy": "tproxy"
+            }
+          },
+          "sniffing": {
+            "enabled": true,
+            "destOverride": [
+              "http",
+              "tls"
+            ],
+            "routeOnly": false
+          }
+        }
+      ],
+      "outbounds": [
+        {
+          "tag": "to-us-cdn2"
+        },
+        {
+          "tag": "to-fi-ssh-dialer",
+          "protocol": "socks"
+        },
+        {
+          "tag": "to-fi-reality",
+          "streamSettings": {
+            "security": "reality",
+            "sockopt": {
+              "dialerProxy": "to-fi-ssh-dialer"
+            }
+          }
+        },
+        {
+          "tag": "to-us-proxy5-via-panel",
+          "protocol": "vless",
+          "settings": {
+            "vnext": [
+              {
+                "address": "10.77.0.11",
+                "port": 23447,
+                "users": [
+                  {
+                    "id": "fixture",
+                    "encryption": "none",
+                    "flow": "xtls-rprx-vision"
+                  }
+                ]
+              }
+            ]
+          },
+          "streamSettings": {
+            "network": "tcp",
+            "security": "reality",
+            "realitySettings": {
+              "serverName": "smart-us.runet.example.com",
+              "fingerprint": "chrome",
+              "publicKey": "E75P6uryBMf9M1j8nAByGIHRdCeBKCJ-xnTzf3_pe20",
+              "shortId": "0123"
+            }
+          }
+        }
+      ],
+      "routing": {
+        "balancers": [
+          {
+            "tag": "us-auto",
+            "selector": [
+              "missing",
+              "to-us-cdn2"
+            ]
+          },
+          {
+            "tag": "telegram-auto",
+            "selector": [
+              "to-fi-reality",
+              "to-us-cdn2"
+            ],
+            "fallbackTag": "to-fi-reality",
+            "strategy": {
+              "type": "leastPing"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "type": "field",
+            "inboundTag": [
+              "in-tproxy-telegram"
+            ],
+            "network": "tcp",
+            "outboundTag": "to-us-proxy5-via-panel",
+            "comment": "vpn-panel:telegram-transparent-lane"
+          },
+          {
+            "type": "field",
+            "inboundTag": [
+              "in-tproxy-telegram"
+            ],
+            "network": "udp",
+            "balancerTag": "telegram-auto",
+            "comment": "vpn-panel:telegram-transparent-lane"
+          },
+          {
+            "type": "field",
+            "outboundTag": "direct"
+          }
+        ]
+      },
+      "observatory": {
+        "subjectSelector": [
+          "other",
+          "to-us-cdn2",
+          "to-fi-reality"
+        ],
+        "enableConcurrency": true,
+        "probeUrl": "https://t.me/s/telegram",
+        "probeInterval": "30s"
+      },
+      "metadata": {
+        "lane": "telegram-transparent",
+        "liveApply": false,
+        "routerMode": "ipset+policy-routing",
+        "rollbackRequired": true
+      }
+    }
+  },
+  "base": {
+    "inbounds": [
+      {
+        "tag": "other"
+      },
+      {
+        "tag": "in-lan-smart-tls",
+        "port": 443
+      },
+      {
+        "tag": "in-lan-smart-http",
+        "port": 80
+      }
+    ],
+    "outbounds": [
+      {
+        "tag": "to-us-cdn2"
+      },
+      {
+        "tag": "to-fi-reality",
+        "stale": true
+      }
+    ],
+    "routing": {
+      "balancers": [
+        {
+          "tag": "us-auto",
+          "selector": [
+            "missing",
+            "to-us-cdn2"
+          ]
+        },
+        {
+          "tag": "telegram-auto"
+        }
+      ],
+      "rules": [
+        {
+          "comment": "vpn-panel:telegram-transparent-lane"
+        },
+        {
+          "type": "field",
+          "outboundTag": "direct"
+        }
+      ]
+    },
+    "observatory": {
+      "subjectSelector": [
+        "other",
+        "to-us-cdn2",
+        "other"
+      ],
+      "enableConcurrency": true
+    }
+  },
+  "regional": {
+    "outbounds": [
+      {
+        "tag": "unused"
+      },
+      {
+        "tag": "to-fi-ssh-dialer",
+        "protocol": "socks"
+      },
+      {
+        "tag": "to-fi-reality",
+        "streamSettings": {
+          "security": "reality",
+          "sockopt": {
+            "dialerProxy": "to-fi-ssh-dialer"
+          }
+        }
+      }
+    ]
+  },
+  "infra": {
+    "networkMap": { "serverAddress": "10.77.0.11", "standbyEdgeAddress": "192.0.2.44" },
+    "regionalRelays": { "address": "192.0.2.17", "names": { "smart-us-relay": "smart-us.runet.example.com" } },
+    "catalog": {
+      "retiredEndpointIds": []
+    }
+  }
+}

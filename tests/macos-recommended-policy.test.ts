@@ -4,7 +4,16 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { bezGroupRoutePresets } from "../src/bez-group-presets.js";
 import { embeddedBezPublication, loadBezPublication, bezPublicationSchema, macosRecommendationSyncShell, macosRecommendedPolicyPython } from "../src/bez-recommended-policy.js";
+test("ChatGPT Sites ships as a sticky auto suffix",()=>{
+ const policy=embeddedBezPublication();
+ const ai=policy.groups.find(g=>g.id==="bez-ai-us")!;
+ assert.ok(ai.domains.includes("chatgpt.site"));
+ assert.ok(bezGroupRoutePresets.find(p=>p.id===ai.id)!.domainSelectors.includes("domain:chatgpt.site"));
+ assert.equal(ai.country,"auto");
+ assert.equal(ai.selection?.affinity,"egress-ip");
+});
 test("recommended policy preserves local edits and deletion tombstones",()=>{
  const r=spawnSync("python3",["-c","import json\n"+macosRecommendedPolicyPython+String.raw`
 base={"sites":{"a.test":"proxy"},"groups":[{"id":"a","country":"us","domains":["video.test"],"minSpeedMbps":5},{"id":"b","country":"auto","domains":["news.test"]}]}

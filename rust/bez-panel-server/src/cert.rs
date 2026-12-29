@@ -3,7 +3,6 @@ use axum::extract::FromRequest;
 use serde_json::Value;
 use std::process::Command;
 
-const ZONE: &str = "example.com";
 const BAD: StatusCode = StatusCode::BAD_REQUEST;
 const FAILED: StatusCode = StatusCode::BAD_GATEWAY;
 
@@ -14,14 +13,15 @@ struct Challenge {
     subdomain: String,
     value: String,
 }
-fn arguments(c: Challenge) -> Result<[String; 3], StatusCode> {
+fn arguments(c: Challenge, zone: &str) -> Result<[String; 3], StatusCode> {
     let verb = match c.action.as_str() {
         "auth" => "add",
         "cleanup" => "del",
         _ => return Err(BAD),
     };
     let name = c.subdomain.strip_prefix("_acme-challenge.").ok_or(BAD)?;
-    if c.zone.as_deref().unwrap_or(ZONE) != ZONE
+    if zone.is_empty()
+        || c.zone.as_deref().unwrap_or(zone) != zone
         || name.split('.').any(|s| {
             s.is_empty()
                 || s.starts_with('-')
@@ -40,7 +40,7 @@ fn arguments(c: Challenge) -> Result<[String; 3], StatusCode> {
     }
     Ok([verb.to_owned(), c.subdomain, c.value])
 }
-fn execute(args: [String; 3]) -> Result<Json<Value>, StatusCode> {
+fn execute(args: [String; 3], zone: &str) -> Result<Json<Value>, StatusCode> {
     let script = std::env::var_os("VPN_PANEL_CERT_SCRIPT")
         .unwrap_or_else(|| "/usr/local/lib/vpn-panel/scripts/cert-hooks/sweb_api.py".into());
     let out = Command::new("/usr/bin/timeout")
@@ -48,7 +48,7 @@ fn execute(args: [String; 3]) -> Result<Json<Value>, StatusCode> {
         .arg(script)
         .args(args)
         .env_clear()
-        .env("SWEB_ZONE", ZONE)
+        .env("SWEB_ZONE", zone)
         .envs(
             std::env::vars_os()
                 .filter(|(key, _)| matches!(key.to_str(), Some("HOME" | "PATH" | "USER" | "LANG"))),
@@ -83,8 +83,9 @@ pub(super) async fn handle(
     let Json(challenge) = Json::<Challenge>::from_request(req, &())
         .await
         .map_err(|_| BAD)?;
-    let args = arguments(challenge)?;
-    tokio::task::spawn_blocking(move || execute(args))
+    let zone = store.site.certificate_zone.clone();
+    let args = arguments(challenge, &zone)?;
+    tokio::task::spawn_blocking(move || execute(args, &zone))
         .await
         .map_err(|_| FAILED)?
 }

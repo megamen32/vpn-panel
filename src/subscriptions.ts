@@ -1324,7 +1324,7 @@ export function macosXraySubscription(
   } else if (mode === "all") {
     rules.push({ type: "field", network: "tcp,udp", balancerTag: "bez-all" });
   } else {
-    rules.push({ type: "field", network: "tcp,udp", balancerTag: "bez-de" });
+    rules.push({ type: "field", network: "tcp,udp", outboundTag: "direct" });
   }
 
   const balancers: Record<string, unknown>[] = [];

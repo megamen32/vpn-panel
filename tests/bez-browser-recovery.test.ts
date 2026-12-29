@@ -332,7 +332,7 @@ test('native repair ports stay alive after UI timeout and remain bounded until c
   assert.equal(ports.at(-1).disconnects, 1);
 });
 
-test('extension manifest binds the native identity and required browser proxy permission only', async () => {
+test('extension binds the native identity and registers Voice only after consent', async () => {
   const dir = new globalThis.URL('../browser/bez-recovery/', import.meta.url);
   const manifest = JSON.parse(await readFile(new globalThis.URL('manifest.json', dir), 'utf8'));
   const identity = JSON.parse(await readFile(new globalThis.URL('identity.json', dir), 'utf8'));
@@ -342,7 +342,9 @@ test('extension manifest binds the native identity and required browser proxy pe
   assert(manifest.permissions.includes('proxy'));
   assert.equal(manifest.optional_permissions, undefined);
   assert.equal(manifest.incognito, 'not_allowed');
-  for (const forbidden of ['debugger', 'scripting', 'cookies', 'webRequestBlocking']) assert(!manifest.permissions.includes(forbidden));
+  assert(manifest.permissions.includes('scripting'));
+  assert.equal(manifest.content_scripts, undefined);
+  for (const forbidden of ['debugger', 'cookies', 'webRequestBlocking']) assert(!manifest.permissions.includes(forbidden));
   const core = await readFile(new globalThis.URL('core.js', dir), 'utf8');
   assert(!core.includes('chrome.'));
   assert(!core.includes('Date.now'));

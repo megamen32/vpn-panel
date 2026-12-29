@@ -25,8 +25,8 @@
   "windows": {
     "x64": {
       "xray": {
-        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-windows-64.zip",
-        "sha256": "911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d"
+        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-windows-64.zip",
+        "sha256": "0a1ee8c8a45e11e865c725db195429c79b52ee960407065089c5be586f343248"
       },
       "singbox": {
         "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-windows-amd64.zip",
@@ -35,8 +35,8 @@
     },
     "arm64": {
       "xray": {
-        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-windows-arm64-v8a.zip",
-        "sha256": "7617ed02a0cbe8c1257d042b3adc0ce480df148fbd60dce72259341e606811db"
+        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-windows-arm64-v8a.zip",
+        "sha256": "b990d739e635c0c3f6fe0ac6d33ebae16d27576816c0bd469706af4f0f5a58b2"
       },
       "singbox": {
         "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-windows-arm64.zip",
@@ -47,8 +47,8 @@
   "linux": {
     "x64": {
       "xray": {
-        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip",
-        "sha256": "70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e"
+        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-linux-64.zip",
+        "sha256": "136e822e99e616692550723e8b607cd8858c62a390aea5704938bc27930904ba"
       },
       "singbox": {
         "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-linux-amd64.tar.gz",
@@ -57,8 +57,8 @@
     },
     "arm64": {
       "xray": {
-        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-arm64-v8a.zip",
-        "sha256": "8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6"
+        "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.1/Xray-linux-arm64-v8a.zip",
+        "sha256": "5c0f397b2605a853e5b308ae6485ad2ec395ca11ed7ae0fd023c480c7fdb279d"
       },
       "singbox": {
         "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.14/sing-box-1.13.14-linux-arm64.tar.gz",

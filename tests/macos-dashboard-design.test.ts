@@ -107,6 +107,9 @@ test("dashboard opens separately from basic and advanced settings; old section l
     assert.ok(dashboard.includes('id="' + id + '"'), id + " must be visible on the default page");
   }
   assert.doesNotMatch(dashboard, /<details/);
+  assert.ok(dashboard.indexOf('id="site-form"') > dashboard.indexOf('id="status"') && dashboard.indexOf('id="site-form"') < dashboard.indexOf('id="dashboard-quality"'),
+    "changing how one site opens is a frequent action and stays above the charts");
+  assert.ok(basic.includes('id="site-saved"') && !basic.includes('id="site-form"'));
   assert.match(dashboard, /name="dashboard-period" value="6"/);
   assert.match(dashboard, /name="dashboard-period" value="24"/);
   assert.ok(advanced.includes('id="history-trends"'));

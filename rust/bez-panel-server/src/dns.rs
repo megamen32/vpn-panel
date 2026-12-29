@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 #[path = "dns_admin.rs"]
 mod admin;
 pub(crate) use admin::export;
-pub(super) use admin::{check, delivery};
+pub(super) use admin::{check, delivery, delivery_status, route};
 #[path = "dns_delivery.rs"]
 mod worker;
 pub(super) use worker::{lock, resume, save, write};
@@ -25,8 +25,18 @@ pub(super) struct Policy {
     #[serde(skip)]
     pub(super) updated: Option<String>,
     pub(super) rules: Vec<RoutingRule>,
-    revision: String,
+    pub(super) revision: String,
 }
+impl Policy {
+    pub(super) fn router_domains(self) -> std::collections::BTreeSet<String> {
+        compile_dns_routing_rules(&self.rules, RoutingCondition::InternalDns)
+            .into_iter()
+            .filter(|r| r.through.first() != Some(&RoutingTarget::Direct))
+            .map(|r| r.text)
+            .collect()
+    }
+}
+
 #[derive(Deserialize)]
 struct Protected {
     #[serde(rename = "proxyOnlySuffixes")]

@@ -88,12 +88,12 @@ healthy() (
         [ -x "$probe_command" ] && "$probe_command" "$1"
         exit $?
     fi
-    answer=$(bounded 4 nslookup -type=A example.com "$selected_ip:$dns_port" 2>/dev/null || :)
+    answer=$(bounded 4 nslookup -type=A example.org "$selected_ip:$dns_port" 2>/dev/null || :)
     # BusyBox prints the resolver's own Address even when resolution fails.
-    # Require an IPv4 answer after example.com's Name, never that server line.
+    # Require an IPv4 answer after example.org's Name, never that server line.
     printf '%s\n' "$answer" | awk '
         /NXDOMAIN|SERVFAIL|REFUSED/ { bad = 1 }
-        /^Name:[[:space:]]*example[.]com[.]?([[:space:]]|$)/ { answer = 1; next }
+        /^Name:[[:space:]]*example[.]org[.]?([[:space:]]|$)/ { answer = 1; next }
         answer && /^Address([[:space:]][0-9]+)?:[[:space:]]*/ {
             value = $0
             sub(/^Address([[:space:]][0-9]+)?:[[:space:]]*/, "", value)

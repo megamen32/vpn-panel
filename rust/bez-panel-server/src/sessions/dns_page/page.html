@@ -1,0 +1,57 @@
+
+    <div class="page-header">
+      <h2>Smart DNS routing</h2>
+      <p>The global DNS policy for every client: direct / Smart Edge selection. This is not a full VPN tunnel.</p>
+    </div>
+
+    <div class="card" style="border-color:var(--warning)">
+      <div class="card-header"><h3>Applicability boundary</h3><span class="tag tag-warning">DNS ≠ app E2E</span></div>
+      <p style="font-size:13px;color:var(--text-secondary)">SmartDNS works well against DNS/IP restrictions as long as the protocol itself is not blocked by DPI. A successful DNS answer or a <code>proxy</code> route confirms the DNS/control plane only. Services with the <code>local-proxy</code> policy are unsupported under active SNI/DPI through the public Smart Edge and are routed to the LAN Xray only.</p>
+    </div>
+
+    {restricted}
+
+    {service}
+    {geo}
+
+    {messages}
+    <div class="card">
+      <div class="card-header"><h3>Smart Edge VPS deploy</h3><span class="tag tag-info">primary {active}</span></div>
+      <p style="font-size:13px;color:var(--text-muted)">The buttons below reinstall the SNI edge on the VPS and switch the public edge profile in the unified Smart DNS on server-100. Custom targets can be added in <code>{path}</code>.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
+        {targets}
+      </div>
+      {last}
+    </div>
+
+    <div class="card" id="smart-dns-check">
+      <div class="card-header"><h3>Check a URL or domain</h3></div>
+      <form method="get" action="/admin/smart-dns#smart-dns-check" style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">
+        <div class="form-group" style="flex:1 1 340px;margin-bottom:0">
+          <label>URL / domain</label>
+          <input class="input" id="smart-dns-check-input" name="check" placeholder="telegram.org / https://chatgpt.com / ya.ru" value="{input}" {focus}>
+        </div>
+        <button class="btn btn-primary" type="submit">Check the route</button>
+        <button class="btn btn-secondary" type="button" onclick="quickVpnRoute('vpn')">+ VPN</button>
+        <button class="btn btn-quiet" type="button" onclick="quickVpnRoute('direct')">+ Direct</button>
+      </form>
+      <p style="margin:8px 0 0;font-size:12px;color:var(--text-muted)">The quick buttons update the selected DNS and VPN scopes; delivery is shown below.</p>
+      <p style="margin:10px 0 0;font-size:13px;color:var(--text-muted)">Examples: <a href="/admin/smart-dns?check=antigravity.google#smart-dns-check">Antigravity (VUSA)</a> · <a href="/admin/smart-dns?check=chatgpt.com#smart-dns-check">ChatGPT</a> · <a href="/admin/smart-dns?check=instagram.com#smart-dns-check">Instagram (LAN only)</a> · <a href="/admin/smart-dns?check=ya.ru#smart-dns-check">ya.ru (direct)</a></p>
+      {check}
+    </div>
+
+    {delivery}
+    {editor}
+
+    <div class="card">
+      <div class="card-header"><h3>Expected DNS routes</h3></div>
+      <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">The result below shows the decision of the policy engine, not the availability of the site or the app.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:13px">
+        <div><code>telegram.org</code> → <span class="tag tag-info">proxy</span></div>
+        <div><code>chatgpt.com</code> → <span class="tag tag-info">proxy</span></div>
+        <div><code>instagram.com</code> → <span class="tag tag-warning">local-proxy</span></div>
+        <div><code>youtube.com</code> → <span class="tag tag-warning">local-proxy</span></div>
+        <div><code>ya.ru</code> → <span class="tag tag-success">direct</span></div>
+        <div><code>yandex.ru</code> → <span class="tag tag-success">direct</span></div>
+      </div>
+    </div>

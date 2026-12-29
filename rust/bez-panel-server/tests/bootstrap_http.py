@@ -6,24 +6,16 @@ from urllib.parse import quote
 env=os.environ
 root=Path(env['PGSYSCONFDIR'])
 assert 'pg_virtualenv.' in str(root) and 'regress' in subprocess.check_output(['psql','-XAtc','show cluster_name'],text=True)
-# The table is made by the older server, its own text is used here.
-invites=re.search(r'BEZ_INVITES_SQL = `(.+?)`',(Path(__file__).parents[3]/'src/bez-invites.ts').read_text(),re.S)[1]
+from http_fixture import setup_panel
+setup_panel()
 password=hashlib.scrypt(b'fixture',salt=b'a'*32,n=16384,r=8,p=1).hex()
 subprocess.run(['psql','-Xq','-v','ON_ERROR_STOP=1','-c',f"""
-create table accounts(id bigint primary key,login text,password_hash text,role text,enabled boolean);
-insert into accounts values(1,'demo','scrypt${'a'*32}${password}','user',true);
-create table sessions(id text,account_id bigint,expires_at timestamptz);
-insert into sessions values('demo',1,now()+interval '1 hour');
-insert into accounts values(9,'boss','','admin',true);
-insert into sessions values('boss',9,now()+interval '1 hour');
-create table vpn_clients(id bigint,account_id bigint,enabled boolean);
-create table smart_dns_clients(account_id bigint,client_id text,enabled boolean);
-insert into smart_dns_clients values(1,'Test_DNS',true);
-create table bez_endpoint_reports(account_id bigint,installation uuid,checked_at timestamptz,strategy text,samples jsonb,primary key(account_id,installation));
-insert into vpn_clients values(1,1,true);
-create table subscription_tokens(client_id bigint,token text,enabled boolean,created_at timestamptz,last_used_at timestamptz);
-insert into subscription_tokens values(1,'demo-token',true,now(),null);
-{invites}
+insert into accounts(id,login,display_name,password_hash,role) values
+ (1,'demo','Demo','scrypt${'a'*32}${password}','user'),(9,'boss','Boss','','admin');
+insert into sessions(id,account_id,expires_at) select login,id,now()+interval '1 hour' from accounts;
+insert into smart_dns_clients(account_id,client_id) values(1,'Test_DNS');
+insert into vpn_clients(account_id,xray_uuid) values(1,gen_random_uuid());
+insert into subscription_tokens(client_id,token) values(1,'demo-token');
 """],check=True)
 url=f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'],safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 version='1.4.0'

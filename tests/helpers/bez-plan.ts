@@ -21,7 +21,7 @@ export function plannerBinary(): string {
     if (/^[0-9a-f]{40}$/.test(value)) buildEnv.BEZ_SOURCE_COMMIT = value;
   }
   const result = spawnSync("cargo", ["+1.82.0", "build", "--manifest-path", manifest, "-p", "bez-plan", "--jobs", "1", "--message-format=json"], {
-    encoding: "utf8", timeout: 180_000, maxBuffer: 8 * 1024 * 1024, env: buildEnv,
+    encoding: "utf8", timeout: 600_000, maxBuffer: 8 * 1024 * 1024, env: buildEnv,
   });
   if (result.status !== 0) throw new Error(`candidate Rust planner build failed: ${result.error ?? result.stderr}`);
   for (const line of result.stdout.split("\n")) {

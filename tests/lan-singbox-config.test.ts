@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { server44FullDeOutbound, server44SingBoxConfig, type Server44ServiceClient } from "../src/lan-singbox-config.js";
-import { loadServer44Config } from "../src/cli/_gen-server44-config.js";
+import { loadServer44Config } from "./fixtures/server44-query.js";
 import type { DbPool } from "../src/db.js";
 import type { SecureConfig } from "../src/secure-config.js";
 import type { Endpoint } from "../src/types.js";

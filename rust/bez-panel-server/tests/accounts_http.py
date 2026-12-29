@@ -4,13 +4,14 @@ import base64
 import json
 import os
 from pathlib import Path
-import re
+from http_fixture import setup_panel
 import subprocess
 import sys
 import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from threading import Thread
 from urllib.parse import quote
+from runtime_matrix import check_routes, internal_address
 
 
 def sql(query):
@@ -32,11 +33,8 @@ def call(path, data=None, method=None, cookie='root', expected=200,key=''):
 
 env=os.environ
 assert 'pg_virtualenv.' in env['PGSYSCONFDIR'] and 'regress' in sql('show cluster_name')
-migrations=(Path(__file__).resolve().parents[3]/'src/migrations.ts').read_text()
-for table in ['accounts','vpn_clients','subscription_tokens','servers','endpoints','client_profiles','sessions','vpn_test_events','vpn_test_runs','bez_endpoint_reports',
-              'smart_dns_clients','endpoint_health','happ_installs','happ_hwids','bez_device_status','bez_support_devices','bez_support_requests']:
-    sql(re.search(r'create table if not exists '+table+r' \(.*?\);',migrations,re.S).group())
-sql((Path(__file__).resolve().parents[1]/'src/endpoint_scope_audit.sql').read_text())
+setup_panel()
+sql((Path(__file__).resolve().parents[1]/'src/telemetry_migration.sql').read_text())
 sql("""insert into accounts(login,display_name,password_hash,role) values ('root','Admin','none','admin');
 insert into sessions(id,account_id,expires_at) values ('root',1,now()+interval '1 hour');
 insert into endpoints(id,label,kind,address,port,profile_id,enabled,sort_order,config)
@@ -54,7 +52,7 @@ fixture.write_text(json.dumps(dict(nodes=[dict(id=k,enabled=k!='disabled',addres
 fixture.chmod(0o600)
 infra=secure.with_name('infra.json')
 orders=['endpointOrder','subscriptionEndpointOrder','macosDirectEndpointOrder','macosRelayFallbackOrder']
-infra.write_text(json.dumps(dict(catalog=dict(retiredEndpointIds=[],**{k:[] for k in orders}),macosIpByHost={},routing=dict(controlDirectCidrs=['192.0.2.1/32']),smartEdgePresets={k:dict(capabilities=dict(lanEgress=True,lanBalancerTag=k,publicDnsEdge=k=='vusa')) for k in ['vusa','lan']})))
+infra.write_text(json.dumps(dict(app=dict(certificateZone='example.com'),regionalRelays=dict(address='192.0.2.17'),catalog=dict(retiredEndpointIds=[],**{k:[] for k in orders}),macosIpByHost={},routing=dict(controlDirectCidrs=['192.0.2.1/32']),smartEdgePresets={k:dict(capabilities=dict(lanEgress=True,lanBalancerTag=k,publicDnsEdge=k=='vusa')) for k in ['vusa','lan']})))
 draft=secure.with_name('service-catalog.json')
 draft.write_text(json.dumps(dict(schemaVersion=2,updatedAt='2026-01-01T00:00:00Z',description='QA',services=[dict(id='qa',label='QA',workIn='both',routeTo=dict(kind='direct'),domains=[dict(match='exact',value='qa.example.org')])])))
 subprocess.run([sys.argv[1],'render-test-plan',rendered,plan_link],env={**env,'VPN_PANEL_INFRA_CONFIG':str(infra),'VPN_PANEL_SECURE_CONFIG':str(fixture)},check=True)
@@ -83,7 +81,8 @@ assert subprocess.run(export,capture_output=True).returncode!=0
 policy_file.write_text(json.dumps(dict(rules=[dict(id='check',text='qa.example.org',match='exact',through=['vpn2'],conditions=['internalDns','vpn'])])))
 exported=json.loads(subprocess.check_output(export))
 assert subprocess.check_output(export+['--revision'],text=True).strip()==exported['revision']
-secure.write_text(json.dumps(dict(defaults=dict(flow='vision',sni='example.org',fingerprint='chrome'),happ=dict(provider_code='fixture'))))
+secure.write_text(json.dumps(dict(nodes=[dict(id='active',label='a',kind='vless',address='example.org',port=443,profiles=['a'])],vps=dict(host='Legacy.invalid'),defaults=dict(flow='vision',sni='example.org',fingerprint='chrome'),happ=dict(provider_code='fixture'))))
+secure.chmod(0o600)
 def subscription(token,fmt,device='first',expected=200):
     c=http.client.HTTPConnection(address,timeout=15)
     c.request('GET','/sub/'+token+'/'+fmt,headers={'hwid':device})
@@ -112,7 +111,7 @@ class Gateway(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(dict(ok=True,now=1000,ttlMs=10000,allowed=[dict(ip='203.0.113.1',until=11000,source='<test>')])).encode())
     do_GET=do_POST=do_DELETE=handle_request
 gateway=HTTPServer(('127.0.0.1',0),Gateway)
-infra.write_text(json.dumps(dict(**json.loads(infra.read_text()),networkMap=dict(routerHost='invalid',routerAddress='192.0.2.1',serverAddress='192.0.2.2',serverLabel='QA',resolverAddress='127.0.0.1',backupResolverAddress='127.0.0.1',services=[],dnsChecks=[],paths=[]),vpsRegistry=[dict(label='Edge',publicIp='192.0.2.4',password='omit-qa',sshHost='omit-qa')])))
+infra.write_text(json.dumps(dict(**json.loads(infra.read_text()),networkMap=dict(publicDnsHost='dns.example.com',routerHost='invalid',routerAddress='192.0.2.1',serverAddress='192.0.2.2',serverLabel='QA',resolverAddress='127.0.0.1',backupResolverAddress='127.0.0.1',services=[],dnsChecks=[],paths=[]),vpsRegistry=[dict(label='Edge',publicIp='192.0.2.4',password='omit-qa',sshHost='omit-qa')])))
 matrix=secure.with_name('matrix.sh')
 matrix.write_text('''set -eu
 if test -z "${TARGETS:-}"; then
@@ -126,6 +125,9 @@ sleep 0.3
 test "$PROFILE" = quick
 ''')
 Thread(target=gateway.serve_forever,daemon=True).start()
+host, port = internal_address()
+pending = Path(str(policy_file)+'.delivery.json')
+pending.write_text('{}')
 with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subprocess.PIPE,text=True,
                       env={**env,'BEZ_PANEL_DATABASE_URL':url,'VPN_PANEL_HEALTH_API_KEY':'synthetic','MACOS_CONFIG_TOKEN':'test-mac',
                            'VPN_PANEL_BEZ_RECOMMENDATIONS_PATH':str(recommendations),
@@ -137,11 +139,24 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
                            'VPN_PANEL_QUICK_SCRIPT':str(matrix),'VPN_PANEL_HEALTH_SCRIPT':str(matrix),
                            'VPN_PANEL_CERT_HOOK_API_KEY':'qa-cert','VPN_PANEL_CERT_SCRIPT':str(hook),
                            'VPN_PANEL_HAOS_POLICY_SCRIPT':str(deploy),
+                           'VPN_PANEL_INTERNAL_SYNC_HOST':host,'VPN_PANEL_INTERNAL_SYNC_PORT':str(port),
+                           'VPN_PANEL_SMART_DNS_DELIVERY_STATUS':str(pending),
+                           'BEZ_NATIVE_RUNTIMES_DIR':str(secure.parent),'BEZ_RELEASES_DIR':str(secure.parent),
                            'SMART_DNS_TOKEN':'test-only','SMART_DNS_URL':'http://127.0.0.1:'+str(gateway.server_port),
                            'BEZ_BOOTSTRAP_DIR':str(secure.parent),'BEZ_CLIENT_VERSION':'1.4.0','BEZ_DESKTOP_INSTALLERS_DIR':str(secure.parent),
                            'VPN_PANEL_SECURE_CONFIG':str(secure),'BEZ_TEST_RESULTS_ROOT':env['PGSYSCONFDIR']}) as proc:
     try:
         address=proc.stdout.readline().strip()
+        check_routes(address, (host, port))
+        for _ in range(100):
+            if json.loads(pending.read_text()).get('state') == 'applied':
+                break
+            time.sleep(.05)
+        assert json.loads(pending.read_text())['desiredRevision'] == exported['revision']
+        assert json.loads(pending.read_text())['state'] == 'applied'
+        pending.unlink()
+        assert json.loads(secure.read_text())['vps_list'][0]['id']=='legacy-invalid'
+        assert sql("select sort_order from endpoints where id='active'")=='0'
         users='admin/users'
         probe='admin/probe/'
         call(probe+'status',cookie='absent',expected=401)
@@ -515,7 +530,8 @@ exit 7
         for mode in ['smart','all','ru']:
             cfg,header=desktop('client-xray-config?mode='+mode,token)
             assert header==rev and cfg['observatory']['subjectSelector']==['active','extra']
-            assert cfg['routing']['rules'][-1]['balancerTag']==('bez-de' if mode=='smart' else 'bez-all')
+            default = {"outboundTag": "direct"} if mode == "smart" else {"balancerTag": "bez-all"}
+            assert cfg["routing"]["rules"][-1] == {"type": "field", "network": "tcp,udp", **default}
         desktop('macos-xray-config?mode=bad',token,400)
         desktop('macos-config?token='+token,'')
         desktop('macos-config',token,401)

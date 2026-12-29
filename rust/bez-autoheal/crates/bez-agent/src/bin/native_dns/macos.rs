@@ -4,9 +4,13 @@ mod fallback;
 mod health;
 #[path = "hosts.rs"]
 mod hosts;
+#[path = "server.rs"]
+mod server;
 #[cfg(target_os = "macos")]
 #[path = "settings.rs"]
 mod settings;
+#[path = "smart.rs"]
+mod smart;
 #[path = "switch.rs"]
 mod switch;
 #[path = "tailscale.rs"]
@@ -18,7 +22,6 @@ use super::model::{
     PendingActivation, DNS_PORT,
 };
 use bez_platform::adapters::macos_xray::{DNS_SERVICE as LABEL, DNS_WATCH_SERVICE as WATCH};
-use bez_platform::policy::smart_dns::compile_smart_dns_config;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::ffi::{CStr, OsString};
@@ -109,6 +112,13 @@ where
 }
 
 pub fn execute(arguments: &[String]) -> Result<i32> {
+    #[cfg(target_os = "macos")]
+    if arguments == ["smart"] {
+        return smart::launch();
+    }
+    if arguments == ["serve"] {
+        return server::serve(std::io::stdin().lock());
+    }
     #[cfg(target_os = "macos")]
     if let Some(done) = settings::execute(arguments) {
         return done;
@@ -294,7 +304,6 @@ impl Context {
     fn verify_components(&self, action: &str) -> Result<()> {
         if action == "check" {
             self.hosts_policy()?;
-            super::model::fallback_config(&read_text(&support("tun-template.json"))?, 28108)?;
         }
         for directory in [
             "/Library",
@@ -309,7 +318,7 @@ impl Context {
         }
         let mut components = vec![BINARY];
         if matches!(action, "check" | "on" | "service-on") {
-            components.push(ENGINE);
+            components.push("/Library/Application Support/BezVPN/runtime/xray");
         }
         for component in components {
             trusted(Path::new(component), false)?;

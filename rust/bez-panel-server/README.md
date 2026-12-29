@@ -10,7 +10,7 @@
 Проверка на отдельной БД: `pg_virtualenv python3 tests/session_http.py target/release/bez-panel-server`.
 
 Для обновлений задайте `BEZ_NATIVE_RUNTIMES_DIR` и действующий `MACOS_CONFIG_TOKEN`
-в закрытом `/etc/vpn-panel/runtime.env`. При ротации обновляйте обе службы.
+в закрытом `/etc/vpn-panel/runtime.env`. При ротации обновляйте окружение службы.
 Проверка: `pg_virtualenv python3 tests/runtime_http.py target/release/bez-panel-server`.
 
 Для записи результатов проверок через `/api/admin/endpoint-health` синхронизируйте
@@ -18,11 +18,9 @@
 Чтение доступно только администратору. Запись пакета выполняется в одной транзакции.
 
 Smart DNS: для отдельного LAN-адреса перенесите `VPN_PANEL_INTERNAL_SYNC_HOST`
-и `VPN_PANEL_INTERNAL_SYNC_PORT` в `/etc/vpn-panel/dns-sync.env`, отключив тот же
-слушатель в старой службе через `deploy/autovpnallowip.service.d/98-rust-sync.conf`.
+и `VPN_PANEL_INTERNAL_SYNC_PORT` в `/etc/vpn-panel/dns-sync.env`.
 На этом адресе доступна только `/api/internal/smart-dns/clients`, требуется ключ
-проверок. Локальный шлюз использует порт 30139. Перед переключением сравните
-активные профили, правила и ревизию с ответом старой службы.
+проверок. Локальный шлюз использует порт 30139.
 
 Управление пользователями проверяется с синтетическими данными на схеме
 панели: `pg_virtualenv python3 tests/accounts_http.py target/release/bez-panel-server`.
@@ -43,8 +41,7 @@ Smart DNS: для отдельного LAN-адреса перенесите `VP
 Персональные установщики и активация обслуживаются отдельно.
 
 Ссылки для подключения (`/join/:code`, `/api/user/invite/:account`) появляются
-в кабинете с `BEZ_CLIENT_VERSION` 1.5.0. Таблицу `bez_invites` создаёт прежняя
-служба при запуске (`src/bez-invites.ts`): сначала обновляйте её.
+в кабинете с `BEZ_CLIENT_VERSION` 1.5.0. Таблицу `bez_invites` создаёт `src/startup.sql`.
 «Войти через сайт» в клиенте открывает `/connect`: человек входит на сайте, и
 страница отдаёт клиенту на том же компьютере такую же ссылку. В nginx адрес
 `/connect` ведёт сюда же, вместе с `/join/`.
@@ -52,36 +49,52 @@ Smart DNS: для отдельного LAN-адреса перенесите `VP
 Это отдельный процесс, не десктопный `bez serve`. По умолчанию ничего не
 запускается. Для проверки передайте каталог тестовых ресурсов, порт и внешний
 базовый URL как аргументы запуска; процесс слушает только IPv4 loopback (порт 0
-выбирает свободный порт). Подключения
-к действующему сервису, БД и контроллерам нет.
+выбирает свободный порт).
 
-Подключённые контракты: открытый `GET/HEAD /geo/:name` из
-`src/macos-api.ts` и страницы `GET /` и `GET /install` из `src/server.ts`.
-Закрытые маршруты (в том числе `/install/bez/version`)
-не регистрируются. Проверяем ответ настоящего Fastify через `inject` и
-ответ Rust Router через `oneshot` на одной фикстуре. Это не переключение
-действующего сервера или политики VPN; тестовые данные синтетические.
-Страница установки валидирует базовый URL до привязки порта и использует
-только неизменяемый HTML из этой конфигурации, не `Host`, `X-Forwarded-Host`
-или параметры запроса. Она не выдаёт токены и не запускает команды.
+Порядок серверов, группы сайтов и приветствия служба собирает из
+`VPN_PANEL_INFRA_CONFIG`, `config/client-groups.json` и `config/greetings.json`.
 
-Решения о допустимом имени, статусе и заголовках не читают диск, сеть или
-часы. Файловый адаптер получает один из пяти известных идентификаторов.
-Защиты кандидата: только обычный файл в доверенном каталоге, не больше 64 МиБ,
-тайм-аут 3 с. Старый адаптер не накладывает этих ограничений; перед будущим
-переключением нужно сверить размер, происхождение и формат поставляемых файлов
-и подтвердить, что они не зависят от символических ссылок.
+## Native contract checks
 
-Оставшийся контракт Fastify: скрипты и загрузки установки, авторизация и
-аккаунты, выдача клиентских настроек и подписок, управление и запись в
-PostgreSQL, телеметрия, внутренний SmartDNS sync и админские операции. Каждый
-маршрут переносится с проверкой статуса, тела, заголовков, ошибок и прежней
-авторизации. Применение нового HTTP-процесса допускается только после явного
-переключения схемы запуска и проверки штатного пути с откатом.
+From this crate, run `cargo test --locked --features subscription-pg-sqlx --tests`
+and `bash tests/runtime_matrix.sh`. Use the SQLx feature for the server binary.
+The matrix runs each Python HTTP suite in a fresh PostgreSQL 18 cluster, then
+runs the router HTTP test with fake SSH. It needs Bash, Python 3, curl, PostgreSQL
+18 server and client tools, `pg_config` for 18, and Debian's `pg_virtualenv`.
+Keep the repository configuration and test assets available. No Node installation,
+server source from the retired backend, live credentials or shared database is required.
 
-Порядок серверов, группы сайтов и приветствия служба собирает сама: из файла
-`VPN_PANEL_INFRA_CONFIG`, того же, что у прежней панели, и из `config/client-groups.json`
-и `config/greetings.json` в репозитории. Готовить для этого файлы не нужно.
+`tests/routes.txt` records the 143 public method/path pairs. The private listener
+must reject unrelated routes and require a bearer key for SmartDNS sync.
+`tests/http_fixture.py` loads native startup and endpoint audit SQL; accounts
+and deployment also load `src/telemetry_migration.sql`. Session tests cover
+invalid credentials, cookie attributes and logout. Account tests verify writes,
+revocation and subscription formats. See [the matrix](tests/runtime_matrix.md).
 
-Сверка с прежней панелью на пробной базе, все форматы подписки и настройки клиентов:
-`BEZ_PANEL_BINARY=rust/bez-panel-server/target/release/bez-panel-server npx tsx --test tests/panel-parity.test.ts`.
+Synthetic expectations are independent of the server under test. `page-contract.json`
+records SHA-256 of the landing, login and installation HTML at c58db685, including
+escaped errors and configured URL variants. Account and subscription JSON fixtures
+cover rendered content and ordered effects. Review changed responses before updating
+these fixtures. The separate LAN dry-run uses `jq` and `lan44-contract.json`.
+
+## Admin deployment root
+
+At production cutover, set the following environment variable for
+`bez-panel-server.service`, whose working directory is `/`.
+
+```ini
+VPN_PANEL_DEPLOY_ROOT=/home/vpnuser/apps/vpn-panel
+```
+
+The value must be an absolute path. The server rejects relative or empty
+values at startup. Local runs can omit the variable to use the server's
+working directory.
+
+`POST /api/admin/deploy/:target` runs `scripts/deploy-all.sh` with Bash
+from this root. `GET /api/admin/deploy/status` reads
+`logs/deploy/deploy.log` under the same root. The script still requires
+npm and tsx for configuration generation, including dry runs.
+
+Run `pg_virtualenv python3 tests/admin_deploy_http.py target/debug/bez-panel-server`
+with a debug build using `subscription-pg-sqlx` to exercise both endpoints
+against a disposable database and a fake script.

@@ -4,7 +4,6 @@ l=$(realpath "${1:?pass an existing private HDD .tmp directory for fixture logs}
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 fixtures="$repo/rust/bez-panel-server/tests/disposable_pg"
 case "$l" in /mnt/seagate-exos-6tb/gptadmin-mcp-qa-20261209/.tmp/*) ;; *) echo "Use an isolated HDD project .tmp directory"; exit 2;; esac
-pkg=$(realpath "${VPN_PANEL_TEST_PACKAGE:?pass the package.json of existing Node dependencies}")
 test "$(id -un)" = vpnuser
 expected=${VPN_PANEL_TEST_EXPECTED_SHA:-}
 if [[ ! "$expected" =~ ^[0-9a-f]{40}$ ]]; then
@@ -55,8 +54,6 @@ test -S "$sock/.s.PGSQL.$port"
 pg() { env -i HOME="$p/home" LANG=C PATH=/usr/bin:/bin "$PGB/psql" -X -w -q -v ON_ERROR_STOP=1 -h "$sock" -p "$port" -U fixture_owner -d postgres "$@"; }
 test "$(pg -Atc 'show listen_addresses')" = ""
 pg -f "$fixtures/seed.sql" > "$l/pg-seed-first.log" 2>&1
-env -i HOME="$p/home" LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin timeout -k 1s 10s node "$fixtures/fastify_gate.mjs" "$l" "$sock" "$port" "$repo" "$pkg" | tee "$l/pg-fastify.log"
-pg -f "$fixtures/seed.sql" > "$l/pg-seed-second.log" 2>&1
 env -i HOME="$p/home" LANG=C.UTF-8 PATH=/usr/bin:/bin timeout -k 1s 12s "$p/pg-rust" "$l" "$sock" "$port" | tee "$l/pg-rust.log"
 cleanup
 trap - EXIT

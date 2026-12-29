@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install one existing VPN Panel client's three regional relay assignments.
 
-The canonical Xray config must come from write-xray-relay-config.ts after the
+The canonical Xray config must come from bp-relays write:xray-relay-config after the
 ordinary VPN Panel account/assignment operation. This helper changes only the
 selected client's entries, leaving all existing runtime routes and users intact.
 """

@@ -11,7 +11,6 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import fastify from "fastify";
 const expected = JSON.parse(process.env.VPN_PANEL_TEST_CONTROL_CIDRS);
 const directory = process.env.VPN_PANEL_TEST_DIRECTORY;
 const { BEZ_CONTROL_DIRECT_CIDRS, BEZ_CONTROL_DIRECT_CIDR } = await import("./src/routing-rules.ts");
@@ -19,7 +18,6 @@ const { macosXraySubscription } = await import("./src/subscriptions.ts");
 const { normalizeSmartDnsPolicy } = await import("./src/smart-dns-policy.ts");
 const { routingRulesEditor } = await import("./src/routing-rules-editor.ts");
 const { bezMacInstallerScript } = await import("./src/macos-installer.ts");
-const { registerMacosRoutes } = await import("./src/macos-api.ts");
 assert.deepEqual(BEZ_CONTROL_DIRECT_CIDRS, expected);
 assert.equal(BEZ_CONTROL_DIRECT_CIDR, expected[0] ?? "");
 
@@ -71,20 +69,6 @@ writeFileSync(join(directory, "endpoint"), "auto");
 execFileSync("python3", ["materialize.py", "base", "heal", "custom", "endpoint", "29111", "0", "active"], { cwd: directory });
 checkControlRules(JSON.parse(readFileSync(join(directory, "active"), "utf8")).routing.rules);
 
-const pool = { async query(sql) {
-  if (sql.includes("from subscription_tokens")) return { rows: [{
-    account_id: "1", client_id: "2", display_name: bundle.displayName, login: bundle.login,
-    xray_uuid: uuid, token: bundle.token,
-  }] };
-  return { rows: [endpoint] };
-} };
-const app = fastify();
-registerMacosRoutes(app, { baseUrl: "https://panel.config.example", pool, secure, loadPolicy: async () => policy });
-try {
-  const response = await app.inject({ method: "GET", url: "/api/user/client-policy", headers: { authorization: "Bearer " + bundle.token } });
-  assert.equal(response.statusCode, 200);
-  assert.deepEqual(JSON.parse(response.body).protectedDirectCidrs, expected);
-} finally { await app.close(); }
 console.log("configured-control-routing-ok");
 `;
 

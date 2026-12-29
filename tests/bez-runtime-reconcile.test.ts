@@ -57,7 +57,7 @@ test("endpoint-report migration keeps account and installation identity and acce
 });
 
 test("persistent owner stop blocks start, reload and scope rebuild, including unknown running state", async () => {
-  const source = await readFile(new URL("../src/router-desync.ts", import.meta.url), "utf8");
+  const source = await readFile(new URL("./fixtures/router-owner-stop.ts", import.meta.url), "utf8");
   const ast = ts.createSourceFile("router-desync.ts", source, ts.ScriptTarget.ES2022, true);
   const names = ["ownerDisabledDesync", "rebuildScopeSet", "runRouterDesyncAction"];
   const declarations = ast.statements.filter((node): node is ts.FunctionDeclaration =>

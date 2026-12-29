@@ -53,7 +53,6 @@ test("release verifies source, version and inventory and rejects a stale module-
   await writeFile(path.join(fixture, "deploy/policy.json"), '{"preferredCountry":"auto"}\n');
   await writeFile(path.join(fixture, "dist/openai-lan-policy.js"),
     'import {readFileSync} from "node:fs"; const p=JSON.parse(readFileSync(new URL("../deploy/policy.json",import.meta.url),"utf8")); if(p.preferredCountry!=="auto") throw new Error("invalid canonical policy");\n');
-  await writeFile(path.join(fixture, "dist/server.js"), 'import "./openai-lan-policy.js";\n');
   await writeFile(path.join(fixture, "dist/macos-installer.js"), "export {};\n");
   await writeFile(path.join(fixture, "dist/windows-installer.js"), "export {};\n");
   const commit = "a".repeat(40);
@@ -67,6 +66,11 @@ test("release verifies source, version and inventory and rejects a stale module-
   };
   await receipt();
   assert.equal((await verifyRelease(fixture, { expectedCommit: commit })).version, "1.2.0");
+  await writeFile(path.join(fixture, "dist/server.js"), 'import "./openai-lan-policy.js";\n');
+  await receipt();
+  assert.equal((await verifyRelease(fixture, { expectedCommit: commit })).version, "1.2.0", "legacy releases with server.js remain valid");
+  await rm(path.join(fixture, "dist/server.js"));
+  await receipt();
   await assert.rejects(verifyRelease(fixture, { expectedCommit: "b".repeat(40) }), /source commit mismatch/);
   await writeFile(path.join(fixture, "dist/unlisted.js"), "export {};\n");
   await assert.rejects(verifyRelease(fixture), /inventory mismatch/);
@@ -82,6 +86,11 @@ test("release verifies source, version and inventory and rejects a stale module-
   await receipt();
   await assert.rejects(verifyRelease(fixture), /version differs/);
   await writeFile(path.join(fixture, "dist/bez-version.js"), 'export const BEZ_CLIENT_VERSION = "1.2.0";\n');
+  await receipt();
+  await rm(path.join(fixture, "dist/windows-installer.js"));
+  await receipt();
+  await assert.rejects(verifyRelease(fixture), /preflight failed/);
+  await writeFile(path.join(fixture, "dist/windows-installer.js"), "export {};\n");
   await receipt();
   const live = await mkdtemp(path.join(root, ".tmp/bez-runtime-test-"));
   t.after(() => rm(live, { recursive: true, force: true }));
@@ -134,7 +143,7 @@ test("runtime bindings serialize SmartDNS across physical releases without shari
     await mkdir(path.join(release, "dist"), { recursive: true });
     await writeFile(path.join(release, "package.json"), '{"type":"module"}');
     await writeFile(path.join(release, "dist/bez-version.js"), 'export const BEZ_CLIENT_VERSION = "1.2.0";\n');
-    for (const name of ["server", "openai-lan-policy", "macos-installer", "windows-installer"]) {
+    for (const name of ["openai-lan-policy", "macos-installer", "windows-installer"]) {
       await writeFile(path.join(release, "dist/" + name + ".js"), "export {};\n");
     }
     await writeFile(path.join(release, MANIFEST_NAME), JSON.stringify({

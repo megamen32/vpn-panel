@@ -1,3 +1,5 @@
+> Historical migration notes. For current ownership, startup and tests see [README](README.md).
+
 # Plain subscription GET staging contract
 
 The production route remains in Fastify. The Rust service is a reusable

@@ -359,7 +359,11 @@ fn config(
         }
         balancers.push(balancer("bez-all", auto, None));
     }
-    rules.push(json!({"type":"field","network":"tcp,udp","balancerTag":main}));
+    rules.push(if smart {
+        json!({"type":"field","network":"tcp,udp","outboundTag":"direct"})
+    } else {
+        json!({"type":"field","network":"tcp,udp","balancerTag":main})
+    });
     let outputs = pairs
         .into_iter()
         .map(|(_, o)| o)

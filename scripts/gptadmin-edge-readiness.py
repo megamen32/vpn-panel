@@ -13,8 +13,8 @@ from operator_config import text as operator_text, value as operator_value
 SOURCE100 = operator_text("gptadminEdge.source100Id", "00000000000000000000000000000001", env="GPTADMIN_EDGE_SOURCE100_ID", required=True)
 WRITER44 = operator_text("gptadminEdge.writer44Id", "00000000000000000000000000000002", env="GPTADMIN_EDGE_WRITER44_ID", required=True)
 READER44 = operator_text("gptadminEdge.reader44Id", "00000000000000000000000000000003", env="GPTADMIN_EDGE_READER44_ID", required=True)
-READER88 = operator_text("gptadminEdge.reader88Id", "00000000000000000000000000000004", env="GPTADMIN_EDGE_READER88_ID", required=True)
-PUBLIC_ORIGIN = operator_text("gptadminEdge.publicOrigin", "https://mcp.example.com",
+READER88 = operator_text("gptadminEdge.reader88Id", env="GPTADMIN_EDGE_READER88_ID", required=True)
+PUBLIC_ORIGIN = operator_text("gptadminEdge.publicOrigin",
                               env="GPTADMIN_EDGE_PUBLIC_ORIGIN", required=True)
 
 

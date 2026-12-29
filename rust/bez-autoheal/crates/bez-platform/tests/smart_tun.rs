@@ -82,6 +82,20 @@ fn packets() {
     ] {
         let (bytes, _, routes) = prepare_smart_tun(&input, "eth0", &json!([current]), &[]).unwrap();
         let mut config: Value = serde_json::from_slice(&bytes).unwrap();
+        let snapshot = std::env::current_exe()
+            .unwrap()
+            .with_extension(format!("slots-{}", std::process::id()));
+        let bridge = bez_platform::adapters::macos_xray::forward::bind(
+            &mut config,
+            &json!({"rules":[["proxy",["claude.ai"],[]]]}),
+            snapshot.clone(),
+        )
+        .unwrap();
+        let worker = std::thread::spawn(move || {
+            for _ in 0..5 {
+                bridge.accept_once().unwrap();
+            }
+        });
         config["inbounds"][1]["settings"]["name"] = json!("tun7");
         // Model the selected-name resolver separately from the transport under test.
         config["dns"] =
@@ -135,6 +149,22 @@ fn packets() {
             std::net::Ipv4Addr::from(<[u8; 4]>::try_from(&buf[n - 4..n]).unwrap()).to_string()
         };
         let selected = resolve("claude.ai");
+        std::fs::write(&snapshot, r#"["nested.site.claude.ai","stale.example"]"#).unwrap();
+        for slot in [1, 2, 3] {
+            ip(&format!("route add 198.18.0.{slot}/32 dev tun7"));
+        }
+        for slot in [2, 3] {
+            let mut client = TcpStream::connect(format!("198.18.0.{slot}:443")).unwrap();
+            client.write_all(b"opaque").unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            match client.read(&mut [0]) {
+                Ok(0) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+                other => panic!("{other:?}"),
+            }
+        }
         assert_eq!(selected, "203.0.113.1");
         let ordinary = resolve("connectivitycheck.gstatic.com");
         assert_eq!(ordinary, "8.8.8.8");
@@ -148,6 +178,7 @@ fn packets() {
             (current, 443, 1),
             (current, 3478, 0),
             (selected.as_str(), 80, 1),
+            ("198.18.0.1", 443, 1),
         ] {
             let mut stream = TcpStream::connect((host, port)).unwrap();
             stream
@@ -167,6 +198,31 @@ fn packets() {
                 .unwrap();
             assert_eq!(buf[0], if port == 80 { b'G' } else { b'o' });
         }
+        // Real TLS ClientHello on the shared address, including the SNI extension.
+        let mut tls = Command::new("openssl")
+            .args([
+                "s_client",
+                "-connect",
+                "203.0.113.1:443",
+                "-servername",
+                "claude.ai",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut header = [0; 3];
+        sinks[1]
+            .0
+            .accept()
+            .unwrap()
+            .0
+            .read_exact(&mut header)
+            .unwrap();
+        assert_eq!(header[..2], [22, 3]);
+        tls.kill().unwrap();
+        tls.wait().unwrap();
         for (port, target) in [(3478, 1), (443, 0)] {
             let udp = UdpSocket::bind("0.0.0.0:0").unwrap();
             udp.send_to(b"ice", (current, port)).unwrap();
@@ -174,6 +230,8 @@ fn packets() {
             sinks[target].1.recv_from(&mut buf).unwrap();
             assert_eq!(&buf, b"ice");
         }
+        worker.join().unwrap();
+        std::fs::remove_file(snapshot).unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
     }

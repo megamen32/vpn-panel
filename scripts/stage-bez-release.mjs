@@ -54,6 +54,8 @@ export async function stageRelease({ commit, out, root = projectRoot, envFile, i
     execFileSync(process.execPath, [path.join(stage, "scripts/build.mjs")], {
       cwd: stage, stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
     });
+    // The Rust service is the live backend; keep legacy Node server code out of new releases.
+    await rm(path.join(stage, "dist/server.js"), { force: true });
     const version = await compiledVersion(stage);
     preflightModules(stage, { envFile });
     if (installers) await requireUpdateKey(stage,version);

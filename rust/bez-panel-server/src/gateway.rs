@@ -56,7 +56,11 @@ pub(super) async fn request(
     .await
     .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
 }
-async fn gateway(method: Method, query: &str, body: Option<Value>) -> Result<Value, StatusCode> {
+pub(super) async fn gateway(
+    method: Method,
+    query: &str,
+    body: Option<Value>,
+) -> Result<Value, StatusCode> {
     let base = std::env::var("SMART_DNS_URL").unwrap_or_else(|_| "http://127.0.0.1:8053".into());
     let token = std::env::var("SMART_DNS_TOKEN")
         .ok()

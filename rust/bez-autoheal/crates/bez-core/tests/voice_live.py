@@ -4,6 +4,7 @@ import socks
 
 config = json.loads(sys.argv[1])
 tunnel = os.getenv('VOICE_TUN')
+native = tunnel == 'native-xray'
 if tunnel and '--isolated' not in sys.argv:
     os.environ['VOICE_ORIGINAL_NET'] = os.readlink('/proc/self/ns/net')
     os.execvp('unshare',['unshare','-Urn',sys.executable,*sys.argv,'--isolated'])
@@ -61,7 +62,19 @@ with subprocess.Popen(['xray','run','-config','stdin:'],stdin=subprocess.PIPE) a
                 time.sleep(.02)
         peer = sinks['sticky'][0].accept()[0]
         peer.settimeout(2)
-        if tunnel:
+        if native:
+            fixture = json.loads(sys.argv[2])
+            fixture['outbounds'][-1]['settings']['servers'][0]['port'] = config['inbounds'][1]['port']
+            box = subprocess.Popen(['xray','run','-config','stdin:'],stdin=subprocess.PIPE)
+            box.stdin.write(json.dumps(fixture).encode())
+            box.stdin.close()
+            for _ in range(100):
+                assert box.poll() is None
+                if 'utun17' in ip('link'): break
+                time.sleep(.02)
+            ip('addr','add','172.31.255.245/32','dev','utun17')
+            ip('link','set','utun17','up')
+        elif tunnel:
             dns = json.loads(sys.argv[2])
             tun = dns['inbounds'][2]
             tun['interface_name'] = 'media'
@@ -78,14 +91,15 @@ with subprocess.Popen(['xray','run','-config','stdin:'],stdin=subprocess.PIPE) a
                 if 'media' in ip('link'): break
                 time.sleep(.02)
         previous = None
-        for address in ('8.8.4.4','1.1.1.1'):
+        for address in ('8.8.4.4','9.9.9.9'):
             start = time.monotonic()
             if tunnel:
                 assert 'dev physical' in ip('route','get',address)
-                ip('route','add',address+'/32','dev','media')
-                assert 'dev media' in ip('route','get',address)
+                device = 'utun17' if native else 'media'
+                ip('route','add',address+'/32','dev',device)
+                assert 'dev '+device in ip('route','get',address)
                 if previous:
-                    ip('route','del',previous+'/32','dev','media')
+                    ip('route','del',previous+'/32','dev',device)
                     assert 'dev physical' in ip('route','get',previous)
                 previous = address
             with connect(0,socket.SOCK_DGRAM) as control:
@@ -114,6 +128,9 @@ with subprocess.Popen(['xray','run','-config','stdin:'],stdin=subprocess.PIPE) a
                     if not frame: assert time.monotonic()-start<10
                     time.sleep(max(0,start+(frame+1)*.02-time.monotonic()))
             print('801 bidirectional frames and signaling heartbeats passed')
+            if native:
+                assert box.poll() is None and process.poll() is None
+                assert all('sing-box' not in open('/proc/%s/comm'%p).read() for p in (box.pid,process.pid))
     finally:
         if box:
             box.terminate()
