@@ -69,6 +69,8 @@ change '"action":"dns","mode":"auto"'
 [[ -z $(main_network dns) ]] || fail "the network does not decide about DNS again: $(networks)"
 change '"action":"dns","mode":"smart"'
 [[ $(main_network dns):$(main_network dnsPort) == 127.0.0.1:28153 ]] || fail "Smart DNS is not there: $(networks)"
+say "The packaged DNS transport accepts AD/CD, with or without EDNS"
+sudo cat "$system/smart-dns.json" | python3 "$(dirname "$0")/test-macos-dns-wire.py" "$system/runtime/sing-box" || fail "packaged DNS wire contract"
 change '"action":"dns","mode":"restore"'
 [[ -z $(main_network dns) ]] || fail "Smart DNS does not go away: $(networks)"
 [[ -z $own_dns ]] || change "\"action\":\"dns\",\"mode\":\"custom\",\"addresses\":[\"${own_dns//,/\",\"}\"]"
