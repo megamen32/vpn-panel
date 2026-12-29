@@ -25,8 +25,10 @@ IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w]|\.\d)")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)")
 PRIVATE = tuple(map(ipaddress.ip_network, (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")))
-# 10.0.0.x is the textbook network; the others are this repository's examples.
-EXAMPLES = tuple(map(ipaddress.ip_network, ("10.0.0.0/24", "10.77.0.0/16", "100.64.77.0/24")))
+# 10.0.0.x is the textbook network, 172.19.0.x the virtual card of the tunnel, the
+# same on every computer; the others are this repository's examples.
+EXAMPLES = tuple(map(ipaddress.ip_network, (
+    "10.0.0.0/24", "10.77.0.0/16", "100.64.77.0/24", "172.19.0.0/29")))
 
 
 def git(*args):

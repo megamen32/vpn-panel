@@ -14,8 +14,17 @@ const LARGEST_FILE: u64 = 256 * 1024 * 1024;
 pub const PROGRAMS: [&str; 4] = ["bez", "bez-tray", "bez-native-xray", "bez-native-dns"];
 /// The engine and the lists it reads.
 pub const ENGINE: [&str; 3] = ["xray", "geoip.dat", "geosite.dat"];
-/// Carries the full VPN where the system needs it.
+/// Speaks to servers that Xray cannot reach, and carries the full VPN on the
+/// Mac.
 pub const TUNNEL: &str = "sing-box";
+/// Which file of the version carries the tunnel for the administrator's part.
+pub fn carrier(platform: &str) -> &'static str {
+    if is_mac(platform) {
+        TUNNEL
+    } else {
+        "xray"
+    }
+}
 /// Sets up the administrator's part of the Mac.
 pub const MAC_SYSTEM: &str = "bez-setup-root";
 /// The whole installer of the Mac. Clients of 1.5 leave it alone; 1.4.5 opens

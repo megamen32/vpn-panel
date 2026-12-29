@@ -511,6 +511,21 @@ fn process_snapshot(handle: Handle, pid: u32) -> Result<ProcessRecord> {
         created: (u64::from(creation.high) << 32) | u64::from(creation.low),
     })
 }
+/// `None` for a process that has ended. One that is just ending refuses to say
+/// what it is, and also refuses to be ended once more.
+fn living_snapshot(handle: Handle, pid: u32) -> Result<Option<ProcessRecord>> {
+    if has_ended(handle, 0) {
+        return Ok(None);
+    }
+    match process_snapshot(handle, pid) {
+        Ok(record) => Ok(Some(record)),
+        Err(_) if has_ended(handle, 1000) => Ok(None),
+        Err(reason) => Err(reason),
+    }
+}
+fn has_ended(handle: Handle, milliseconds: u32) -> bool {
+    unsafe { WaitForSingleObject(handle, milliseconds) == 0 }
+}
 fn same_path(left: &Path, right: &Path) -> bool {
     let normalize = |p: &Path| {
         p.to_string_lossy()
@@ -537,10 +552,9 @@ fn process(record: &ProcessRecord, terminate: bool) -> Result<Option<OwnedHandle
         };
     }
     let handle = OwnedHandle(handle);
-    if unsafe { WaitForSingleObject(handle.0, 0) } != 258 {
+    let Some(observed) = living_snapshot(handle.0, record.pid)? else {
         return Ok(None);
-    }
-    let observed = process_snapshot(handle.0, record.pid)?;
+    };
     if observed.created != record.created || !same_path(&observed.executable, &record.executable) {
         return Ok(None);
     }
@@ -681,10 +695,9 @@ pub fn managed_child(root: &Path, label: &str, pid: u32, executable: &Path) -> R
         return Ok(false);
     }
     let handle = OwnedHandle(handle);
-    if unsafe { WaitForSingleObject(handle.0, 0) } != 258 {
+    let Some(child) = living_snapshot(handle.0, pid)? else {
         return Ok(false);
-    }
-    let child = process_snapshot(handle.0, pid)?;
+    };
     if child.created < parent.created
         || !same_path(
             &child.executable,
@@ -977,11 +990,13 @@ pub fn stop_job(root: &Path, label: &str) -> Result<()> {
     let _lock = lock_job(&path)?;
     if let Some(record) = record(&path)? {
         if let Some(handle) = process(&record, true)? {
-            if unsafe { TerminateProcess(handle.0, 0) } == 0 {
-                return Err(failure("stop managed job"));
-            }
-            if unsafe { WaitForSingleObject(handle.0, 5000) } != 0 {
-                return Err("managed job did not stop".into());
+            let asked = if unsafe { TerminateProcess(handle.0, 0) } == 0 {
+                Err(failure("stop managed job"))
+            } else {
+                Ok(())
+            };
+            if !has_ended(handle.0, 5000) {
+                return asked.and(Err("managed job did not stop".into()));
             }
         }
     }

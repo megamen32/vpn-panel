@@ -616,7 +616,8 @@ mod tests {
             let base = mixed(&root, &panel_base(&root).unwrap()).unwrap();
             let config = materialize(&root, &base, "smart", "auto-balanced").unwrap();
             let file = root.join("ready.json");
-            fs::write(&file, config.to_string()).unwrap();
+            let read = bez_domain::xray_settings::for_engine(config);
+            fs::write(&file, read.to_string()).unwrap();
             let result = std::process::Command::new(&engine)
                 .args(["run", "-test", "-config"])
                 .arg(&file)
