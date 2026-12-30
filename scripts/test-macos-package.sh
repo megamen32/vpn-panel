@@ -67,8 +67,18 @@ change '"action":"dns","mode":"custom","addresses":["1.1.1.1","8.8.8.8"]'
 [[ $(main_network dns) == 1.1.1.1,8.8.8.8 ]] || fail "the DNS by hand is not there: $(networks)"
 change '"action":"dns","mode":"auto"'
 [[ -z $(main_network dns) ]] || fail "the network does not decide about DNS again: $(networks)"
+health() { "$bez" smart-dns-health set "{\"grace\":$1}" >/dev/null || fail "the check of Smart DNS does not take its settings"; }
+# The first check begins with this pause, so it is long enough to be seen.
+health 10
 change '"action":"dns","mode":"smart"'
 [[ $(main_network dns):$(main_network dnsPort) == 127.0.0.1:28153 ]] || fail "Smart DNS is not there: $(networks)"
+# A check asks for up to a minute. Meanwhile Smart DNS can be turned off: its lock is free.
+check_label=system/com.bezrabotnyi.bezvpn-smart-dns.health
+check_runs() { sudo launchctl print "$check_label" | grep -q 'state = running'; }
+lock_is_free() { sudo /usr/bin/perl -e 'use Fcntl ":flock"; open(my $lock, "+<", shift) or exit 1; exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1)' "$system/smart-dns.lock"; }
+free_during_check() { sudo launchctl kickstart "$check_label" 2>/dev/null || true; sleep 2; check_runs && lock_is_free && check_runs; }
+soon 15 free_during_check || fail "a check of Smart DNS keeps its lock"
+health 2
 say "Smart DNS accepts AD/CD, with or without EDNS"
 python3 "$(dirname "$0")/test-macos-dns-wire.py" 28153 || fail "Smart DNS does not answer as it should"
 change '"action":"dns","mode":"restore"'

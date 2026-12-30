@@ -64,3 +64,23 @@ fn stop_interrupts_an_inflight_health_probe_before_the_network_timeout() {
         "STOP must interrupt the child while the DNS lock is held"
     );
 }
+
+#[test]
+fn a_long_check_leaves_the_lock_to_the_person() {
+    let path = std::env::temp_dir().join(format!("bez-native-dns-lock-{}", std::process::id()));
+    let lock = || {
+        let file = File::create(&path).unwrap();
+        let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        taken.then_some(file)
+    };
+    let held = lock().unwrap();
+    assert!(lock().is_none());
+    let (held, off) = health::without_lock(held, || lock().is_some(), lock).unwrap();
+    assert!(off, "Smart DNS can be turned off during the check");
+    assert!(lock().is_none(), "what follows from the check has the lock");
+    // The person's action is still running: nothing follows from the check.
+    let mut person = None;
+    let after = health::without_lock(held, || person = lock(), || None);
+    assert!(after.is_none() && person.is_some());
+    fs::remove_file(path).unwrap();
+}
