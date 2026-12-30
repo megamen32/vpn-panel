@@ -28,6 +28,18 @@ US_SELECTOR="panel-vusa-priority"
 FAST_SELECTOR="panel-vpn2-fast"
 SELECTORS={US_SELECTOR:(("us-regional",),(PANEL_RELAY_TAG,),("fi-regional","de-regional")),
            FAST_SELECTOR:(("fi-regional","de-regional","us-regional"),(PANEL_RELAY_TAG,))}
+# Claude refuses some countries and may lock an account seen there, so its sites
+# leave only through an exit whose country was seen and is admitted. The first
+# member lets nothing out and is the default: the route opens after a check.
+GUARDED_SITES=["anthropic.com","claude.ai","claude.com","claudeusercontent.com"]
+GUARDED_SELECTOR="claude-guarded"
+GUARDED_TIERS=(("fi-regional","de-regional","us-regional"),(PANEL_RELAY_TAG,))
+BLOCKED="claude-blocked"
+BLOCK_INBOUND="claude-block-in"
+BLOCK_PORT=19179
+PROBE_PREFIX="exit-probe-"
+# A private listener per exit: the way to see the country behind that exit.
+PROBE_PORTS={tag:BLOCK_PORT+1+index for index,tag in enumerate(tag for tier in GUARDED_TIERS for tag in tier)}
 PANEL_PUBLIC_HOST = operator_text("portableHaosIntel.panelPublicHost", "", env="BEZ_PORTABLE_PANEL_PUBLIC_HOST")
 PANEL_PUBLIC_PORT=443
 PANEL_PUBLIC_SNI = operator_text("portableHaosIntel.panelPublicSni", "", env="BEZ_PORTABLE_PANEL_PUBLIC_SNI")
@@ -79,13 +91,29 @@ TELEGRAM_DC_CIDRS = [
 ]
 
 
+def country_guard(names):
+    """The outbounds, inbounds and rules that guard Claude. Pure."""
+    exits=[tag for tier in GUARDED_TIERS for tag in tier if tag in names]
+    def listener(tag,port):
+        return {"type":"http","tag":tag,"listen":"127.0.0.1","listen_port":port}
+    return {
+      "outbounds":[{"type":"http","tag":BLOCKED,"server":"127.0.0.1","server_port":BLOCK_PORT},
+                   {"type":"selector","tag":GUARDED_SELECTOR,"outbounds":[BLOCKED]+exits,
+                    "default":BLOCKED,"interrupt_exist_connections":False}],
+      "inbounds":[listener(BLOCK_INBOUND,BLOCK_PORT)]+
+                 [listener(PROBE_PREFIX+tag,PROBE_PORTS[tag]) for tag in exits],
+      "rules":[{"inbound":[BLOCK_INBOUND],"action":"reject"}]+
+              [{"inbound":[PROBE_PREFIX+tag],"outbound":tag} for tag in exits]+
+              [{"domain_suffix":GUARDED_SITES,"outbound":GUARDED_SELECTOR}]}
+
+
 def render_singbox(src, policy, proxy_port=SINGBOX_HTTP_PORT, clash_port=9095,
                    lan_ip=LAN_IP, lan_proxy_port=LAN_PROXY_PORT):
     if any(type(port)!=int or not 1024<=port<=65535 for port in (proxy_port,clash_port)) or proxy_port==clash_port:
         raise ValueError("INVALID_PROXY_PORT")
     if not isinstance(src,dict) or not isinstance(src.get("outbounds"),list):
         raise ValueError("HAOS_TRANSPORT_NOT_AVAILABLE")
-    outbounds=copy.deepcopy([x for x in src["outbounds"] if x.get("tag") not in SELECTORS])
+    outbounds=copy.deepcopy([x for x in src["outbounds"] if x.get("tag") not in (*SELECTORS,GUARDED_SELECTOR,BLOCKED)])
     names=[x.get("tag") for x in outbounds]
     if len(set(names))!=len(names) or any(x not in names for x in ("world-auto","de-regional","us-regional","telegram-auto")):
         raise ValueError("HAOS_AUTO_GROUPS_INCOMPLETE")
@@ -123,6 +151,8 @@ def render_singbox(src, policy, proxy_port=SINGBOX_HTTP_PORT, clash_port=9095,
                               "outbounds":candidates,"default":candidates[0],
                               "interrupt_exist_connections":False})
         names.extend(SELECTORS)
+    guard=country_guard(names)
+    outbounds.extend(guard["outbounds"])
     selected=[]
     for row in rows:
         if not isinstance(row,dict) or "internalDns" not in row.get("conditions",[]):
@@ -160,13 +190,12 @@ def render_singbox(src, policy, proxy_port=SINGBOX_HTTP_PORT, clash_port=9095,
                   # назначения сохраняется — эквивалент TPROXY-ланы московского HAOS.
                   {"type":"tun","tag":"tg-tun",
                    "address":["172.19.0.1/30"],"mtu":1500,"stack":"gvisor",
-                   "auto_route":True,"route_address":TELEGRAM_DC_CIDRS}],
+                   "auto_route":True,"route_address":TELEGRAM_DC_CIDRS}]+guard["inbounds"],
       "outbounds":outbounds,
-      "route":{"rules":include+[{"ip_cidr":TELEGRAM_DC_CIDRS,
+      "route":{"rules":guard["rules"]+include+[{"ip_cidr":TELEGRAM_DC_CIDRS,
                                  "outbound":US_SELECTOR if US_SELECTOR in names else "world-auto"}],"final":FAST_SELECTOR if FAST_SELECTOR in names else "world-auto","auto_detect_interface":True},
     }
-    if vusa_required or (isinstance(src.get("experimental"),dict) and "clash_api" in src["experimental"]):
-        base["experimental"]={"clash_api":{"external_controller":"127.0.0.1:"+str(clash_port)}}
+    base["experimental"]={"clash_api":{"external_controller":"127.0.0.1:"+str(clash_port)}}
     return base
 
 def save(path,doc,permissions=0o600):

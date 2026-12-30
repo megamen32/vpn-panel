@@ -63,7 +63,7 @@ elif name in ("curl", "route-probe"):
         if "-X" in args:
             target = json.loads(args[args.index("-d") + 1])["name"]
             state_name = "telegram-state.json" if group == "telegram-route" else "regional-state.json"
-            reserved(root / (state_name + ".bez-plan.json"))
+            reserved(root / (state_name + ".bez-plan-2.json"))
             selected[group] = target
             selected_file.write_text(json.dumps(selected))
             record("select:" + group, target)
@@ -75,7 +75,9 @@ elif name in ("curl", "route-probe"):
         if name == "route-probe":
             print("unknown" if row["ok"] is None else "ok " + str(row["seconds"]) if row["ok"] else "err")
         elif row["ok"] is None: print("503 0")
-        elif row["ok"]: print("200 " + str(row["seconds"]))
+        elif row["ok"]:
+            if row.get("country", "FI"): print("fl=1\nloc=" + row.get("country", "FI") + "\nwarp=off")
+            print("200 " + str(row["seconds"]))
         else: print("000 0"); sys.exit(28)
 else: raise RuntimeError("unexpected fixture command")
 '''
@@ -159,14 +161,42 @@ class HaosEngineFixture(unittest.TestCase):
         self.invoke(APP / "telegram-tproxy-watchdog.sh", "12555", "--once")
         self.assertEqual(len(self.effects("policy-apply")), 1)
 
-    def test_regional_improvement_requires_second_round_telegram_stays_sticky(self):
+    def test_regional_improvement_requires_second_round(self):
+        self.facts["ports"]["3128"]["seconds"] = .29
+        self.facts["ports"]["3126"]["seconds"] = .1
+        self.invoke(APP / "route-health.sh")
+        self.invoke(APP / "route-health.sh")
+        self.assertEqual(self.effects("select:ai-route"), [])
         self.facts["ports"]["3128"]["seconds"] = .6
         self.facts["ports"]["3126"]["seconds"] = .1
         self.invoke(APP / "route-health.sh")
         self.assertEqual(self.effects("select:ai-route"), [])
         self.invoke(APP / "route-health.sh")
         self.assertEqual([x["target"] for x in self.effects("select:ai-route")], ["fi-regional"])
+        self.assertEqual([x["target"] for x in self.effects("select:telegram-route")], ["fi-regional"])
+
+    def test_ai_route_leaves_a_denied_country_and_blocks_without_an_admitted_one(self):
+        self.facts["ports"]["3128"]["country"] = "RU"
+        self.invoke(APP / "route-health.sh")
+        self.assertEqual([x["target"] for x in self.effects("select:ai-route")], ["fi-regional"])
         self.assertEqual(self.effects("select:telegram-route"), [])
+        self.facts["ports"]["3126"]["country"] = "RU"
+        self.invoke(APP / "route-health.sh")
+        self.assertEqual(self.effects("select:ai-route")[-1]["target"], "ai-blocked")
+        self.facts["ports"]["3128"]["country"] = "DE"
+        self.invoke(APP / "route-health.sh")
+        self.assertEqual([x["target"] for x in self.effects("select:ai-route")],
+                         ["fi-regional", "ai-blocked", "de-regional"])
+
+    def test_ai_route_opens_only_after_a_country_was_seen(self):
+        selected = self.root / "selected.json"
+        selected.write_text(json.dumps({"ai-route": "ai-blocked", "telegram-route": "de-regional"}))
+        for port in ("3126", "3128"): self.facts["ports"][port]["country"] = ""
+        self.invoke(APP / "route-health.sh")
+        self.assertEqual(self.effects("select:ai-route"), [])
+        self.facts["ports"]["3126"]["country"] = "FI"
+        self.invoke(APP / "route-health.sh")
+        self.assertEqual([x["target"] for x in self.effects("select:ai-route")], ["fi-regional"])
 
     def test_tproxy_state_failure_and_unavailable_engine_keep_loop_successful(self):
         self.facts["policy_rc"] = 1

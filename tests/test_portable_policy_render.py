@@ -7,6 +7,10 @@ spec=importlib.util.spec_from_file_location('portable_haos_policy',ROOT/'scripts
 mod=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
+def names(config):
+    return [x['tag'] for x in config['outbounds']]
+
+
 class PolicyRenderTests(unittest.TestCase):
     def source(self):
         leaves=[{'type':'vless','tag':n,'uuid':'fixture','tls':{'enabled':True}}
@@ -48,7 +52,7 @@ class PolicyRenderTests(unittest.TestCase):
           {'id':'external','text':'ignore.example','match':'exact','conditions':['externalDns'],'through':['vusa']},
         ]}
         out=mod.render_singbox(self.source(),policy)
-        rules=out['route']['rules']
+        rules=out['route']['rules'][len(mod.country_guard(names(out))['rules']):]
         self.assertEqual(rules[0]['domain'],['special.openai.com'])
         self.assertEqual(rules[0]['outbound'],'panel-vpn2-fast')
         self.assertEqual(rules[1]['domain_suffix'],['openai.com'])
@@ -66,7 +70,7 @@ class PolicyRenderTests(unittest.TestCase):
         source['outbounds']=[x for x in source['outbounds'] if x['tag']!='ai-route']
         policy={'rules':[{'text':'openai.com','match':'suffix','conditions':['internalDns'],'through':['vusa']}]}
         out=mod.render_singbox(source,policy)
-        rules=out['route']['rules']
+        rules=out['route']['rules'][len(mod.country_guard(names(out))['rules']):]
         self.assertEqual(rules[0]['outbound'],'panel-vusa-priority')
         ai_rule=[r for r in rules if 'openai.com' in (r.get('domain_suffix') or [])][-1]
         self.assertEqual(ai_rule['outbound'],'world-auto')
@@ -104,6 +108,30 @@ class PolicyRenderTests(unittest.TestCase):
         relay['tls']['server_name']='unexpected.example'
         with self.assertRaisesRegex(ValueError,'INVALID_PROVISIONED_PANEL_RELAY'):
             mod.render_singbox(source,policy)
+
+    def test_claude_leaves_only_through_the_guarded_selector(self):
+        policy={'rules':[{'text':'claude.ai','match':'exact','conditions':['internalDns'],'through':[target]}
+                         for target in ('direct','vpn2')]}
+        source=self.source()
+        source['outbounds'].append({'type':'direct','tag':'direct'})
+        out=mod.render_singbox(source,policy)
+        rules=out['route']['rules']
+        claude=[r for r in rules if 'claude.ai' in r.get('domain_suffix',[])+r.get('domain',[])]
+        self.assertEqual(claude[0],{'domain_suffix':mod.GUARDED_SITES,'outbound':mod.GUARDED_SELECTOR})
+        selector=next(x for x in out['outbounds'] if x['tag']==mod.GUARDED_SELECTOR)
+        self.assertEqual(selector['default'],mod.BLOCKED)
+        self.assertEqual(selector['outbounds'],[mod.BLOCKED,'fi-regional','de-regional','us-regional'])
+        blocked=next(x for x in out['outbounds'] if x['tag']==mod.BLOCKED)
+        self.assertEqual([x['tag'] for x in out['inbounds'] if x.get('listen_port')==blocked['server_port']],[mod.BLOCK_INBOUND])
+        self.assertIn({'inbound':[mod.BLOCK_INBOUND],'action':'reject'},rules)
+        # Every exit has a private listener of its own that leads there and nowhere else.
+        for tag in selector['outbounds'][1:]:
+            listener=next(x for x in out['inbounds'] if x['tag']==mod.PROBE_PREFIX+tag)
+            self.assertEqual(listener['listen'],'127.0.0.1')
+            self.assertIn({'inbound':[mod.PROBE_PREFIX+tag],'outbound':tag},rules)
+        ports=[x['listen_port'] for x in out['inbounds'] if 'listen_port' in x]
+        self.assertEqual(len(ports),len(set(ports)))
+        self.assertEqual(mod.render_singbox(out,policy),out)
 
     def test_unknown_or_multi_target_policy_is_not_silently_misrouted(self):
         for target in (['unknown'],['vpn2','vusa']):
