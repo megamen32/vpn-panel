@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# REMOVE_AFTER(2027-03-30): with src/lan-smart-edge.ts, deploy/server-44/xray-lan-edge
+# and the callers in deploy-all.sh and the panel. The service is switched off;
+# the Smart Edge of the HAOS add-on and its standby in k3s replace it.
 set -euo pipefail
 
 panel_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -7,6 +7,7 @@ use crate::browser_recovery::{
 };
 use bez_platform::policy::site_rules::{SiteHost, SiteRoute};
 
+mod offer;
 pub(super) mod site;
 #[cfg(unix)]
 mod voice;
@@ -216,6 +217,7 @@ pub(super) fn request(action: &Action) -> Reply {
             Action::Voice(_) => Ok(Reply::new(Status::Unsupported)),
             Action::Site { host, choice } => site::apply(&root, host, *choice),
             Action::Sites { hosts, choice } => site::apply_all(&root, hosts, *choice),
+            Action::Stalled(names) => offer::offers(&root, names),
             Action::Status { browser_ingress } => {
                 if configuration::heal_transaction_pending(&root) {
                     let Some(_lock) = RuntimeLock::try_acquire(&root)? else {

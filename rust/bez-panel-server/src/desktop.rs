@@ -25,6 +25,8 @@ pub(super) fn routes() -> Router<Arc<Context>> {
             post(shared_policy::share).delete(shared_policy::withdraw),
         )
         .route("/api/user/shared-policy/:id", get(shared_policy::read))
+        // REMOVE_AFTER(2027-12-31): the three macos-* addresses, together with the
+        // last client of 1.4; client-policy and client-xray-config replace them.
         .route("/api/user/macos-config", get(read))
         .route("/api/user/macos-policy", get(read))
         .route("/api/user/client-xray-config", get(read))

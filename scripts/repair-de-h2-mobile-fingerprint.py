@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# REMOVE_AFTER(2027-03-30): a one-time repair of October 2026. Nothing replaces it.
 """Change only the DE direct H2 client fingerprint after the 4G Chrome/Firefox ABA.
 
 Uses the existing protected secure config. No UUID/token is accepted or printed.

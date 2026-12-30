@@ -1,5 +1,8 @@
 import { LIMITS } from './core.js';
 
+/** The client asks the names directly and then through the VPN. */
+const STALLED_MS = 25_000;
+
 /** Injectable native-port lifetime adapter. A UI deadline cannot kill a repair. */
 export function createNativeTransport(io) {
   let activeRepairs = 0;
@@ -32,7 +35,7 @@ export function createNativeTransport(io) {
           } else {
             finish(true);
           }
-        }, repair ? LIMITS.jobMs : request.choice ? LIMITS.choiceMs : 10_000);
+        }, repair ? LIMITS.jobMs : request.choice ? LIMITS.choiceMs : request.op === 'stalled' ? STALLED_MS : 10_000);
         port = io.connect();
         port.onMessage.addListener(reply => finish(false, reply));
         port.onDisconnect.addListener(() => {

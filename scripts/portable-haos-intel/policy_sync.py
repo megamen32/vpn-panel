@@ -142,6 +142,20 @@ def measure(probe,names):
         return dict(zip(names,pool.map(probe,names)))
 
 
+def first_exits(groups):
+    """The exits that serve while they can, without the reserves. Pure."""
+    return {name for selector,names in groups.items() if selector in SELECTORS
+            for name in names if name in SELECTORS[selector][0]}
+
+
+def wait_exits(names,seconds=20,pause=2):
+    """Until every exit answers. Right after a start the first connections are
+    often refused; judged by those, a selector would go to its slow reserve."""
+    until=time.monotonic()+seconds
+    while not all(measure(proxy_delay,names).values()) and time.monotonic()<until:
+        time.sleep(pause)
+
+
 def choose_exits(groups):
     """Measure every exit once and answer for each selector of the runtime."""
     guarded=groups.get(render_configs.GUARDED_SELECTOR,[])
@@ -254,6 +268,7 @@ def sync_once():
                     restart()
                     if groups:
                         wait_selector_ready()
+                        wait_exits(first_exits(groups))
                         chosen=choose_exits(groups)
                         use_exits(chosen)
                     if not proxy_ready():raise RuntimeError('POST_RESTART_CANARY_FAILED')
