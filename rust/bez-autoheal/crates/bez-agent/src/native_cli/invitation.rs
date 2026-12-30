@@ -1,6 +1,6 @@
 //! Signs this computer in with an invitation of the site.
 use super::configuration::{
-    change_profile, follow, following, policy_sync, set_country, SavedFiles,
+    change_profile, follow, following, following_status, policy_sync, set_country, SavedFiles,
 };
 use super::*;
 use bez_platform::policy::exit_country::ExitCountry;
@@ -155,8 +155,9 @@ fn enter(
     if same && root.join("config.json").exists() {
         let problem = finish(root, &ready);
         let _ = policy_sync(root);
+        let waiting = awaited(root, &ready);
         return Ok(format!(
-            "Этот компьютер уже подключён к сайту {host}\n{problem}"
+            "Этот компьютер уже подключён к сайту {host}\n{problem}{waiting}"
         ));
     }
     let saved = SavedFiles::take(root, &FILES)?;
@@ -169,8 +170,9 @@ fn enter(
     let problem = finish(root, &ready);
     // The recommended rules come again by themselves; the servers are here.
     let _ = policy_sync(root);
+    let waiting = awaited(root, &ready);
     Ok(format!(
-        "Компьютер подключён к сайту {host}. Осталось включить BezVPN\n{problem}"
+        "Компьютер подключён к сайту {host}. Осталось включить BezVPN\n{problem}{waiting}"
     ))
 }
 
@@ -219,6 +221,32 @@ fn finish(root: &Path, ready: &ReadySettings) -> String {
         .flatten()
         .filter_map(|done| done.err())
         .collect()
+}
+
+/// What the person must know when the author from the link gave no rules.
+fn awaited(root: &Path, ready: &ReadySettings) -> String {
+    ready
+        .follow
+        .as_ref()
+        .and_then(|_| following_status(root).ok())
+        .map(|now| not_yet(&now))
+        .unwrap_or_default()
+}
+/// A person whom nobody followed for them has been told so by `finish`.
+fn not_yet(now: &Value) -> String {
+    if now["author"].is_null() {
+        return String::new();
+    }
+    match now["error"].as_str() {
+        Some(reason) => {
+            format!("Правила автора из ссылки пока не пришли: {reason}. BezVPN попробует снова\n")
+        }
+        None if now["receivedAtMs"].is_null() => {
+            "Правила автора из ссылки пока не пришли. BezVPN попробует снова\n".into()
+        }
+        None if now["active"] != true => "Автор из ссылки сейчас не делится правилами\n".into(),
+        None => String::new(),
+    }
 }
 
 /// Everything about the old account returns when the new one does not load.
@@ -281,6 +309,20 @@ mod tests {
             token: "a-new-key".into(),
             settings: ReadySettings::default(),
         }
+    }
+
+    #[test]
+    fn rules_of_the_author_that_did_not_come_are_told() {
+        let told = |received: Value, active: bool, error: Value| {
+            not_yet(
+                &json!({"author":"K7QM4TXD9R2H","receivedAtMs":received,"active":active,"error":error}),
+            )
+        };
+        assert_eq!(told(json!(1), true, Value::Null), "");
+        assert!(told(Value::Null, false, json!("сайт не ответил")).contains("сайт не ответил"));
+        assert!(told(Value::Null, false, Value::Null).contains("пока не пришли"));
+        assert!(told(json!(1), false, Value::Null).contains("не делится"));
+        assert_eq!(not_yet(&json!({"author":null})), "");
     }
 
     #[test]
