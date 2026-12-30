@@ -13,7 +13,7 @@ fn exit_confirmed(root: &Path, group: &str) -> bool {
             .any(|row| row["id"] == group && row["state"] == "allowed")
     })
 }
-fn view(root: &Path, host: &SiteHost) -> Result<SiteView> {
+pub(in crate::native_cli) fn view(root: &Path, host: &SiteHost) -> Result<SiteView> {
     let decision = configuration::route_check(root, host.as_str())?;
     Ok(site_view(
         &configuration::merged_site_policy(root)?,
@@ -28,6 +28,26 @@ fn view(root: &Path, host: &SiteHost) -> Result<SiteView> {
         |group| exit_confirmed(root, group),
     ))
 }
+/// Writes the choice into the running rules. The caller holds the runtime lock.
+pub(in crate::native_cli) fn change(
+    root: &Path,
+    host: &SiteHost,
+    choice: SiteChoice,
+) -> Result<std::result::Result<(), ChoiceError>> {
+    let policy = configuration::merged_site_policy(root)?;
+    let recommended = configuration::recommended_site_policy(root)?;
+    let next = match choose(&policy, &recommended, host, choice) {
+        Ok(next) => next,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    configuration::write_site_policy(root, &serde_json::to_value(next)?)?;
+    if matches!(choice, SiteChoice::Only(_)) {
+        // The site stays closed until its exit is seen. Ask now rather than at
+        // the next tick; an answer that is late is told as "not confirmed yet".
+        let _ = egress::reconcile_committing_under_runtime_lock(root);
+    }
+    Ok(Ok(()))
+}
 pub(super) fn apply(root: &Path, host: &str, choice: Option<SiteChoice>) -> Result<Reply> {
     let host = SiteHost::parse(host)?;
     let Some(choice) = choice else {
@@ -41,22 +61,10 @@ pub(super) fn apply(root: &Path, host: &str, choice: Option<SiteChoice>) -> Resu
             return Ok(Reply::new(Status::Busy));
         };
         configuration::recover_heal_transaction(root, true)?;
-        let policy = configuration::merged_site_policy(root)?;
-        let recommended = configuration::recommended_site_policy(root)?;
-        match choose(&policy, &recommended, &host, choice) {
-            Ok(next) => {
-                configuration::write_site_policy(root, &serde_json::to_value(next)?)?;
-            }
-            // The view names the group that decides.
-            Err(ChoiceError::Held(_) | ChoiceError::NotACountry) => {
-                return Ok(Reply::new(Status::Unsupported).with_site(view(root, &host)?));
-            }
+        // The view names the group that decides.
+        if change(root, &host, choice)?.is_err() {
+            return Ok(Reply::new(Status::Unsupported).with_site(view(root, &host)?));
         }
-    }
-    if matches!(choice, SiteChoice::Only(_)) {
-        // The site stays closed until its exit is seen. Ask now rather than at
-        // the next tick; an answer that is late is told as "not confirmed yet".
-        let _ = egress::reconcile_committing_under_runtime_lock(root);
     }
     Ok(Reply::new(Status::Ready).with_site(view(root, &host)?))
 }

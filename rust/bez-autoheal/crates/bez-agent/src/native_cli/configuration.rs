@@ -503,7 +503,7 @@ pub(super) fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
     if !matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced")
         && !candidates(&base).contains(&endpoint.to_string())
     {
-        return Err("unknown endpoint; run bez endpoint list".into());
+        return Err("Такого сервера нет, список: bezvpn endpoint list".into());
     }
     if matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced")
         && matches!(
@@ -802,6 +802,42 @@ fn refresh_routes_inner(
         }
         Ok(())
     })
+}
+/// The country of everything without a group of its own, in the present profile.
+pub(super) fn country_choice(root: &Path, json: bool) -> Result<String> {
+    let profile = DesktopSnapshot::read(root)?.profile;
+    let prefs: country::ExitCountrySettings =
+        serde_json::from_value(optional_json(&root.join("exit-country.json"), json!({}))?)?;
+    let chosen = prefs
+        .profiles
+        .get(&profile)
+        .copied()
+        .unwrap_or(country::ExitCountry::Auto);
+    let known = country::main_country_options(&decode_country(&base_config(root)?)?);
+    let known = known.keys().copied().collect::<Vec<_>>();
+    if json {
+        return Ok(format!(
+            "{}\n",
+            json!({"profile":profile,"selected":chosen,"available":known})
+        ));
+    }
+    let code = |country: country::ExitCountry| {
+        serde_json::to_value(country).map(|value| value.as_str().unwrap_or_default().to_owned())
+    };
+    let known = known
+        .into_iter()
+        .filter(|country| country.is_real())
+        .map(code)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(format!(
+        "Страна: {}\nМожно выбрать: auto{}\n",
+        code(chosen)?,
+        known
+            .iter()
+            .map(|code| format!(", {code}"))
+            .collect::<Vec<_>>()
+            .concat()
+    ))
 }
 pub(super) fn set_country(root: &Path, profile: &str, cc: &str, ai: &str) -> Result<String> {
     if DesktopSnapshot::read(root)?.profile != profile {

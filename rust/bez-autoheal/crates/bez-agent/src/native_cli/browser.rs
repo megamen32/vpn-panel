@@ -7,7 +7,7 @@ use crate::browser_recovery::{
 };
 use bez_platform::policy::site_rules::{SiteHost, SiteRoute};
 
-mod site;
+pub(super) mod site;
 #[cfg(unix)]
 mod voice;
 

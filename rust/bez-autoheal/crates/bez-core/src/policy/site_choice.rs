@@ -78,6 +78,32 @@ pub fn chosen_country(policy: &SitePolicy, host: &SiteHost) -> Option<ExitCountr
     })
 }
 
+/// Every site whose route the person chose and that can be taken back.
+pub fn own_choices(policy: &SitePolicy, recommended: &SitePolicy) -> Vec<(SiteHost, SiteChoice)> {
+    let countries = ExitCountry::REAL.into_iter().flat_map(|country| {
+        let id = country_group_id(country);
+        policy
+            .groups
+            .iter()
+            .filter(move |group| group.id == id)
+            .flat_map(|group| group.domains.iter())
+            .map(move |host| (host.clone(), SiteChoice::Only(country)))
+    });
+    policy
+        .sites
+        .iter()
+        .filter(|(host, route)| recommended.sites.get(host) != Some(route))
+        .map(|(host, route)| {
+            let choice = match route {
+                SiteRoute::Direct => SiteChoice::Direct,
+                SiteRoute::Proxy => SiteChoice::Proxy,
+            };
+            (host.clone(), choice)
+        })
+        .chain(countries)
+        .collect()
+}
+
 /// A group whose exit check stands before every other rule for this site, so a
 /// choice for the site alone would be saved and change nothing.
 pub fn held_by<'a>(policy: &'a SitePolicy, host: &SiteHost) -> Option<&'a SiteGroup> {
@@ -232,6 +258,21 @@ mod tests {
     }
     fn policy(value: serde_json::Value) -> SitePolicy {
         serde_json::from_value(value).unwrap()
+    }
+    #[test]
+    fn only_the_choices_of_the_person_are_listed() {
+        let recommended =
+            policy(serde_json::json!({"sites":{"a.org":"proxy","b.org":"proxy"},"groups":[]}));
+        let one = after(&recommended, "b.org", SiteChoice::Direct);
+        let two = after(&one, "c.org", SiteChoice::Only(ExitCountry::Us));
+        assert_eq!(own_choices(&recommended, &recommended), []);
+        assert_eq!(
+            own_choices(&two, &recommended),
+            [
+                (host("b.org"), SiteChoice::Direct),
+                (host("c.org"), SiteChoice::Only(ExitCountry::Us)),
+            ]
+        );
     }
     fn after(before: &SitePolicy, site: &str, choice: SiteChoice) -> SitePolicy {
         let next = choose(before, &SitePolicy::default(), &host(site), choice).unwrap();

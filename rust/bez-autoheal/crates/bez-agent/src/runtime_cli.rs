@@ -219,6 +219,7 @@ pub fn execute(args: &[String]) -> Result<String> {
             if result.is_ok()&&request.exists(){fs::remove_file(request)?;}
             result
         }
+        ["web"|"tray"|"upgrade"|"auto-update"|"remove",..]=>Err(native_cli::reference::WRONG_WORDS.into()),
         _=>Err("usage: bezvpn runtime identity|verify [DIR]|install DIR --expected COMMIT|recover; bezvpn tray start|stop|status; bezvpn auto-update on|off|status|check|now".into())
     }
 }

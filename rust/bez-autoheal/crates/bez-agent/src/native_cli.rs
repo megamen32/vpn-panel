@@ -1,6 +1,7 @@
 //! Native desktop commands. Product state stays in the installed files;
 //! system changes use the existing narrow, durable OS helper.
 mod readback;
+pub(crate) mod reference;
 pub(crate) use readback::*;
 mod state_files;
 use state_files::*;
@@ -47,6 +48,7 @@ pub(crate) use invitation::{HOME_SITE, INVITATION_PROBLEM};
 mod launchctl_state;
 mod log_limits;
 pub(crate) use log_limits::{own_logs, shorten_logs};
+mod site;
 mod smart_dns_probe;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub(crate) use launchctl_state::disabled as desktop_service_disabled;
@@ -300,10 +302,7 @@ pub fn knows(args: &[String]) -> bool {
 pub fn is_command(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some(
-            "help"
-            | "--help"
-            | "-h"
-            | "proxy"
+            "proxy"
             | "unproxy"
             | "proxy-mode"
             | "telemetry"
@@ -336,6 +335,7 @@ pub fn is_command(args: &[String]) -> bool {
             | "exit-country"
             | "vpn"
             | "route-check"
+            | "site"
             | "site-policy"
             | "custom-policy"
             | "update"
@@ -361,46 +361,9 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
         return Err(reason.into());
     }
     let root = state_dir()?;
-    let parts: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mutating = !matches!(
-        parts.as_slice(),
-        ["help" | "--help" | "-h"]
-            | ["status"]
-            | ["tailscale-smart"]
-            | ["tailscale-smart", "status" | "plan"]
-            | ["routes"]
-            | ["egress"]
-            | ["egress", "status"]
-            | ["endpoint"]
-            | ["endpoint", "status" | "list"]
-            | ["proxy"]
-            | ["unproxy"]
-            | ["proxy-mode"]
-            | ["telemetry", "status"]
-            | ["network"]
-            | ["network", "--brief"]
-            | ["network-services"]
-            | ["logs"]
-            | ["check"]
-            | ["check", "--json"]
-            | ["cline"]
-            | ["hosts"]
-            | ["hosts", "status"]
-            | ["smart-dns-health", "get" | "verify"]
-            | ["vpn"]
-            | ["vpn", "status" | "kill-switch"]
-            | ["route-check", _]
-            | ["policy-share"]
-            | ["custom", "show" | "path"]
-            | ["heal"]
-            | ["heal", "status" | "list"]
-            | ["decisions", "check"]
-            | ["decisions", "check", _]
-            | ["source"]
-            | ["source", "list"]
-            | ["source", "list", "--json"]
-            | ["browser", "status" | "reveal"]
-    );
+    let mut parts: Vec<&str> = args.iter().map(String::as_str).collect();
+    parts.truncate(without_json(&parts));
+    let mutating = !only_reads(&parts);
     let cleanup = matches!(
         parts.as_slice(),
         ["off"]
@@ -433,10 +396,74 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
     }
     progress::tracked(&root, &parts, || dispatch(&root, &parts))
 }
+/// Such a command changes nothing and waits for nobody.
+fn only_reads(parts: &[&str]) -> bool {
+    matches!(
+        parts,
+        ["status"]
+            | ["tailscale-smart"]
+            | ["tailscale-smart", "status" | "plan"]
+            | ["routes"]
+            | ["egress"]
+            | ["egress", "status"]
+            | ["endpoint"]
+            | ["endpoint", "status" | "list"]
+            | ["proxy"]
+            | ["unproxy"]
+            | ["proxy-mode"]
+            | ["telemetry", "status"]
+            | ["network"]
+            | ["network", "--brief"]
+            | ["network-services"]
+            | ["logs"]
+            | ["check"]
+            | ["check", "--json"]
+            | ["cline"]
+            | ["hosts"]
+            | ["hosts", "status"]
+            | ["smart-dns-health", "get" | "verify"]
+            | ["vpn"]
+            | ["vpn", "status" | "kill-switch"]
+            | ["route-check", _]
+            | ["exit-country"]
+            | ["exit-country", "--json"]
+            | ["site"]
+            | ["site", _]
+            | ["site", _, "--json"]
+            | ["site-policy"]
+            | ["policy-share"]
+            | ["custom", "show" | "path"]
+            | ["heal"]
+            | ["heal", "status" | "list"]
+            | ["decisions", "check"]
+            | ["decisions", "check", _]
+            | ["source"]
+            | ["source", "list"]
+            | ["source", "list", "--json"]
+            | ["browser", "status" | "reveal"]
+    )
+}
+/// Agents ask every command for JSON; these never answer otherwise.
+fn without_json(parts: &[&str]) -> usize {
+    let always = matches!(
+        parts,
+        [
+            "network" | "routes" | "egress" | "heal" | "site-policy",
+            "--json"
+        ] | [
+            "egress" | "tailscale-smart",
+            "status" | "check" | "plan",
+            "--json"
+        ] | ["heal", "status" | "list", "--json"]
+            | ["custom", "show", "--json"]
+            | ["smart-dns-health", "get" | "verify", "--json"]
+            | ["route-check", _, "--json"]
+    );
+    parts.len() - usize::from(always)
+}
 fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     let root = root_path.to_path_buf();
     match parts {
-        ["help" | "--help" | "-h"] => Ok(help().into()),
         ["heal", rest @ ..] => healing::execute(&root, rest),
         ["source", rest @ ..] => sources::execute(&root, rest),
         ["decisions", "check"] => autoheal::check_decisions(&root, None),
@@ -511,7 +538,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["cline"] => {
             let d = DesktopSnapshot::read(&root)?;
-            Ok(format!("Cline / VS Code через BezVPN\nHTTP proxy: http://127.0.0.1:{}\nSOCKS5: 127.0.0.1:{}\nVS Code settings: {{\"http.proxy\":\"http://127.0.0.1:{}\",\"http.proxySupport\":\"override\"}}\nДля CLI: eval \"$(bez proxy)\"\nПроверка: bez check\n",d.http_port,d.socks_port,d.http_port))
+            Ok(format!("Cline / VS Code через BezVPN\nHTTP proxy: http://127.0.0.1:{}\nSOCKS5: 127.0.0.1:{}\nVS Code settings: {{\"http.proxy\":\"http://127.0.0.1:{}\",\"http.proxySupport\":\"override\"}}\nДля CLI: eval \"$(bezvpn proxy)\"\nПроверка: bezvpn check\n",d.http_port,d.socks_port,d.http_port))
         }
         ["check"] => check_traffic(&root),
         ["check", "--json"] => Ok(format!("{}\n", check_json(&root)?)),
@@ -646,6 +673,21 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             configuration::set_sharing(&root, &serde_json::from_str(choice)?)?
         )),
         ["exit-country", profile, country, ai] => set_country(&root, profile, country, ai),
+        ["exit-country"] => configuration::country_choice(&root, false),
+        ["exit-country", "--json"] => configuration::country_choice(&root, true),
+        ["exit-country", country] => {
+            let profile = DesktopSnapshot::read(&root)?.profile;
+            set_country(&root, &profile, country, "null")
+        }
+        ["site", rest @ ..] => site::execute(&root, rest),
+        ["site-policy"] => Ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&configuration::merged_site_policy(&root)?)?
+        )),
+        ["site-policy", "--file", file] => {
+            let wanted = read_file(Path::new(file), MAX_FILE, false)?;
+            configuration::write_site_policy(&root, &serde_json::from_slice(&wanted)?)
+        }
         ["site-policy", value] => {
             configuration::write_site_policy(&root, &serde_json::from_str(value)?)
         }
@@ -681,11 +723,8 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             configuration::write_custom_policy(&root, &serde_json::from_str(value)?, false)
         }
         ["route-check", host] => Ok(format!("{}\n", configuration::route_check(&root, host)?)),
-        _ => Err("invalid native command arguments; see bez help".into()),
+        _ => Err(reference::WRONG_WORDS.into()),
     }
-}
-pub fn help() -> &'static str {
-    "BezVPN\nКоманды: bezvpn <команда>\n\n  status [--json]          Текущий статус\n  on                      Подключить так, как эта система умеет лучше всего\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  vpn setup                Один раз разрешить полный VPN\n  vpn kill-switch on|off   Без VPN интернет остаётся закрыт\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через BezVPN\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить BezVPN и восстановить сеть\n  remove [--settings]      Удалить программу, с ключом и настройки (Linux, Windows)\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
