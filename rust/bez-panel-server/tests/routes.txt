@@ -123,6 +123,8 @@ POST /api/user/bez-network-hints
 GET /api/user/client-geo/:name
 GET /api/user/client-policy
 POST /api/user/shared-policy
+DELETE /api/user/shared-policy
+GET /api/user/shared-policy/:id
 GET /api/user/macos-policy
 GET /install/bez/runtime/:platform/manifest.json
 GET /install/bez/runtime/:platform/:commit/:artifact

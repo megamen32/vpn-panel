@@ -209,3 +209,13 @@ create table if not exists bez_invites (
   device_hash text
 );
 create index if not exists bez_invites_account_idx on bez_invites(account_id, created_at desc);
+
+-- Site rules that a person shares with those who follow their ID.
+create table if not exists shared_policies (
+  account_id bigint primary key references accounts(id) on delete cascade,
+  id text not null unique check (id ~ '^[0-9A-HJKMNP-TV-Z]{12}$'),
+  name text,
+  policy jsonb,
+  revision bigint not null default 0,
+  updated_at timestamptz not null default now()
+);

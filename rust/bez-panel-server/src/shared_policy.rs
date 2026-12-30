@@ -1,80 +1,98 @@
-//! The owner's computer sends its site rules here. Every other client receives
-//! them as recommendations, and its own settings stay above them.
+//! Any person may share site rules: their computer sends them here, and those
+//! who know the ID of the person take them from here.
 use super::*;
-use crate::sessions::Store;
-use axum::{body::Bytes, http::header};
+use crate::sessions::{shared_policies as shared, Store};
+use axum::{body::Bytes, extract::Path, http::header};
+use bez_platform::policy::follow::{author_name, AuthorId};
+use sqlx::PgPool;
 
-/// Whose computer may change the recommendations. Without a separate setting
-/// this is the login of the operator's own computers.
-fn owner() -> Option<String> {
-    ["BEZ_SHARED_POLICY_LOGIN", "BEZ_FIXED_CLIENT_LOGIN"]
-        .into_iter()
-        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
-}
-async fn login(store: &Store, token: &str) -> Result<Option<String>, StatusCode> {
+/// The account behind the key of a client.
+async fn account(store: &Store, token: &str) -> Result<Option<i64>, StatusCode> {
     if token.is_empty() {
         return Ok(None);
     }
-    if store
+    let fixed = store
         .mac_key
         .as_ref()
-        .is_some_and(|k| bool::from(k.as_bytes().ct_eq(token.as_bytes())))
-    {
-        return Ok(std::env::var("BEZ_FIXED_CLIENT_LOGIN").ok());
-    }
-    sqlx::query_scalar("SELECT a.login FROM subscription_tokens s JOIN vpn_clients v ON v.id=s.client_id JOIN accounts a ON a.id=v.account_id WHERE s.token=$1 AND s.enabled AND v.enabled AND a.enabled")
-        .bind(token)
+        .is_some_and(|k| bool::from(k.as_bytes().ct_eq(token.as_bytes())));
+    let query = if fixed {
+        let login = std::env::var("BEZ_FIXED_CLIENT_LOGIN").map_err(|_| UNAVAILABLE)?;
+        sqlx::query_scalar("SELECT id FROM accounts WHERE login=$1 AND enabled").bind(login)
+    } else {
+        sqlx::query_scalar("SELECT a.id FROM subscription_tokens s JOIN vpn_clients v ON v.id=s.client_id JOIN accounts a ON a.id=v.account_id WHERE s.token=$1 AND s.enabled AND v.enabled AND a.enabled")
+            .bind(token.to_owned())
+    };
+    query
         .fetch_optional(&store.db)
         .await
         .map_err(|_| UNAVAILABLE)
 }
-pub(super) async fn allowed(store: &Store, token: &str) -> Result<bool, StatusCode> {
-    let Some(owner) = owner() else {
-        return Ok(false);
-    };
-    Ok(login(store, token)
-        .await?
-        .is_some_and(|login| login == owner))
+fn refuse(status: StatusCode, error: &str) -> Response {
+    (status, Json(json!({"error":error}))).into_response()
 }
-pub(super) async fn submit(
+fn stranger() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer realm=\"BezVPN\"")],
+        Json(json!({"error":"unauthorized"})),
+    )
+        .into_response()
+}
+
+/// What a client learns about its own sharing together with the policy.
+pub(super) async fn own(store: &Store, token: &str) -> Result<Value, StatusCode> {
+    let Some(account) = account(store, token).await? else {
+        return Ok(Value::Null);
+    };
+    let db: &PgPool = &store.db;
+    Ok(json!({
+        "id":shared::own_id(db, account).await?,
+        "active":shared::active(db, account).await?,
+    }))
+}
+
+/// Knowing the ID is the permission: there are 60 random bits in it.
+pub(super) async fn read(
+    State(ctx): State<Arc<Context>>,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    let found = match AuthorId::read(&id) {
+        Some(id) => shared::read(&ctx.store.db, &id).await?,
+        None => None,
+    };
+    Ok(match found {
+        Some(publication) => Json(publication).into_response(),
+        None => refuse(StatusCode::NOT_FOUND, "unknown author"),
+    })
+}
+
+pub(super) async fn share(
     State(ctx): State<Arc<Context>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, StatusCode> {
-    let refuse = |status: StatusCode, error: &str| {
-        Ok((status, Json(json!({"error":error}))).into_response())
-    };
     let token = crate::runtime::bearer(&headers).unwrap_or("");
-    if login(&ctx.store, token).await?.is_none() {
-        return Ok((
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer realm=\"BezVPN\"")],
-            Json(json!({"error":"unauthorized"})),
-        )
-            .into_response());
-    }
-    if !allowed(&ctx.store, token).await? {
-        return refuse(StatusCode::FORBIDDEN, "not the owner");
-    }
-    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return refuse(StatusCode::BAD_REQUEST, "invalid shared policy");
+    let Some(account) = account(&ctx.store, token).await? else {
+        return Ok(stranger());
     };
-    let today: String = sqlx::query_scalar("SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD')")
-        .fetch_one(&ctx.store.db)
-        .await
-        .map_err(|_| UNAVAILABLE)?;
-    match recommendations::share(&ctx.catalog.publication, &today, &body)
-        .await
-        .map_err(|_| UNAVAILABLE)?
-    {
-        recommendations::Shared::Invalid => {
-            refuse(StatusCode::BAD_REQUEST, "invalid shared policy")
-        }
-        recommendations::Shared::Saved(revision) => {
-            Ok(Json(json!({"revision":revision,"changed":true})).into_response())
-        }
-        recommendations::Shared::Unchanged(revision) => {
-            Ok(Json(json!({"revision":revision,"changed":false})).into_response())
-        }
-    }
+    let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+    let base = &ctx.catalog.publication;
+    let Some(policy) = recommendations::accepted(base, &body["sites"], &body["groups"]) else {
+        return Ok(refuse(StatusCode::BAD_REQUEST, "invalid shared policy"));
+    };
+    let name = body["name"].as_str().and_then(author_name);
+    let id = shared::keep(&ctx.store.db, account, name.as_deref(), Some(&policy)).await?;
+    Ok(Json(json!({"id":id,"active":true})).into_response())
+}
+
+pub(super) async fn withdraw(
+    State(ctx): State<Arc<Context>>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let token = crate::runtime::bearer(&headers).unwrap_or("");
+    let Some(account) = account(&ctx.store, token).await? else {
+        return Ok(stranger());
+    };
+    let id = shared::keep(&ctx.store.db, account, None, None).await?;
+    Ok(Json(json!({"id":id,"active":false})).into_response())
 }

@@ -1,5 +1,6 @@
-//! What the owner's computer hands to everybody else as recommendations.
+//! What a person's computer hands to those who follow them.
 //! Pure decisions only: which rules may leave the computer and when.
+use super::follow::AuthorId;
 use super::site_rules::{SiteCountry, SiteGroup, SiteGroupStrategy, SiteHost, SitePolicy};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -40,16 +41,21 @@ fn all_but(allowed: &[String], denied: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The owner's choice and the outcome of the last sending.
+/// The person's choice and the outcome of the last sending.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Sharing {
-    /// The panel recognised this computer as the owner's.
-    pub allowed: bool,
+    /// The ID of this account, once the panel has told it.
+    pub id: Option<AuthorId>,
+    /// The panel gives the rules of this account out now. Another computer of
+    /// the same person may be the one that sends them.
+    pub active: bool,
     pub enabled: bool,
+    /// The name that followers see.
+    pub name: Option<String>,
     pub private_sites: BTreeSet<String>,
     pub private_groups: BTreeSet<String>,
-    /// Digest of the rules the panel accepted last.
+    /// Digest of the rules the panel accepted last from this computer.
     pub sent: Option<String>,
     pub sent_at_ms: Option<u64>,
     pub error: Option<String>,
@@ -68,11 +74,11 @@ fn outgoing_group(group: &SiteGroup, public: impl Fn(&SiteHost) -> bool) -> Site
     if group.strategy == SiteGroupStrategy::Balanced {
         group.strategy = SiteGroupStrategy::LeastPing;
     }
-    // Leaving without a VPN was allowed for the owner's own network only.
+    // Leaving without a VPN was allowed for this person's own network only.
     if let Some(selection) = group.selection.as_mut() {
         selection.allow_system = false;
     }
-    // Addresses describe the owner's servers; the countries are for everybody.
+    // Addresses describe this person's servers; the countries are for everybody.
     if let Some(guard) = group.egress_guard.as_mut() {
         guard.deny_ips.clear();
         if !guard.allow_countries.is_empty() {
@@ -84,7 +90,7 @@ fn outgoing_group(group: &SiteGroup, public: impl Fn(&SiteHost) -> bool) -> Site
 }
 
 /// The rules that leave the computer: without the ones marked private, without
-/// names of home networks and without permissions meant for the owner alone.
+/// names of home networks and without permissions meant for this person alone.
 pub fn outgoing(policy: &SitePolicy, sharing: &Sharing) -> SitePolicy {
     let public = |host: &SiteHost| !inside(host) && !sharing.private_sites.contains(host.as_str());
     SitePolicy {
@@ -104,11 +110,25 @@ pub fn outgoing(policy: &SitePolicy, sharing: &Sharing) -> SitePolicy {
     }
 }
 
-/// Send when the rules changed here, or when the panel serves somebody else's.
-/// Comparing with the last sending, not with what the panel serves, keeps two
-/// computers of one owner from overwriting each other for ever.
-pub fn must_send(sharing: &Sharing, digest: &str, active: bool) -> bool {
-    sharing.allowed && sharing.enabled && (!active || sharing.sent.as_deref() != Some(digest))
+/// What this computer owes to the panel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Step {
+    Nothing,
+    Send,
+    Withdraw,
+}
+/// Send when the rules changed here or the panel has none. Comparing with the
+/// last sending, not with what the panel gives out, keeps two computers of one
+/// person from overwriting each other for ever. For the same reason only the
+/// computer that has sent takes the rules back.
+pub fn step(sharing: &Sharing, digest: &str) -> Step {
+    let sent = sharing.sent.as_deref();
+    match (sharing.enabled, sent) {
+        (true, _) if sharing.id.is_none() => Step::Nothing,
+        (true, sent) if !sharing.active || sent != Some(digest) => Step::Send,
+        (false, Some(_)) => Step::Withdraw,
+        _ => Step::Nothing,
+    }
 }
 
 #[cfg(test)]
@@ -131,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn home_names_and_owner_permissions_stay_on_the_computer() {
+    fn home_names_and_own_permissions_stay_on_the_computer() {
         let sent = serde_json::to_value(outgoing(&policy(), &Sharing::default())).unwrap();
         assert_eq!(
             sent["sites"],
@@ -177,25 +197,26 @@ mod tests {
     }
 
     #[test]
-    fn sending_needs_the_switch_and_a_reason() {
+    fn a_computer_sends_its_changes_and_takes_back_only_its_own() {
         let on = Sharing {
-            allowed: true,
+            id: AuthorId::read("K7QM-4TXD-9R2H"),
+            active: true,
             enabled: true,
             sent: Some("a".into()),
             ..Sharing::default()
         };
-        assert!(!must_send(&on, "a", true));
-        assert!(must_send(&on, "b", true));
-        assert!(must_send(&on, "a", false));
-        let off = Sharing {
-            enabled: false,
-            ..on.clone()
+        let step_of = |change: &dyn Fn(&mut Sharing), digest: &str| {
+            let mut sharing = on.clone();
+            change(&mut sharing);
+            step(&sharing, digest)
         };
-        assert!(!must_send(&off, "b", false));
-        let friend = Sharing {
-            allowed: false,
-            ..on
-        };
-        assert!(!must_send(&friend, "b", false));
+        assert_eq!(step_of(&|_| (), "a"), Step::Nothing);
+        assert_eq!(step_of(&|_| (), "b"), Step::Send);
+        assert_eq!(step_of(&|s| s.active = false, "a"), Step::Send);
+        assert_eq!(step_of(&|s| s.sent = None, "a"), Step::Send);
+        assert_eq!(step_of(&|s| s.id = None, "b"), Step::Nothing);
+        assert_eq!(step_of(&|s| s.enabled = false, "a"), Step::Withdraw);
+        let another = |s: &mut Sharing| (s.enabled, s.sent) = (false, None);
+        assert_eq!(step_of(&another, "b"), Step::Nothing);
     }
 }
