@@ -29,7 +29,12 @@ func (rt *runtime) resolveWithFallbackContext(ctx context.Context, query []byte,
 		return response, primaryErr
 	}
 	// The real exchange proves health without doubling latency with a probe.
-	return rt.fallbackResolver.query(ctx, query)
+	response, err = rt.fallbackResolver.query(ctx, query)
+	if err != nil && upstreamAnswered(primaryErr) {
+		// The direct server is alive, so the gate must not count an outage.
+		return nil, primaryErr
+	}
+	return response, err
 }
 
 // isPrivateDNSName reports whether the name is a LAN, Tailscale, reverse, or
