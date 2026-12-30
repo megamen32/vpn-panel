@@ -239,6 +239,11 @@ fn an_answer_within_the_first_millisecond_is_a_measurement() {
 #[test]
 fn a_move_that_failed_is_not_described_as_done() {
     let plan = Why::new("faster", "Теперь сервер лучше");
-    assert_eq!(after_switch(plan.clone(), true), plan);
-    assert_eq!(after_switch(plan, false).code, "not-moved");
+    let code = |outcome| after_switch(plan.clone(), outcome).code;
+    assert_eq!(code(Outcome::Confirmed), "faster");
+    assert_eq!(code(Outcome::PreflightFailed), "not-moved");
+    assert_eq!(code(Outcome::RolledBack), "not-moved");
+    // Nobody knows here that the former server is still in use.
+    assert_eq!(code(Outcome::Superseded), "superseded");
+    assert_eq!(code(Outcome::RollbackFailed), "not-restored");
 }
