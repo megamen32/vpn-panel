@@ -18,6 +18,8 @@ use std::{
 };
 #[path = "win32.rs"]
 mod api;
+#[path = "windows_hint.rs"]
+mod hint;
 use api::*;
 
 const ICON_EVENT: u32 = WM_APP + 1;
@@ -205,13 +207,22 @@ unsafe fn drain_events() {
         });
     }
 }
+fn explain(hints: &mut BTreeMap<hint::Row, String>, row: hint::Row, node: &DesktopMenuNode) {
+    if let Some(hint) = &node.hint {
+        hints.insert(row, hint.clone());
+    }
+}
 unsafe fn append_nodes(
     menu: Menu,
     nodes: &[DesktopMenuNode],
     commands: &mut BTreeMap<u32, DesktopMenuNode>,
+    hints: &mut BTreeMap<hint::Row, String>,
     next: &mut u32,
 ) {
+    // Every node becomes one row, except a submenu that could not be made.
+    let mut place = 0;
     for node in nodes {
+        place += 1;
         if node.kind == "separator" {
             AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
             continue;
@@ -220,13 +231,16 @@ unsafe fn append_nodes(
         if node.kind == "submenu" {
             let child = CreatePopupMenu();
             if child.is_null() {
+                place -= 1;
                 continue;
             }
-            append_nodes(child, &node.children, commands, next);
+            explain(hints, hint::Row::Submenu(menu as usize, place - 1), node);
+            append_nodes(child, &node.children, commands, hints, next);
             AppendMenuW(menu, MF_POPUP, child as usize, label.as_ptr());
         } else {
             let id = *next;
             *next += 1;
+            explain(hints, hint::Row::Command(id), node);
             let actionable =
                 node.kind == "action" && (node.payload.is_some() || node.local.is_some());
             let flags = MF_STRING
@@ -274,20 +288,23 @@ unsafe fn popup(hwnd: Hwnd) {
         return;
     }
     let mut commands = BTreeMap::new();
+    let mut hints = BTreeMap::new();
     let mut next = 1;
-    append_nodes(menu, &rendered, &mut commands, &mut next);
+    append_nodes(menu, &rendered, &mut commands, &mut hints, &mut next);
+    hint::begin(hwnd, hints);
     let mut point = Point::default();
     GetCursorPos(&mut point);
     SetForegroundWindow(hwnd);
     let chosen = TrackPopupMenu(
         menu,
-        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
         point.x,
         point.y,
         0,
         hwnd,
         ptr::null(),
     );
+    hint::end();
     DestroyMenu(menu);
     PostMessageW(hwnd, 0, 0, 0);
     STATE.with(|slot| {
@@ -352,6 +369,14 @@ unsafe extern "system" fn window_proc(
                 WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU => popup(hwnd),
                 _ => {}
             };
+            0
+        }
+        WM_MENUSELECT => {
+            hint::selected(wparam, lparam);
+            0
+        }
+        WM_TIMER if wparam == hint::TIMER => {
+            hint::show();
             0
         }
         WORK_EVENT | WM_TIMER => {

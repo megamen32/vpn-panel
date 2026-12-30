@@ -80,7 +80,7 @@ pub fn ways(mode: RouteMode, available: impl Fn(&str) -> bool) -> Vec<&'static s
 
 /// The mode that is really on now.
 pub fn observed(profile: &str, connection: &str) -> Option<RouteMode> {
-    if connection == "local" {
+    if matches!(connection, "local" | "off") {
         return Some(RouteMode::Proxy);
     }
     RouteMode::of_profile(profile).filter(|mode| carries(*mode, connection))
@@ -179,7 +179,7 @@ mod tests {
     fn a_mode_is_shown_only_when_the_connection_carries_it() {
         assert_eq!(observed("ru", "vpn"), Some(ExceptRu));
         assert_eq!(observed("all", "local"), Some(Proxy));
-        assert_eq!(observed("all", "off"), None);
+        assert_eq!(observed("all", "off"), Some(Proxy));
         assert_eq!(observed("custom", "global"), None);
         assert_eq!(
             (observed("all", "smart-dns"), limited("all", "smart-dns")),

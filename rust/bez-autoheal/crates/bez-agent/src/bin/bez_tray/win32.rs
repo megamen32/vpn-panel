@@ -15,6 +15,34 @@ pub struct Point {
     pub y: i32,
 }
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+#[repr(C)]
+pub struct MonitorInfo {
+    pub size: u32,
+    pub whole: Rect,
+    pub work: Rect,
+    pub flags: u32,
+}
+/// TTTOOLINFOW
+#[repr(C)]
+pub struct ToolInfo {
+    pub size: u32,
+    pub flags: u32,
+    pub hwnd: Hwnd,
+    pub id: usize,
+    pub rect: Rect,
+    pub instance: Handle,
+    pub text: *const u16,
+    pub param: isize,
+    pub reserved: *mut c_void,
+}
+#[repr(C)]
 pub struct Message {
     pub hwnd: Hwnd,
     pub message: u32,
@@ -65,6 +93,7 @@ pub struct NotifyIconData {
 
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_TIMER: u32 = 0x0113;
+pub const WM_MENUSELECT: u32 = 0x011f;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONUP: u32 = 0x0205;
@@ -85,14 +114,48 @@ pub const MF_CHECKED: u32 = 8;
 pub const MF_POPUP: u32 = 0x10;
 pub const MF_SEPARATOR: u32 = 0x800;
 pub const TPM_RETURNCMD: u32 = 0x100;
-pub const TPM_NONOTIFY: u32 = 0x80;
 pub const TPM_RIGHTBUTTON: u32 = 2;
+pub const WS_POPUP: u32 = 0x8000_0000;
+pub const WS_EX_TOPMOST: u32 = 8;
+pub const TTS_ALWAYSTIP: u32 = 1;
+pub const TTS_NOPREFIX: u32 = 2;
+pub const TTF_TRACK: u32 = 0x20;
+pub const TTF_ABSOLUTE: u32 = 0x80;
+pub const TTF_TRANSPARENT: u32 = 0x100;
+pub const TTM_TRACKACTIVATE: u32 = 0x411;
+pub const TTM_TRACKPOSITION: u32 = 0x412;
+pub const TTM_SETMAXTIPWIDTH: u32 = 0x418;
+pub const TTM_GETBUBBLESIZE: u32 = 0x41e;
+pub const TTM_ADDTOOLW: u32 = 0x432;
+pub const TTM_UPDATETIPTEXTW: u32 = 0x439;
 pub const IMAGE_ICON: u32 = 1;
 pub const SM_CXSMICON: i32 = 49;
 pub const SM_CYSMICON: i32 = 50;
 
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    pub fn InitCommonControls();
+}
 #[link(name = "user32")]
 unsafe extern "system" {
+    pub fn SendMessageW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize;
+    pub fn SetWindowPos(
+        hwnd: Hwnd,
+        after: Hwnd,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> i32;
+    pub fn GetWindow(hwnd: Hwnd, relation: u32) -> Hwnd;
+    pub fn EndMenu() -> i32;
+    pub fn IsWindow(hwnd: Hwnd) -> i32;
+    pub fn IsWindowVisible(hwnd: Hwnd) -> i32;
+    pub fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    pub fn GetDpiForSystem() -> u32;
+    pub fn MonitorFromPoint(point: Point, flags: u32) -> Handle;
+    pub fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> i32;
     pub fn RegisterClassW(class: *const WindowClass) -> u16;
     pub fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
     pub fn CreateWindowExW(
