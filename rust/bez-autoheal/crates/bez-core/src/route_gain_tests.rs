@@ -247,3 +247,50 @@ fn a_move_that_failed_is_not_described_as_done() {
     assert_eq!(code(Outcome::Superseded), "superseded");
     assert_eq!(code(Outcome::RollbackFailed), "not-restored");
 }
+
+/// What the home gateway orders after `rounds` equal rounds of measurements.
+fn gateway_moves(active: u32, other: u32, sticky: bool, rounds: u64) -> bool {
+    use bez_domain::infrastructure::{plan, InfrastructurePlanRequest};
+    let mut state = json!(null);
+    (1..=rounds).any(|round| {
+        let at = NOW + round * 60_000;
+        let lane =
+            |id: &str, ms: u32| json!({"id":id,"ok":true,"checked_at_ms":at,"latency_ms":ms});
+        let request: InfrastructurePlanRequest = serde_json::from_value(json!({
+            "family":"regional","schema_version":1,"now_ms":at,"context":"same","current":"de",
+            "candidates":[lane("de", active), lane("fi", other)],
+            "policy":{"sticky":sticky},"state":state}))
+        .unwrap();
+        let answer = serde_json::to_value(plan(&request).unwrap()).unwrap();
+        state = answer["state"].clone();
+        answer["target"] == "fi"
+    })
+}
+
+#[test]
+fn the_home_gateway_moves_exactly_when_the_client_does() {
+    let times = [20, 45, 60, 100, 149, 200, 251, 450, 599, 600, 601, 1900];
+    for (sticky, mode) in [(true, "sticky"), (false, "adaptive")] {
+        let policy = policy("leastping", mode, None);
+        assert_eq!(policy.sticky, sticky);
+        for (active, other) in times
+            .iter()
+            .flat_map(|a| times.iter().map(move |b| (*a, *b)))
+        {
+            let client = worth_moving(
+                &row("de", "DE", active, 10.0),
+                &row("fi", "FI", other, 10.0),
+                &policy,
+            );
+            assert_eq!(
+                gateway_moves(active, other, sticky, 2),
+                client,
+                "{mode} {active} {other}"
+            );
+            assert!(
+                !gateway_moves(active, other, sticky, 1),
+                "one round is not enough"
+            );
+        }
+    }
+}

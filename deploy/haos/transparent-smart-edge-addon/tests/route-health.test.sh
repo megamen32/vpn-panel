@@ -28,4 +28,6 @@ fi
 cd "$repo_dir/tests"
 python3 -m unittest -v \
     test_haos_shared_engine.HaosEngineFixture.test_regional_and_telegram_failover_then_external_outage_hold \
-    test_haos_shared_engine.HaosEngineFixture.test_regional_improvement_requires_second_round_telegram_stays_sticky
+    test_haos_shared_engine.HaosEngineFixture.test_regional_improvement_requires_second_round \
+    test_haos_shared_engine.HaosEngineFixture.test_ai_route_leaves_a_denied_country_and_blocks_without_an_admitted_one \
+    test_haos_shared_engine.HaosEngineFixture.test_ai_route_opens_only_after_a_country_was_seen
