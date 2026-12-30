@@ -24,7 +24,7 @@ export const BEZ_DESKTOP_CONTRACT = {
     { id: "smart", label: "Умный" },
     { id: "except-ru", label: "Всё, кроме русского" },
     { id: "full", label: "Всё" },
-    { id: "proxy", label: "Только прокси" },
+    { id: "proxy", label: "Выключен" },
   ],
   transports: [{ id: "http", label: "HTTP / HTTPS" }, { id: "socks", label: "SOCKS" }],
   hostsGroups: [

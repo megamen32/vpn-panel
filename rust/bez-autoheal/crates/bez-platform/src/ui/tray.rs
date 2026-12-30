@@ -11,6 +11,7 @@ use std::fmt;
 
 mod compact;
 mod groups;
+pub mod hints;
 pub mod icon;
 mod protection;
 pub mod turn;
@@ -176,6 +177,9 @@ pub struct DesktopMenuNode {
     pub local: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<DesktopMenuNode>,
+    /// Shown when the mouse rests on the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// Only renderable fields cross into the tray. In particular CSRF tokens from
@@ -191,6 +195,9 @@ pub struct DesktopTrayRouting {
 pub struct DesktopTraySnapshot {
     #[serde(skip)]
     protection: Vec<String>,
+    /// The port where programs find BezVPN by themselves.
+    #[serde(skip)]
+    socks: u16,
     pub schema: String,
     pub contract_version: u32,
     pub client_version: String,
@@ -227,6 +234,10 @@ impl DesktopTraySnapshot {
 
     pub fn from_value(value: serde_json::Value) -> Result<Self, String> {
         let protection = protection::groups(&value);
+        let socks = value["proxy"]["socks"]
+            .as_str()
+            .and_then(|address| address.rsplit(':').next()?.parse().ok())
+            .unwrap_or(10808);
         let state: Self = serde_json::from_value(value)
             .map_err(|error| format!("Некорректное состояние BezVPN: {error}"))?;
         if state.schema != "bez.desktop.state.v1" || state.contract_version != 1 {
@@ -260,6 +271,7 @@ impl DesktopTraySnapshot {
         }
         Ok(Self {
             protection,
+            socks,
             ..state
         })
     }
@@ -308,6 +320,10 @@ fn validate_desktop_node(
         || node.label.len() > 2048
         || node.id.chars().any(char::is_control)
         || node.label.chars().any(char::is_control)
+        || node
+            .hint
+            .as_ref()
+            .is_some_and(|hint| hint.len() > 2048 || hint.chars().any(char::is_control))
         || !ids.insert(node.id.clone())
     {
         return Err("Некорректный элемент меню BezVPN".into());

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BYPASS_LIST, validateBrowserProxy, proxySetting, ownedProxyMatches, initialProxyState, reduceProxy } from '../browser/bez-recovery/proxy-core.js';
 import { createProxyController } from '../browser/bez-recovery/proxy-controller.js';
+import { createController } from '../browser/bez-recovery/controller.js';
 
 const DESCRIPTOR = { scheme: 'http', host: '127.0.0.1', port: 28100, revision: 'a'.repeat(64) };
 const request = (id = 'repair-1') => ({ version: 1, id, op: 'repair', host: 'public.example.net', method: 'GET' });
@@ -147,4 +148,43 @@ test('disabled browser ingress preserves the old native request envelope', async
   const prepared = await f.controller.prepareRequest(request());
   assert.deepEqual(prepared.request, request());
   assert.equal(await f.controller.authorizeReload(prepared.lease), true);
+});
+
+/** The page fails while the client misbehaves; Chrome follows the system. */
+async function failedPage(during: (own: any) => Promise<void> | void, answer: (message: any) => any) {
+  const own = fixture();
+  let controller: any;
+  own.io.onInvalidated = (status: string) => { void controller?.dispatch({ type: 'browser_ingress_changed', status: status === 'unavailable' ? 'browser_proxy_unavailable' : 'browser_proxy_changed' }); };
+  controller = createController({
+    browserProxy: own.controller, now: () => 1_800_000_000_000, loadSession: async () => null, loadAutomatic: async () => true,
+    saveSession: async () => {}, saveAutomatic: async () => {}, readTab: async () => null, reloadTab: async () => {}, paint: async () => {},
+    nativeMessage: async (message: any) => { if (message.op === 'repair') await during({ ...own, controller, proxy: own.controller }); return answer(message); },
+  });
+  await controller.ready;
+  const page = { tabId: 7, requestId: 'r', method: 'GET', frameId: 0, resourceType: 'main_frame', url: 'https://a.org/' };
+  await controller.dispatch({ type: 'navigate', ...page });
+  await controller.dispatch({ type: 'failed', ...page, error: 'net::ERR_CONNECTION_CLOSED' });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  return controller.view(7);
+}
+
+test('without an own proxy setting trouble is never called a lost link of Chrome', async () => {
+  const refused = (message: any) => ({ version: 1, id: message.id, ok: false, status: 'disabled', enabled: true, connected: true });
+  // A proxy of the system fails, or the client dies: the setting that is off cannot be lost.
+  assert.equal((await failedPage(({ proxy }) => { proxy.unavailable(); }, refused)).status, 'disabled');
+  assert.equal((await failedPage(() => {}, () => { throw new Error('gone'); })).status, 'native_unavailable');
+});
+
+test('opening the window while the client is busy does not stop its test of the page', async () => {
+  const busy = (message: any) => ({ version: 1, id: message.id, ok: false, status: message.op === 'status' ? 'busy' : 'proxy_failed' });
+  const view = await failedPage(({ controller }) => controller.refreshConnection(), busy);
+  assert.equal(view.status, 'proxy_failed');
+});
+
+test('a busy client does not take the own proxy setting for lost', async () => {
+  const f = fixture(); await f.controller.ready; await f.controller.setEnabled(true);
+  const prepared = await f.controller.prepareRequest(request());
+  f.io.nativeMessage = async (message: any) => ({ version: 1, id: message.id, ok: false, status: 'busy' });
+  await f.controller.reconcile();
+  assert.equal(f.controller.isCurrent(prepared.lease), true);
 });

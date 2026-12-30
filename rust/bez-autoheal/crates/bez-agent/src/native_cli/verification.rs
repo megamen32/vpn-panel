@@ -58,6 +58,14 @@ pub(super) fn observed(root: &Path) -> String {
         .and_then(|value| value["connection"].as_str().map(str::to_owned))
         .unwrap_or_else(|| "unknown".into())
 }
+/// The root part looks after Smart DNS more often than this watcher does and
+/// turns a broken one off first. Then nothing is left to be found broken here.
+fn gone(root: &Path, connected: &str) -> bool {
+    policy::lost_smart_dns(read(root).as_ref(), connected, system::smart_dns_gave_up())
+}
+pub(super) fn lost_smart_dns(root: &Path) -> bool {
+    gone(root, &observed(root))
+}
 fn healing_enabled(root: &Path) -> bool {
     optional_json(&root.join("auto-heal.json"), json!({}))
         .map(|value| value["backgroundEnabled"] != false)
@@ -470,10 +478,13 @@ pub(super) fn switch_failed(root: &Path, mode: &str, previous: &str) {
     let check = policy::begin(mode, previous, read(root), now_ms());
     let _ = write(root, &policy::failed(check, now_ms()));
 }
-/// The person switched BezVPN off or took over: nothing is left to verify.
-pub(super) fn dismiss(root: &Path) {
+/// The person switched BezVPN off or took over: nothing is left to verify, and
+/// what they left behind is not brought back by itself. `mode` is what they
+/// have now.
+pub(super) fn dismiss(root: &Path, mode: &str) {
     if let Some(check) = read(root) {
-        let _ = write(root, &policy::confirmed(check));
+        let mode = mode.to_owned();
+        let _ = write(root, &policy::confirmed(Check { mode, ..check }));
     }
 }
 /// After a start the system may already use our proxy, DNS or tunnel.
@@ -484,6 +495,10 @@ pub(super) fn started(root: &Path) -> Result<()> {
         return Ok(());
     }
     let _lock = RuntimeLock::acquire(root)?;
+    if gone(root, mode) {
+        // Smart DNS went away while nobody watched: the watcher goes on from here.
+        return Ok(());
+    }
     write(root, &policy::begin(mode, "local", read(root), now_ms()))
 }
 /// What the watcher remembers between its ticks.
@@ -508,6 +523,13 @@ impl Watcher {
         }
         self.looked = Some(Instant::now());
         let mode = observed(root);
+        if healing_enabled(root)
+            && gone(root, &mode)
+            // Without the internet the VPN has nothing to show either.
+            && direct_reachable(&mode)
+        {
+            return self.leave(root);
+        }
         let same = || {
             identity_now(root, &mode)
                 .is_some_and(|now| latest.is_some_and(|latest| latest.identity == now))
@@ -523,11 +545,14 @@ impl Watcher {
         let (broken, leave) = pulse::way_broken(self.broken, evidence);
         self.broken = broken;
         if leave {
-            // Busy with a wish of the person: that decides about the connection.
-            if let Ok(Some(_lock)) = RuntimeLock::try_acquire(root) {
-                if let Err(error) = switching::leave_smart_dns(root) {
-                    eprintln!("BezVPN: Smart DNS broke, the VPN did not start: {error}");
-                }
+            self.leave(root);
+        }
+    }
+    fn leave(&mut self, root: &Path) {
+        // Busy with a wish of the person: that decides about the connection.
+        if let Ok(Some(_lock)) = RuntimeLock::try_acquire(root) {
+            if let Err(error) = switching::leave_smart_dns(root) {
+                eprintln!("BezVPN: Smart DNS broke, the VPN did not start: {error}");
             }
         }
     }
@@ -613,6 +638,19 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn what_the_person_left_is_not_brought_back() {
+        let root = directory("dismiss");
+        let lost = || policy::lost_smart_dns(read(&root).as_ref(), "local", true);
+        let check = policy::confirmed(policy::begin("smart-dns", "local", None, 1));
+        write(&root, &check).unwrap();
+        assert!(lost());
+        dismiss(&root, "local");
+        assert!(!lost());
+        assert_eq!(read(&root).unwrap().status, Status::Confirmed);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn names(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
     }
@@ -680,7 +718,7 @@ mod tests {
         let shown = view(&root).unwrap();
         assert_eq!(shown["problem"], "no-exit");
         assert_eq!(shown["lastIncident"]["mode"], "vpn");
-        dismiss(&root);
+        dismiss(&root, "off");
         let shown = view(&root).unwrap();
         assert_eq!(shown["problem"], Value::Null);
         assert_eq!(shown["lastIncident"]["code"], "no-exit");

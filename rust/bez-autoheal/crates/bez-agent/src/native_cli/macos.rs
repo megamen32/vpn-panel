@@ -378,6 +378,10 @@ fn dns_state_present() -> bool {
     .chain([system_plist(DNS_SERVICE)])
     .any(|path| path.symlink_metadata().is_ok())
 }
+/// Its own check has turned Smart DNS off, not the person.
+pub(super) fn smart_dns_gave_up() -> bool {
+    Path::new(SUPPORT).join("smart-dns-gave-up").exists()
+}
 pub(super) fn dns_off(root: &Path) -> Result<()> {
     if dns_state_present() {
         privileged("dns-off", None, 35)?;

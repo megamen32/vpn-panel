@@ -1,6 +1,43 @@
 //! Whether names are answered and sites open through Smart DNS.
 use super::*;
 
+/// When the next check is due. Turning Smart DNS on or off and changing its
+/// check remove this file.
+const NEXT: &str = "smart-dns-health-next";
+/// The check itself has turned Smart DNS off for the whole computer. The client
+/// of the person looks for this file and goes on through the VPN. Turning Smart
+/// DNS on or off removes it.
+pub(super) const GAVE_UP: &str = "smart-dns-gave-up";
+
+/// One check that is due.
+pub(super) struct Round {
+    ticket: String,
+    settings: HealthSettings,
+    first: bool,
+    /// Networks to check, or `None` for the whole computer.
+    services: Vec<Option<String>>,
+}
+pub(super) enum Verdict {
+    Works,
+    /// The computer uses another network now.
+    Unused,
+    Broken(String),
+}
+
+/// A long check must not keep the person from turning Smart DNS off: the lock
+/// is free while `measure` runs and is taken again for what follows from it.
+/// `None` instead of the lock means that another action is busy or that this
+/// program has to end, and then nothing follows.
+pub(super) fn without_lock<L, T>(
+    lock: L,
+    measure: impl FnOnce() -> T,
+    again: impl FnOnce() -> Option<L>,
+) -> Option<(L, T)> {
+    drop(lock);
+    let measured = measure();
+    again().map(|lock| (lock, measured))
+}
+
 impl Context {
     pub(super) fn record_failure(&self, reason: &str) -> Result<()> {
         save(
@@ -10,7 +47,8 @@ impl Context {
         )
     }
 
-    pub(super) fn periodic_health(&self) -> Result<()> {
+    /// The short part of the job, under the lock. Tells what to check, if anything.
+    pub(super) fn begin_health(&self) -> Result<Option<Round>> {
         if let Err(error) = voice::expire(false) {
             let _ = self.record_failure(&error);
         }
@@ -20,13 +58,13 @@ impl Context {
         }
         self.fallback_health()?;
         if !exists(&support("smart-dns-network.plist")) {
-            return self.stop_idle_watch();
+            return self.stop_idle_watch().map(|()| None);
         }
         if complete_empty_dns_snapshot(&self.snapshot()?, || {
             self.disable(None)?;
             self.stop_idle_watch()
         })? {
-            return Ok(());
+            return Ok(None);
         }
         self.sync_hosts(None)?;
         // A disabled remote probe must not leave a dead local resolver selected.
@@ -40,49 +78,103 @@ impl Context {
                 .dig(PROBE, true, None)
                 .is_ok_and(|answers| answers.iter().any(|ip| ip == "127.0.0.1"))
             {
-                self.disable(None)?;
-                return self.record_failure("Smart DNS не отвечает. Прежний DNS восстановлен.");
+                self.give_up(|| self.disable(None))?;
+                self.record_failure("Smart DNS не отвечает. Прежний DNS восстановлен.")?;
+                return Ok(None);
             }
         }
         let settings = self.settings()?;
         if settings.mode == "off" {
-            return Ok(());
+            return Ok(None);
         }
-        let next_path = support("smart-dns-health-next");
+        let next_path = support(NEXT);
         if exists(&next_path) {
             let next = read_text(&next_path)?
                 .trim()
                 .parse::<u64>()
                 .map_err(|_| "Invalid DNS health schedule")?;
             if next > now() && next <= now() + 600 {
-                return Ok(());
+                return Ok(None);
             }
         }
-        save(
-            &next_path,
-            (now() + settings.interval).to_string().as_bytes(),
-            0o600,
-        )?;
-        let deadline = Instant::now() + Duration::from_secs(settings.budget_seconds().min(85));
+        let ticket = (now() + settings.interval).to_string();
+        save(&next_path, ticket.as_bytes(), 0o600)?;
         let startup = support("smart-dns-health-start");
-        if exists(&startup) {
+        let first = exists(&startup);
+        if first {
             remove(&startup)?;
-            self.pause(Duration::from_secs(settings.grace))?;
         }
-        if exists(&support("smart-dns-global")) {
-            self.check_connection(None, &settings, deadline)?;
+        let services = if exists(&support("smart-dns-global")) {
+            vec![None]
         } else {
             let saved = self.snapshot()?;
-            for selected in self.primary_services()? {
-                if saved.contains(&selected)
-                    && !self.check_connection(Some(&selected), &settings, deadline)?
-                {
-                    break;
-                }
+            self.primary_services()?
+                .into_iter()
+                .filter(|service| saved.contains(service))
+                .map(Some)
+                .collect()
+        };
+        Ok(Some(Round {
+            ticket,
+            settings,
+            first,
+            services,
+        }))
+    }
+    /// The long part: only asks, changes nothing, and so needs no lock.
+    pub(super) fn measure(&self, round: &Round) -> Result<Vec<(Option<String>, Verdict)>> {
+        let settings = &round.settings;
+        let deadline = Instant::now() + Duration::from_secs(settings.budget_seconds().min(85));
+        if round.first {
+            self.pause(Duration::from_secs(settings.grace))?;
+        }
+        round
+            .services
+            .iter()
+            .map(|service| {
+                let verdict = self.try_connection(service.as_deref(), settings, deadline)?;
+                Ok((service.clone(), verdict))
+            })
+            .collect()
+    }
+    /// Acts on what was measured, under the lock again. Whoever changed Smart
+    /// DNS or its check meanwhile removed the ticket: the verdict is then about
+    /// something that is no more.
+    pub(super) fn settle(
+        &self,
+        round: &Round,
+        verdicts: Vec<(Option<String>, Verdict)>,
+    ) -> Result<()> {
+        self.cancellation()?;
+        let next = support(NEXT);
+        if !exists(&next) || read_text(&next)? != round.ticket {
+            return Ok(());
+        }
+        let owned = self.snapshot()?;
+        for (service, verdict) in verdicts {
+            if service.as_ref().is_some_and(|id| !owned.contains(id)) {
+                continue;
+            }
+            let stays =
+                self.give_up(|| self.apply_verdict(service.as_deref(), &round.settings, verdict))?;
+            if !stays {
+                break;
             }
         }
         self.stop_idle_watch()
     }
+    /// Leaves word for the client when Smart DNS of the whole computer went away
+    /// in this step. One network that a person set by hand is not its business.
+    fn give_up<T>(&self, step: impl FnOnce() -> Result<T>) -> Result<T> {
+        let whole = support("smart-dns-global");
+        let before = exists(&whole);
+        let done = step()?;
+        if before && !exists(&whole) {
+            save(&support(GAVE_UP), b"", 0o644)?;
+        }
+        Ok(done)
+    }
+    /// Asks and acts at once, inside an action of the person that has the lock.
     pub(super) fn check_connection(
         &self,
         selected: Option<&str>,
@@ -92,10 +184,23 @@ impl Context {
         if settings.mode == "off" {
             return Ok(true);
         }
-        if let Some(selected) = selected {
-            if !self.primary_services()?.contains(selected) {
-                return Ok(true);
-            }
+        let verdict = self.try_connection(selected, settings, deadline)?;
+        self.apply_verdict(selected, settings, verdict)
+    }
+    fn primary(&self, selected: Option<&str>) -> Result<bool> {
+        Ok(match selected {
+            Some(selected) => self.primary_services()?.contains(selected),
+            None => true,
+        })
+    }
+    fn try_connection(
+        &self,
+        selected: Option<&str>,
+        settings: &HealthSettings,
+        deadline: Instant,
+    ) -> Result<Verdict> {
+        if !self.primary(selected)? {
+            return Ok(Verdict::Unused);
         }
         let mut reason = "macOS не выбрала локальный DNS".to_owned();
         for attempt in 0..settings.attempts {
@@ -123,10 +228,7 @@ impl Context {
                 Ok(())
             })();
             match result {
-                Ok(()) => {
-                    remove(&support("smart-dns-last-error"))?;
-                    return Ok(true);
-                }
+                Ok(()) => return Ok(Verdict::Works),
                 Err(error) => reason = error,
             }
             if attempt + 1 < settings.attempts && Instant::now() < deadline {
@@ -140,10 +242,25 @@ impl Context {
             }
         }
         self.cancellation()?;
-        if let Some(selected) = selected {
-            if !self.primary_services()?.contains(selected) {
+        Ok(Verdict::Broken(reason))
+    }
+    /// Whether Smart DNS stays.
+    fn apply_verdict(
+        &self,
+        selected: Option<&str>,
+        settings: &HealthSettings,
+        verdict: Verdict,
+    ) -> Result<bool> {
+        let reason = match verdict {
+            Verdict::Unused => return Ok(true),
+            Verdict::Works => {
+                remove(&support("smart-dns-last-error"))?;
                 return Ok(true);
             }
+            Verdict::Broken(reason) => reason,
+        };
+        if !self.primary(selected)? {
+            return Ok(true);
         }
         if settings.mode == "warn" {
             self.record_failure(&format!("{reason}. Smart DNS оставлен включённым."))?;

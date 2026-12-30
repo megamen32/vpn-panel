@@ -428,6 +428,10 @@ fn validate_tray_receipt(output: &str, started: u64) -> Result<()> {
     }
     Ok(())
 }
+/// How long a new page or tray may take to start before the installation is
+/// taken back. The first start on a slow computer takes over ten seconds, and a
+/// wait that is too short leaves a person without BezVPN at all.
+const SERVICE_START: Duration = Duration::from_secs(45);
 fn wait_native_tray(
     started: u64,
     timeout: Duration,
@@ -603,24 +607,19 @@ fn install_with_start(
             native_cli::reload_runtime_consumers(&mut consumers)?;
             if web_was_loaded {
                 system::reload(&mut backups, WEB_LABEL)?;
-                wait_web(Some(&manifest.source_commit), Duration::from_secs(15))?;
+                wait_web(Some(&manifest.source_commit), SERVICE_START)?;
             }
             if tray_was_loaded {
                 let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
                 system::reload(&mut backups, TRAY_LABEL)?;
-                wait_native_tray(
-                    started,
-                    Duration::from_secs(10),
-                    Duration::from_millis(150),
-                    || {
-                        checked(
-                            &runtime_update::artifact_path(path, "bez-tray").to_string_lossy(),
-                            &["--inspect"],
-                            None,
-                            3,
-                        )
-                    },
-                )?;
+                wait_native_tray(started, SERVICE_START, Duration::from_millis(150), || {
+                    checked(
+                        &runtime_update::artifact_path(path, "bez-tray").to_string_lossy(),
+                        &["--inspect"],
+                        None,
+                        3,
+                    )
+                })?;
             }
             if start_services {
                 #[cfg(windows)]

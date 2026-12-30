@@ -3,7 +3,7 @@
 //! Metrics are observations, never inferred from a selected endpoint or a mode.
 use super::icon::{icon_plan, IconPlan, IconState};
 use super::turn::Turn;
-use super::{groups, DesktopMenuNode, DesktopTraySnapshot};
+use super::{groups, hints, DesktopMenuNode, DesktopTraySnapshot};
 use crate::policy::route_mode::limited;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -216,6 +216,7 @@ pub(super) fn node(id: &str, kind: &str, label: impl Into<String>) -> DesktopMen
         payload: None,
         local: None,
         children: Vec::new(),
+        hint: None,
     }
 }
 
@@ -303,7 +304,9 @@ fn summary(snapshot: Option<&DesktopTraySnapshot>, context: DesktopTrayContext<'
         (_, Some(stage), _) => stage,
         (Some(waiting), ..) => waiting.into(),
         (_, _, Some(failure)) if !failure.trim().is_empty() => text(failure),
-        _ if snapshot.connection == "off" => "Выключено".into(),
+        // Without the VPN a person needs no more than that, though programs may
+        // still use the proxy.
+        _ if matches!(snapshot.connection.as_str(), "off" | "local") => "Выключено".into(),
         _ => text(&snapshot.status_label),
     }
 }
@@ -319,7 +322,10 @@ fn modes(snapshot: &DesktopTraySnapshot) -> Vec<DesktopMenuNode> {
         && !matches!(snapshot.connection.as_str(), "off" | "local"))
     .then(|| DesktopMenuNode {
         checked: true,
-        ..node("mode:custom", "status", "Мои правила")
+        ..hints::with(
+            node("mode:custom", "status", "Мои правила"),
+            hints::OWN_RULES,
+        )
     });
     // A connection chosen by hand may be unable to do what the rules say.
     let rules = snapshot.routing.mode.as_deref().unwrap_or("");
@@ -329,7 +335,10 @@ fn modes(snapshot: &DesktopTraySnapshot) -> Vec<DesktopMenuNode> {
     });
     let shared = shared(snapshot, "mode").map_or(&[][..], |row| row.children.as_slice());
     note.into_iter()
-        .chain(shared.iter().cloned())
+        .chain(shared.iter().map(|row| DesktopMenuNode {
+            hint: hints::mode(&row.id, snapshot.socks, snapshot.connection == "off"),
+            ..row.clone()
+        }))
         .chain(own)
         .collect()
 }
@@ -358,10 +367,10 @@ pub fn tray_view(
     let routes = status
         .filter(|_| !off)
         .map_or(&[][..], |status| status.groups.as_slice());
-    let section = |id: &str, title: &str, rows: Vec<DesktopMenuNode>| {
+    let section = |id: &str, title: &str, hint: &str, rows: Vec<DesktopMenuNode>| {
         let head = [
             node(&format!("{id}-line"), "separator", ""),
-            node(&format!("{id}-title"), "status", title),
+            hints::with(node(&format!("{id}-title"), "status", title), hint),
         ];
         let head = head.into_iter().filter(|_| !rows.is_empty());
         head.chain(rows.iter().cloned()).collect::<Vec<_>>()
@@ -377,13 +386,14 @@ pub fn tray_view(
         .chain(section(
             "mode",
             "Что через VPN",
+            hints::MODES,
             snapshot.map_or(vec![], modes),
         ))
-        .chain(section("servers", "Через какой сервер", rows))
+        .chain(section("servers", "Через какой сервер", hints::AUTO, rows))
         .chain([
             node("actions-line", "separator", ""),
-            local("open", "Открыть BezVPN", "open"),
-            local("quit", "Выйти из BezVPN", "quit"),
+            hints::with(local("open", "Открыть BezVPN", "open"), hints::OPEN),
+            hints::with(local("quit", "Выйти из BezVPN", "quit"), hints::QUIT),
         ])
         .map(|row| available(row, &usable))
         .collect();

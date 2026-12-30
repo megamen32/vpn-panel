@@ -22,12 +22,12 @@ impl Drop for Engine {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("0.0.0.0:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// All held at once, so that no port comes twice. The engine shares a port that
+/// it opens twice, and then one server gets the visitors of another.
+fn free_ports() -> impl Iterator<Item = u16> {
+    let held = [(); 32].map(|()| TcpListener::bind("0.0.0.0:0").unwrap());
+    held.map(|listener| listener.local_addr().unwrap().port())
+        .into_iter()
 }
 
 /// An imported server may not be on this very computer's loopback, so the
@@ -167,6 +167,8 @@ fn a_server_of_every_protocol_opens_a_page() {
             .to_owned()
     };
     let address = own_address();
+    let mut ports = free_ports();
+    let mut free_port = || ports.next().unwrap();
     let decoy = free_port();
     let encoded = |text: String| base64::engine::general_purpose::STANDARD.encode(text);
     let shadow_key = encoded("0123456789abcdef".into());
@@ -178,7 +180,7 @@ fn a_server_of_every_protocol_opens_a_page() {
             "network": network, "security": "tls", "tlsSettings": tls, options: value
         }})
     };
-    let case = |name: &'static str, link: &dyn Fn(u16) -> String, server: Value| {
+    let mut case = |name: &'static str, link: &dyn Fn(u16) -> String, server: Value| {
         let port = free_port();
         Case {
             name,

@@ -47,7 +47,7 @@ fn input() -> Value {
             {"id":"status","kind":"status","label":"BezVPN 1.6.0"},
             {"id":"mode","kind":"submenu","label":"Что через VPN","enabled":true,"children":[
                 mode("smart", "Умный"), mode("except-ru", "Всё, кроме русского"),
-                mode("full", "Всё"), mode("proxy", "Только прокси")]},
+                mode("full", "Всё"), mode("proxy", "Выключен")]},
             {"id":"update","kind":"action","label":"Обновить","enabled":true,"payload":{"action":"update"}}
         ]
     })
@@ -106,7 +106,7 @@ fn the_whole_menu_is_the_state_the_mode_the_servers_and_two_ways_out() {
             "Умный",
             "Всё, кроме русского",
             "Всё",
-            "Только прокси",
+            "Выключен",
             "-",
             "Через какой сервер",
             "Основная: Finland · вручную",
@@ -317,4 +317,38 @@ fn malformed_or_unbounded_observations_fail_closed_before_rendering() {
         "/trayStatus/traffic/downloadBytesPerSecond",
         json!(-1)
     ));
+}
+
+#[test]
+fn every_row_a_person_can_choose_explains_itself() {
+    fn unexplained(rows: &[DesktopMenuNode], missing: &mut Vec<String>) {
+        for row in rows {
+            if row.kind != "separator" && row.enabled && row.hint.is_none() {
+                missing.push(row.label.clone());
+            }
+            unexplained(&row.children, missing);
+        }
+    }
+    let mut missing = Vec::new();
+    let mut state = input();
+    state["proxy"] = json!({"socks": "socks5h://127.0.0.1:20808"});
+    let menu = view(state).menu;
+    unexplained(&menu, &mut missing);
+    assert_eq!(missing, Vec::<String>::new());
+    let off = find(&menu, "mode:proxy").hint.as_ref().unwrap();
+    assert!(off.contains("Telegram") && off.contains("порт 20808"));
+    assert!(find(&menu, "mode-title").hint.is_some());
+}
+
+#[test]
+fn without_the_vpn_the_menu_says_switched_off() {
+    for connection in ["off", "local"] {
+        let mut state = input();
+        state["connection"] = json!(connection);
+        let menu = view(state).menu;
+        assert_eq!(menu[0].label, "Выключено");
+        // After a full stop Telegram finds no proxy until this row is chosen.
+        let hint = find(&menu, "mode:proxy").hint.as_ref().unwrap();
+        assert_eq!(hint.contains("остановлен"), connection == "off");
+    }
 }

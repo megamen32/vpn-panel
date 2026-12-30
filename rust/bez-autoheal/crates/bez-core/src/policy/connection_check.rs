@@ -217,6 +217,12 @@ pub fn restored(check: Check, problem: Problem, target: Result<&str, ()>, now: u
     }
 }
 
+/// The person was on Smart DNS, and its own check has turned it off since. Any
+/// later choice of a connection starts a new record, so this asks only once.
+pub fn lost_smart_dns(check: Option<&Check>, connected: &str, gave_up: bool) -> bool {
+    gave_up && connected == "local" && check.is_some_and(|check| check.mode == "smart-dns")
+}
+
 pub fn confirmed(check: Check) -> Check {
     Check {
         status: Status::Confirmed,
@@ -309,6 +315,22 @@ mod tests {
     }
     fn at(elapsed: u64) -> u64 {
         1_000 + elapsed
+    }
+
+    #[test]
+    fn smart_dns_is_replaced_only_when_it_went_away_by_itself() {
+        let on = |mode| confirmed(begin(mode, "off", None, 1_000));
+        let smart = on("smart-dns");
+        assert!(lost_smart_dns(Some(&smart), "local", true));
+        // Turned off by the person, stopped with everything, or on again.
+        assert!(!lost_smart_dns(Some(&smart), "local", false));
+        assert!(!lost_smart_dns(Some(&smart), "off", true));
+        assert!(!lost_smart_dns(Some(&smart), "smart-dns", true));
+        // The person chose something else since, or the VPN was tried already.
+        for mode in ["local", "vpn", "global"] {
+            assert!(!lost_smart_dns(Some(&on(mode)), "local", true));
+        }
+        assert!(!lost_smart_dns(None, "local", true));
     }
 
     #[test]

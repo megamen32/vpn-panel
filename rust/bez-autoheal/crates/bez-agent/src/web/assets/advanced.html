@@ -569,6 +569,7 @@
   .friend-rule{display:flex;align-items:flex-start;gap:10px;padding:6px 0;overflow-wrap:anywhere}
 .friend-rule input{flex:none;margin-top:4px}
 /* __BEZ_TUTORIAL_CSS__ */
+/* __BEZ_TELEGRAM_CSS__ */
 </style>
 </head>
 <body>
@@ -604,6 +605,12 @@
 <div id="site-actions" class="controls" hidden><button type="button" class="primary" data-site-action="proxy">Открывать через VPN</button><button type="button" class="primary" data-site-action="direct">Открывать напрямую</button><button type="button" class="secondary" data-site-action="default">Убрать моё правило</button><button type="button" class="secondary" id="site-why">Почему так?</button></div>
 <div id="site-diagnosis" aria-live="polite" hidden></div>
 <a class="quality-details-link" href="#site-settings">Мои правила для сайтов</a></section>
+    <section id="telegram-proxy" hidden><h2>Telegram через BezVPN</h2>
+<p id="telegram-text"></p>
+<a class="primary" id="telegram-link">Подключить Telegram</a>
+<ul><li>Только для Telegram на этом компьютере. На телефоне эта ссылка не сработает.</li>
+<li>После «Выйти из BezVPN» прокси не работает, и Telegram останется без связи, пока вы снова не запустите BezVPN или не отключите прокси в Telegram.</li></ul>
+<a class="quality-details-link" href="#telegram-help">Отключить прокси или вписать вручную</a></section>
     <section id="dashboard-quality" class="dashboard-quality">
   <div class="quality-heading"><div><h2>Качество подключения</h2><p id="dashboard-chart-context">Читаем замеры…</p></div>
     <fieldset class="quality-segment" id="dashboard-groups"><legend class="sr-quality">Группа сайтов</legend></fieldset>
@@ -645,6 +652,13 @@
 <div class="controls"><label for="friends-name">Как вас назвать подписчикам</label><input type="text" id="friends-name" maxlength="40" autocomplete="off" placeholder="Можно не заполнять"></div>
 <details id="friends-list"><summary>Что увидят подписчики</summary><p class="hint">Снимите отметку, чтобы оставить правило только у себя.</p><div id="friends-rules"></div></details>
 <p id="friends-notice" class="notice" role="status" aria-live="polite"></p></section>
+    <section class="panel" id="telegram-help" hidden><h2>Прокси в Telegram</h2>
+<p class="hint">Подключить его одной кнопкой можно <a href="#telegram-proxy">на главной</a>.</p>
+<h3>Как отключить</h3>
+<p>Telegram Desktop: «Настройки» → «Продвинутые настройки» → «Тип соединения» → «Отключить прокси».</p>
+<p>Telegram для Mac из App Store: «Настройки» → «Данные и память» → прокси.</p>
+<h3>Если кнопка не открыла Telegram</h3>
+<p>Добавьте прокси там же сами: тип SOCKS5, сервер 127.0.0.1, <span id="telegram-port"></span>, логин и пароль пустые.</p></section>
     <section class="panel" id="sources"><h2>Подписки</h2>
 <p class="hint">Сюда можно вставить ссылку для подключения с сайта BezVPN или подписку другого VPN: её серверы встанут рядом с вашими, и BezVPN сам выберет лучший.</p>
 <div id="source-list"></div>
@@ -2181,6 +2195,7 @@ function render(data) {
   const running = data.running;
   renderMainStatus(data.mainStatus, running);
   renderPacFacts(data);
+  renderTelegram(data, bezDesktopState?.platform);
   renderWsl(bezDesktopState); renderBrowserRecovery(bezDesktopState);
   watchTransition(renderTransition(data.transition) || changingConnection);
   document.getElementById("fact-profile").textContent = plainProfiles[data.profile] || profileNames[data.profile] || data.profile;
@@ -3941,6 +3956,7 @@ setInterval(()=>{if (activePage === "advanced" && !document.hidden) refreshDiagn
 setInterval(()=>{if ((activePage === "advanced" || quickCheckAt) && !document.hidden) refreshAutoHeal();}, 5000);
 setInterval(()=>{if (activePage === "advanced" && !document.hidden) renewDesktopState();}, 5000);
 setInterval(()=>{if (updateView && activePage === "advanced" && !document.hidden) refreshUpdate();}, 5000);
+/* __BEZ_TELEGRAM_JS__ */
 /* __BEZ_TUTORIAL_JS__ */
 </script>
 </body>

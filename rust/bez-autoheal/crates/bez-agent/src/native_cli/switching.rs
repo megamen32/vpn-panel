@@ -122,6 +122,10 @@ pub(super) fn change_mode(root: &Path, name: &str) -> Result<String> {
             }
         })?;
     }
+    if steps.ways.is_empty() {
+        // Already connected like that, and now it is what the person wants.
+        verification::dismiss(root, verification::canonical(&connected));
+    }
     if let Err(error) = first_working(&steps.ways, |way| connection(root, way)) {
         // The connection went back, so the rules go back with it.
         if steps.profile.is_some() {
@@ -168,8 +172,13 @@ pub(super) fn resume(root: &Path) -> Result<()> {
 }
 /// Smart DNS broke while it was in use: the same mode goes on through the VPN.
 pub(super) fn leave_smart_dns(root: &Path) -> Result<()> {
-    if verification::observed(root) == "smart-dns" {
+    let lost = verification::lost_smart_dns(root);
+    if lost || verification::observed(root) == "smart-dns" {
         if let Some(refusal) = system::refusal(&["connection", "vpn"]) {
+            if lost {
+                // On record, so that this is tried once and the person sees it.
+                verification::switch_failed(root, "vpn", "local");
+            }
             return Err(refusal.to_string().into());
         }
         connection(root, "vpn")?;

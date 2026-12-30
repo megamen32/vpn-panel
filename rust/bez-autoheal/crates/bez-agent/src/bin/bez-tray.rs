@@ -232,6 +232,9 @@ mod macos {
             if node.checked { 1 } else { 0 },
         );
         let _: () = send_id(item, selector("setIdentifier:"), string(&node.id));
+        if let Some(hint) = &node.hint {
+            let _: () = send_id(item, selector("setToolTip:"), string(hint));
+        }
         if actionable {
             let _: () = send_id(item, selector("setTarget:"), target);
             let represented = json!({"payload":node.payload,"local":node.local}).to_string();
@@ -306,7 +309,13 @@ mod macos {
                 continue;
             };
             if matches!(node.kind.as_str(), "status" | "submenu") {
-                let _: () = send_id(item, selector("setTitle:"), string(&node.label));
+                // The same title again would start the wait for the hint anew,
+                // and this runs every second.
+                let shown = send0::<Id>(item, selector("title"));
+                let label = string(&node.label);
+                if send_id::<i8>(shown, selector("isEqualToString:"), label) == 0 {
+                    let _: () = send_id(item, selector("setTitle:"), label);
+                }
             }
             // Never enable a stale action while retaining its old represented object.
             if !node.enabled {

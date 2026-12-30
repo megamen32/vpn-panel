@@ -27,6 +27,9 @@ pub(super) fn refusal_without_network_services(words: &[&str]) -> Option<&'stati
 pub(super) fn stop_mark() -> Result<PathBuf> {
     Ok(state_dir()?.join("STOP.json"))
 }
+pub(super) fn smart_dns_gave_up() -> bool {
+    false
+}
 pub(super) fn dns_off(_root: &Path) -> Result<()> {
     Ok(())
 }
