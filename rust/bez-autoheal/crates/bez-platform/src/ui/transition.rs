@@ -78,6 +78,8 @@ pub fn classify(args: &[&str]) -> Option<(&'static str, String)> {
         ["endpoint", name] if !matches!(*name, "status" | "list") => {
             Some(("endpoint", (*name).into()))
         }
+        ["mode", "proxy"] => Some(("connection", "local".into())),
+        ["mode", mode] => Some(("routing", (*mode).into())),
         ["profile", profile, ..] => Some(("routing", (*profile).into())),
         [profile @ ("smart" | "all" | "full" | "ru" | "custom"), ..]
             if args.get(1).is_none_or(|flag| {

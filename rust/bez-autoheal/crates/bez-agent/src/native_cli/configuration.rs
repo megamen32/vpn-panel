@@ -220,7 +220,13 @@ pub(super) fn materialize(
     let defaults = groups::recommended(root, Some(base))?;
     let defaults = groups::routing_defaults(root, base, &defaults)?;
     let effective = groups::effective(root, Some(base))?;
-    let managed = groups::materialized_policy(root, &defaults, &effective)?;
+    let mut managed = groups::materialized_policy(root, &defaults, &effective)?;
+    if profile == "all" {
+        // Everything means everything; the marks return with the other modes.
+        managed
+            .sites
+            .retain(|_, route| *route != sites::SiteRoute::Direct);
+    }
     let input = site_config(root, &config)?;
     let subscription = site_config(root, base)?;
     let overlay = sites::site_materialize(&input, &managed, main, Some(&subscription))?;

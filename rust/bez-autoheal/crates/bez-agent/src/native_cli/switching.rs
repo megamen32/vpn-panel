@@ -102,3 +102,106 @@ pub(super) fn apply_connection(root: &Path, mode: &str) -> Result<String> {
     )?;
     Ok(format!("BezVPN: connection {mode}\n"))
 }
+/// What goes through the VPN: the rules and the first way that carries them.
+pub(super) fn change_mode(root: &Path, name: &str) -> Result<String> {
+    use bez_platform::policy::route_mode::{plan, RouteMode};
+    let mode = RouteMode::parse(name).ok_or("mode expects smart|except-ru|full|proxy")?;
+    let before = DesktopSnapshot::read(root)?.profile;
+    let connected = verification::observed(root);
+    let steps = plan(mode, &before, &connected, |way| {
+        system::refusal(&["connection", way]).is_none()
+    });
+    if let Some(profile) = steps.profile {
+        change_profile(root, profile, false).or_else(|error| {
+            // The panel is away; the rules it gave last were checked then.
+            if error.to_string() == "confirmation_required:profile-cache" {
+                change_profile(root, profile, true)
+            } else {
+                Err(error)
+            }
+        })?;
+    }
+    if let Err(error) = first_working(&steps.ways, |way| connection(root, way)) {
+        // The connection went back, so the rules go back with it.
+        if steps.profile.is_some() {
+            let _ = change_profile(root, &before, true);
+        }
+        return Err(error);
+    }
+    Ok(format!("Что через VPN: {}\n", mode.id()))
+}
+/// Tries the ways in their order. The last failure is the one to report.
+fn first_working(ways: &[&str], mut connect: impl FnMut(&str) -> Result<String>) -> Result<()> {
+    let mut failure = None;
+    for way in ways {
+        check_stop()?;
+        match connect(way) {
+            Ok(_) => return Ok(()),
+            Err(error) => failure = Some(error),
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+/// The connection to return to when the person opens BezVPN after a full stop.
+const AFTER_QUIT: &str = "resume-connection";
+pub(super) fn quit(root: &Path) -> Result<()> {
+    let connected = verification::observed(root);
+    execute(&["off".into()])?;
+    if !matches!(connected.as_str(), "off" | "unknown") {
+        atomic_write(&root.join(AFTER_QUIT), connected.as_bytes())?;
+    }
+    Ok(())
+}
+/// Once, and only if the person has not connected in another way meanwhile.
+pub(super) fn resume(root: &Path) -> Result<()> {
+    let note = root.join(AFTER_QUIT);
+    let Ok(wanted) = read_file(&note, 64, false) else {
+        return Ok(());
+    };
+    fs::remove_file(&note)?;
+    if verification::observed(root) == "off" {
+        let wanted = String::from_utf8(wanted)?.trim().to_owned();
+        execute(&["connection".into(), wanted])?;
+    }
+    Ok(())
+}
+/// Smart DNS broke while it was in use: the same mode goes on through the VPN.
+pub(super) fn leave_smart_dns(root: &Path) -> Result<()> {
+    if verification::observed(root) == "smart-dns" {
+        if let Some(refusal) = system::refusal(&["connection", "vpn"]) {
+            return Err(refusal.to_string().into());
+        }
+        connection(root, "vpn")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_way_is_tried_only_after_a_failure() {
+        let mut tried = Vec::new();
+        let mut go = |ways: &[&str], working: &str| {
+            tried.clear();
+            let done = first_working(ways, |way| {
+                tried.push(way.to_owned());
+                if way == working {
+                    Ok(String::new())
+                } else {
+                    Err(way.into())
+                }
+            });
+            (done.map_err(|error| error.to_string()), tried.join(" "))
+        };
+        let ways = ["smart-dns", "vpn", "global"];
+        assert_eq!(go(&ways, "smart-dns"), (Ok(()), "smart-dns".into()));
+        assert_eq!(go(&ways, "vpn"), (Ok(()), "smart-dns vpn".into()));
+        assert_eq!(
+            go(&ways[..2], ""),
+            (Err("vpn".into()), "smart-dns vpn".into())
+        );
+        assert_eq!(go(&[], ""), (Ok(()), String::new()));
+    }
+}

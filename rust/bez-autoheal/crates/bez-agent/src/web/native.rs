@@ -169,12 +169,12 @@ pub(super) fn validate_action(
     contract: &Value,
 ) -> Result<(), &'static str> {
     let object = payload.as_object().ok_or("invalid_action")?;
-    if object.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "action" | "value" | "enabled" | "transport" | "confirmation"
-        )
-    }) {
+    let known = |key: &str| match key {
+        "action" | "value" | "enabled" | "transport" | "confirmation" => true,
+        "group" => payload["action"] == "group-endpoint",
+        _ => false,
+    };
+    if !object.keys().all(|key| known(key)) {
         return Err("invalid_action");
     }
     let action = payload["action"].as_str().ok_or("unknown_action")?;
@@ -208,6 +208,18 @@ pub(super) fn validate_action(
             };
             if !contains(&state["capabilities"][key], value) {
                 return Err("unsupported_value");
+            }
+        }
+        "mode" if !known_id(&contract["modes"], value) => return Err("unsupported_value"),
+        "group-endpoint" => {
+            let row = field(state, "endpoint.groups")
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["id"].is_string() && row["id"] == payload["group"])
+                .ok_or("invalid_group")?;
+            if value != "auto" && !contains(&row["allowed"], value) {
+                return Err("invalid_value");
             }
         }
         "endpoint" | "hosts-target" | "hosts-group" => {
@@ -293,7 +305,12 @@ pub(super) fn arguments(payload: &Value) -> Result<Vec<String>, &'static str> {
                 _ => value,
             },
         ],
+        "mode" => vec!["mode", value],
         "endpoint" => vec!["endpoint", value],
+        "group-endpoint" => {
+            let group = payload["group"].as_str().ok_or("invalid_group")?;
+            vec!["endpoint", "group", group, value]
+        }
         "endpoint-auto-ping" => vec!["endpoint", "auto", "leastping"],
         "endpoint-auto-speed" => vec!["endpoint", "auto", "maxspeed"],
         "endpoint-auto-balanced" => vec!["endpoint", "auto", "balanced"],
@@ -418,8 +435,18 @@ pub(super) fn capabilities(state: &mut Value, supports: impl Fn(&[String]) -> bo
     if !connections.is_empty() {
         actions.push("connection");
     }
+    if supported(json!({"action":"mode","value":"smart"})) {
+        actions.push("mode");
+    }
     if endpoint_supported {
         actions.push("endpoint");
+    }
+    if state["endpoint"]["groups"].as_array().is_some_and(|rows| {
+        rows.iter().any(|row| {
+            supported(json!({"action":"group-endpoint","group":row["id"],"value":"auto"}))
+        })
+    }) {
+        actions.push("group-endpoint");
     }
     for action in [
         "endpoint-auto-ping",
@@ -590,29 +617,51 @@ mod tests {
             assert!(!valid_hostname(name));
         }
     }
+    /// From the state through the menu of the tray to the command of the client.
     #[test]
-    fn mac_on_tray_dispatches_the_available_native_action() {
-        use bez_platform::ui::tray::{compact_mac_tray_view, DesktopTraySnapshot};
-        for (dns, expected) in [(true, "smart-dns"), (false, "global")] {
-            let mut state = state();
-            state["schema"] = json!("bez.desktop.state.v1");
-            state["contractVersion"] = json!(1);
-            state["connection"] = json!("off");
-            state["running"] = json!(false);
-            capabilities(&mut state, |args| {
-                dns || !args.iter().any(|arg| arg == "smart-dns")
-            });
-            state["menu"] = menu(&contract(), &state);
-            let snapshot = DesktopTraySnapshot::from_value(state).unwrap();
-            let view = compact_mac_tray_view(Some(&snapshot), Default::default());
-            let on = view
-                .menu
-                .iter()
-                .find(|row| row.id == "compact-on" && row.enabled)
-                .unwrap();
-            assert_eq!(
-                arguments(on.payload.as_ref().unwrap()).unwrap(),
-                ["connection", expected]
+    fn a_click_in_the_tray_is_a_command_of_the_client() {
+        use bez_platform::ui::tray::{tray_view, DesktopTraySnapshot};
+        let mut state = state();
+        state["schema"] = json!("bez.desktop.state.v1");
+        state["contractVersion"] = json!(1);
+        state["connection"] = json!("vpn");
+        state["running"] = json!(true);
+        state["mode"] = json!("full");
+        state["endpoint"]["groups"] = json!([
+            {"id":"main","name":"Основное","selected":"auto","allowed":["de-test"]}]);
+        state["trayStatus"] = crate::web::tray_status::project(&state, 1, &Value::Null);
+        capabilities(&mut state, |_| true);
+        state["menu"] = menu(&contract(), &state);
+        let snapshot = DesktopTraySnapshot::from_value(state.clone()).unwrap();
+        let view = tray_view(Some(&snapshot), Default::default());
+        let rows = view
+            .menu
+            .iter()
+            .flat_map(|row| [row].into_iter().chain(&row.children));
+        let click = |id: &str| {
+            let row = rows.clone().find(|row| row.id == id).unwrap();
+            assert!(row.enabled, "{id}");
+            let payload = row.payload.clone().unwrap();
+            validate_action(&payload, &state, &contract()).unwrap();
+            arguments(&payload).unwrap().join(" ")
+        };
+        assert_eq!(click("mode:smart"), "mode smart");
+        assert_eq!(click("mode:proxy"), "mode proxy");
+        assert_eq!(
+            click("group:main:to:de-test"),
+            "endpoint group main de-test"
+        );
+        assert_eq!(click("group:main:auto"), "endpoint group main auto");
+        assert!(rows.clone().any(|row| row.id == "mode:full" && row.checked));
+        for wrong in [
+            json!({"action":"group-endpoint","group":"other","value":"auto"}),
+            json!({"action":"group-endpoint","group":"main","value":"elsewhere"}),
+            json!({"action":"mode","group":"main","value":"smart"}),
+            json!({"action":"mode","value":"all"}),
+        ] {
+            assert!(
+                validate_action(&wrong, &state, &contract()).is_err(),
+                "{wrong}"
             );
         }
     }

@@ -21,6 +21,7 @@ pub mod mac_proxy;
 pub mod main_status;
 pub mod own_entrances;
 pub mod release;
+pub mod route_mode;
 pub mod routing;
 pub mod search_path;
 pub mod server_name;

@@ -232,6 +232,28 @@ fn manual_pin_preserves_each_probe_target_and_custom_override() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn everything_through_the_vpn_ignores_marks_for_the_direct_way_and_forgets_none() {
+    let root = fixture();
+    let policy =
+        r#"{"schema":2,"siteOverrides":{"direct.example.org":"direct"},"groupOverrides":{}}"#;
+    fs::write(root.join("site-routing.json"), policy).unwrap();
+    let marked = |profile: &str| {
+        let next = materialize(&root, &base(), profile, "auto").unwrap();
+        next["routing"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| {
+                rule["outboundTag"] == "direct"
+                    && rule["domain"].to_string().contains("direct.example.org")
+            })
+    };
+    assert!(marked("smart") && marked("ru"));
+    assert!(!marked("all"));
+    assert!(marked("smart"));
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn disabled_heal_overlay_is_not_reactivated_during_refresh() {
     let root = fixture();
     fs::write(root.join("heal-rules.json"), br#"{"enabled":false,"rules":[{"host":"repair.example.org","route":"proxy","expiresAt":4102444800}]}"#).unwrap();

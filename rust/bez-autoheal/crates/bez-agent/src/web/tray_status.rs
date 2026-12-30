@@ -2,6 +2,7 @@
 use serde_json::{json, Value};
 
 const MAX_GROUPS: usize = 27;
+const MAX_CHOICES: usize = 64;
 const LIVE_MAX_AGE_MS: u64 = 15_000;
 
 fn text(value: &Value, limit: usize) -> Option<String> {
@@ -179,6 +180,45 @@ fn route(row: &Value, state: &Value, now: u64) -> Option<Value> {
     )
 }
 
+/// The route of a group of the list: an own group of the person has a longer
+/// name in the engine.
+fn route_of<'a>(group: &Value, routes: &'a [Value]) -> Option<&'a Value> {
+    let id = group["id"].as_str()?;
+    let own = format!("bez-user-{id}");
+    routes.iter().find(|row| {
+        row["group"] == id || row["group"] == own || id == "main" && row["role"] == "Main"
+    })
+}
+
+/// A group with its choice: the server, the ones it may use, and the reason.
+fn choosable(group: &Value, state: &Value, now: u64) -> Option<Value> {
+    let id = text(&group["id"], 128)?;
+    let routes = state["endpoint"]["routes"].as_array();
+    let observed = route_of(group, routes.map_or(&[][..], Vec::as_slice));
+    let listed = json!({"tag":group["active"],"verified":group["verified"]});
+    let mut row = observed.unwrap_or(&listed).clone();
+    row["group"] = json!(id);
+    row["role"] = json!(label(&group["name"], &id));
+    let mut row = route(&row, state, now)?;
+    let candidates = state["endpoint"]["candidates"].as_array();
+    let allowed = group["allowed"].as_array().into_iter().flatten();
+    let choices = allowed
+        .filter_map(|server| text(server, 256))
+        .take(MAX_CHOICES)
+        .map(|server| {
+            let known = candidates
+                .and_then(|rows| rows.iter().find(|row| row["id"] == server))
+                .unwrap_or(&Value::Null);
+            let latency = measurement(known, "latencyMs", "checkedAt", now).0;
+            json!({"id":server,"label":label(&known["label"], ""),
+                "latencyMs":latency,"reachable":known["reachable"].as_bool()})
+        });
+    row["choices"] = choices.collect();
+    row["selected"] = json!(text(&group["selected"], 256));
+    row["why"] = json!(text(&group["why"]["text"], 512));
+    Some(row)
+}
+
 fn traffic_view(input: &Value, now: u64, running: bool) -> Value {
     let source = text(&input["source"], 96);
     let owned = input["scope"] == "client-process" && source.is_some() && running;
@@ -221,17 +261,22 @@ fn traffic_view(input: &Value, now: u64, running: bool) -> Value {
 /// opening a menu neither selects a route nor launches a diagnostic probe.
 pub(super) fn project(state: &Value, now_ms: u64, traffic: &Value) -> Value {
     let mut groups_seen = std::collections::BTreeSet::new();
-    let groups = state["endpoint"]["routes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| route(row, state, now_ms))
+    let endpoint = &state["endpoint"];
+    let rows = |key: &str| endpoint[key].as_array().into_iter().flatten();
+    let groups = rows("groups")
+        .filter_map(|group| choosable(group, state, now_ms))
+        .chain(
+            // Without the list of groups there is nothing to choose, only to see.
+            rows("routes")
+                .filter(|_| rows("groups").next().is_none())
+                .filter_map(|row| route(row, state, now_ms)),
+        )
         .filter(|row| groups_seen.insert(row["group"].as_str().unwrap_or("").to_owned()))
         .take(MAX_GROUPS)
         .collect::<Vec<_>>();
     let active = if state["endpoint"]["activeVerified"] == true {
         groups.iter().find(|row| {
-            row["role"] == "Main"
+            (row["role"] == "Main" || row["group"] == "main")
                 && row["verified"] == true
                 && row["endpoint"] == state["endpoint"]["active"]
         })
@@ -276,6 +321,31 @@ mod tests {
         assert_eq!(output["groups"][1]["measurementScope"], "endpoint");
         assert_eq!(output["traffic"]["status"], "unavailable");
         assert!(output["traffic"]["downloadBytesPerSecond"].is_null());
+    }
+
+    #[test]
+    fn every_group_offers_its_own_servers_and_says_why() {
+        let mut input = state();
+        input["endpoint"]["candidates"][0]["label"] = json!("Finland");
+        input["endpoint"]["routes"][1]["group"] = json!("bez-user-ai");
+        input["endpoint"]["groups"] = json!([
+            {"id":"main","name":"Основное","selected":"fi-a","active":"fi-a","verified":true,
+                "allowed":["fi-a","us-a"],"why":{"code":"chosen","text":"Выбрано вручную"}},
+            {"id":"ai","name":"ИИ","selected":"auto","allowed":["us-a"],"why":null},
+            {"id":"tv","name":"Видео","selected":"auto","active":"us-a","verified":true,"allowed":[]}]);
+        let output = project(&input, NOW, &Value::Null);
+        let groups = output["groups"].as_array().unwrap();
+        assert_eq!(output["active"]["group"], "main");
+        assert_eq!(groups[0]["why"], "Выбрано вручную");
+        assert_eq!(
+            groups[0]["choices"][0],
+            json!({"id":"fi-a","label":"Finland","latencyMs":42,"reachable":true})
+        );
+        assert_eq!(groups[1]["role"], "ИИ");
+        assert_eq!(groups[1]["endpoint"], "us-a");
+        assert_eq!(groups[1]["choices"].as_array().unwrap().len(), 1);
+        assert_eq!(groups[2]["endpoint"], "us-a");
+        assert_eq!(groups.len(), 3);
     }
 
     #[test]
