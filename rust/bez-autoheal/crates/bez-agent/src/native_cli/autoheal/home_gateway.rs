@@ -20,6 +20,9 @@ pub(crate) struct RouterDoor {
 
 /// Kept next to the settings, so that every new configuration has the exit.
 const SAVED: &str = "home-gateway.json";
+/// What the last look said, for a program that is not the scheduler.
+const SEEN: &str = "home-gateway-seen.json";
+const SEEN_AGAIN_MS: u64 = 300_000;
 const ANSWERS_VALID: Duration = Duration::from_secs(600);
 /// A new exit needs a restart of the engine, so it is not added often.
 const PLACING_PAUSE: Duration = Duration::from_secs(3_600);
@@ -230,7 +233,18 @@ fn place(root: &Path, entrance: &Entrance) -> Result<()> {
     })
 }
 
-fn row(carrier: Carrier, why: &Why) -> Value {
+/// Every look is half a minute after the former one: the disk hears of it only
+/// when something changed or the saved words grow old.
+fn worth_saving(saved: &Value, now: &Value) -> bool {
+    let at = |value: &Value| value["atUnixMs"].as_u64().unwrap_or(0);
+    saved["groups"] != now["groups"] || at(now).saturating_sub(at(saved)) >= SEEN_AGAIN_MS
+}
+pub(in crate::native_cli) fn last_seen(root: &Path) -> Value {
+    optional_json(&root.join(SEEN), Value::Null).unwrap_or_default()
+}
+
+/// `why` speaks of what was decided. It is left out when that did not happen.
+fn row(carrier: Carrier, why: Option<&Why>) -> Value {
     json!({"carrier":match carrier {Carrier::Own=>"own",Carrier::Router=>"router"},"why":why})
 }
 
@@ -337,7 +351,8 @@ pub(in crate::native_cli) fn tick(door: Option<&RouterDoor>, verified: bool) -> 
             (None, None, _) => Seen::NoRouter,
         };
         let (mut next, why) = gateway::decide(before, group, &seen, now_ms());
-        let mut shown = next.carrier;
+        let decided = next.carrier;
+        let mut shown = decided;
         match (next.carrier, at_router) {
             (Carrier::Router, false) if ready => {
                 if let Some(active) = observed.effective_tag(None) {
@@ -369,7 +384,7 @@ pub(in crate::native_cli) fn tick(door: Option<&RouterDoor>, verified: bool) -> 
             _ => {}
         }
         memory.standings.insert(tag.clone(), next);
-        rows.insert(tag.clone(), row(shown, &why));
+        rows.insert(tag.clone(), row(shown, (shown == decided).then_some(&why)));
     }
     if let Some(entrance) = entrance.filter(|_| wanted) {
         if memory
@@ -380,12 +395,38 @@ pub(in crate::native_cli) fn tick(door: Option<&RouterDoor>, verified: bool) -> 
             place(&root, &entrance)?;
         }
     }
-    Ok(json!({"atUnixMs":now_ms(),"groups":rows}))
+    let seen = json!({"atUnixMs":now_ms(),"groups":rows});
+    if worth_saving(&last_seen(&root), &seen) {
+        // The words are only for the diagnosis, the sites go their way without.
+        let _ = atomic_write(&root.join(SEEN), &serde_json::to_vec(&seen)?);
+    }
+    Ok(seen)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_that_did_not_happen_is_not_explained() {
+        let why = Why {
+            code: "router",
+            text: "держит роутер".into(),
+        };
+        assert_eq!(row(Carrier::Own, None)["why"], Value::Null);
+        assert_eq!(row(Carrier::Router, Some(&why))["why"]["code"], "router");
+    }
+
+    #[test]
+    fn a_look_is_saved_when_it_changed_or_the_saved_one_is_old() {
+        let look =
+            |at: u64, carrier: &str| json!({"atUnixMs":at,"groups":{"a":{"carrier":carrier}}});
+        let saved = look(1_000, "own");
+        assert!(worth_saving(&Value::Null, &saved));
+        assert!(!worth_saving(&saved, &look(31_000, "own")));
+        assert!(worth_saving(&saved, &look(31_000, "router")));
+        assert!(worth_saving(&saved, &look(1_000 + SEEN_AGAIN_MS, "own")));
+    }
 
     // Protects: an alias to a real address is not taken for a carried site.
     #[test]
