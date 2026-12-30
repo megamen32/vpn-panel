@@ -112,7 +112,8 @@ pub(crate) fn ensure(service: &Service<'_>) -> Result<()> {
     let before = state(service.name)?;
     // systemd must not reload a changed ExecStart while its old command is
     // running: the old command list can disappear before restart is issued.
-    if differs && before.active && service.kind == Kind::Daemon {
+    let stopped_for_update = differs && before.active && service.kind == Kind::Daemon;
+    if stopped_for_update {
         done(&["stop", &unit], 25)?;
     }
     let changed = write(service)?;
@@ -126,7 +127,7 @@ pub(crate) fn ensure(service: &Service<'_>) -> Result<()> {
     if let Some(folder) = service.log.parent() {
         fs::create_dir_all(folder)?;
     }
-    if !before.active {
+    if stopped_for_update || !before.active {
         done(&["start", &unit], 20)
     } else {
         Ok(())
