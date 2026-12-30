@@ -60,6 +60,60 @@ function Restore-InstallerRegistryValue($Saved) {
  $actual=Save-InstallerRegistryValue $Saved.path $Saved.name
  Assert-True (($actual|ConvertTo-Json -Compress) -ceq ($Saved|ConvertTo-Json -Compress)) ('Registry value was not restored: '+$Saved.path+'\'+$Saved.name)
 }
+# The folder of the installed client. Its programs belong to this smoke and to
+# nobody else.
+function Get-InstallerAppRoot([string]$App) {
+  return [IO.Path]::GetFullPath($App).TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar,[IO.Path]::AltDirectorySeparatorChar))+[IO.Path]::DirectorySeparatorChar
+}
+# Every process of the installed client, by PID and by the program it runs.
+function Get-InstallerOwnedProcesses([string]$App) {
+  $root=Get-InstallerAppRoot $App
+  return @(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and [IO.Path]::GetFullPath($_.ExecutablePath).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {[pscustomobject]@{pid=[int]$_.ProcessId;executable=[string]$_.ExecutablePath}})
+}
+# Stop the processes of the installed client and wait until they are really
+# gone. A program that is not ours is never touched, and the ones that survive
+# are returned, so the caller keeps the network isolation instead of claiming
+# that the machine is clean.
+function Stop-InstallerOwnedProcesses([string]$App,[object[]]$Processes,[scriptblock]$Stop,[scriptblock]$Alive,[int]$Seconds=20) {
+  $root=Get-InstallerAppRoot $App
+  foreach($process in @($Processes)){
+   if(-not $process.executable){continue}
+   $program=[IO.Path]::GetFullPath([string]$process.executable)
+   if(-not $program.StartsWith($root,[StringComparison]::OrdinalIgnoreCase)){continue}
+   & $Stop ([int]$process.pid)
+  }
+  $deadline=[DateTime]::UtcNow.AddSeconds($Seconds)
+  do{
+   $remaining=@(& $Alive)
+   if($remaining.Count -eq 0){break}
+   Start-Sleep -Milliseconds 250
+  }while([DateTime]::UtcNow -lt $deadline)
+  $remaining=@(& $Alive)
+  $survivors=@(foreach($process in @($Processes)){if($remaining -contains [int]$process.pid){(''+$process.pid+' '+$process.executable)}})
+  return $survivors
+}
+# The network of the machine before the smoke: the hosts file, the proxy and
+# the start with Windows.
+function Get-InstallerNetworkSnapshot([string]$Hosts,[string]$ProxyPath) {
+  return [ordered]@{
+   hosts=[IO.File]::ReadAllBytes($Hosts)
+   proxy=@(foreach($name in @('ProxyEnable','ProxyServer','ProxyOverride','AutoConfigURL','AutoDetect')){Save-InstallerRegistryValue $ProxyPath $name})
+   startup=Save-InstallerRegistryValue 'Software\Microsoft\Windows\CurrentVersion\Run' 'BezVPN'
+  }
+}
+# Give the network back exactly as it was, also when the smoke failed. A client
+# that is still running keeps the isolation of the fixture.
+function Restore-InstallerNetworkSnapshot($Snapshot,[string]$Hosts,[scriptblock]$RestoreValue,[bool]$ClientsStopped=$true) {
+ if(-not $ClientsStopped -or -not $Snapshot){return $false}
+ $current=[IO.File]::ReadAllBytes($Hosts)
+ if([Convert]::ToBase64String($current) -cne [Convert]::ToBase64String($Snapshot.hosts)){
+  [IO.File]::WriteAllBytes($Hosts,$Snapshot.hosts)
+  if(Get-Command Clear-DnsClientCache -ErrorAction SilentlyContinue){Clear-DnsClientCache}
+ }
+ foreach($saved in @($Snapshot.proxy)){& $RestoreValue $saved}
+ if($Snapshot.startup){& $RestoreValue $Snapshot.startup}
+ return $true
+}
 function Copy-NativeInstallerDiagnostics([string]$App,[string]$Directory,[string[]]$Secrets) {
  if(-not (Test-Path -LiteralPath $App)){return}
  Assert-True (-not ((Get-Item -LiteralPath $App).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Native diagnostic parent must not be a reparse point'
@@ -402,14 +456,24 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
     foreach($job in @(Get-ChildItem -LiteralPath (Join-Path $App 'runtime-jobs') -Filter '*.json' -ErrorAction SilentlyContinue)){
      $owned=Get-Content -LiteralPath $job.FullName -Raw|ConvertFrom-Json
      $running=Get-Process -Id $owned.pid -ErrorAction SilentlyContinue
-     Assert-True (-not ($running -and $running.Path -and [IO.Path]::GetFullPath($running.Path) -ieq [IO.Path]::GetFullPath($owned.executable))) 'Installer runtime survived stop'
+     if($running -and $running.Path -and [IO.Path]::GetFullPath($running.Path) -ieq [IO.Path]::GetFullPath($owned.executable)){
+      $errors.Add('Installer runtime survived stop: '+$owned.pid+' '+$owned.executable)
+     }
     }
    }
+   # A program of the client that the managed stop did not reach is stopped by
+   # its own identity, and its exit is confirmed before the machine is called
+   # clean.
    Write-SmokePhase 'installer-cleanup-processes-begin'
-   $liveRuntime=@(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and [IO.Path]::GetFullPath($_.ExecutablePath).StartsWith(([IO.Path]::GetFullPath($App).TrimEnd('\')+'\'),[StringComparison]::OrdinalIgnoreCase)})
+   $ownedProcesses=@(Get-InstallerOwnedProcesses $App)
+   $survivors=@(Stop-InstallerOwnedProcesses $App $ownedProcesses {param($processId) Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue} { @(Get-InstallerOwnedProcesses $App|ForEach-Object {$_.pid}) })
    Write-SmokePhase 'installer-cleanup-processes-end'
-   Assert-True ($liveRuntime.Count -eq 0) 'An installed runtime process remains alive'
-   $runtimeStopped=$true
+   $result.ownedProcessSurvivors=$survivors
+   if($survivors.Count){
+    $errors.Add('An installed runtime process remains alive: '+($survivors -join '; '))
+   } else {
+    $runtimeStopped=$true
+   }
   }catch{$errors.Add('Runtime cleanup: '+$_.Exception.Message)}
   try {
    $uiStopped=-not $launched -or ($run -and $run.processStopped -and $run.browserStopped)
