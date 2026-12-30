@@ -20,7 +20,8 @@ the kernel shows the first packets of every HTTPS connection through
 `doubt` counts the stalls. The Chrome extension uses the same count for the
 names a page asks: the browser reports a failure, the client asks the name
 directly and through the VPN (`native_cli/browser/offer.rs`), and the window
-offers the VPN only when both agree. There nothing changes without a press.
+offers the VPN only when both agree (without a separate way to a server, the
+direct failure alone is enough). There nothing changes without a press.
 
 Reading `/dev/bpf` needs an administrator. `bezvpn-dns smart` runs as one and
 leaves `direct-stalls.json`, readable only by the person at the computer. An

@@ -74,6 +74,7 @@ function fixture(offered: string[], stored: any = {}) {
   const settle = () => new Promise(resolve => setTimeout(resolve, 5));
   return {
     watch, log, routes, listening: () => see !== null,
+    send: (tabId: number, type: string, host: string, error?: string) => see({ tabId, ...event(type, host, `${tabId}-${host}-${type}`, error) }),
     async page(tabId: number, hosts: string[]) {
       watch.open(tabId, 'https://a.org/');
       watch.loaded(tabId);
@@ -93,7 +94,7 @@ test('silent names are offered, taken with one press, and the page is opened ane
   assert.deepEqual(await f.watch.view(1), { hosts: ['b.org', 'c.org'] });
   // In the meantime the person has set a rule for one of them.
   f.routes['c.org'] = { chosen: true };
-  assert.equal((await f.watch.accept(1)).status, 'ready');
+  assert.equal((await f.watch.accept(1, ['b.org', 'c.org'])).status, 'ready');
   assert.deepEqual(f.log.chosen, [[['b.org'], 'proxy']]);
   assert.deepEqual(f.log.reloaded, [1]);
   assert.deepEqual(await f.watch.view(1), { hosts: [] });
@@ -114,7 +115,7 @@ test('a refusal holds on every tab and after a restart', async () => {
   await f.page(1, ['b.org']);
   await f.page(2, ['b.org', 'c.org']);
   await f.pass(STALL.tickMs * 2);
-  await f.watch.decline(1);
+  await f.watch.decline(1, ['b.org']);
   assert.deepEqual(await f.watch.view(2), { hosts: ['c.org'] });
   const again = fixture(['b.org', 'c.org'], { declined: f.log.declined });
   await again.page(1, ['b.org']);
@@ -129,4 +130,37 @@ test('an offer outlives the worker, and leaves with its page', async () => {
   assert.deepEqual(await f.watch.view(1), { hosts: ['b.org'] });
   f.watch.open(1, 'https://other.org/');
   assert.deepEqual(await f.watch.view(1), { hosts: [] });
+});
+
+test('an offer is withdrawn when the name answers or turns out to be unknown to DNS', async () => {
+  const f = fixture(['b.org', 'c.org']);
+  await f.page(1, ['b.org', 'c.org']);
+  await f.pass(STALL.tickMs * 2);
+  f.send(1, 'answered', 'b.org');
+  f.send(1, 'failed', 'c.org', 'net::ERR_NAME_NOT_RESOLVED');
+  await f.pass(STALL.tickMs);
+  assert.deepEqual(await f.watch.view(1), { hosts: [] });
+});
+
+test('a choice of the person ends the offer for good, and a press is about what was shown', async () => {
+  const f = fixture(['b.org', 'c.org']);
+  await f.page(1, ['b.org', 'c.org']);
+  await f.pass(STALL.tickMs * 2);
+  assert.deepEqual((await f.watch.accept(1, ['b.org'])).hosts, ['c.org']);
+  assert.deepEqual(f.log.chosen, [[['b.org'], 'proxy']]);
+  await f.watch.settled(['c.org']);
+  await f.pass(STALL.tickMs * 2);
+  assert.deepEqual(await f.watch.view(1), { hosts: [] });
+});
+
+test('a new screen of the same document keeps what was seen, and http is not watched', async () => {
+  const f = fixture(['b.org']);
+  await f.page(1, ['b.org']);
+  f.watch.open(1, 'https://a.org/next', true);
+  await f.pass(STALL.tickMs);
+  assert.deepEqual(f.log.asked, [['b.org']]);
+  f.watch.open(2, 'http://a.org/', true);
+  f.send(2, 'failed', 'b.org', RESET);
+  await f.pass(STALL.tickMs);
+  assert.deepEqual(await f.watch.view(2), { hosts: [] });
 });

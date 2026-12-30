@@ -215,8 +215,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return answer;
     }
     if (message.type === 'get_offer') return stalls.view(tabId);
-    if (message.type === 'accept_offer') return stalls.accept(tabId);
-    if (message.type === 'decline_offer') return stalls.decline(tabId);
+    if (message.type === 'accept_offer') return stalls.accept(tabId, Array.isArray(message.hosts) ? message.hosts : []);
+    if (message.type === 'decline_offer') return stalls.decline(tabId, Array.isArray(message.hosts) ? message.hosts : []);
     await controller.ready;
     if (message.type === 'get_view') return controller.view(tabId);
     if (message.type === 'connection') void hello(true);

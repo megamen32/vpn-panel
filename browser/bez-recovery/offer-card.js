@@ -28,7 +28,7 @@ export function createOfferCard(send, accepted) {
     busy = true;
     said = '';
     render();
-    const answer = await send({ type }).catch(() => null);
+    const answer = await send({ type, hosts }).catch(() => null);
     busy = false;
     if (Array.isArray(answer?.hosts)) hosts = answer.hosts;
     if (type === 'accept_offer' && answer?.status === 'ready') accepted();

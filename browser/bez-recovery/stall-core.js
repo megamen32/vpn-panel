@@ -19,9 +19,11 @@ export const STALL = Object.freeze({
 });
 
 /** The name was reached for, but nobody answered. A refusal, a certificate or a blocker is another story. */
+/** DNS does not know the name: a blocker of ads looks just like that. */
+const UNKNOWN = /ERR_NAME_NOT_RESOLVED$/u;
 const SILENT = /ERR_(?:CONNECTION_(?:TIMED_OUT|RESET|CLOSED|FAILED)|TIMED_OUT|EMPTY_RESPONSE|ADDRESS_UNREACHABLE)$/u;
 
-export const openPage = (page, now) => ({ page, since: now, loaded: false, answered: [], failed: {}, pending: {} });
+export const openPage = (page, now) => ({ page, since: now, loaded: false, answered: [], unknown: [], failed: {}, pending: {} });
 
 /** One event of a request of the page. Returns the next memory of the page. */
 export function seeRequest(page, { type, requestId, url, error }, now) {
@@ -33,16 +35,21 @@ export function seeRequest(page, { type, requestId, url, error }, now) {
     return { ...page, pending: { ...pending, [requestId]: { host, at: now } } };
   }
   if (type === 'answered') return page.answered.includes(host) ? { ...page, pending } : { ...page, pending, answered: [...page.answered, host] };
+  if (UNKNOWN.test(error ?? '')) return { ...page, pending, unknown: [...page.unknown.filter(name => name !== host), host] };
   if (!SILENT.test(error ?? '') || host === page.page) return { ...page, pending };
   return { ...page, pending, failed: { ...page.failed, [host]: [...page.failed[host] ?? [], now].slice(-STALL.maxAsked) } };
 }
+
+/** Names that turned out not to be silent: whatever was offered for them is withdrawn. */
+export const notSilent = page => [...page.answered, ...page.unknown];
 
 /** The names that have not answered once, with the ages of their silence. */
 export function silentNames(page, now) {
   if (!page.loaded) return {};
   const waited = Object.values(page.pending).filter(({ at }) => now - at >= STALL.silentMs).map(({ host, at }) => [host, at]);
   const failed = Object.entries(page.failed).flatMap(([host, times]) => times.map(at => [host, at]));
-  return [...failed, ...waited].filter(([host]) => !page.answered.includes(host)).reduce((names, [host, at]) => ({
+  const excluded = notSilent(page);
+  return [...failed, ...waited].filter(([host]) => !excluded.includes(host)).reduce((names, [host, at]) => ({
     ...names, [host]: [...names[host] ?? [], Math.max(0, now - at)].slice(0, STALL.maxAsked),
   }), {});
 }

@@ -3,7 +3,7 @@
  * A page is watched only while it loads; every effect is injected.
  */
 import {
-  STALL, addVerdicts, decline, movable, openPage, readDeclined, readOffered, readOffers, seeRequest, silentNames, sortNames, stalledRequest,
+  STALL, addVerdicts, decline, movable, notSilent, openPage, readDeclined, readOffered, readOffers, seeRequest, silentNames, sortNames, stalledRequest,
 } from './stall-core.js';
 import { siteHost } from './site-core.js';
 
@@ -12,6 +12,8 @@ export function createStallWatch(io) {
   let offers = {};
   let declined = [];
   let verdicts = {};
+  /** Names the person has just dealt with: host → until when not to offer. */
+  const quiet = new Map();
   let asking = false;
   let sequence = 0;
   let stop = null;
@@ -34,8 +36,11 @@ export function createStallWatch(io) {
     await ready;
     const now = io.now();
     for (const [tabId, page] of pages) {
-      const { offer, ask } = sortNames(silentNames(page, now), verdicts, declined, now);
-      if (offer.length) await setOffer(tabId, page.page, [...new Set([...offers[tabId]?.hosts ?? [], ...offer])].sort());
+      const dealt = [...declined, ...[...quiet].filter(([, until]) => until > now).map(([host]) => host)];
+      const { offer, ask } = sortNames(silentNames(page, now), verdicts, dealt, now);
+      const gone = notSilent(page);
+      const hosts = [...new Set([...offers[tabId]?.page === page.page ? offers[tabId].hosts : [], ...offer])].filter(host => !gone.includes(host)).sort();
+      await setOffer(tabId, page.page, hosts);
       if (ask.length && !asking) void question(ask);
       // A page waits for the verdict on its names, and only then is let go.
       if (now - page.since >= STALL.watchMs && !asking && !ask.length && pages.get(tabId)?.since === page.since) pages.delete(tabId);
@@ -67,12 +72,14 @@ export function createStallWatch(io) {
   return {
     /** A page starts to load, or a page without reloads goes to its next screen. */
     open(tabId, url, loaded = false) {
-      const page = siteHost(url);
+      const page = /^https:/u.test(url ?? '') ? siteHost(url) : null;
       if (!Number.isSafeInteger(tabId) || tabId < 0) return;
       // The next screen of the same site leaves the old names as silent as before.
       void ready.then(() => { if (!loaded || offers[tabId]?.page !== page) return setOffer(tabId, page, []); });
       if (!page) { pages.delete(tabId); return; }
-      pages.set(tabId, { ...openPage(page, io.now()), loaded });
+      const before = pages.get(tabId);
+      // The same document goes on: what it has waited for still counts.
+      pages.set(tabId, loaded && before?.page === page ? { ...before, loaded: true, since: io.now() } : { ...openPage(page, io.now()), loaded });
       stop ??= io.listen(see);
       if (timer === null) tick();
     },
@@ -84,31 +91,36 @@ export function createStallWatch(io) {
     close(tabId) { pages.delete(tabId); void ready.then(() => setOffer(tabId, null, [])); },
     offers: () => offers,
     async view(tabId) { await ready; return { hosts: offers[tabId]?.hosts ?? [] }; },
-    async accept(tabId) {
+    async accept(tabId, shown) {
       await ready;
       const offer = offers[tabId];
       if (!offer) return { status: 'page_changed', hosts: [] };
+      // A press is about the names that were on the screen.
+      const named = offer.hosts.filter(host => shown.includes(host));
+      if (!named.length) return { status: 'ready', hosts: offer.hosts };
       // The person may have set a rule since then.
-      const now = await io.sites(offer.hosts);
+      const now = await io.sites(named);
       if (now.status !== 'ready') return { status: now.status, hosts: offer.hosts };
       const hosts = now.sites.filter(movable).map(site => site.host);
       const done = hosts.length ? await io.sites(hosts, 'proxy') : now;
       if (done.status !== 'ready') return { status: done.status, hosts: offer.hosts };
-      verdicts = Object.fromEntries(Object.entries(verdicts).filter(([host]) => !offer.hosts.includes(host)));
-      if (offers[tabId] === offer) { await setOffer(tabId, offer.page, []); await io.reloadTab(tabId, offer.page); }
-      return { status: 'ready', hosts: [], sites: done.sites };
+      const same = offers[tabId]?.page === offer.page;
+      await this.settled(named);
+      if (same) await io.reloadTab(tabId, offer.page);
+      return { status: 'ready', hosts: offers[tabId]?.hosts ?? [], sites: done.sites };
     },
-    async decline(tabId) {
+    async decline(tabId, shown) {
       await ready;
-      const hosts = offers[tabId]?.hosts ?? [];
+      const hosts = (offers[tabId]?.hosts ?? []).filter(host => shown.includes(host));
       declined = decline(declined, hosts);
       await io.saveDeclined(declined);
       for (const [other, offer] of Object.entries(offers)) await setOffer(Number(other), offer.page, offer.hosts.filter(host => !hosts.includes(host)));
-      return { status: 'ready', hosts: [] };
+      return { status: 'ready', hosts: offers[tabId]?.hosts ?? [] };
     },
     /** The person has chosen a way for these names, so there is nothing to offer. */
     async settled(hosts) {
       await ready;
+      for (const host of hosts) quiet.set(host, io.now() + STALL.verdictMs);
       for (const [tabId, offer] of Object.entries(offers)) await setOffer(Number(tabId), offer.page, offer.hosts.filter(host => !hosts.includes(host)));
     },
   };
