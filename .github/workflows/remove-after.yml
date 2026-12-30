@@ -1,6 +1,6 @@
 name: Remove after
 
-# Old code carries REMOVE_AFTER(date) and says what replaces it. From the day
+# Old code carries a REMOVE_AFTER mark with a date and says what replaces it. From the day
 # after the date this turns red: on every pull request, and once a week on main,
 # so that a quiet month does not hide it. See AGENTS.md.
 on:
