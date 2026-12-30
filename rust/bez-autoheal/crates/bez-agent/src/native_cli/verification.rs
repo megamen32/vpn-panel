@@ -495,18 +495,27 @@ pub(super) fn taken(root: &Path, mode: &str) {
 }
 /// After a start the system may already use our proxy, DNS or tunnel.
 pub(super) fn started(root: &Path) -> Result<()> {
-    // Read under the lock: a choice made while this waited for it counts.
-    let _lock = RuntimeLock::acquire(root)?;
-    let state = snapshot_base(root)?;
+    started_after(root, || snapshot_base(root))
+}
+/// Reading the system takes seconds, so it happens without the lock: a person's
+/// switch must not wait for it. A switch made meanwhile leaves its own record,
+/// and that one stays.
+fn started_after(root: &Path, look: impl FnOnce() -> Result<Value>) -> Result<()> {
+    let earlier = read(root);
+    let state = look()?;
     let mode = state["connection"].as_str().unwrap_or("unknown");
     if mode == "off" || state["configuration"]["available"] != true {
+        return Ok(());
+    }
+    let _lock = RuntimeLock::acquire(root)?;
+    if read(root) != earlier {
         return Ok(());
     }
     if gone(root, mode) {
         // Smart DNS went away while nobody watched: the watcher goes on from here.
         return Ok(());
     }
-    write(root, &policy::begin(mode, "local", read(root), now_ms()))
+    write(root, &policy::begin(mode, "local", earlier, now_ms()))
 }
 /// What the watcher remembers between its ticks.
 #[derive(Default)]
@@ -659,6 +668,21 @@ mod tests {
         taken(&root, "smart-dns");
         assert!(lost());
         assert_eq!(read(&root).unwrap().status, Status::Confirmed);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_switch_made_while_the_start_reads_the_system_stays() {
+        let root = directory("start");
+        let state = || json!({"connection":"smart-dns","configuration":{"available":true}});
+        started_after(&root, || Ok(state())).unwrap();
+        assert_eq!(read(&root).unwrap().mode, "smart-dns");
+        started_after(&root, || {
+            taken(&root, "global");
+            Ok(state())
+        })
+        .unwrap();
+        assert_eq!(read(&root).unwrap().mode, "global");
         fs::remove_dir_all(root).unwrap();
     }
 
