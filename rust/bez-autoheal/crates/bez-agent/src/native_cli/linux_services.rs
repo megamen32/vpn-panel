@@ -105,6 +105,16 @@ fn write(service: &Service<'_>) -> Result<bool> {
 /// Brings a service to its current text and running, now and after a reboot.
 pub(crate) fn ensure(service: &Service<'_>) -> Result<()> {
     let unit = switch(service.name);
+    let folder = folder()?;
+    let differs = units(service)?.iter().any(|unit| {
+        fs::read(folder.join(&unit.file)).map_or(true, |old| old != unit.text.as_bytes())
+    });
+    let before = state(service.name)?;
+    // systemd must not reload a changed ExecStart while its old command is
+    // running: the old command list can disappear before restart is issued.
+    if differs && before.active && service.kind == Kind::Daemon {
+        done(&["stop", &unit], 25)?;
+    }
     let changed = write(service)?;
     if changed {
         done(&["daemon-reload"], 15)?;
@@ -118,8 +128,6 @@ pub(crate) fn ensure(service: &Service<'_>) -> Result<()> {
     }
     if !before.active {
         done(&["start", &unit], 20)
-    } else if changed && service.kind == Kind::Daemon {
-        done(&["restart", &unit], 20)
     } else {
         Ok(())
     }
