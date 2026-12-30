@@ -6,14 +6,18 @@ const SHOWN = 4;
 
 export function createOfferCard(send, accepted) {
   const [card, title, text, names, accept, refuse, message] = ['card', 'title', 'text', 'names', 'accept', 'decline', 'message'].map(name => document.querySelector(`#offer-${name}`));
+  const news = document.querySelector('#offer-news');
   let hosts = [];
   let busy = false;
   let said = '';
 
   function render() {
     card.hidden = !hosts.length;
-    if (!hosts.length) return;
-    const words = offerWords(hosts);
+    const words = hosts.length ? offerWords(hosts) : null;
+    // The card appears by itself, so a screen reader is told; once for the same words.
+    const heard = words?.title ?? '';
+    if (news.textContent !== heard) news.textContent = heard;
+    if (!words) return;
     title.textContent = words.title;
     text.textContent = words.text;
     names.textContent = hosts.slice(0, SHOWN).join(', ') + (hosts.length > SHOWN ? ` и ещё ${hosts.length - SHOWN}` : '');

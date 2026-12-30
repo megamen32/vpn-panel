@@ -61,10 +61,15 @@ pub(super) fn offers(root: &Path, names: &[StalledName]) -> Result<Reply> {
             .map(|asked| asked.join().unwrap_or(false))
             .collect::<Vec<_>>()
     });
-    let sites = asked
+    let opened = asked
         .into_iter()
         .zip(offered)
-        .filter_map(|((site, _), offered)| offered.then_some(site))
+        .filter_map(|((_, name), offered)| offered.then(|| name.host.clone()))
+        .collect::<Vec<_>>();
+    // Asking takes seconds, and the person may have set a rule meanwhile.
+    let sites = site::views(root, &opened)?
+        .into_iter()
+        .filter(|site| movable(site, &servers))
         .collect();
     Ok(Reply::new(Status::Ready).with_sites(sites))
 }
