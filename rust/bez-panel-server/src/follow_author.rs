@@ -1,6 +1,7 @@
 //! A server keeps its own Smart DNS on the rules of one person, by the ID that
-//! others follow. The resolver already asks this panel for rules by itself; only
-//! the address of that question changes, so there is no second way to sync.
+//! others follow. The resolver already asks this panel for rules by itself; the
+//! address of that question changes, so there is no second way to sync. The rules
+//! of the answer go into the settings too: a reload starts from those.
 //! Decisions are pure, `run` reads, writes and checks.
 use bez_platform::policy::follow::AuthorId;
 use bez_platform::routing::{route_decision, RoutingCondition, RoutingRule, RoutingTarget};
@@ -55,26 +56,38 @@ fn address(current: &str, author: Option<&AuthorId>) -> Option<String> {
     Some(url.into())
 }
 
-/// The settings of the resolver with another address, everything else as it was.
-fn readdressed(settings: &Value, address: &str) -> Option<Value> {
-    let mut next = settings.clone();
-    *next.get_mut("sync")?.get_mut("url")? = address.into();
-    Some(next)
-}
-
 #[derive(Debug, PartialEq)]
 struct Answer {
     rules: Vec<RoutingRule>,
+    /// The rules as the panel wrote them, with fields unknown to this program.
+    written: Value,
     revision: String,
+}
+/// The settings of the resolver for this address and the rules it gave,
+/// everything else as it was. On a reload the resolver works by the rules in
+/// its settings until the panel answers, so old ones there would come back.
+fn settled(settings: &Value, address: &str, answer: &Answer) -> io::Result<Vec<u8>> {
+    let mut next = settings.clone();
+    let url = next.get_mut("sync").and_then(|sync| sync.get_mut("url"));
+    *url.ok_or_else(|| failed("the resolver has no sync address"))? = address.into();
+    next["rules"] = answer.written.clone();
+    next["policyRevision"] = answer.revision.as_str().into();
+    let mut bytes = serde_json::to_vec_pretty(&next)?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 fn answer(body: &[u8]) -> Option<Answer> {
     let doc: Value = serde_json::from_slice(body).ok()?;
     let policy = doc.get("policy").filter(|_| doc["ok"] == true)?;
     Some(Answer {
         rules: serde_json::from_value(policy["rules"].clone()).ok()?,
+        written: policy["rules"].clone(),
         revision: policy["revision"].as_str()?.to_owned(),
     })
 }
+
+/// A first label that no rule names.
+const BELOW: &str = "any-other-name-below";
 
 /// What no rule names goes directly in the home profile.
 fn way(rules: &[RoutingRule], name: &str) -> RoutingTarget {
@@ -87,7 +100,8 @@ fn label(target: RoutingTarget) -> String {
     let text = serde_json::to_value(target).unwrap_or_default();
     text.as_str().unwrap_or_default().to_owned()
 }
-/// The names that would go another way, one line for each.
+/// The names that would go another way, one line for each. `*.name` stands for
+/// the names below it where those change otherwise than the name itself.
 fn changes(before: &[RoutingRule], after: &[RoutingRule]) -> Vec<String> {
     let names: BTreeSet<&str> = before
         .iter()
@@ -96,16 +110,36 @@ fn changes(before: &[RoutingRule], after: &[RoutingRule]) -> Vec<String> {
         .collect();
     names
         .into_iter()
-        .map(|name| (name, way(before, name), way(after, name)))
-        .filter(|(_, was, will)| was != will)
-        .map(|(name, was, will)| format!("{name}: {} -> {}", label(was), label(will)))
+        .flat_map(|name| {
+            let ways = |name: &str| (way(before, name), way(after, name));
+            let (own, below) = (ways(name), ways(&format!("{BELOW}.{name}")));
+            let below = (below != own).then(|| (format!("*.{name}"), below));
+            [Some((name.to_owned(), own)), below]
+        })
+        .flatten()
+        .filter(|(_, (was, will))| was != will)
+        .map(|(name, (was, will))| format!("{name}: {} -> {}", label(was), label(will)))
         .collect()
 }
 
-/// Whether the resolver itself has written down that it works by this answer.
-fn accepted(state: &[u8], revision: &str) -> bool {
-    serde_json::from_slice::<Value>(state)
-        .is_ok_and(|state| state["payload"]["policy"]["revision"] == revision)
+/// What the resolver itself has written down: the mark of the settings it works
+/// by, which contains the address and the rules in them, and the revision.
+fn record(state: &Path) -> Option<(String, String)> {
+    let state: Value = serde_json::from_slice(&std::fs::read(state).ok()?).ok()?;
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let revision = text(&state["payload"]["policy"]["revision"])?;
+    Some((text(&state["baseFingerprint"])?, revision))
+}
+/// Whether the new settings are in work. The same revision alone may come from
+/// the earlier ones: a person without shared rules gets the common ones.
+fn accepted(
+    before: Option<&(String, String)>,
+    now: Option<&(String, String)>,
+    wanted: &str,
+) -> bool {
+    now.is_some_and(|(settings, revision)| {
+        revision == wanted && before.is_none_or(|(earlier, _)| earlier != settings)
+    })
 }
 
 /// The key and the ID go through stdin: arguments are visible to every process.
@@ -171,27 +205,27 @@ fn reload() -> io::Result<()> {
         .ok_or_else(|| failed("the resolver did not take the signal"))
 }
 
-/// Writes, reloads and waits for the resolver's own record. Without it the
-/// earlier settings return.
+/// Writes, reloads and waits for the resolver's own record. Without it `back`
+/// returns: the earlier settings with the rules that were in work.
 fn switch(
     settings: &Path,
     state: &Path,
-    next: &[u8],
+    (next, back): (&[u8], &[u8]),
     revision: &str,
     reload: impl Fn() -> io::Result<()>,
     (tries, pause): (u32, Duration),
 ) -> io::Result<()> {
-    let before = std::fs::read(settings)?;
+    let before = record(state);
     replace(settings, next)?;
     let taken = reload().is_ok()
         && (0..tries).any(|_| {
             std::thread::sleep(pause);
-            std::fs::read(state).is_ok_and(|state| accepted(&state, revision))
+            accepted(before.as_ref(), record(state).as_ref(), revision)
         });
     if taken {
         return Ok(());
     }
-    replace(settings, &before)?;
+    replace(settings, back)?;
     reload()?;
     Err(failed(
         "the resolver did not take the rules, the earlier settings are back",
@@ -212,18 +246,18 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
     let key = doc["sync"]["token"].as_str().unwrap_or_default();
     let next = address(now, wish.author.as_ref()).ok_or_else(|| failed("bad sync address"))?;
 
-    let after = ask(&next, key)?;
-    let changes = changes(&ask(now, key)?.rules, &after.rules);
+    let (before, after) = (ask(now, key)?, ask(&next, key)?);
+    let changes = changes(&before.rules, &after.rules);
     changes.iter().for_each(|line| println!("{line}"));
-    println!("{} names change their way", changes.len());
+    println!("{} changes", changes.len());
     if !wish.apply || next == now {
         return Ok(());
     }
-    let next = readdressed(&doc, &next).ok_or_else(|| failed("bad settings"))?;
-    let mut bytes = serde_json::to_vec_pretty(&next)?;
-    bytes.push(b'\n');
+    let bytes = settled(&doc, &next, &after)?;
+    let back = settled(&doc, now, &before)?;
     let patience = (40, Duration::from_millis(500));
-    switch(&settings, &state, &bytes, &after.revision, reload, patience)?;
+    let files = (bytes.as_slice(), back.as_slice());
+    switch(&settings, &state, files, &after.revision, reload, patience)?;
     println!("the resolver works by these rules");
     Ok(())
 }
@@ -274,14 +308,37 @@ mod tests {
     }
 
     #[test]
-    fn only_the_address_changes_in_the_settings() {
+    fn the_settings_get_the_address_with_its_rules_and_nothing_else() {
         let doc = json!({"rules":[1],"sync":{"url":URL,"token":"t"},"z":{"port":53}});
-        let next = readdressed(&doc, "new").unwrap();
+        let rule = json!({"id":"a","text":"a.example","match":"exact","through":["vpn2"],
+            "conditions":["internalDns"],"later":1});
+        let body = json!({"ok":true,"policy":{"rules":[rule],"revision":"r"}}).to_string();
+        let answer = answer(body.as_bytes()).unwrap();
+        let next: Value = serde_json::from_slice(&settled(&doc, "new", &answer).unwrap()).unwrap();
         assert_eq!(
             next,
-            json!({"rules":[1],"sync":{"url":"new","token":"t"},"z":{"port":53}})
+            json!({"rules":[rule],"policyRevision":"r","sync":{"url":"new","token":"t"},"z":{"port":53}})
         );
-        assert_eq!(readdressed(&json!({}), "new"), None);
+        assert!(settled(&json!({}), "new", &answer).is_err());
+    }
+
+    #[test]
+    fn names_below_are_shown_when_they_alone_change() {
+        let exact = rules(json!([home("bank.example", "exact", "vpn2")]));
+        let suffix = rules(json!([home("bank.example", "suffix", "vpn2")]));
+        assert_eq!(changes(&exact, &suffix), ["*.bank.example: direct -> vpn2"]);
+        assert_eq!(changes(&[], &suffix), ["bank.example: direct -> vpn2"]);
+    }
+
+    #[test]
+    fn a_known_revision_counts_only_with_the_new_settings() {
+        let record = |settings: &str| (settings.to_owned(), "r".to_owned());
+        let (old, new) = (record("a"), record("b"));
+        assert!(accepted(Some(&old), Some(&new), "r"));
+        assert!(accepted(None, Some(&new), "r"));
+        assert!(!accepted(Some(&old), Some(&old), "r"));
+        assert!(!accepted(Some(&old), Some(&new), "s"));
+        assert!(!accepted(Some(&old), None, "r"));
     }
 
     #[test]
@@ -318,16 +375,21 @@ mod tests {
         std::fs::write(&settings, "old").unwrap();
         std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o640)).unwrap();
         let resolver = || {
-            let new = std::fs::read_to_string(&settings)? == "new";
-            let revision = if new && resolver_takes { "r2" } else { "r1" };
-            let doc = json!({"payload":{"policy":{"revision":revision}}});
+            let text = std::fs::read_to_string(&settings)?;
+            let mark = if text == "new" && !resolver_takes {
+                "old"
+            } else {
+                &text
+            };
+            let doc = json!({"baseFingerprint":mark,"payload":{"policy":{"revision":"r"}}});
             std::fs::write(&state, doc.to_string())
         };
+        resolver().unwrap();
         let done = switch(
             &settings,
             &state,
-            b"new",
-            "r2",
+            (b"new", b"back"),
+            "r",
             resolver,
             (2, Duration::ZERO),
         );
@@ -341,6 +403,6 @@ mod tests {
         assert_eq!((settings.as_str(), rights), ("new", 0o640));
         let (done, settings, rights) = switched(false);
         assert!(done.is_err());
-        assert_eq!((settings.as_str(), rights), ("old", 0o640));
+        assert_eq!((settings.as_str(), rights), ("back", 0o640));
     }
 }
