@@ -114,6 +114,7 @@ impl Context {
                 save(&support("smart-dns-global"), b"", 0o600)?;
             }
             remove(&support("smart-dns-last-error"))?;
+            remove(&support(health::GAVE_UP))?;
             remove(&support("smart-dns-health-next"))?;
             if settings.mode == "warn" {
                 save(&support("smart-dns-health-start"), b"", 0o600)?;
@@ -257,6 +258,7 @@ impl Context {
             "smart-dns-global",
             "smart-dns-health-start",
             "smart-dns-health-next",
+            health::GAVE_UP,
         ] {
             remove(&support(name))?;
         }

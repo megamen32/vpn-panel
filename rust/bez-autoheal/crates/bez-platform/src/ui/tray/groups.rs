@@ -1,7 +1,7 @@
 //! One group of sites in the menu: its server and the choice of another one.
 //! The main direction is a group like the others.
 use super::compact::{label, node, DesktopTrayRoute, TrayChoice};
-use super::DesktopMenuNode;
+use super::{hints, DesktopMenuNode};
 use serde_json::json;
 
 const AUTO: &str = "auto";
@@ -98,21 +98,27 @@ pub(super) fn menu(route: &DesktopTrayRoute, blocked: bool) -> DesktopMenuNode {
             if now { " · сейчас" } else { "" }
         );
         let checked = pin == Some(choice.id.as_str());
-        action(
+        let row = action(
             format!("{id}:to:{}", choice.id),
             &text,
             group,
             &choice.id,
             checked,
-        )
+        );
+        hints::with(row, hints::SERVER)
     });
     let auto = action(format!("{id}:auto"), "Авто", group, AUTO, pin.is_none());
+    let auto = hints::with(auto, hints::AUTO);
+    let hint = match group.as_str() {
+        "main" => hints::MAIN_GROUP,
+        _ => hints::GROUP,
+    };
     DesktopMenuNode {
         children: why
             .into_iter()
             .chain([auto, node(&format!("{id}:line"), "separator", "")])
             .chain(servers)
             .collect(),
-        ..node(&id, "submenu", title)
+        ..hints::with(node(&id, "submenu", title), hint)
     }
 }

@@ -219,7 +219,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     } else {
         None
     };
-    let Some(_lock) = acquire_lock(matches!(action.as_str(), "health" | "voice"))? else {
+    let Some(mut lock) = acquire_lock(matches!(action.as_str(), "health" | "voice"))? else {
         if action == "voice" {
             println!("busy");
         }
@@ -262,7 +262,22 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             .disable(selected.as_deref())
             .and_then(|_| context.stop_idle_watch()),
         "sync-hosts" => context.sync_hosts(None),
-        "health" => context.periodic_health(),
+        "health" => match context.begin_health() {
+            Ok(Some(round)) => {
+                let measured = health::without_lock(
+                    lock,
+                    || context.measure(&round),
+                    || acquire_lock(false).ok().flatten(),
+                );
+                let Some((again, verdicts)) = measured else {
+                    // The action that has the lock also looks at STOP.
+                    return Ok(0);
+                };
+                lock = again;
+                verdicts.and_then(|verdicts| context.settle(&round, verdicts))
+            }
+            other => other.map(|_| ()),
+        },
         "health-config" => context.set_health_settings(input),
         "vpn-on" => context.fallback_on(
             input
@@ -293,6 +308,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             return Err("Smart DNS activation cancelled by STOP".into());
         }
     }
+    drop(lock);
     result.map(|_| 0)
 }
 

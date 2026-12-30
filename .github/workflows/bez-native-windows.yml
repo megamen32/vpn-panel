@@ -247,6 +247,10 @@ jobs:
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bezvpn-tray registration::tests -- --nocapture 2>&1 | Tee-Object -FilePath $trayLog
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           if(-not (Select-String -LiteralPath $trayLog -Pattern 'test result: ok\. 3 passed' -Quiet)){throw 'Native tray recovery regressions did not execute'}
+          $hintLog=Join-Path $env:BEZ_CI_OUT 'native-tray-hints.log'
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bezvpn-tray hint::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $hintLog
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          if(-not (Select-String -LiteralPath $hintLog -Pattern 'test result: ok\. 3 passed' -Quiet)){throw 'Native tray hint regressions did not execute'}
       - name: Exercise Windows NRPT apply and restore
         env:
           BEZ_WINDOWS_NRPT_ACCEPTANCE: "1"

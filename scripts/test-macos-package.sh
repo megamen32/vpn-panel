@@ -67,8 +67,18 @@ change '"action":"dns","mode":"custom","addresses":["1.1.1.1","8.8.8.8"]'
 [[ $(main_network dns) == 1.1.1.1,8.8.8.8 ]] || fail "the DNS by hand is not there: $(networks)"
 change '"action":"dns","mode":"auto"'
 [[ -z $(main_network dns) ]] || fail "the network does not decide about DNS again: $(networks)"
+health() { "$bez" smart-dns-health set "{\"grace\":$1}" >/dev/null || fail "the check of Smart DNS does not take its settings"; }
+# The first check begins with this pause, so it is long enough to be seen.
+health 10
 change '"action":"dns","mode":"smart"'
 [[ $(main_network dns):$(main_network dnsPort) == 127.0.0.1:28153 ]] || fail "Smart DNS is not there: $(networks)"
+# A check asks for up to a minute. Meanwhile Smart DNS can be turned off: its lock is free.
+check_label=system/com.bezrabotnyi.bezvpn-smart-dns.health
+check_runs() { sudo launchctl print "$check_label" | grep -q 'state = running'; }
+lock_is_free() { sudo /usr/bin/perl -e 'use Fcntl ":flock"; open(my $lock, "+<", shift) or exit 1; exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1)' "$system/smart-dns.lock"; }
+free_during_check() { sudo launchctl kickstart "$check_label" 2>/dev/null || true; sleep 2; check_runs && lock_is_free && check_runs; }
+soon 15 free_during_check || fail "a check of Smart DNS keeps its lock"
+health 2
 say "Smart DNS accepts AD/CD, with or without EDNS"
 python3 "$(dirname "$0")/test-macos-dns-wire.py" 28153 || fail "Smart DNS does not answer as it should"
 change '"action":"dns","mode":"restore"'
@@ -77,6 +87,16 @@ change '"action":"dns","mode":"restore"'
 "$bez" off || fail "off after the settings by hand"
 [[ ! -e $state/service-proxies.plist && $(system_proxy) == "$before" ]] || fail "the proxy by hand stays: $(system_proxy)"
 "$bez" connection global --unverified || fail "the system proxy after the settings by hand"
+
+say "When Smart DNS breaks, the VPN takes over"
+"$bez" connection smart-dns --unverified || fail "Smart DNS for the whole computer"
+# What a connection that passed its check leaves; servers are not reachable here.
+node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({schema: "bez.connection-check.v1", mode: "smart-dns", previous: "local", sinceUnixMs: Date.now(), status: "confirmed"}))' "$state/connection-check.json"
+sudo launchctl bootout system/com.bezrabotnyi.bezvpn-smart-dns || fail "there is no Smart DNS to break"
+gave_up() { sudo launchctl kickstart "$check_label" 2>/dev/null || true; [[ -e $system/smart-dns-gave-up ]]; }
+soon 60 gave_up || fail "the check did not turn the broken Smart DNS off"
+chose_vpn() { grep -q '"mode":"vpn"' "$state/connection-check.json"; }
+soon 90 chose_vpn || fail "the client did not go to the VPN: $(cat "$state/connection-check.json")"
 
 say "Off gives the earlier proxy back"
 "$bez" off || fail "off"

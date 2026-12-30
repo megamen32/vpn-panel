@@ -79,7 +79,7 @@ pub(super) const COMMANDS: &[(&str, &[Command])] = &[
     ]),
     ("Правила для всех сайтов", &[
         daily("mode smart|except-ru|full", Changes, "Через VPN: нужные сайты | все, кроме русских | все. Способ подключения берётся сам"),
-        rare("mode proxy", Changes, "Система без VPN, BezVPN остаётся прокси для программ"),
+        rare("mode proxy", Changes, "VPN выключен, BezVPN остаётся прокси для программ"),
         rare("profile smart|ru|full", Changes, "Сменить только правила, без способа подключения"),
         rare("profile <правила> --offline", Changes, "То же из сохранённой копии, если сервер настроек недоступен"),
         rare("update", Changes, "Скачать свежие правила и серверы"),
