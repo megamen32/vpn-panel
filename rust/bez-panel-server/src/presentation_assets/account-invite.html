@@ -1,8 +1,9 @@
 <div class="link-item"><strong>__TITLE__</strong><p>__ABOUT__</p>
+    <form onsubmit="return false">__SETTINGS__
     <button class="btn btn-primary btn-sm" type="button" data-invite="/api/user/invite/__ACCOUNT__" data-failed="__FAILED__" onclick="makeInvite(this)">__MAKE__</button>
-    <div hidden><code style="display:block;overflow-wrap:anywhere;margin:10px 0"></code><button class="btn btn-secondary btn-sm" type="button" onclick="copyText(this.dataset.copy)">__COPY__</button></div></div>
-    <script>async function askInvite(button) {
-      const answer = await fetch(button.dataset.invite, { method: "POST" }), body = await answer.json();
+    <div hidden><code style="display:block;overflow-wrap:anywhere;margin:10px 0"></code><button class="btn btn-secondary btn-sm" type="button" onclick="copyText(this.dataset.copy)">__COPY__</button></div></form></div>
+    <script>async function askInvite(button, settings) {
+      const answer = await fetch(button.dataset.invite, { method: "POST", ...(settings && { body: JSON.stringify(settings) }) }), body = await answer.json();
       if (!answer.ok) throw new Error(body.error);
       return body.link;
     }
@@ -17,7 +18,7 @@
       const place = button.nextElementSibling, [link, copy] = place.children;
       button.disabled = true;
       try {
-        link.textContent = copy.dataset.copy = await askInvite(button); copy.hidden = false;
+        link.textContent = copy.dataset.copy = await askInvite(button, Object.fromEntries(new FormData(button.form))); copy.hidden = false;
       } catch (error) { link.textContent = button.dataset.failed + ": " + error.message; copy.hidden = true; }
       place.hidden = false; button.disabled = false;
     }</script>

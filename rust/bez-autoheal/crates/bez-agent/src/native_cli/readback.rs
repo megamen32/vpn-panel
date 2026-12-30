@@ -373,6 +373,8 @@ pub(super) fn snapshot_base(root: &Path) -> Result<Value> {
         .find(|r| r["role"] == "Main" && r["verified"] == true)
         .and_then(|r| r["tag"].as_str())
         .map(str::to_owned);
+    let selected = group_exits::main_pick(root).unwrap_or_else(|| d.selected_endpoint.clone());
+    let groups = group_exits::view(root, &runtime, &d.selected_endpoint, &routes);
     let nodes = route_catalog::candidate_rows(root, &base, candidates(&base));
     let status = connection_label(reading.connection);
     let telemetry = match macos_user_cli::telemetry(root, TelemetryAction::Status) {
@@ -384,8 +386,8 @@ pub(super) fn snapshot_base(root: &Path) -> Result<Value> {
         "running":reading.running,"connection":reading.connection,"transport":d.proxy_mode,"connectionStatus":status,
         "configuration":{"available":config_error.is_none()&&runtime_error.is_none(),"error":config_error.or(runtime_error)},
         "routing":{"mode":match d.profile.as_str(){"all"=>"full","ru"=>"except-ru",v=>v}},"profile":d.profile,
-        "endpoint":{"selected":d.selected_endpoint,"active":active,"activeVerified":active.is_some(),"routes":routes,
-          "strategy":bez_domain::auto_route::endpoint_strategy_name(&d.selected_endpoint),"candidates":nodes},
+        "endpoint":{"selected":selected,"active":active,"activeVerified":active.is_some(),"routes":routes,"groups":groups,
+          "strategy":bez_domain::auto_route::endpoint_strategy_name(&selected),"candidates":nodes},
         "proxy":{"http":format!("http://127.0.0.1:{}",d.http_port),"socks":format!("socks5h://127.0.0.1:{}",d.socks_port),
             "readbackAvailable":reading.proxy_error.is_none(),"error":reading.proxy_error},
         "proxyManaged":reading.proxy_managed,"network":reading.network,"smartDns":reading.smart_dns,

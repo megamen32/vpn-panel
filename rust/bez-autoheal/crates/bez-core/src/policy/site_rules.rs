@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 const MAX_HOST_LENGTH: usize = 253;
-const MAX_SITE_RULES: usize = 1_000;
-const MAX_GROUPS: usize = 26;
+pub(super) const MAX_SITE_RULES: usize = 1_000;
+pub(super) const MAX_GROUPS: usize = 26;
 const MAX_GROUP_DOMAINS: usize = 128;
 const MAX_GROUP_NAME_LENGTH: usize = 80;
 
@@ -102,6 +102,8 @@ pub enum SiteGroupStrategy {
     Balanced,
 }
 
+/// Below it noise would move a connection, above it nothing would.
+const SWITCH_GAIN_PERCENT: std::ops::RangeInclusive<u16> = 5..=1000;
 /// Group-level selection is independent of performance ranking and country preference.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -121,6 +123,9 @@ pub struct SiteGroupSelection {
     pub affinity: SiteSelectionAffinity,
     #[serde(default)]
     pub allow_system: bool,
+    /// How much better another server must be before the group moves to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_gain_percent: Option<u16>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -390,6 +395,10 @@ pub fn validate_site_policy(policy: &SitePolicy) -> Result<(), SitePolicyError> 
         }
         if !valid_threshold(group.max_latency_ms, 60_000.0)
             || !valid_threshold(group.min_speed_mbps, 100_000.0)
+            || group
+                .selection
+                .and_then(|selection| selection.switch_gain_percent)
+                .is_some_and(|gain| !SWITCH_GAIN_PERCENT.contains(&gain))
         {
             return Err(SitePolicyError::InvalidThreshold);
         }
