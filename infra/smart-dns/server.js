@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// REMOVE_AFTER(2027-03-30): Smart DNS on Node, with deploy-to-server44.sh and
+// smart-dns.service beside it. scripts/smartdns-go replaces it.
 'use strict';
 
 const http = require('http');

@@ -29,7 +29,7 @@ fn outcome(status: Status) -> Outcome {
 /// Addresses and names of the VPN servers, with the names they are greeted by.
 /// The engine itself connects to them directly: a rule that sent such a
 /// connection through the VPN would close the VPN into a ring.
-fn servers(config: &Value) -> BTreeSet<String> {
+pub(super) fn servers(config: &Value) -> BTreeSet<String> {
     fn walk(value: &Value, found: &mut BTreeSet<String>) {
         match value {
             Value::Object(fields) => fields.iter().for_each(|(key, value)| match value {
@@ -53,7 +53,7 @@ fn servers(config: &Value) -> BTreeSet<String> {
 
 /// Listeners of the engine that lead to one VPN server each. The one of the
 /// system route is not a VPN.
-fn server_ports(config: &Value) -> Vec<u16> {
+pub(super) fn server_ports(config: &Value) -> Vec<u16> {
     config["inbounds"]
         .as_array()
         .into_iter()
@@ -71,7 +71,7 @@ fn server_ports(config: &Value) -> Vec<u16> {
 }
 
 /// What the site answers through each server.
-fn through_servers(root: &Path, url: &str, ports: &[u16]) -> Vec<Option<u16>> {
+pub(super) fn through_servers(root: &Path, url: &str, ports: &[u16]) -> Vec<Option<u16>> {
     std::thread::scope(|scope| {
         ports
             .iter()

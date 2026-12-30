@@ -543,9 +543,19 @@ pub fn unknown_pac(current: &Fields, record: &Record) -> bool {
 pub const DNS_ADDRESSES: &str = "ServerAddresses";
 pub const DNS_PORT: &str = "ServerPort";
 
-fn dns_part(fields: &Fields) -> Fields {
+fn dns_part(fields: &Fields, port: u16) -> Fields {
     let kept = |key: &&str| fields.get(*key).map(|value| ((*key).into(), value.clone()));
-    [DNS_ADDRESSES, DNS_PORT].iter().filter_map(kept).collect()
+    let mut part: Fields = [DNS_ADDRESSES, DNS_PORT].iter().filter_map(kept).collect();
+    if orphan_port(&part, port) {
+        part.remove(DNS_PORT);
+    }
+    part
+}
+/// Our port without our address. `networksetup` and the settings of macOS keep
+/// the port when a person changes the servers, and then no name opens.
+fn orphan_port(fields: &Fields, port: u16) -> bool {
+    fields.get(DNS_ADDRESSES) != Some(&json!(["127.0.0.1"]))
+        && fields.get(DNS_PORT).and_then(number) == Some(i64::from(port))
 }
 fn asks_us(fields: &Fields, port: u16) -> bool {
     fields.get(DNS_ADDRESSES) == Some(&json!(["127.0.0.1"]))
@@ -564,7 +574,7 @@ pub fn dns_on(now: &Values, saved: &mut Values, port: u16) -> Values {
     others
         .map(|(id, fields)| {
             if !(lost_port(fields) && saved.contains_key(id)) {
-                saved.insert(id.clone(), dns_part(fields));
+                saved.insert(id.clone(), dns_part(fields, port));
             }
             let mut next = fields.clone();
             next.insert(DNS_ADDRESSES.into(), json!(["127.0.0.1"]));
@@ -573,17 +583,26 @@ pub fn dns_on(now: &Values, saved: &mut Values, port: u16) -> Values {
         })
         .collect()
 }
-/// The opposite. Somebody else's choice made since then stays, and its record is
-/// forgotten all the same.
+/// The opposite. Somebody else's choice made since then stays, only without our
+/// port, and its record is forgotten all the same.
 pub fn dns_off(now: &Values, saved: &mut Values, port: u16) -> Values {
     now.iter()
         .filter_map(|(id, fields)| {
-            let before = saved.remove(id)?;
-            (asks_us(fields, port) || lost_port(fields)).then(|| {
-                let mut next = fields.clone();
-                assign(&before, &[DNS_ADDRESSES, DNS_PORT], &mut next);
-                (id.clone(), next)
-            })
+            let before = saved.remove(id);
+            let mut next = fields.clone();
+            if orphan_port(fields, port) {
+                next.remove(DNS_PORT);
+            } else if asks_us(fields, port) || lost_port(fields) {
+                // An earlier version may have recorded an orphan port.
+                assign(
+                    &dns_part(&before?, port),
+                    &[DNS_ADDRESSES, DNS_PORT],
+                    &mut next,
+                );
+            } else {
+                return None;
+            }
+            Some((id.clone(), next))
         })
         .collect()
 }
@@ -844,6 +863,25 @@ mod tests {
         let back = dns_off(&now, &mut saved, 28153);
         assert_eq!(back, [("a".to_owned(), earlier)].into());
         assert!(saved.is_empty());
+    }
+
+    #[test]
+    fn our_port_does_not_stay_without_our_address() {
+        let one = |value: Value| Values::from([("wifi".to_owned(), fields(value))]);
+        let mut saved = Values::new();
+        dns_on(&one(json!({})), &mut saved, 28153);
+        // The person removed the servers while Smart DNS was on.
+        let off = dns_off(&one(json!({"ServerPort": 28153})), &mut saved, 28153);
+        assert_eq!(off, one(json!({})));
+        // Or chose their own: they stay, without our port.
+        let theirs = json!({"ServerAddresses": ["192.0.2.53"], "ServerPort": 28153});
+        let off = dns_off(&one(theirs), &mut saved, 28153);
+        assert_eq!(off, one(json!({"ServerAddresses": ["192.0.2.53"]})));
+        // It is not recorded either, nor brought back from an older record.
+        let ours = dns_on(&one(json!({"ServerPort": 28153})), &mut saved, 28153);
+        assert_eq!(saved, one(json!({})));
+        let mut older = one(json!({"ServerPort": 28153}));
+        assert_eq!(dns_off(&ours, &mut older, 28153), one(json!({})));
     }
 
     #[test]

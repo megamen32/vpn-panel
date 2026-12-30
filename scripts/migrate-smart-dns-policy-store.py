@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# REMOVE_AFTER(2027-03-30): a one-time move of the policy file, done. Nothing replaces it.
 """Move the canonical policy into its narrowly writable directory.
 
 Run --check first. Apply once with the panel writer stopped during the path

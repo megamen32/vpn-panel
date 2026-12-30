@@ -66,7 +66,8 @@ proxied blocked.example site || fail "the site stays closed after the exit chang
 # What the page gives Telegram: its own proxy goes through the VPN while the system does not.
 socks=$(api /api/status | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["proxy"]["socks"])')
 through_socks() { at_home curl --silent --max-time 4 --proxy "$socks" http://blocked.example/; }
-[[ $(through_socks) == "site "* ]] || fail "a program with the proxy $socks does not go through the VPN in the mode without it"
+proxy_recovered() { [[ $(through_socks) == "site "* ]]; }
+within 15 proxy_recovered || fail "a program with the proxy $socks does not recover through the VPN in the mode without it"
 bezvpn connection vpn --unverified; within 20 opens blocked.example site || fail "the site stays closed in the full VPN"
 
 say "The computer restarts"
