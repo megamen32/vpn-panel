@@ -110,9 +110,14 @@ jq --slurpfile policy "$policy_file" --slurpfile infrastructure "$infrastructure
   # auto lane, which fails over between the surviving DE/US/FI transports.
   | .httpProxy.host = $lan_smart_edge_ip
   | .httpProxy.port = 3125
+  # Whose rules this server follows (bez-panel-server follow-author) stays.
+  | ((.sync.url // "") | [scan("[?&]author=([0-9A-Za-z-]+)")[0]] | first // "") as $author
   | .sync.url = "http://127.0.0.1:30139/api/internal/smart-dns/clients"
+  | if $author != "" then .sync.url += "?author=" + $author else . end
   | .localDefaultRoute = "direct"
   | .rules = $policy[0].rules
+  # It names the rules that were here before; the resolver counts its own.
+  | del(.policyRevision)
   | del(.directDomains, .directSuffixes, .proxyDomains, .proxySuffixes, .localProxyDomains, .localProxySuffixes, .vusaProxyDomains, .vusaProxySuffixes, .hardDirectDomains, .hardDirectSuffixes)
   | .edgeProfiles = {
       public:$public,
