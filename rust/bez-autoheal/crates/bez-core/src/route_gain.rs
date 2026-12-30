@@ -11,12 +11,11 @@ use crate::route_choice::{
     Sample,
 };
 use bez_domain::auto_route::balanced_improves;
+pub use bez_domain::gain::KEPT_ADDRESS_GAIN;
+use bez_domain::gain::{time_worth_moving, ANSWER_NOISE_MS};
 use bez_domain::macos_reducer::Strategy;
 use bez_domain::reserve::is_reserve;
 use serde::Serialize;
-
-/// Three times better: below that a new address is not worth it.
-pub const KEPT_ADDRESS_GAIN: u16 = 200;
 
 /// The gain in percent that this group asks for; `None` is the ordinary rule.
 pub fn wanted_gain(policy: &GroupPolicy) -> Option<u16> {
@@ -56,7 +55,7 @@ fn latency(sample: &Sample) -> Option<u32> {
 /// the smallest difference that is not noise.
 fn times(sample: &Sample, strategy: Strategy) -> Option<(f64, f64)> {
     match strategy {
-        Strategy::LeastPing => latency(sample).map(|ms| (f64::from(ms), 50.0)),
+        Strategy::LeastPing => latency(sample).map(|ms| (f64::from(ms), ANSWER_NOISE_MS)),
         Strategy::Balanced => Some((balanced_cost(sample), 100.0)),
         Strategy::MaxSpeed => None,
     }
@@ -79,20 +78,20 @@ pub fn worth_moving(before: &Sample, after: &Sample, policy: &GroupPolicy) -> bo
     {
         return false;
     }
-    let factor = wanted_gain(policy).map(|percent| 1.0 + f64::from(percent) / 100.0);
+    let gain = wanted_gain(policy);
     match policy.strategy {
-        Strategy::MaxSpeed => speed(before)
-            .zip(speed(after))
-            .is_some_and(|(old, new)| new >= old * factor.unwrap_or(1.20) && new - old >= 1.0),
-        strategy => match (times(before, strategy), times(after, strategy), factor) {
-            (Some((old, noise)), Some((new, _)), Some(factor)) => {
-                old >= new * factor && old - new >= noise
-            }
-            (Some((old, _)), Some((new, _)), None) if strategy == Strategy::Balanced => {
+        Strategy::MaxSpeed => {
+            let factor = gain.map_or(1.20, |percent| 1.0 + f64::from(percent) / 100.0);
+            speed(before)
+                .zip(speed(after))
+                .is_some_and(|(old, new)| new >= old * factor && new - old >= 1.0)
+        }
+        strategy => match times(before, strategy).zip(times(after, strategy)) {
+            Some(((old, _), (new, _))) if strategy == Strategy::Balanced && gain.is_none() => {
                 balanced_improves(old, new)
             }
-            (Some((old, noise)), Some((new, _)), None) => old - new >= (old * 0.20).max(noise),
-            _ => false,
+            Some(((old, noise), (new, _))) => time_worth_moving(old, new, noise, gain),
+            None => false,
         },
     }
 }
