@@ -1,4 +1,3 @@
-use bez_panel_server::private_json;
 use bez_platform::site_rules::{SiteEgressGuard, SiteGroupSelection};
 use serde_json::{json, Value};
 use std::{collections::HashSet, path::PathBuf};
@@ -64,7 +63,7 @@ fn group(mut v: Value) -> Option<Value> {
     let name = v["name"].as_str()?;
     if !id(v["id"].as_str()?)
         || name.trim().is_empty()
-        || name.encode_utf16().count() > 80
+        || name.chars().count() > 80
         || !(1..=128).contains(&v["domains"].as_array()?.len())
         || !matches!(v["country"].as_str()?, "auto" | "us" | "de" | "fi")
         || !matches!(v["strategy"].as_str()?, "leastping" | "maxspeed")
@@ -233,84 +232,26 @@ fn path(name: &str, default: &str) -> PathBuf {
         .unwrap_or_else(|| default.into())
         .into()
 }
-fn shared_path() -> PathBuf {
-    path(
-        "VPN_PANEL_SHARED_POLICY_PATH",
-        "data/bez-shared-policy.json",
-    )
-}
-/// The recommendations in force and whether they came from the owner's computer.
-pub(super) struct Current {
-    pub(super) publication: Option<Value>,
-    pub(super) shared: bool,
-}
-/// The newer of the operator's file and the owner's settings.
-fn newest(operator: Option<Value>, shared: Option<Value>) -> Current {
-    let version = |v: &Value| {
-        v["revision"]
-            .as_str()
-            .and_then(revision)
-            .map(|(date, n)| (date.to_owned(), n))
-    };
-    let wins = shared
-        .as_ref()
-        .is_some_and(|s| operator.as_ref().is_none_or(|o| version(s) > version(o)));
-    Current {
-        publication: if wins { shared } else { operator },
-        shared: wins,
-    }
-}
-pub(super) async fn load(base: &Value) -> Current {
+/// The operator's recommendations, or nothing while their file is unusable.
+pub(super) async fn load(base: &Value) -> Option<Value> {
     let operator = path(
         "VPN_PANEL_BEZ_RECOMMENDATIONS_PATH",
         "/etc/vpn-panel/bez-recommendations.json",
     );
-    let operator = match stored(base, operator).await {
+    match stored(base, operator).await {
         Ok(None) => Some(base.clone()),
         Ok(found) => found,
         Err(()) => None,
-    };
-    newest(operator, stored(base, shared_path()).await.ok().flatten())
-}
-/// The owner's sites and groups as the next revision, or nothing if invalid.
-fn next(base: &Value, current: &Value, today: &str, body: &Value) -> Option<Value> {
-    if !only(body, &["sites", "groups"]) {
-        return None;
     }
-    let (date, n) = revision(current["revision"].as_str()?)?;
-    let revision = if today > date {
-        format!("{today}.1")
-    } else {
-        format!("{date}.{}", n.checked_add(1)?)
-    };
-    parse(
+}
+/// Sites and groups of a person in the form every client accepts.
+pub(super) fn accepted(base: &Value, sites: &Value, groups: &Value) -> Option<Value> {
+    // Newer than any other document, so the check looks at the content alone.
+    let doc = parse(
         base,
-        json!({"schema":2,"revision":revision,"sites":body["sites"],"groups":body["groups"]}),
-    )
-}
-pub(super) enum Shared {
-    Saved(String),
-    Unchanged(String),
-    Invalid,
-}
-pub(super) async fn share(base: &Value, today: &str, body: &Value) -> std::io::Result<Shared> {
-    let path = shared_path();
-    let _guard = private_json::lock(path.clone()).await?;
-    let now = load(base).await;
-    let current = now.publication.as_ref().unwrap_or(base);
-    let Some(doc) = next(base, current, today, body) else {
-        return Ok(Shared::Invalid);
-    };
-    if now.shared && doc["sites"] == current["sites"] && doc["groups"] == current["groups"] {
-        return Ok(Shared::Unchanged(
-            current["revision"].as_str().unwrap_or_default().into(),
-        ));
-    }
-    let revision = doc["revision"].as_str().unwrap_or_default().to_owned();
-    tokio::task::spawn_blocking(move || private_json::atomic(&path, &doc))
-        .await
-        .map_err(std::io::Error::other)??;
-    Ok(Shared::Saved(revision))
+        json!({"schema":2,"revision":"9999-12-31.1","sites":sites,"groups":groups}),
+    )?;
+    Some(json!({"sites":doc["sites"],"groups":doc["groups"]}))
 }
 pub(super) fn legacy(v: &Value) -> Option<Value> {
     let groups = v["groups"].as_array()?;

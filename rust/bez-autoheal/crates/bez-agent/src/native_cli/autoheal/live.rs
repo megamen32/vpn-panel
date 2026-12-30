@@ -8,6 +8,7 @@ use super::speed::{
     vpn_throughput_candidate,
 };
 use super::*;
+use bez_core::policy::home_gateway::TAG as HOME_GATEWAY;
 use bez_probes::SocksProbeExecutor;
 use std::sync::{Mutex, OnceLock};
 
@@ -25,7 +26,7 @@ pub(super) fn quick_group_probe_plan() -> Result<Value> {
             .as_ref()
             .ok()
             .and_then(|v| v.effective_tag(None))
-            .filter(|value| allowed.contains(value));
+            .filter(|value| allowed.contains(value) || value == HOME_GATEWAY);
         let port = ctx.group_sockets.get(group).map(SocketAddr::port);
         let mut error = if active.is_none() {
             Some(
@@ -351,6 +352,12 @@ fn brief(status: &str, detail: &str) -> Value {
     json!({"status":status,"detail":detail,"managedBy":"rust","checks":[],"decisions":{},"network":Value::Null,
         "running":false,"healing":false,"finishedAtUnixMs":now_ms()})
 }
+fn picked_decisions(ctx: &Context) -> serde_json::Map<String, Value> {
+    ctx.picked
+        .iter()
+        .map(|(group, server)| (group.clone(), group_exits::decision(server)))
+        .collect()
+}
 pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Result<Value> {
     if !guard() {
         return Err("support_consent_expired".into());
@@ -438,9 +445,14 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     let names = ctx
         .groups
         .keys()
-        .filter(|name| ctx.group_sockets.contains_key(*name))
+        .filter(|name| ctx.group_sockets.contains_key(*name) && !ctx.picked.contains_key(*name))
         .cloned()
         .collect::<Vec<_>>();
+    if names.is_empty() && !ctx.picked.is_empty() {
+        let mut result = brief("pinned", "Серверы всех групп выбраны вручную");
+        result["decisions"] = picked_decisions(&ctx).into();
+        return Ok(result);
+    }
     if names.is_empty() {
         return Ok(brief(
             "unavailable",
@@ -451,7 +463,8 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         .map(|offset| names[(memory.turn + offset) % names.len()].clone())
         .collect::<Vec<_>>();
     let mut groups = Vec::new();
-    let mut decisions = serde_json::Map::new();
+    let mut at_router = 0;
+    let mut decisions = picked_decisions(&ctx);
     let known = asks_memory(round, memory.turn).then(|| {
         (
             crate::network_memory::read(&root),
@@ -463,6 +476,14 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
             break;
         }
         match observe(&root, &group) {
+            // The router carries this group: there is nothing to choose here.
+            Ok(observed) if observed.override_tag.as_deref() == Some(HOME_GATEWAY) => {
+                at_router += 1;
+                decisions.insert(
+                    group,
+                    json!({"status":"home-gateway","active":HOME_GATEWAY,"reason":"VPN для этих сайтов держит роутер"}),
+                );
+            }
             Ok(observed) => {
                 let vote = memory
                     .decisions
@@ -555,8 +576,8 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
                 groups: measured,
             },
         )?;
-        for (group, decision) in step.decisions {
-            decisions.insert(group, json!(decision));
+        for (group, decision) in &step.decisions {
+            decisions.insert(group.clone(), json!(decision));
         }
         for switch in step.switches {
             let Switch { group, target, .. } = switch.clone();
@@ -616,8 +637,13 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
             if result.outcome == Outcome::RollbackFailed {
                 rollback_error = Some(result.reason.clone());
             }
+            // The outcome replaces the plan, but the person still learns why.
+            let why = step
+                .decisions
+                .get(&group)
+                .map(|plan| after_switch(plan.why.clone(), result.outcome == Outcome::Confirmed));
             decisions[&group] = json!({"active":result.observed.as_ref().and_then(|v|v.effective_tag(None)),
-                "candidate":target,"status":result.outcome.wire(),"reason":result.reason});
+                "candidate":target,"status":result.outcome.wire(),"reason":result.reason,"why":why});
             if root.join(JOURNAL).symlink_metadata().is_ok() {
                 break;
             }
@@ -630,7 +656,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         0,
     )?;
     let mut degraded = false;
-    let mut limited = names.len() > groups.len();
+    let mut limited = names.len() > groups.len() + at_router;
     for group in &groups {
         let active = decisions
             .get(&group.group)
@@ -683,7 +709,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     };
     let status = if rollback_error.is_some() {
         "rollback-failed"
-    } else if checks.is_empty() {
+    } else if checks.is_empty() && at_router == 0 {
         "unknown"
     } else if degraded {
         "degraded"
@@ -731,6 +757,7 @@ mod tests {
                 "domains":["work.example"],"country":country,"strategy":"leastping"}]}})
         };
         let mut ctx = Context {
+            picked: BTreeMap::new(),
             identity: Identity {
                 config_revision: "config".into(),
                 policy_revision: "before".into(),
@@ -790,6 +817,7 @@ mod tests {
             ]}
         });
         let ctx = Context {
+            picked: BTreeMap::new(),
             identity: Identity {
                 config_revision: "config".into(),
                 policy_revision: "policy".into(),

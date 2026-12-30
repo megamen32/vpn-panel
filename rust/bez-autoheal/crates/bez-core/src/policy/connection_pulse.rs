@@ -37,6 +37,16 @@ fn age(pulse: &Pulse, now: u64) -> Option<u64> {
 fn healthy(evidence: Evidence) -> bool {
     evidence.engine && evidence.path && matches!(evidence.exit, Exit::Active | Exit::Unknown)
 }
+/// The server and the internet are fine, only the way to them is broken. Three
+/// measurements in a row, so one slow minute does not change the connection.
+pub fn way_broken(earlier: u8, evidence: Evidence) -> (u8, bool) {
+    let broken = evidence.engine
+        && !evidence.path
+        && evidence.direct
+        && matches!(evidence.exit, Exit::Active | Exit::Unknown);
+    let times = if broken { earlier.saturating_add(1) } else { 0 };
+    (times, times == 3)
+}
 /// A working connection is measured rarely, a broken one often enough to notice
 /// the recovery.
 pub fn due(pulse: Option<&Pulse>, now: u64) -> bool {
@@ -104,6 +114,33 @@ mod tests {
             evidence,
             at_unix_ms: 1_000_000,
         }
+    }
+
+    #[test]
+    fn a_way_is_left_once_after_three_failures_that_are_its_own() {
+        let broken = Evidence {
+            path: false,
+            ..HEALTHY
+        };
+        let count = |seen: &[Evidence]| {
+            seen.iter().fold((0, 0), |(times, left), evidence| {
+                let (times, leave) = way_broken(times, *evidence);
+                (times, left + u8::from(leave))
+            })
+        };
+        assert_eq!(count(&[broken, broken]), (2, 0));
+        assert_eq!(count(&[broken; 9]), (9, 1));
+        assert_eq!(count(&[broken, broken, HEALTHY, broken]), (1, 0));
+        let offline = Evidence {
+            direct: false,
+            ..broken
+        };
+        let dead = Evidence {
+            exit: Exit::None,
+            ..broken
+        };
+        assert_eq!(count(&[offline; 5]), (0, 0));
+        assert_eq!(count(&[dead; 5]), (0, 0));
     }
 
     #[test]

@@ -104,6 +104,7 @@ pub fn server_name(id: &str, given: Option<&str>) -> String {
         }
         Some(Parsed { country, .. }) => country.name.into(),
         None if id == "bez-system" => "Без VPN".into(),
+        None if id == super::home_gateway::TAG => "Через роутер".into(),
         None => given.unwrap_or(id).into(),
     }
 }
@@ -125,6 +126,7 @@ mod tests {
             ("us-direct-ws", "США · прямой вход, WebSocket"),
             ("de-cdn2", "Германия · CDN 2"),
             ("bez-system", "Без VPN"),
+            ("bez-home-gateway", "Через роутер"),
         ] {
             assert_eq!(server_name(id, Some(id)), name);
             assert_eq!(server_name(id, None), name);

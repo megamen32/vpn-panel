@@ -61,6 +61,18 @@ with subprocess.Popen([sys.argv[1], '.', '0', 'https://example.org'], stdout=sub
         assert [c['mode'] for c in doc['clients']]==['non_ru_via_proxy','smart']
         assert any(r['id']=='openai-us:suffix:chatgpt.com' for r in doc['policy']['rules'])
         assert len(doc['policy']['revision'])==64
+        # A home gateway may name the person whose rules it puts first.
+        sql("""insert into shared_policies(account_id,id,policy) values(1,'0123456789AB',
+            '{"sites":{"own.example":"proxy"},"groups":[]}')""")
+        def home(author):
+            code,_,_,body = request(f'{sync}?author={author}',extra=key)
+            return code, json.loads(body)['policy'] if code==200 else None
+        code, own = home('0123-4567-89AB')
+        assert code==200 and own['revision']!=doc['policy']['revision']
+        assert any(r['text']=='own.example' and r['through']==['vpn2'] for r in own['rules'])
+        assert home('ZZZZ-ZZZZ-ZZZZ')==(200,doc['policy']) and home('nobody')[0]==400
+        sql('update shared_policies set policy=null')
+        assert home('0123-4567-89AB')==(200,doc['policy'])
         sql('update vpn_clients set enabled=false')
         assert json.loads(request(sync,extra=key)[3])['clients']==[]
         policy.write_text('{')

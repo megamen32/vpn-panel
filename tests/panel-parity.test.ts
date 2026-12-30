@@ -135,6 +135,8 @@ test("Rust HTTP subscriptions, authenticated client routes and catalog forms", {
       const answers = (at: number) => async () => (await fetch(`http://127.0.0.1:${at}/sub/token-first/plain`, { signal: AbortSignal.timeout(3000) })).status === 200;
       const newer = start(path.resolve(binary!), [folder, String(newPort), base], { BEZ_PANEL_DATABASE_URL: url, BEZ_BOOTSTRAP_DIR: folder, BEZ_CLIENT_VERSION: "1.5.0", BEZ_DESKTOP_INSTALLERS_DIR: folder });
       await until(answers(newPort), newer.child, newer.log);
+      // An ID is drawn at the first question; these two are drawn already.
+      await pool.query(`insert into shared_policies(account_id,id) values (50,'F1RST0000001'),(51,'SEC0ND000002')`);
 
       // The servers are in the database now. What the checks saw of them decides their order.
       for (const [index, id] of nodes.map(item => item.id).entries()) {

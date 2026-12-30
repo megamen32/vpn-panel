@@ -75,6 +75,10 @@ pub(super) async fn keep_fresh() {
         tokio::time::sleep(CHECK_EVERY).await;
         // A busy client is asked again in an hour; the page shows failures.
         let _ = native_command(vec!["source".into(), "refresh-due".into()]).await;
+        // Elsewhere the update service brings the rules; a phone has none.
+        if cfg!(target_os = "android") {
+            let _ = native_command(vec!["policy-sync".into()]).await;
+        }
     }
 }
 

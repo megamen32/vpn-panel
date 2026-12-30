@@ -15,6 +15,7 @@ pub(crate) use protocol::*;
 mod details;
 #[cfg(any(target_os = "macos", test))]
 mod discovery;
+mod following;
 mod legacy;
 mod native;
 mod operations;
@@ -117,6 +118,8 @@ fn a_phone_is_called_a_phone() {
     assert!(phone.contains("На этом телефоне"));
     assert!(!phone.contains("компьютер"));
 }
+
+pub(crate) use operations::recent_history;
 
 pub(crate) fn current_network_context() -> serde_json::Value {
     operations::access_network()
@@ -413,6 +416,7 @@ async fn handle_native_legacy(
             "/api/policy" => operations::read_state_json("custom-policy.json"),
             "/api/site-rules" | "/api/site-groups" => policy::read().await,
             "/api/shared-policy" => shared_policy::read().await,
+            "/api/following" => following::read().await,
             "/api/sources" => sources::read().await,
             "/api/tailscale-smart" => tailscale::read().await,
             "/api/egress" => tailscale::egress().await,
@@ -486,11 +490,21 @@ async fn handle_native_legacy(
     if path == "/api/shared-policy" {
         return Some(shared_policy::apply(&payload).await);
     }
+    if path == "/api/following" {
+        return Some(following::apply(&payload).await);
+    }
     if path == "/api/sources" {
         return Some(sources::apply(&payload).await);
     }
     if path == "/api/tailscale-smart" {
         return Some(tailscale::apply(&payload).await);
+    }
+    if path == "/api/site-diagnosis" {
+        let site = payload["address"].as_str().unwrap_or_default();
+        return Some(match bez_platform::policy::site_rules::site_host(site) {
+            Ok(host) => native_json_read(&["why", host.as_str(), "--json"]).await,
+            Err(_) => action_error_response("invalid_hostname"),
+        });
     }
     if path == "/api/connection-compare" {
         if !payload.as_object().is_some_and(|object| object.is_empty()) {

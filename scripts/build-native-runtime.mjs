@@ -15,7 +15,7 @@ export const rootComponents=["bez-native-xray","bez-native-dns"];
 const workspace="rust/bez-autoheal";
 // Modules of the decision core that only the unprivileged agent uses. A change
 // there must not ask for the administrator password.
-export const agentOnlyCore=["control","journal","probe_plan","route_choice","selector"];
+export const agentOnlyCore=["control","journal","probe_plan","route_choice","route_gain","selector"];
 // Every source the root executables are compiled from. The UI module and the
 // tests of bez-platform are not linked into them.
 export const rootInputs=[
