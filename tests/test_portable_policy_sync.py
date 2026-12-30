@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -26,30 +27,27 @@ def transport():
 POLICY={'rules':[{'text':'openai.com','match':'suffix','conditions':['internalDns'],'through':['vusa']},
                  {'text':'claude.ai','match':'suffix','conditions':['internalDns'],'through':['vpn2']}]}
 
-class SyncTests(unittest.TestCase):
-    def test_a_slow_exit_is_left_and_a_working_one_is_kept(self):
-        tiers=(('us','fi','de'),('relay',))
-        # The first choice is the best one, not the first that answers.
-        first=mod.choose(None,{'us':900,'fi':300,'de':390,'relay':100},tiers)
-        self.assertEqual(first,{'name':'fi','worse':0})
-        # A modest gain does not move it, a threefold one does in the second round.
-        self.assertEqual(mod.choose(first,{'fi':600,'de':300},tiers),first)
-        once=mod.choose(first,{'fi':1200,'de':300},tiers)
-        self.assertEqual(once,{'name':'fi','worse':1})
-        self.assertEqual(mod.choose(once,{'fi':300,'de':300},tiers),first)
-        self.assertEqual(mod.choose(once,{'fi':1200,'de':300},tiers),{'name':'de','worse':0})
-        # A dead exit is left at once; the reserve serves only until it is needed.
-        self.assertEqual(mod.choose(first,{'fi':None,'de':300},tiers),{'name':'de','worse':0})
-        reserve=mod.choose(first,{'relay':100},tiers)
-        self.assertEqual(reserve,{'name':'relay','worse':0})
-        self.assertEqual(mod.choose(reserve,{'relay':100,'us':900},tiers),{'name':'us','worse':0})
-        self.assertIsNone(mod.choose(first,{},tiers))
+GUARDED=mod.render_configs.GUARDED_SELECTOR
+PLANNER=os.environ.get('BEZ_PLAN_BIN','')
+RUN=subprocess.run
 
-    def test_sites_for_the_usa_leave_it_only_when_it_is_silent(self):
-        delays={'us-regional':900,'fi-regional':100,'de-regional':100}
-        usa=mod.SELECTORS['panel-vusa-priority']
-        self.assertEqual(mod.choose(None,delays,usa)['name'],'us-regional')
-        self.assertEqual(mod.choose(None,dict(delays,**{'us-regional':None}),usa)['name'],'fi-regional')
+
+def only_the_planner_runs(run):
+    """Every program is a stand-in, except the real planner."""
+    done=run.return_value
+    done.returncode=0
+    run.side_effect=lambda command,**kw:RUN(command,**kw) if command[0]==PLANNER else done
+
+
+class SyncTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.access(PLANNER,os.X_OK):
+            raise RuntimeError('BEZ_PLAN_BIN must identify the built real Rust bez-plan executable')
+
+    def setUp(self):
+        for name,value in (('PLANNER',PLANNER),('seen_exit',lambda name:(50,'FI'))):
+            patcher=patch.object(mod,name,value);patcher.start();self.addCleanup(patcher.stop)
 
     def test_preserves_valid_native_selector_without_mutating_source(self):
         src=transport(); current={'outbounds':[{'type':'selector','tag':'ai-route',
@@ -83,7 +81,7 @@ class SyncTests(unittest.TestCase):
                   patch.object(mod,'proxy_delay',return_value=True),
                   patch.object(mod,'restart',side_effect=subprocess.TimeoutExpired('launchctl',15)) as restart,
                   patch.object(mod.subprocess,'run') as run):
-                run.return_value.returncode=0
+                only_the_planner_runs(run)
                 with self.assertRaises(subprocess.TimeoutExpired):mod.sync_once()
                 self.assertTrue(pending.exists());self.assertEqual(restart.call_count,1)
                 with self.assertRaisesRegex(RuntimeError,'PENDING_RECONCILIATION'):mod.sync_once()
@@ -106,13 +104,16 @@ class SyncTests(unittest.TestCase):
                   patch.object(mod,'restart') as restart,patch.object(mod,'wait_selector_ready'),
                   patch.object(mod,'select_region') as select,patch.object(mod,'proxy_ready',return_value=True),
                   patch.object(mod.subprocess,'run') as run):
-                run.return_value.returncode=0
+                only_the_planner_runs(run)
                 def probe(name):
                     self.assertEqual(restart.call_count,1)
                     return 5 if name==tag else None
                 with patch.object(mod,'proxy_delay',side_effect=probe):
-                    self.assertEqual(set(mod.sync_once()['selected'].values()),{tag})
-                self.assertEqual({call.args for call in select.call_args_list},{(s,tag) for s in mod.SELECTORS})
+                    selected=mod.sync_once()['selected']
+                self.assertEqual({selected[s] for s in mod.SELECTORS},{tag})
+                self.assertEqual(selected[GUARDED],'de-regional')
+                self.assertEqual({call.args for call in select.call_args_list},
+                                 {(s,tag) for s in mod.SELECTORS}|{(GUARDED,'de-regional')})
 
     def test_applies_once_and_rolls_back_failed_canary(self):
         (ROOT/'.tmp').mkdir(exist_ok=True)
@@ -129,10 +130,10 @@ class SyncTests(unittest.TestCase):
                       patch.object(mod,'wait_selector_ready'),
                       patch.object(mod,'proxy_ready',side_effect=([True] if ready else [False,True])),
                       patch.object(mod.subprocess,'run') as run):
-                    run.return_value.returncode=0
+                    only_the_planner_runs(run)
                     if ready:
                         result=mod.sync_once();self.assertTrue(result['changed'])
-                        self.assertEqual(set(result['selected'].values()),{'us-regional'});self.assertEqual(select.call_count,2)
+                        self.assertEqual({result['selected'][s] for s in mod.SELECTORS},{'us-regional'});self.assertEqual(select.call_count,3)
                         self.assertFalse(mod.sync_once()['changed']);self.assertEqual(restart.call_count,1)
                     else:
                         with self.assertRaisesRegex(RuntimeError,'POST_RESTART_CANARY_FAILED'):mod.sync_once()

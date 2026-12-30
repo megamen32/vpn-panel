@@ -283,7 +283,7 @@ def native_commands(options, source, runtime, configure):
     telegram = option("telegram_outbound_tag", "us-regional")
     tcp = option("telegram_tcp_outbound_tag", "")
     ai = option("ai_route_enabled", True)
-    domains = option("ai_domains_csv", "openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,oaistatsig.com,sora.com,anthropic.com,claude.ai,claude.com")
+    domains = option("ai_domains_csv", "openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,oaistatsig.com,sora.com,anthropic.com,claude.ai,claude.com,claudeusercontent.com")
     detect = "telegram_tcp=" + shlex.quote(tcp) + "\n"
     detect += "if [ -z \"$telegram_tcp\" ] && jq -e '.outbounds[]? | select(.tag == \"telegram-proxy5-panel\")' " + shlex.quote(source) + " >/dev/null; then telegram_tcp=telegram-proxy5-panel; fi\n"
     build = ["/bin/bash", configure, source, runtime, option("telegram_tproxy_enabled", False),
