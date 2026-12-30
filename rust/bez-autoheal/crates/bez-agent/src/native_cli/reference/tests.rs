@@ -101,7 +101,8 @@ fn the_texts_use_only_described_commands() {
             };
             let line = line.split(" > ").next().unwrap_or_default();
             let words = line.split_whitespace().collect::<Vec<_>>();
-            if words == ["connection"] || words == ["endpoint"] {
+            // A command as a whole, without any of its forms.
+            if matches!(words[..], ["connection" | "endpoint" | "mode" | "profile"]) {
                 continue;
             }
             assert!(all().any(|command| fits(command.usage, &words)), "{line}");
