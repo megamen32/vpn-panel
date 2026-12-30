@@ -28,12 +28,10 @@ fn home() -> Option<String> {
 }
 
 /// Whom this computer follows.
-#[allow(dead_code)]
 pub(in crate::native_cli) fn following(root: &Path) -> Result<Option<AuthorId>> {
     Ok(load(root)?.map(|now| now.author.id))
 }
 /// Only writes the choice down: the next synchronisation brings the rules.
-#[allow(dead_code)]
 pub(in crate::native_cli) fn follow(root: &Path, id: &AuthorId) -> Result<()> {
     let author = Author::read(id.as_str(), home().as_deref()).ok_or(UNREADABLE)?;
     save(root, Some(&Following::new(author)))

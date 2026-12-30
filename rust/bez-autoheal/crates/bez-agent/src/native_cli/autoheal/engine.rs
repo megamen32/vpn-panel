@@ -12,6 +12,8 @@ pub(super) struct Context {
     pub(super) groups: BTreeMap<String, Vec<String>>,
     pub(super) nodes: BTreeMap<String, SocketAddr>,
     pub(super) group_sockets: BTreeMap<String, SocketAddr>,
+    /// The servers picked by hand; the automatic choice leaves them alone.
+    pub(super) picked: BTreeMap<String, String>,
 }
 
 pub(super) fn context(root: &Path, manual: bool) -> Result<Context> {
@@ -67,7 +69,9 @@ pub(super) fn read_context(root: &Path, manual: bool, permit_pin: bool) -> Resul
         .map(bez_platform::policy::site_rules::site_group_tag)
         .collect::<BTreeSet<_>>();
     config = bez_platform::policy::system_route::planning_config(&config, &system_groups)?;
-    let policy = json!({"sites":sites,"settings":settings,"systemRouteAllowed":system_allowed});
+    // A pick made during a round belongs to another context: the round ends.
+    let picked = group_exits::in_force(root, &config, &sites)?;
+    let policy = json!({"sites":sites,"picked":picked,"settings":settings,"systemRouteAllowed":system_allowed});
     let identity = Identity {
         config_revision: hash_bytes(&bytes),
         policy_revision: hash_bytes(&serde_json::to_vec(&policy)?),
@@ -98,6 +102,7 @@ pub(super) fn read_context(root: &Path, manual: bool, permit_pin: bool) -> Resul
         groups,
         nodes,
         group_sockets,
+        picked,
     })
 }
 
@@ -199,6 +204,14 @@ pub(super) fn apply(root: &Path, ctx: &Context, group: &str, target: Option<&str
         })
     {
         return Err("selector mutation is outside its configured scope".into());
+    }
+    select(root, group, target)
+}
+
+/// The automatic choice goes through `apply`, which keeps it within the group.
+pub(super) fn select(root: &Path, group: &str, target: Option<&str>) -> Result<()> {
+    if !valid_label(group) || target.is_some_and(|value| !valid_label(value)) {
+        return Err("invalid selector or server".into());
     }
     check_stop()?;
     checked(

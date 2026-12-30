@@ -253,6 +253,7 @@ pub(in crate::native_cli) fn tick(door: Option<&RouterDoor>, verified: bool) -> 
         &ctx.config,
         &sites,
         main_country != country::ExitCountry::Auto,
+        &ctx.picked,
     )
     .into_iter()
     .filter(|(tag, _)| ctx.groups.contains_key(tag))
@@ -352,9 +353,12 @@ pub(in crate::native_cli) fn tick(door: Option<&RouterDoor>, verified: bool) -> 
                 shown = Carrier::Own;
             }
             (Carrier::Own, true) => {
-                let back = memory
-                    .previous
-                    .remove(tag)
+                let former = memory.previous.remove(tag);
+                let back = ctx
+                    .picked
+                    .get(tag)
+                    .cloned()
+                    .or(former)
                     .filter(|server| ctx.groups[tag].contains(server));
                 // A failure leaves the group at the router until the next look.
                 if point(&root, tag, back.as_deref().unwrap_or("-r")).is_err() {

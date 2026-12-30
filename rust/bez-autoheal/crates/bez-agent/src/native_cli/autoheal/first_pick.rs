@@ -89,7 +89,7 @@ pub(in crate::native_cli) fn pick(root: &Path, before: &Choices) -> Result<()> {
         if patience(started.elapsed()).is_none() {
             break;
         }
-        if observe(root, group)?.override_tag.is_some() {
+        if ctx.picked.contains_key(group) || observe(root, group)?.override_tag.is_some() {
             continue;
         }
         let Some(patience) = patience(started.elapsed()) else {

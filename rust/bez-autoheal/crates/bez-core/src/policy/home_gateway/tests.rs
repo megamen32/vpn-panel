@@ -59,6 +59,7 @@ fn a_guarded_group_is_never_left_to_the_router() {
     for (kept, code) in [
         (Kept::Guard, "guard"),
         (Kept::Country, "country"),
+        (Kept::Picked, "picked"),
         (Kept::Unnamed, "addresses"),
     ] {
         let site = group(&["a.example"], Some(kept));
@@ -79,14 +80,19 @@ fn groups_are_read_from_the_rules_of_the_engine() {
     let guarded = policy(json!({"sites":{},"groups":[{"id":"work","name":"Work",
         "domains":["guarded.example"],"country":"auto","strategy":"leastping",
         "egressGuard":{"denyCountries":["RU"],"unknown":"block"}}]}));
-    let found = groups(&config, &guarded, false);
+    let automatic = BTreeMap::new();
+    let found = groups(&config, &guarded, false, &automatic);
     assert_eq!(found["main"], group(&["video.example"], None));
     assert_eq!(found["bez-user-work"].kept, Some(Kept::Guard));
     assert_eq!(found["chat"].kept, Some(Kept::Unnamed));
     assert_eq!(
-        groups(&config, &guarded, true)["main"].kept,
+        groups(&config, &guarded, true, &automatic)["main"].kept,
         Some(Kept::Country)
     );
+    let by_hand = ["main", "bez-user-work"].map(|tag| (tag.to_owned(), "de".to_owned()));
+    let found = groups(&config, &guarded, false, &by_hand.into());
+    assert_eq!(found["main"].kept, Some(Kept::Picked));
+    assert_eq!(found["bez-user-work"].kept, Some(Kept::Guard));
 }
 
 // Protects: a site that the router sends past the VPN is noticed by name.

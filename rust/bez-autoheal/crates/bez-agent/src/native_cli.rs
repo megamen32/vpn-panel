@@ -7,6 +7,7 @@ use state_files::*;
 mod runtime_lock;
 pub(crate) use runtime_lock::*;
 mod process;
+use bez_core::policy::group_exit;
 use bez_platform::adapters::macos_live::DesktopSnapshot;
 use bez_platform::adapters::macos_user_cli::{self, TelemetryAction};
 use bez_platform::policy::release::{file_name, TUNNEL_PROGRAM};
@@ -39,6 +40,7 @@ pub(crate) mod full_tunnel;
 #[cfg(target_os = "android")]
 #[path = "native_cli/android_tunnel.rs"]
 pub(crate) mod full_tunnel;
+mod group_exits;
 mod healing;
 mod invitation;
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
@@ -72,6 +74,7 @@ mod plain;
 mod process_capture;
 pub(crate) mod progress;
 mod route_catalog;
+mod site_diagnosis;
 mod sources;
 mod tailscale;
 mod traffic;
@@ -212,6 +215,10 @@ pub(crate) use autoheal::home_gateway::RouterDoor;
 pub(crate) fn home_gateway_tick(door: Option<&RouterDoor>, verified: bool) -> Result<Value> {
     autoheal::home_gateway::tick(door, verified)
 }
+/// Returns the picked servers to an engine that has started anew.
+pub(crate) fn keep_group_exits() -> Result<()> {
+    group_exits::keep(&state_dir()?)
+}
 pub(crate) fn egress_guard_tick() -> Result<Value> {
     let root = state_dir()?;
     if !root.join("config.json").is_file() {
@@ -343,6 +350,7 @@ pub fn is_command(args: &[String]) -> bool {
             | "exit-country"
             | "vpn"
             | "route-check"
+            | "why"
             | "site-policy"
             | "custom-policy"
             | "update"
@@ -398,6 +406,8 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["vpn"]
             | ["vpn", "status" | "kill-switch"]
             | ["route-check", _]
+            | ["why", _]
+            | ["why", _, "--json"]
             | ["policy-share"]
             | ["follow"]
             | ["custom", "show" | "path"]
@@ -455,18 +465,21 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["status"] => human_status(&root),
         ["endpoint"] | ["endpoint", "status"] => {
-            Ok(format!("{}\n", text(&root.join("endpoint"))?.trim()))
+            let picked = group_exits::main_pick(&root);
+            let mode = text(&root.join("endpoint"))?;
+            Ok(format!("{}\n", picked.as_deref().unwrap_or(mode.trim())))
         }
         ["endpoint", "list"] => {
             let config = base_config(&root)?;
             Ok(format!("{}\n", candidates(&config).join("\n")))
         }
         ["endpoint", "auto"] | ["endpoint", "auto", "maxspeed"] => {
-            change_endpoint(&root, "auto-maxspeed")
+            automatic_main(&root, "auto-maxspeed")
         }
-        ["endpoint", "auto", "leastping"] => change_endpoint(&root, "auto"),
-        ["endpoint", "auto", "balanced"] => change_endpoint(&root, "auto-balanced"),
-        ["endpoint", name] => change_endpoint(&root, name),
+        ["endpoint", "auto", "leastping"] => automatic_main(&root, "auto"),
+        ["endpoint", "auto", "balanced"] => automatic_main(&root, "auto-balanced"),
+        ["endpoint", "group", id, choice] => group_exits::change(&root, id, choice),
+        ["endpoint", name] => group_exits::change(&root, group_exit::MAIN, name),
         ["telemetry", mode] => {
             let action = match *mode {
                 "on" => TelemetryAction::On,
@@ -695,12 +708,14 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             }
             configuration::write_custom_policy(&root, &serde_json::from_str(value)?, false)
         }
+        ["why", site] => site_diagnosis::text_for(&root, site),
+        ["why", site, "--json"] => site_diagnosis::json_for(&root, site),
         ["route-check", host] => Ok(format!("{}\n", configuration::route_check(&root, host)?)),
         _ => Err("invalid native command arguments; see bez help".into()),
     }
 }
 pub fn help() -> &'static str {
-    "BezVPN\nКоманды: bezvpn <команда>\n\n  status [--json]          Текущий статус\n  on                      Подключить так, как эта система умеет лучше всего\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  follow <ID>|off          Подписаться на настройки другого человека\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  vpn setup                Один раз разрешить полный VPN\n  vpn kill-switch on|off   Без VPN интернет остаётся закрыт\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через BezVPN\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить BezVPN и восстановить сеть\n  remove [--settings]      Удалить программу, с ключом и настройки (Linux, Windows)\n"
+    "BezVPN\nКоманды: bezvpn <команда>\n\n  status [--json]          Текущий статус\n  on                      Подключить так, как эта система умеет лучше всего\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  endpoint group main|<группа> auto|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  follow <ID>|off          Подписаться на настройки другого человека\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  why <сайт>              Каким путём идёт сайт, почему и что не так\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  vpn setup                Один раз разрешить полный VPN\n  vpn kill-switch on|off   Без VPN интернет остаётся закрыт\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через BezVPN\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить BezVPN и восстановить сеть\n  remove [--settings]      Удалить программу, с ключом и настройки (Linux, Windows)\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -778,6 +793,8 @@ fn restart_daemon(root: &Path) -> Result<()> {
     android::ensure_remembering(root, &before)?;
     #[cfg(not(target_os = "android"))]
     ensure_daemon(root)?;
+    // The picks come first; a failure is repaired by the next tick.
+    let _ = group_exits::after_start(root);
     // Without it a person waits for the next round, up to several minutes. A
     // server picked by hand needs no choice, and a round comes anyway.
     #[cfg(not(target_os = "android"))]
@@ -1019,8 +1036,12 @@ pub fn effective_site_policy() -> Result<Value> {
         &state_dir()?,
     )?)?)
 }
-fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
-    configuration::change_endpoint(root, endpoint)
+/// The way of choosing servers is common; only the main group stops being picked.
+fn automatic_main(root: &Path, mode: &str) -> Result<String> {
+    if group_exits::main_pick(root).is_some() {
+        group_exits::change(root, group_exit::MAIN, "auto")?;
+    }
+    configuration::change_endpoint(root, mode)
 }
 fn change_profile(root: &Path, profile: &str, offline: bool) -> Result<String> {
     configuration::change_profile(root, profile, offline)

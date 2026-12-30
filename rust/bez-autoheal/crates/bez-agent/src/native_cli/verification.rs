@@ -65,6 +65,7 @@ fn healing_enabled(root: &Path) -> bool {
 }
 fn automatic(root: &Path) -> bool {
     DesktopSnapshot::read(root).is_ok_and(|state| state.selected_endpoint.starts_with("auto"))
+        && group_exits::main_pick(root).is_none()
         && healing_enabled(root)
 }
 
