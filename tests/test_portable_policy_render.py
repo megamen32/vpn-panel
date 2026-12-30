@@ -50,14 +50,15 @@ class PolicyRenderTests(unittest.TestCase):
         out=mod.render_singbox(self.source(),policy)
         rules=out['route']['rules']
         self.assertEqual(rules[0]['domain'],['special.openai.com'])
-        self.assertEqual(rules[0]['outbound'],'panel-vusa-priority')
+        self.assertEqual(rules[0]['outbound'],'panel-vpn2-fast')
         self.assertEqual(rules[1]['domain_suffix'],['openai.com'])
         self.assertEqual(rules[1]['outbound'],'panel-vusa-priority')
         group=next(x for x in out['outbounds'] if x['tag']=='panel-vusa-priority')
         self.assertEqual(group['outbounds'],['us-regional','fi-regional','de-regional'])
         self.assertEqual(group['default'],'us-regional')
         self.assertEqual(rules[2]['domain_suffix'],['claude.ai'])
-        self.assertEqual(rules[2]['outbound'],'panel-vusa-priority')
+        self.assertEqual(rules[2]['outbound'],'panel-vpn2-fast')
+        self.assertEqual(out['route']['final'],'panel-vpn2-fast')
         self.assertFalse(any('ignore.example' in str(r) for r in rules))
 
     def test_missing_generic_ai_selector_does_not_override_panel_rule(self):
@@ -96,7 +97,7 @@ class PolicyRenderTests(unittest.TestCase):
         self.assertEqual(projected['uuid'],relay['uuid'])
         self.assertEqual(relay['server'],'10.77.0.11')
         self.assertEqual(by_tag['panel-vusa-priority']['outbounds'],
-                         [mod.PANEL_RELAY_TAG,'us-regional','fi-regional','de-regional'])
+                         ['us-regional',mod.PANEL_RELAY_TAG,'fi-regional','de-regional'])
         self.assertEqual(by_tag['ai-route']['default'],mod.PANEL_RELAY_TAG)
         self.assertTrue(next(x for x in out['inbounds'] if x['tag']=='tg-tun')['auto_route'])
         self.assertEqual(mod.render_singbox(out,policy),out)

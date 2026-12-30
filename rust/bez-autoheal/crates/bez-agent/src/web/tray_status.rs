@@ -215,7 +215,13 @@ fn choosable(group: &Value, state: &Value, now: u64) -> Option<Value> {
         });
     row["choices"] = choices.collect();
     row["selected"] = json!(text(&group["selected"], 256));
-    row["why"] = json!(text(&group["why"]["text"], 512));
+    let carried = observed
+        .and_then(|row| row["group"].as_str())
+        .map(|tag| &state["autoHeal"]["state"]["homeGateway"]["groups"][tag])
+        .filter(|held| held["carrier"] == "router" && state["running"] == true);
+    let why = carried.map_or(&group["why"], |held| &held["why"]);
+    row["atRouter"] = json!(carried.is_some());
+    row["why"] = json!(text(&why["text"], 512));
     Some(row)
 }
 
@@ -346,6 +352,26 @@ mod tests {
         assert_eq!(groups[1]["choices"].as_array().unwrap().len(), 1);
         assert_eq!(groups[2]["endpoint"], "us-a");
         assert_eq!(groups.len(), 3);
+    }
+
+    #[test]
+    fn a_group_at_the_router_says_so_until_the_router_gives_it_back() {
+        let mut input = state();
+        input["endpoint"]["routes"][1] =
+            json!({"group":"bez-user-ai","role":"ИИ","tag":null,"verified":false});
+        input["endpoint"]["groups"] = json!([
+            {"id":"main","name":"Основная","selected":"auto","allowed":["fi-a"],"why":null},
+            {"id":"ai","name":"ИИ","selected":"auto","allowed":["us-a"],"why":{"text":"old"}}]);
+        input["autoHeal"] = json!({"state":{"homeGateway":{"groups":{
+            "main":{"carrier":"own","why":{"text":"own"}},
+            "bez-user-ai":{"carrier":"router","why":{"text":"held"}}}}}});
+        let groups = project(&input, NOW, &Value::Null)["groups"].clone();
+        assert_eq!(groups[0]["atRouter"], false);
+        assert_eq!(groups[1]["atRouter"], true);
+        assert_eq!(groups[1]["why"], "held");
+        input["running"] = json!(false);
+        let groups = project(&input, NOW, &Value::Null)["groups"].clone();
+        assert_eq!(groups[1]["atRouter"], false);
     }
 
     #[test]

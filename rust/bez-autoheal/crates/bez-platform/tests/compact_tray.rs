@@ -177,6 +177,24 @@ fn a_server_is_named_only_after_the_engine_confirmed_it() {
 }
 
 #[test]
+fn a_group_left_to_the_router_says_so_and_can_still_get_a_server() {
+    let mut value = input();
+    for group in value["trayStatus"]["groups"].as_array_mut().unwrap() {
+        group["atRouter"] = json!(true);
+        group["endpoint"] = Value::Null;
+        group["verified"] = json!(false);
+    }
+    let menu = view(value).menu;
+    assert_eq!(find(&menu, "group:ai").label, "ИИ: через роутер");
+    assert!(find(&menu, "group:ai:to:us").enabled);
+    // A server picked by hand keeps the group on this computer.
+    assert_eq!(
+        find(&menu, "group:main").label,
+        "Основная: Finland · вручную"
+    );
+}
+
+#[test]
 fn a_group_closed_by_the_country_guard_says_so() {
     let mut value = input();
     value["autoHeal"] = json!({"state":{"egressGuard":{"enabled":true,"groups":[

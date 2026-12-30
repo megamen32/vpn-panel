@@ -50,6 +50,7 @@ pub(super) fn title(route: &DesktopTrayRoute, blocked: bool) -> String {
     let server = match (pinned(route), route.endpoint.as_deref()) {
         _ if blocked => "закрыто, нет разрешённого сервера".into(),
         (Some(id), _) => format!("{} · вручную", server_name(route, id)),
+        (None, _) if route.at_router => "через роутер".into(),
         (None, Some(id)) if route.verified => server_name(route, id),
         _ => "выбираю сервер".into(),
     };

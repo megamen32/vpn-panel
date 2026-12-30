@@ -18,6 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod decisions;
 mod engine;
 mod first_pick;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) mod home_gateway;
 pub(super) use first_pick::choices;
 pub(super) use first_pick::pick as first_pick;
 #[cfg(target_os = "android")]
@@ -181,6 +183,13 @@ pub(super) fn configured_groups(config: &Value) -> BTreeMap<String, Vec<String>>
     let mut groups = selector::auto_groups(&decode_selector(config), true);
     groups.retain(|tag, _| !tag.starts_with("bez-egress-guard-"));
     groups
+}
+/// The servers a group may take. A group behind an egress guard is named by no
+/// rule, the rules name the guard, so `configured_groups` can leave it out.
+pub(super) fn members_of(config: &Value, group: &str) -> Vec<String> {
+    selector::auto_groups(&decode_selector(config), false)
+        .remove(group)
+        .unwrap_or_default()
 }
 pub(super) fn parse_observation(output: &str) -> Result<SelectorObservation> {
     let mut section: Option<usize> = None;

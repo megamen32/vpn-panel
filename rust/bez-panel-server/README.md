@@ -25,7 +25,8 @@
 Smart DNS: для отдельного LAN-адреса перенесите `VPN_PANEL_INTERNAL_SYNC_HOST`
 и `VPN_PANEL_INTERNAL_SYNC_PORT` в `/etc/vpn-panel/dns-sync.env`.
 На этом адресе доступна только `/api/internal/smart-dns/clients`, требуется ключ
-проверок. Локальный шлюз использует порт 30139.
+проверок. Локальный шлюз использует порт 30139. С `?author=ID` общие правила
+дополняются правилами человека, который ими делится: дома его выбор главнее.
 
 Управление пользователями проверяется с синтетическими данными на схеме
 панели: `pg_virtualenv python3 tests/accounts_http.py target/release/bez-panel-server`.

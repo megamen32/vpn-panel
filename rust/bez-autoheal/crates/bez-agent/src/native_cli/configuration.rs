@@ -464,6 +464,8 @@ pub(super) fn materialize(
         Some(port)
     };
     bez_platform::policy::system_route::materialize(&mut config, &system_groups, system_port)?;
+    let entrance = super::autoheal::home_gateway::saved(root)?;
+    bez_core::policy::home_gateway::place(&mut config, entrance.as_ref())?;
     super::group_exits::into_fallbacks(root, &mut config, &effective)?;
     super::egress::materialize_guards(&mut config, &effective)?;
     if cfg!(target_os = "macos") && profile == "smart" {

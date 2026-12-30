@@ -119,6 +119,8 @@ fn a_phone_is_called_a_phone() {
     assert!(!phone.contains("компьютер"));
 }
 
+pub(crate) use operations::recent_history;
+
 pub(crate) fn current_network_context() -> serde_json::Value {
     operations::access_network()
 }
@@ -496,6 +498,13 @@ async fn handle_native_legacy(
     }
     if path == "/api/tailscale-smart" {
         return Some(tailscale::apply(&payload).await);
+    }
+    if path == "/api/site-diagnosis" {
+        let site = payload["address"].as_str().unwrap_or_default();
+        return Some(match bez_platform::policy::site_rules::site_host(site) {
+            Ok(host) => native_json_read(&["why", host.as_str(), "--json"]).await,
+            Err(_) => action_error_response("invalid_hostname"),
+        });
     }
     if path == "/api/connection-compare" {
         if !payload.as_object().is_some_and(|object| object.is_empty()) {

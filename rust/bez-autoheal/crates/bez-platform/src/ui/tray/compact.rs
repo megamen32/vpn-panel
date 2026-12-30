@@ -53,6 +53,9 @@ pub struct DesktopTrayRoute {
     /// Why the automatic choice is on this server.
     #[serde(default)]
     pub why: Option<String>,
+    /// The router above carries the VPN for these sites.
+    #[serde(default)]
+    pub at_router: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
