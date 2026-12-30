@@ -8,6 +8,7 @@ use state_files::*;
 mod runtime_lock;
 pub(crate) use runtime_lock::*;
 mod process;
+use bez_core::policy::group_exit;
 use bez_platform::adapters::macos_live::DesktopSnapshot;
 use bez_platform::adapters::macos_user_cli::{self, TelemetryAction};
 use bez_platform::policy::release::{file_name, TUNNEL_PROGRAM};
@@ -40,6 +41,7 @@ pub(crate) mod full_tunnel;
 #[cfg(target_os = "android")]
 #[path = "native_cli/android_tunnel.rs"]
 pub(crate) mod full_tunnel;
+pub(crate) mod group_exits;
 mod healing;
 mod invitation;
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
@@ -74,6 +76,7 @@ mod plain;
 mod process_capture;
 pub(crate) mod progress;
 mod route_catalog;
+mod site_diagnosis;
 mod sources;
 mod tailscale;
 mod traffic;
@@ -207,6 +210,17 @@ pub use codex::*;
 pub(crate) fn egress_status() -> Result<Value> {
     egress::status(&state_dir()?)
 }
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use autoheal::home_gateway::RouterDoor;
+/// One look at the router above: does it carry the VPN for this computer?
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn home_gateway_tick(door: Option<&RouterDoor>, verified: bool) -> Result<Value> {
+    autoheal::home_gateway::tick(door, verified)
+}
+/// Returns the picked servers to an engine that has started anew.
+pub(crate) fn keep_group_exits() -> Result<()> {
+    group_exits::keep(&state_dir()?)
+}
 pub(crate) fn egress_guard_tick() -> Result<Value> {
     let root = state_dir()?;
     if !root.join("config.json").is_file() {
@@ -327,6 +341,7 @@ pub fn is_command(args: &[String]) -> bool {
             | "full"
             | "ru"
             | "custom"
+            | "mode"
             | "tailscale-smart"
             | "routes"
             | "egress"
@@ -336,6 +351,7 @@ pub fn is_command(args: &[String]) -> bool {
             | "vpn"
             | "route-check"
             | "site"
+            | "why"
             | "site-policy"
             | "custom-policy"
             | "update"
@@ -371,6 +387,7 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["off", "--verify"]
             | ["guarded-start", "recover", _]
             | ["connection" | "tray-connection", "off" | "local"]
+            | ["mode", "proxy"]
             | ["vpn", "off"]
             | ["hosts", "off"]
             | ["service-dns-restore", _]
@@ -435,6 +452,8 @@ fn only_reads(parts: &[&str]) -> bool {
             | ["site", _]
             | ["site", _, "--json"]
             | ["site-policy"]
+            | ["why", _]
+            | ["why", _, "--json"]
             | ["policy-share"]
             | ["follow"]
             | ["custom", "show" | "path"]
@@ -478,18 +497,21 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["status"] => human_status(&root),
         ["endpoint"] | ["endpoint", "status"] => {
-            Ok(format!("{}\n", text(&root.join("endpoint"))?.trim()))
+            let picked = group_exits::main_pick(&root);
+            let mode = text(&root.join("endpoint"))?;
+            Ok(format!("{}\n", picked.as_deref().unwrap_or(mode.trim())))
         }
         ["endpoint", "list"] => {
             let config = base_config(&root)?;
             Ok(format!("{}\n", candidates(&config).join("\n")))
         }
         ["endpoint", "auto"] | ["endpoint", "auto", "maxspeed"] => {
-            change_endpoint(&root, "auto-maxspeed")
+            automatic_main(&root, "auto-maxspeed")
         }
-        ["endpoint", "auto", "leastping"] => change_endpoint(&root, "auto"),
-        ["endpoint", "auto", "balanced"] => change_endpoint(&root, "auto-balanced"),
-        ["endpoint", name] => change_endpoint(&root, name),
+        ["endpoint", "auto", "leastping"] => automatic_main(&root, "auto"),
+        ["endpoint", "auto", "balanced"] => automatic_main(&root, "auto-balanced"),
+        ["endpoint", "group", id, choice] => group_exits::change(&root, id, choice),
+        ["endpoint", name] => group_exits::change(&root, group_exit::MAIN, name),
         ["telemetry", mode] => {
             let action = match *mode {
                 "on" => TelemetryAction::On,
@@ -628,6 +650,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             change_profile(&root, profile, false)?;
             connection(&root, "local")
         }
+        ["mode", name] => switching::change_mode(&root, name),
         ["custom", "show"] => Ok(format!(
             "{}\n",
             optional_json(
@@ -733,6 +756,8 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             }
             configuration::write_custom_policy(&root, &serde_json::from_str(value)?, false)
         }
+        ["why", site] => site_diagnosis::text_for(&root, site),
+        ["why", site, "--json"] => site_diagnosis::json_for(&root, site),
         ["route-check", host] => Ok(format!("{}\n", configuration::route_check(&root, host)?)),
         _ => Err(reference::WRONG_WORDS.into()),
     }
@@ -813,6 +838,8 @@ fn restart_daemon(root: &Path) -> Result<()> {
     android::ensure_remembering(root, &before)?;
     #[cfg(not(target_os = "android"))]
     ensure_daemon(root)?;
+    // The picks come first; a failure is repaired by the next tick.
+    let _ = group_exits::after_start(root);
     // Without it a person waits for the next round, up to several minutes. A
     // server picked by hand needs no choice, and a round comes anyway.
     #[cfg(not(target_os = "android"))]
@@ -957,6 +984,12 @@ pub(crate) fn watch_connection(watcher: &mut ConnectionWatcher) -> Result<()> {
 pub(crate) fn round_urgent(root: &Path, last_round: Option<u64>) -> bool {
     verification::round_urgent(root, last_round)
 }
+pub fn quit() -> Result<()> {
+    switching::quit(&state_dir()?)
+}
+pub fn resume_after_quit() -> Result<()> {
+    switching::resume(&state_dir()?)
+}
 /// Resume only a previously requested local runtime. Existing external system
 /// proxy changes are respected and no proxy setting is changed during login.
 /// On the other systems the supervisor of services does it.
@@ -1054,8 +1087,13 @@ pub fn effective_site_policy() -> Result<Value> {
         &state_dir()?,
     )?)?)
 }
-fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
-    configuration::change_endpoint(root, endpoint)
+/// The way of choosing servers is common; only the main group stops being
+/// picked. A pick of an earlier version was for everything and ends as a whole.
+fn automatic_main(root: &Path, mode: &str) -> Result<String> {
+    if group_exits::read(root)?.of(group_exit::MAIN).is_some() {
+        group_exits::change(root, group_exit::MAIN, "auto")?;
+    }
+    configuration::change_endpoint(root, mode)
 }
 fn change_profile(root: &Path, profile: &str, offline: bool) -> Result<String> {
     configuration::change_profile(root, profile, offline)

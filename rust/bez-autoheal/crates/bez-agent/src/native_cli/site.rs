@@ -1,10 +1,13 @@
 //! `bezvpn site`: the same choice for one site as the buttons in Chrome.
-use super::browser::site::{change, view};
+use super::browser::site::{commit, view};
 use super::*;
 use bez_core::policy::exit_country::ExitCountry;
 use bez_core::policy::site_choice::{own_choices, ChoiceError, SiteChoice, SiteView};
 use bez_core::policy::site_rules::SiteHost;
 
+/// Said together with `direct` for a site whose country is checked: a slip or
+/// a guess of an agent must not show the real country.
+const REAL_COUNTRY: &str = "--real-country";
 const PAGE: &str = "http://127.0.0.1:28110/";
 
 fn choice(word: &str) -> Option<SiteChoice> {
@@ -21,7 +24,7 @@ fn choice(word: &str) -> Option<SiteChoice> {
 fn name(choice: SiteChoice) -> &'static str {
     match choice {
         SiteChoice::Proxy => "vpn",
-        SiteChoice::Direct => "direct",
+        SiteChoice::Direct | SiteChoice::DirectUnguarded => "direct",
         SiteChoice::Default | SiteChoice::Only(ExitCountry::Auto) => "default",
         SiteChoice::Only(ExitCountry::Us) => "us",
         SiteChoice::Only(ExitCountry::De) => "de",
@@ -31,8 +34,12 @@ fn name(choice: SiteChoice) -> &'static str {
 
 /// A strict country without a server there would only close the site.
 fn refused(site: &SiteView, choice: SiteChoice) -> Option<String> {
-    if let Some(group) = &site.held {
-        return Some(held(group));
+    // The country is checked for a group or for this site alone.
+    let checked = site.held.as_deref().or(site.country);
+    match (choice, checked, &site.held) {
+        (SiteChoice::Direct, Some(name), _) => return Some(open(&site.host, name)),
+        (SiteChoice::Only(_), _, Some(group)) => return Some(held(group)),
+        _ => {}
     }
     let known = |country| {
         site.countries
@@ -89,6 +96,10 @@ fn told(site: &SiteView, own: Option<SiteChoice>, for_a_day: bool) -> String {
         lines.push(format!("Группа: {group}"));
     }
     lines.push(match (&site.held, own) {
+        (Some(group), Some(SiteChoice::Direct)) if site.route == "direct" => format!(
+            "Выбрано лично, мимо проверки страны группы «{group}»: сайт видит вашу настоящую страну. \
+             Вернуть: bezvpn site {host} default"
+        ),
         (Some(group), _) => held(group),
         (None, Some(own)) => format!(
             "Выбрано лично: {}. Забыть выбор: bezvpn site {host} default",
@@ -105,8 +116,14 @@ fn told(site: &SiteView, own: Option<SiteChoice>, for_a_day: bool) -> String {
 }
 fn held(group: &str) -> String {
     format!(
-        "Путь выбирает группа «{group}», она проверяет страну. Для одного её сайта путь не меняется, \
-         только для группы: {PAGE} или bezvpn site-policy"
+        "Путь выбирает группа «{group}», она проверяет страну. Другая страна выбирается только \
+         для всей группы: {PAGE} или bezvpn site-policy"
+    )
+}
+fn open(host: &str, guard: &str) -> String {
+    format!(
+        "У сайта проверяется страна («{guard}»). Напрямую он увидит вашу настоящую страну и может \
+         ограничить аккаунт. Если человек согласен: bezvpn site {host} direct {REAL_COUNTRY}"
     )
 }
 fn shown(root: &Path, host: &SiteHost, json: bool) -> Result<String> {
@@ -157,19 +174,31 @@ pub(super) fn execute(root: &Path, words: &[&str]) -> Result<String> {
     match words {
         [] => list(root, json),
         [host] => shown(root, &SiteHost::parse(host)?, json),
-        [host, word] => {
-            let choice = choice(word).ok_or(reference::WRONG_WORDS)?;
-            let host = SiteHost::parse(host)?;
-            if let Some(reason) = refused(&view(root, &host)?, choice) {
-                return Err(reason.into());
-            }
-            match change(root, &host, choice)? {
-                Ok(()) => shown(root, &host, json),
-                Err(ChoiceError::Held(group)) => Err(held(&group).into()),
-                Err(ChoiceError::NotACountry) => Err(reference::WRONG_WORDS.into()),
-            }
-        }
+        [host, "direct", REAL_COUNTRY] => save(root, host, SiteChoice::DirectUnguarded, json),
+        [host, word] => save(
+            root,
+            host,
+            choice(word).ok_or(reference::WRONG_WORDS)?,
+            json,
+        ),
         _ => Err(reference::WRONG_WORDS.into()),
+    }
+}
+fn save(root: &Path, host: &str, choice: SiteChoice, json: bool) -> Result<String> {
+    let host = SiteHost::parse(host)?;
+    if let Some(reason) = refused(&view(root, &host)?, choice) {
+        return Err(reason.into());
+    }
+    match commit(root, std::slice::from_ref(&host), choice)? {
+        Ok(()) => {
+            if matches!(choice, SiteChoice::Only(_)) {
+                // The site stays closed until its exit is seen: ask at once.
+                let _ = egress::reconcile_now(root);
+            }
+            shown(root, &host, json)
+        }
+        Err(ChoiceError::Held(group)) => Err(held(&group).into()),
+        Err(ChoiceError::NotACountry) => Err(reference::WRONG_WORDS.into()),
     }
 }
 
@@ -224,7 +253,19 @@ mod tests {
             held: Some("Работа".into()),
             ..site("proxy")
         };
-        assert!(refused(&grouped, SiteChoice::Direct).is_some());
+        let us = SiteChoice::Only(ExitCountry::Us);
+        assert!(refused(&grouped, us).is_some());
+        assert!(refused(&grouped, SiteChoice::Direct)
+            .unwrap()
+            .ends_with("bezvpn site a.org direct --real-country"));
+        assert_eq!(refused(&grouped, SiteChoice::DirectUnguarded), None);
+        assert_eq!(refused(&grouped, SiteChoice::Proxy), None);
+        let open = SiteView {
+            route: "direct".into(),
+            ..grouped.clone()
+        };
+        let open = told(&open, Some(SiteChoice::Direct), false);
+        assert!(open.contains("настоящую страну") && open.contains("site a.org default"));
         let grouped = told(&grouped, None, false);
         assert!(grouped.contains("«Работа»") && !grouped.contains("vpn|direct"));
     }

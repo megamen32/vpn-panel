@@ -288,7 +288,8 @@ test("macOS Bez installs a native menu-bar renderer for the shared desktop API",
   assert.match(trayStart, /start_tray\(\) \{\s+if \[\[ -e [^\n]*BezCanary\/STOP\.json[^\n]*\|\| -L [^\n]*\]\]; then[\s\S]*?return 76\s+fi\s+write_tray_app \|\| return 1/);
   assert.match(script, /tray-connection\) shift; tray_connection/);
   assert.match(rustTray, /NSStatusBar/);
-  assert.match(rustTray, /client\.action\(payload\)/);
+  const model = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/bin/bez_tray/model.rs", import.meta.url), "utf8");
+  assert.match(model, /client\.action\(payload\)/);
   assert.doesNotMatch(rustTray, /BEZ_CLI_PATH|perform_command/);
   assert.match(rustTray, /setActivationPolicy/);
 });

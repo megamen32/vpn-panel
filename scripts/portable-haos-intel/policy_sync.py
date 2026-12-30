@@ -25,9 +25,14 @@ PENDING=ROOT/'config/panel-policy-pending.json'
 BINARY=ROOT/'sing-box'
 SERVICE='system/com.bezrabotnyi.haos-intel-singbox-stage'
 API='http://127.0.0.1:9095'
-SELECTOR='panel-vusa-priority'
+SELECTORS=render_configs.SELECTORS
+CHOICE=ROOT/'config/region-choice.json'
 PROBE='https://cdn.platform.openai.com/deployments/chatkit/chatkit.js'
-REGIONS=(render_configs.PANEL_RELAY_TAG,'us-regional','fi-regional','de-regional')
+# The rule of the clients for a kept address (bez-core route_gain.rs): leave a
+# working exit only for one three times better, two rounds in a row.
+GAIN=3
+NOISE_MS=50
+ROUNDS=2
 MAX_BYTES=2_000_000
 
 
@@ -92,18 +97,54 @@ def preserve_portable_groups(source,current):
 
 
 def proxy_delay(region):
+    """Milliseconds to the first answer through this exit, None if none came."""
     params=urllib.parse.urlencode({'url':PROBE,'timeout':'10000'})
     url=API+'/proxies/'+urllib.parse.quote(region,safe='')+'/delay?'+params
     try:
         with urllib.request.urlopen(url,timeout=12) as response:
-            result=json.load(response)
-        return isinstance(result.get('delay'),(int,float)) and result['delay']>0
+            delay=json.load(response).get('delay')
+        return delay if isinstance(delay,(int,float)) and delay>0 else None
     except (OSError,ValueError):
-        return False
+        return None
 
 
-def choose_region(probe,available):
-    return next((name for name in REGIONS if name in available and probe(name)),None)
+def choose(before,delays,tiers):
+    """The next {name,worse} of one selector, or None when nothing answers.
+
+    Pure: `before` is the earlier answer, `delays` the present measurements.
+    A later tier is a reserve and serves only while no earlier one answers.
+    """
+    usable=next((found for tier in tiers if (found:=[x for x in tier if delays.get(x)])),None)
+    if not usable:return None
+    best=min(usable,key=delays.get)
+    name=(before or {}).get('name')
+    if name not in usable:return {'name':best,'worse':0}
+    slow=delays[name]>=GAIN*delays[best] and delays[name]-delays[best]>=NOISE_MS
+    worse=before.get('worse',0)+1 if slow else 0
+    return {'name':best,'worse':0} if worse>=ROUNDS else {'name':name,'worse':worse}
+
+
+def saved_choice():
+    try:
+        value=read_json(CHOICE)
+        return value if isinstance(value,dict) else {}
+    except (OSError,ValueError):return {}
+
+
+def choose_exits(groups):
+    """Measure every exit once and answer for each selector of the runtime."""
+    known={name for group in groups.values() for name in group}
+    delays={name:proxy_delay(name) for name in sorted(known)}
+    before=saved_choice()
+    chosen={selector:choose(before.get(selector),{x:delays[x] for x in groups[selector]},SELECTORS[selector])
+            for selector in groups}
+    if not all(chosen.values()):raise RuntimeError('NO_HEALTHY_PANEL_EXIT')
+    return chosen
+
+
+def use_exits(chosen):
+    for selector,choice in chosen.items():select_region(selector,choice['name'])
+    if chosen!=saved_choice():atomic_write(CHOICE,json.dumps(chosen,sort_keys=True).encode())
 
 
 def wait_selector_ready():
@@ -111,7 +152,7 @@ def wait_selector_ready():
     # is loaded, rather than rejecting it using stale pre-reload API results.
     for _ in range(10):
         try:
-            with urllib.request.urlopen(API+'/proxies/'+SELECTOR,timeout=2) as response:
+            with urllib.request.urlopen(API+'/proxies/'+next(iter(SELECTORS)),timeout=2) as response:
                 json.load(response)
             return
         except (OSError,ValueError):
@@ -119,8 +160,8 @@ def wait_selector_ready():
     raise RuntimeError('SELECTOR_UNAVAILABLE')
 
 
-def select_region(name):
-    url=API+'/proxies/'+SELECTOR
+def select_region(selector,name):
+    url=API+'/proxies/'+selector
     with urllib.request.urlopen(url,timeout=5) as response:
         if json.load(response).get('now')==name:return
     body=json.dumps({'name':name}).encode()
@@ -172,10 +213,9 @@ def sync_once():
             source=current; transport='last-known-good'
         source=preserve_portable_groups(source,current)
         desired=render_configs.render_singbox(source,policy)
-        group=next((x for x in desired['outbounds'] if x.get('tag')==SELECTOR),None)
+        groups={x['tag']:x['outbounds'] for x in desired['outbounds'] if x.get('tag') in SELECTORS}
         changed=desired!=current
-        chosen=choose_region(proxy_delay,group['outbounds']) if group and not changed else None
-        if group and not changed and not chosen:raise RuntimeError('NO_HEALTHY_PANEL_EXIT')
+        chosen={}
         if changed:
             data=(json.dumps(desired,ensure_ascii=False,indent=2,sort_keys=True)+'\n').encode()
             fd,stage=tempfile.mkstemp(prefix='.panel-candidate-',dir=str(CONFIG.parent))
@@ -194,11 +234,10 @@ def sync_once():
                 os.replace(stage,CONFIG)
                 try:
                     restart()
-                    if group:
+                    if groups:
                         wait_selector_ready()
-                        chosen=choose_region(proxy_delay,group['outbounds'])
-                        if not chosen:raise RuntimeError('NO_HEALTHY_PANEL_EXIT')
-                        select_region(chosen)
+                        chosen=choose_exits(groups)
+                        use_exits(chosen)
                     if not proxy_ready():raise RuntimeError('POST_RESTART_CANARY_FAILED')
                     PENDING.unlink()
                 except subprocess.TimeoutExpired:
@@ -214,9 +253,11 @@ def sync_once():
             finally:
                 try:os.unlink(stage)
                 except FileNotFoundError:pass
-        elif chosen:
-            select_region(chosen)
-        return {'ok':True,'changed':changed,'transport':transport,'vusa_selected':chosen}
+        elif groups:
+            chosen=choose_exits(groups)
+            use_exits(chosen)
+        return {'ok':True,'changed':changed,'transport':transport,
+                'selected':{selector:choice['name'] for selector,choice in chosen.items()}}
 
 
 def main():

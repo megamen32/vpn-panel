@@ -2,6 +2,7 @@
 //! country, and how a new decision gets into the running engine.
 use super::*;
 use bez_platform::policy::shared_policy::Step;
+use std::collections::BTreeSet;
 
 /// Which sites Smart DNS sends through the VPN. A profile that sends everything
 /// there names none, so the list of the ordinary profile helps out. Without an
@@ -148,12 +149,60 @@ pub(super) fn changed_group_fields(
     }
     Ok(fields)
 }
-pub(in crate::native_cli) fn write_site_policy(root: &Path, desired: &Value) -> Result<String> {
-    write_site_policy_with(root, desired, loaded, refresh_routes)
+/// Sites the person sent directly after being warned that they leave the
+/// country check of their group.
+const UNGUARDED: &str = "unguarded-sites.json";
+pub(super) fn unguarded_sites(root: &Path) -> Result<BTreeSet<sites::SiteHost>> {
+    Ok(serde_json::from_value(optional_json(
+        &root.join(UNGUARDED),
+        json!([]),
+    )?)?)
 }
+/// What the person said about leaving the check, for the sites of one choice.
+#[derive(Clone, Copy, Default)]
+pub(in crate::native_cli) struct Consent<'a> {
+    pub hosts: &'a [sites::SiteHost],
+    pub given: bool,
+}
+/// A consent lives as long as the direct route it was given for.
+fn consented(
+    old: &BTreeSet<sites::SiteHost>,
+    previous: &Value,
+    next: &sites::SitePolicy,
+    consent: Consent,
+) -> BTreeSet<sites::SiteHost> {
+    old.iter()
+        .filter(|host| {
+            !consent.hosts.contains(host) && previous["sites"][host.as_str()] == "direct"
+        })
+        .chain(consent.hosts.iter().filter(|_| consent.given))
+        .filter(|host| next.sites.get(*host) == Some(&sites::SiteRoute::Direct))
+        .cloned()
+        .collect()
+}
+pub(in crate::native_cli) fn write_site_policy(root: &Path, desired: &Value) -> Result<String> {
+    write_site_choice(root, desired, Consent::default())
+}
+pub(in crate::native_cli) fn write_site_choice(
+    root: &Path,
+    desired: &Value,
+    consent: Consent,
+) -> Result<String> {
+    write_with(root, desired, consent, loaded, refresh_routes)
+}
+#[cfg(test)]
 pub(super) fn write_site_policy_with(
     root: &Path,
     desired: &Value,
+    running: impl FnOnce(&Path) -> Result<bool>,
+    refresh: impl FnOnce(&Path) -> Result<String>,
+) -> Result<String> {
+    write_with(root, desired, Consent::default(), running, refresh)
+}
+fn write_with(
+    root: &Path,
+    desired: &Value,
+    consent: Consent,
     running: impl FnOnce(&Path) -> Result<bool>,
     refresh: impl FnOnce(&Path) -> Result<String>,
 ) -> Result<String> {
@@ -169,7 +218,9 @@ pub(super) fn write_site_policy_with(
     let migrate_legacy = legacy_country["ai"]
         .as_object()
         .is_some_and(|prefs| prefs.values().any(|value| !value.is_null()));
-    if next == previous && !migrate_legacy {
+    let old_unguarded = unguarded_sites(root)?;
+    let unguarded = consented(&old_unguarded, &previous, &policy, consent);
+    if next == previous && !migrate_legacy && unguarded == old_unguarded {
         return Ok(format!("{next}\n"));
     }
     let base = serde_json::to_value(groups::recommended(root, None)?)?;
@@ -310,7 +361,12 @@ pub(super) fn write_site_policy_with(
     }
     let saved = SavedFiles::capture(
         root,
-        &["site-routing.json", "exit-country.json", "config.json"],
+        &[
+            "site-routing.json",
+            "exit-country.json",
+            UNGUARDED,
+            "config.json",
+        ],
         running(root)?,
     )?;
     let action = (|| -> Result<String> {
@@ -323,6 +379,9 @@ pub(super) fn write_site_policy_with(
                 &root.join("exit-country.json"),
                 &serde_json::to_vec(&legacy_country)?,
             )?;
+        }
+        if unguarded != old_unguarded {
+            atomic_write(&root.join(UNGUARDED), &serde_json::to_vec(&unguarded)?)?;
         }
         atomic_write(
             &root.join("site-routing.json"),
@@ -525,9 +584,21 @@ pub(super) fn apply_recommendations(
 }
 pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<Value> {
     let host = sites::site_host(address)?;
-    let config: Value =
-        serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
-    let policy = merged_site_policy(root)?;
+    route_of(&running_config(root)?, &merged_site_policy(root)?, &host)
+}
+pub(in crate::native_cli) fn running_config(root: &Path) -> Result<Value> {
+    Ok(serde_json::from_slice(&read_file(
+        &root.join("config.json"),
+        MAX_FILE,
+        false,
+    )?)?)
+}
+/// The way of one site through a compiled configuration.
+pub(in crate::native_cli) fn route_of(
+    config: &Value,
+    policy: &sites::SitePolicy,
+    host: &sites::SiteHost,
+) -> Result<Value> {
     let mut rules = Vec::new();
     let mut evidence = Vec::new();
     for (index, row) in config["routing"]["rules"]
@@ -610,7 +681,7 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
             group: target
                 .and_then(|tag| match guarded {
                     Some(id) => policy.groups.iter().find(|group| group.id == id),
-                    None => sites::site_group_preferences(&policy, tag),
+                    None => sites::site_group_preferences(policy, tag),
                 })
                 .map(|group| group.name.clone()),
             has_unsupported_conditions: row
@@ -632,12 +703,15 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
         },
         rules,
     };
-    let result = sites::site_decision(&host, &sites::SitePolicy::default(), &profile);
+    let result = sites::site_decision(host, &sites::SitePolicy::default(), &profile);
     let mut decision = serde_json::to_value(&result)?;
     if let Some((number, tag, selector)) = result.matched_index.map(|i| evidence[i]) {
         decision["matchedRule"] =
             json!({"number":number,"selector":selector,"fallback":selector.is_none(),"tag":tag});
-        if matches!(tag, "bez-site-direct" | "bez-site-proxy") {
+        if matches!(
+            tag,
+            "bez-site-direct" | "bez-site-proxy" | egress::GUARDED_DIRECT
+        ) {
             decision["source"] = json!("site");
             decision["overrideRoute"] = decision["mode"].clone();
         }
@@ -649,4 +723,36 @@ pub(in crate::native_cli) fn route_check(root: &Path, address: &str) -> Result<V
     decision["override"] = decision["overrideRoute"].clone();
     decision["activeRoute"] = Value::Null;
     Ok(decision)
+}
+
+#[cfg(test)]
+mod consent_tests {
+    use super::*;
+
+    #[test]
+    fn a_consent_ends_with_the_direct_route_it_was_given_for() {
+        let host = |name: &str| sites::SiteHost::parse(name).unwrap();
+        let policy = |sites: Value| -> sites::SitePolicy {
+            serde_json::from_value(json!({"sites":sites,"groups":[]})).unwrap()
+        };
+        let direct = json!({"sites":{"a.org":"direct"}});
+        let old = BTreeSet::from([host("a.org")]);
+        let kept = policy(json!({"a.org":"direct","b.org":"direct"}));
+        let none = Consent::default();
+        // Another saved rule gets no consent by itself.
+        assert_eq!(consented(&old, &direct, &kept, none), old);
+        // Back through the VPN, and a later direct rule asks again.
+        assert!(consented(&old, &direct, &policy(json!({})), none).is_empty());
+        assert!(consented(&old, &json!({"sites":{}}), &kept, none).is_empty());
+        let hosts = [host("a.org")];
+        let asked = |given| Consent {
+            hosts: &hosts,
+            given,
+        };
+        assert!(consented(&old, &direct, &kept, asked(false)).is_empty());
+        assert_eq!(
+            consented(&BTreeSet::new(), &direct, &kept, asked(true)),
+            old
+        );
+    }
 }

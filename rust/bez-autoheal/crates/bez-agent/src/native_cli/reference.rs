@@ -50,7 +50,8 @@ pub(super) const COMMANDS: &[(&str, &[Command])] = &[
     ("Включить и выключить", &[
         daily("on", Changes, "Включить тем способом, который лучше всего подходит этой системе"),
         daily("off", Changes, "Выключить и вернуть прежние настройки сети"),
-        rare("connection smart-dns", Changes, "Через VPN идут только сайты из правил, остальное BezVPN не трогает"),
+        rare("runtime quit", Changes, "Выключить и закрыть всё: движок, страницу, значок, обновления; открыть снова: bezvpn web"),
+        rare("connection smart-dns", Changes, "Способ вручную, до следующего mode. Через VPN идут только сайты из правил, остальное BezVPN не трогает"),
         rare("connection vpn", Changes, "Весь трафик компьютера проходит через BezVPN, путь каждого сайта решают правила"),
         rare("connection global|http|socks", Changes, "Системный прокси: его слушаются браузеры и часть программ"),
         rare("connection local", Changes, "Работает только локальный прокси, система его не использует"),
@@ -62,9 +63,11 @@ pub(super) const COMMANDS: &[(&str, &[Command])] = &[
         rare("proxy-mode http|socks", Changes, "Выбрать вид системного прокси"),
     ]),
     ("Один сайт", &[
+        daily("why <сайт> [--json]", Reads, "Почему сайт идёт этим путём и что с ним не так"),
         daily("site <сайт> [--json]", Reads, "Как идёт сайт сейчас и кто это решил"),
         daily("site <сайт> vpn|direct", Changes, "Пустить сайт через VPN или напрямую"),
         daily("site <сайт> us|de|fi", Changes, "Открывать сайт только из этой страны, иначе не открывать"),
+        rare("site <сайт> direct --real-country", Changes, "Напрямую мимо проверки страны: сайт увидит настоящую страну, спросите человека"),
         daily("site <сайт> default", Changes, "Забыть свой выбор для сайта"),
         rare("site [--json]", Reads, "Все сайты, для которых путь выбран лично"),
         rare("route-check <сайт>", Reads, "Какое правило движка сработает для сайта, JSON"),
@@ -75,21 +78,27 @@ pub(super) const COMMANDS: &[(&str, &[Command])] = &[
         rare("heal replay <файл.har>", Changes, "Проверить все сайты, которые не открылись в записи браузера"),
     ]),
     ("Правила для всех сайтов", &[
-        daily("profile smart|ru|full", Changes, "Через VPN: нужные сайты | все, кроме русских | все"),
+        daily("mode smart|except-ru|full", Changes, "Через VPN: нужные сайты | все, кроме русских | все. Способ подключения берётся сам"),
+        rare("mode proxy", Changes, "Система без VPN, BezVPN остаётся прокси для программ"),
+        rare("profile smart|ru|full", Changes, "Сменить только правила, без способа подключения"),
         rare("profile <правила> --offline", Changes, "То же из сохранённой копии, если сервер настроек недоступен"),
         rare("update", Changes, "Скачать свежие правила и серверы"),
         rare("site-policy", Reads, "Личные правила и группы сайтов вместе с рекомендациями, JSON"),
         rare("site-policy --file <файл.json>", Changes, "Заменить их целиком; сначала сохраните вывод site-policy"),
+        rare("follow", Reads, "На чьи правила вы подписаны, JSON"),
+        rare("follow <ID>", Changes, "Подписаться на правила другого человека, ваши остаются главнее"),
+        rare("follow off", Changes, "Отписаться"),
         rare("profile custom", Changes, "Только свои списки доменов из custom show, поверх умных правил"),
         rare("custom show", Reads, "Свои списки для profile custom, JSON"),
         rare("custom-policy <JSON>", Changes, "Заменить их: {\"direct\":[],\"proxy\":[],\"block\":[]}"),
     ]),
     ("Сервер и страна", &[
         daily("endpoint list [--json]", Reads, "Какие серверы есть"),
-        daily("endpoint <сервер>", Changes, "Закрепить один сервер за всеми сайтами, автовыбор остановится"),
-        daily("endpoint auto balanced", Changes, "Вернуть автоматический выбор сервера"),
-        rare("endpoint status [--json]", Reads, "Какой сервер или автовыбор задан"),
-        rare("endpoint auto maxspeed|leastping", Changes, "Автовыбор по скорости или по задержке"),
+        daily("endpoint <сервер>", Changes, "Закрепить сервер за основной группой, то есть за сайтами без своей группы"),
+        daily("endpoint auto", Changes, "Вернуть основной группе автовыбор по скорости"),
+        rare("endpoint group <id> <сервер>|auto", Changes, "То же для одной группы; id групп: bezvpn status --json, поле endpoint.groups"),
+        rare("endpoint status [--json]", Reads, "Какой сервер или автовыбор задан основной группе"),
+        rare("endpoint auto maxspeed|leastping|balanced", Changes, "Автовыбор основной группы: по скорости, по задержке, вперемешку"),
         rare("exit-country [--json]", Reads, "Какая страна выбрана для сайтов без своей группы и какие есть"),
         rare("exit-country us|de|fi|auto", Changes, "Страна выхода для сайтов, у которых нет своей группы"),
         rare("routes", Reads, "Каталог серверов: вход, выход, реле, JSON"),
@@ -304,11 +313,12 @@ fn advice(words: &[&str], error: &str) -> Option<String> {
         "BezVPN выключен, включите: bezvpn on".into()
     } else if says("unknown endpoint") {
         "такого сервера нет, список: bezvpn endpoint list".into()
+    } else if says("unknown group") {
+        "id групп: bezvpn status --json, поле endpoint.groups; основная: main".into()
     } else if says("unknown routing profile") {
-        "выберите правила: bezvpn profile smart|ru|full".into()
+        "выберите правила: bezvpn mode smart|except-ru|full".into()
     } else if says("enable automatic endpoints before choosing a country") {
-        "сейчас закреплён один сервер. Сначала верните автовыбор: bezvpn endpoint auto balanced"
-            .into()
+        "сейчас закреплён один сервер. Сначала верните автовыбор: bezvpn endpoint auto".into()
     } else if says("country is unavailable") {
         "сервера в этой стране нет, список серверов: bezvpn endpoint list".into()
     } else if says("policy_conflict") {

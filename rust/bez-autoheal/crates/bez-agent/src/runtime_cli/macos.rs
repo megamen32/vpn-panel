@@ -187,10 +187,8 @@ pub(super) fn open_application() -> Result<String> {
     let ready = || -> Result<bool> {
         let shipped = runtime_update::read_manifest(package)?;
         let own = runtime_update::current_manifest(&runtime_root()?)?;
-        Ok(
-            own.is_some_and(|own| own.source_commit == shipped.source_commit)
-                || setup::older_than_installed(&shipped.version)?,
-        )
+        let own = own.as_ref().map(|own| own.version.as_str());
+        Ok(setup::only_opens(own, &shipped.version))
     };
     let done = ready().and_then(|ready| {
         if ready {

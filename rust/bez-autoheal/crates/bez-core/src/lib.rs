@@ -13,4 +13,5 @@ pub mod network_memory;
 pub mod policy;
 pub mod probe_plan;
 pub mod route_choice;
+pub mod route_gain;
 pub mod selector;

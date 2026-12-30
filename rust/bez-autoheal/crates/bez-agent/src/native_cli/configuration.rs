@@ -222,7 +222,13 @@ pub(super) fn materialize(
     let defaults = groups::recommended(root, Some(base))?;
     let defaults = groups::routing_defaults(root, base, &defaults)?;
     let effective = groups::effective(root, Some(base))?;
-    let managed = groups::materialized_policy(root, &defaults, &effective)?;
+    let mut managed = groups::materialized_policy(root, &defaults, &effective)?;
+    if profile == "all" {
+        // Everything means everything; the marks return with the other modes.
+        managed
+            .sites
+            .retain(|_, route| *route != sites::SiteRoute::Direct);
+    }
     let input = site_config(root, &config)?;
     let subscription = site_config(root, base)?;
     let overlay = sites::site_materialize(&input, &managed, main, Some(&subscription))?;
@@ -458,7 +464,14 @@ pub(super) fn materialize(
         Some(port)
     };
     bez_platform::policy::system_route::materialize(&mut config, &system_groups, system_port)?;
-    super::egress::materialize_guards(&mut config, &effective)?;
+    let entrance = super::autoheal::home_gateway::saved(root)?;
+    bez_core::policy::home_gateway::place(&mut config, entrance.as_ref())?;
+    super::group_exits::into_fallbacks(root, &mut config, &effective)?;
+    super::egress::materialize_guards(
+        &mut config,
+        &effective,
+        &site_policy::unguarded_sites(root)?,
+    )?;
     if cfg!(target_os = "macos") && profile == "smart" {
         let hosts = optional_json(&root.join("claude-voice.json"), json!([]))?;
         let sticky = effective.groups.iter().find(|g| {
@@ -497,6 +510,21 @@ fn accepted(root: &Path, program: &Path, question: &[&str], value: &Value) -> Re
     answer.map(|_| ())
 }
 pub(super) fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
+    change_endpoint_with(root, endpoint, check_traffic)
+}
+/// Gives every group its own selector again after a pick for everything. The
+/// person is leaving a server that may not answer, so traffic is not a condition.
+pub(super) fn separate_groups(root: &Path) -> Result<()> {
+    change_endpoint_with(root, bez_core::policy::first_choice::AUTO, |_| {
+        Ok(String::new())
+    })
+    .map(|_| ())
+}
+fn change_endpoint_with(
+    root: &Path,
+    endpoint: &str,
+    works: impl Fn(&Path) -> Result<String>,
+) -> Result<String> {
     let previous = text(&root.join("endpoint"))?.trim().to_string();
     if endpoint == previous {
         return Ok(format!("BezVPN: endpoint selection is {endpoint}\n"));
@@ -536,7 +564,7 @@ pub(super) fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
         atomic_write(&root.join("endpoint"), format!("{endpoint}\n").as_bytes())?;
         if running {
             restart_daemon(root)?;
-            check_traffic(root)?;
+            works(root)?;
         }
         if matches!(endpoint, "auto" | "auto-maxspeed" | "auto-balanced") {
             let mut settings = optional_json(&root.join("auto-heal.json"), json!({}))?;

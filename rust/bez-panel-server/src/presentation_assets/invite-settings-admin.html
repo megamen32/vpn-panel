@@ -1,0 +1,9 @@
+<label style="display:block;margin:10px 0">Through the VPN <select name="profile"><option value="smart">what does not open without it</option><option value="all">everything</option><option value="ru">everything except Russian sites</option></select></label>
+    <label style="display:block;margin:10px 0">Exit country <select name="country"><option value="">automatic</option><option value="de">Germany</option><option value="fi">Finland</option><option value="us">USA</option></select></label>
+    <label style="display:block;margin:10px 0">Follow the site rules of the author with ID <input class="input" name="follow" placeholder="XXXX-XXXX-XXXX" maxlength="20" autocomplete="off"></label>
+    <script>{
+      // The author is nearly always the same person, so the ID is typed once.
+      const author = document.currentScript.previousElementSibling.querySelector("input");
+      author.value = localStorage.getItem("invite-author") || "";
+      author.onchange = () => localStorage.setItem("invite-author", author.value.trim());
+    }</script>

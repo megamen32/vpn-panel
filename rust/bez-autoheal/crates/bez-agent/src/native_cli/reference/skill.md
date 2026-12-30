@@ -9,4 +9,4 @@ description: Управляет BezVPN на этом компьютере ком
 bezvpn help full
 ```
 
-Коротко: `bezvpn status` показывает состояние, `bezvpn site example.com` показывает путь сайта, `bezvpn site example.com vpn` его меняет, `bezvpn site example.com default` возвращает как было. Файлы в папке BezVPN руками не правьте: клиент собирает их заново.
+Коротко: `bezvpn status` показывает состояние, `bezvpn why example.com` объясняет путь сайта, `bezvpn site example.com vpn` его меняет, `bezvpn site example.com default` возвращает как было. Файлы в папке BezVPN руками не правьте: клиент собирает их заново.

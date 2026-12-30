@@ -22,14 +22,18 @@ test("the button of the cabinet shows the link it was given", async () => {
   const html = inviteSection("self"), script = /<script>([\s\S]+)<\/script>/.exec(html)![1];
   assert.match(html, /data-invite="\/api\/user\/invite\/self"/);
   assert.doesNotMatch(inviteSection('"><img>'), /<img>/);
+  const form = { profile: "all", follow: "self" };
+  let sent: any;
+  class FormData { constructor(from: object) { return Object.entries(from) as any; } }
   const press = async (answer: unknown) => {
     const link = { textContent: "" }, copy = { dataset: {} as Record<string, string>, hidden: false }, place = { children: [link, copy], hidden: true };
-    const button = { nextElementSibling: place, disabled: false, dataset: { invite: "/x", failed: "Ссылка не создалась" } };
-    await new Function("fetch", "button", script + "; return makeInvite(button);")(async () => answer, button);
+    const button = { form, nextElementSibling: place, disabled: false, dataset: { invite: "/x", failed: "Ссылка не создалась" } };
+    await new Function("fetch", "button", "FormData", script + "; return makeInvite(button);")(async (_: string, request: unknown) => { sent = request; return answer; }, button, FormData);
     return { link: link.textContent, copy, hidden: place.hidden, disabled: button.disabled };
   };
   const made = await press({ ok: true, json: async () => ({ link: "https://vpn.example/join/A" }) });
   assert.deepEqual(made, { link: "https://vpn.example/join/A", copy: { dataset: { copy: "https://vpn.example/join/A" }, hidden: false }, hidden: false, disabled: false });
+  assert.deepEqual([sent.method, JSON.parse(sent.body)], ["POST", form]);
   const place = { href: "" }, file = { disabled: false, dataset: { invite: "/x", platform: "windows-x64" } };
   await new Function("fetch", "location", "button", script + "; return personalFile(button);")(async () => ({ ok: true, json: async () => ({ link: "https://vpn.example/join/A" }) }), place, file);
   assert.deepEqual([place.href, file.disabled], ["https://vpn.example/join/A/download/windows-x64", false]);
