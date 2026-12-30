@@ -4,6 +4,10 @@ use super::*;
 /// When the next check is due. Turning Smart DNS on or off and changing its
 /// check remove this file.
 const NEXT: &str = "smart-dns-health-next";
+/// The check itself has turned Smart DNS off for the whole computer. The client
+/// of the person looks for this file and goes on through the VPN. Turning Smart
+/// DNS on or off removes it.
+pub(super) const GAVE_UP: &str = "smart-dns-gave-up";
 
 /// One check that is due.
 pub(super) struct Round {
@@ -74,7 +78,7 @@ impl Context {
                 .dig(PROBE, true, None)
                 .is_ok_and(|answers| answers.iter().any(|ip| ip == "127.0.0.1"))
             {
-                self.disable(None)?;
+                self.give_up(|| self.disable(None))?;
                 self.record_failure("Smart DNS не отвечает. Прежний DNS восстановлен.")?;
                 return Ok(None);
             }
@@ -151,11 +155,24 @@ impl Context {
             if service.as_ref().is_some_and(|id| !owned.contains(id)) {
                 continue;
             }
-            if !self.apply_verdict(service.as_deref(), &round.settings, verdict)? {
+            let stays =
+                self.give_up(|| self.apply_verdict(service.as_deref(), &round.settings, verdict))?;
+            if !stays {
                 break;
             }
         }
         self.stop_idle_watch()
+    }
+    /// Leaves word for the client when Smart DNS of the whole computer went away
+    /// in this step. One network that a person set by hand is not its business.
+    fn give_up<T>(&self, step: impl FnOnce() -> Result<T>) -> Result<T> {
+        let whole = support("smart-dns-global");
+        let before = exists(&whole);
+        let done = step()?;
+        if before && !exists(&whole) {
+            save(&support(GAVE_UP), b"", 0o644)?;
+        }
+        Ok(done)
     }
     /// Asks and acts at once, inside an action of the person that has the lock.
     pub(super) fn check_connection(

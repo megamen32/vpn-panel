@@ -58,6 +58,14 @@ pub(super) fn observed(root: &Path) -> String {
         .and_then(|value| value["connection"].as_str().map(str::to_owned))
         .unwrap_or_else(|| "unknown".into())
 }
+/// The root part looks after Smart DNS more often than this watcher does and
+/// turns a broken one off first. Then nothing is left to be found broken here.
+fn gone(root: &Path, connected: &str) -> bool {
+    policy::lost_smart_dns(read(root).as_ref(), connected, system::smart_dns_gave_up())
+}
+pub(super) fn lost_smart_dns(root: &Path) -> bool {
+    gone(root, &observed(root))
+}
 fn healing_enabled(root: &Path) -> bool {
     optional_json(&root.join("auto-heal.json"), json!({}))
         .map(|value| value["backgroundEnabled"] != false)
@@ -508,6 +516,13 @@ impl Watcher {
         }
         self.looked = Some(Instant::now());
         let mode = observed(root);
+        if healing_enabled(root)
+            && gone(root, &mode)
+            // Without the internet the VPN has nothing to show either.
+            && direct_reachable(&mode)
+        {
+            return self.leave(root);
+        }
         let same = || {
             identity_now(root, &mode)
                 .is_some_and(|now| latest.is_some_and(|latest| latest.identity == now))
@@ -523,11 +538,14 @@ impl Watcher {
         let (broken, leave) = pulse::way_broken(self.broken, evidence);
         self.broken = broken;
         if leave {
-            // Busy with a wish of the person: that decides about the connection.
-            if let Ok(Some(_lock)) = RuntimeLock::try_acquire(root) {
-                if let Err(error) = switching::leave_smart_dns(root) {
-                    eprintln!("BezVPN: Smart DNS broke, the VPN did not start: {error}");
-                }
+            self.leave(root);
+        }
+    }
+    fn leave(&mut self, root: &Path) {
+        // Busy with a wish of the person: that decides about the connection.
+        if let Ok(Some(_lock)) = RuntimeLock::try_acquire(root) {
+            if let Err(error) = switching::leave_smart_dns(root) {
+                eprintln!("BezVPN: Smart DNS broke, the VPN did not start: {error}");
             }
         }
     }
