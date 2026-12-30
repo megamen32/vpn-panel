@@ -19,9 +19,9 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-MemoryHigh=384M
-MemoryMax=512M
-LimitNOFILE=4096
+MemoryHigh=768M
+MemoryMax=1G
+LimitNOFILE=16384
 
 [Install]
 WantedBy=multi-user.target

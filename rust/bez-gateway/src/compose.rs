@@ -12,6 +12,9 @@ pub struct Options {
     pub https_port: u16,
     /// Loopback proxy for programs on the device.
     pub socks_port: u16,
+    /// Loopback ports where Xray reports its probes and takes orders.
+    pub report_port: u16,
+    pub order_port: u16,
     /// Every server costs memory and a probe, so only a varied part is taken.
     pub servers: usize,
     pub per_address: usize,
@@ -25,9 +28,11 @@ impl Options {
             dns_port: 53,
             https_port: 443,
             socks_port: 21808,
+            report_port: 21809,
+            order_port: 21810,
             servers: 10,
             per_address: 2,
-            probe_seconds: 30,
+            probe_seconds: 20,
         }
     }
 }
@@ -220,8 +225,12 @@ pub fn compose(
              "sniffing":{"enabled":true,"destOverride":["http","tls"],"routeOnly":true}},
         ],
         "outbounds":outbounds,
-        "observatory":{"subjectSelector":tags,"probeUrl":"https://www.gstatic.com/generate_204",
-                       "probeInterval":format!("{}s", o.probe_seconds),"enableConcurrency":false},
+        // Ten probes are remembered; `pick` chooses by them.
+        "burstObservatory":{"subjectSelector":tags,"pingConfig":{
+            "destination":"https://www.gstatic.com/generate_204",
+            "interval":format!("{}s", o.probe_seconds),"sampling":10,"timeout":"5s"}},
+        "metrics":{"tag":"report","listen":format!("127.0.0.1:{}", o.report_port)},
+        "api":{"tag":"order","listen":format!("127.0.0.1:{}", o.order_port),"services":["RoutingService"]},
         "routing":{"domainStrategy":"AsIs","rules":rules,"balancers":balancers},
     });
     let chosen = tags.into_iter().map(str::to_owned).collect();

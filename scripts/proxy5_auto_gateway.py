@@ -20,6 +20,7 @@ import select
 import socket
 import socketserver
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -31,7 +32,10 @@ MAX_ENTRY_AGE = 8 * 86400
 MAX_VERIFIED_AGE = 30 * 60
 SOCKS_PORT = 21180
 HEALTH_PORT = 21181
-MAX_CLIENTS = 96
+# Connections one country may hold at once. Two sockets each, four countries:
+# keep LimitNOFILE of the unit above MAX_CLIENTS * 8.
+MAX_CLIENTS = 512
+FULL_LOG_INTERVAL = 60
 MAX_CHOICES = 5
 ACTIVE_RECHECK_COUNT = 5
 RELAY_BUFFER_SIZE = 65536
@@ -697,6 +701,30 @@ class GeoState:
             tiers = {item["id"]: item["failoverTier"] for item in plan["groups"]["WORLD"]["candidates"]}
         self.telegram.refresh(candidates, scores, ranked, context=context_signature(vps_config), tiers=tiers)
 
+def wait_ready(readers, writers, timeout: float):
+    """select() without its ceiling of 1024 descriptors per process."""
+    masks: dict[socket.socket, int] = {}
+    for sock in readers:
+        masks[sock] = masks.get(sock, 0) | select.POLLIN
+    for sock in writers:
+        masks[sock] = masks.get(sock, 0) | select.POLLOUT
+    poller = select.poll()
+    by_fd = {}
+    for sock, mask in masks.items():
+        poller.register(sock, mask)
+        by_fd[sock.fileno()] = sock
+    broken = select.POLLERR | select.POLLHUP | select.POLLNVAL
+    readable, writable = [], []
+    for fd, event in poller.poll(max(0, math.ceil(timeout * 1000))):
+        sock = by_fd[fd]
+        # A broken socket is reported to its owner, whose recv/send raises.
+        if masks[sock] & select.POLLIN and event & (select.POLLIN | broken):
+            readable.append(sock)
+        if masks[sock] & select.POLLOUT and event & (select.POLLOUT | broken):
+            writable.append(sock)
+    return readable, writable
+
+
 class Gateway(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -706,7 +734,20 @@ class Gateway(socketserver.ThreadingMixIn, socketserver.TCPServer):
         self.state = state
         self.group = group
         self.limiter = threading.BoundedSemaphore(MAX_CLIENTS)
+        self.full_lock = threading.Lock()
+        self.full_count, self.full_logged = 0, None
         super().__init__(addr, SocksHandler)
+
+    def note_full(self) -> None:
+        """Say that connections are being refused, at most once a minute."""
+        now = time.monotonic()
+        with self.full_lock:
+            self.full_count += 1
+            if self.full_logged is not None and now - self.full_logged < FULL_LOG_INTERVAL:
+                return
+            count, self.full_count, self.full_logged = self.full_count, 0, now
+        print(f"geo gateway {self.group}: all {MAX_CLIENTS} connections busy, refused {count}",
+              file=sys.stderr, flush=True)
 
 
 class SocksHandler(socketserver.BaseRequestHandler):
@@ -724,6 +765,7 @@ class SocksHandler(socketserver.BaseRequestHandler):
 
     def handle(self) -> None:
         if not self.server.limiter.acquire(blocking=False):
+            self.server.note_full()
             return
         try:
             self._handle()
@@ -852,8 +894,8 @@ class SocksHandler(socketserver.BaseRequestHandler):
                 return
             readers = [sock for sock in reading if len(pending[peers[sock]]) < RELAY_BUFFER_SIZE]
             writers = [sock for sock in sockets if pending[sock]]
-            readable, writable, failed = select.select(readers, writers, list(sockets), remaining)
-            if failed or not (readable or writable):
+            readable, writable = wait_ready(readers, writers, remaining)
+            if not (readable or writable):
                 return
             for target in writable:
                 try:

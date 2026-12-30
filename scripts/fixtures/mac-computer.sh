@@ -13,6 +13,8 @@ say() { printf '\n== %s\n' "$*"; }
 fail() {
   echo "FAILED: $*" >&2
   tail -n 40 "$HOME"/Library/Logs/BezVPN*.log >&2 2>/dev/null || true
+  # What our own scripts said during the installation, then the end of the log.
+  grep -a "$(date +%Y-%m-%d)" /var/log/install.log | grep -aE 'package_script_service|install_monitor|(pre|post)install' | tail -n 60 >&2 || true
   grep -a "$(date +%Y-%m-%d)" /var/log/install.log | tail -n 60 >&2 || true
   ls -la "$state" "$system" "$system/runtime" >&2 || true
   exit 1

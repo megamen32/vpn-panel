@@ -4,10 +4,13 @@
 This runs as a root launchd one-shot. Tokens and transport JSON stay in memory
 and protected files; output is limited to status codes and region tags.
 """
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
+import http.client
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 import render_configs
+from exit_plan import next_exit
 
 ROOT=Path('/usr/local/libexec/haos-intel')
 CONFIG=ROOT/'config/singbox.json'
@@ -26,13 +30,11 @@ BINARY=ROOT/'sing-box'
 SERVICE='system/com.bezrabotnyi.haos-intel-singbox-stage'
 API='http://127.0.0.1:9095'
 SELECTORS=render_configs.SELECTORS
-CHOICE=ROOT/'config/region-choice.json'
+# Another name than before: the older file kept a count, not the planner's state.
+CHOICE=ROOT/'config/exit-choice.json'
+PLANNER=ROOT/'bez-plan'
+TRACE='https://www.cloudflare.com/cdn-cgi/trace'
 PROBE='https://cdn.platform.openai.com/deployments/chatkit/chatkit.js'
-# The rule of the clients for a kept address (bez-core route_gain.rs): leave a
-# working exit only for one three times better, two rounds in a row.
-GAIN=3
-NOISE_MS=50
-ROUNDS=2
 MAX_BYTES=2_000_000
 
 
@@ -108,22 +110,6 @@ def proxy_delay(region):
         return None
 
 
-def choose(before,delays,tiers):
-    """The next {name,worse} of one selector, or None when nothing answers.
-
-    Pure: `before` is the earlier answer, `delays` the present measurements.
-    A later tier is a reserve and serves only while no earlier one answers.
-    """
-    usable=next((found for tier in tiers if (found:=[x for x in tier if delays.get(x)])),None)
-    if not usable:return None
-    best=min(usable,key=delays.get)
-    name=(before or {}).get('name')
-    if name not in usable:return {'name':best,'worse':0}
-    slow=delays[name]>=GAIN*delays[best] and delays[name]-delays[best]>=NOISE_MS
-    worse=before.get('worse',0)+1 if slow else 0
-    return {'name':best,'worse':0} if worse>=ROUNDS else {'name':name,'worse':worse}
-
-
 def saved_choice():
     try:
         value=read_json(CHOICE)
@@ -131,20 +117,52 @@ def saved_choice():
     except (OSError,ValueError):return {}
 
 
+def seen_exit(name):
+    """(milliseconds, country) of a page asked through this exit, None if none came."""
+    proxy='http://127.0.0.1:%d'%render_configs.PROBE_PORTS[name]
+    opener=urllib.request.build_opener(NoRedirect(),urllib.request.ProxyHandler({'http':proxy,'https':proxy}))
+    started=time.monotonic()
+    try:
+        with opener.open(TRACE,timeout=8) as response:body=response.read(4096).decode('ascii','replace')
+    except (OSError,ValueError,http.client.HTTPException):
+        return None
+    return (time.monotonic()-started)*1000,country(body)
+
+
+def country(trace):
+    """The country in a Cloudflare trace, None when it names none. Pure."""
+    found=re.search(r'^loc=([A-Z]{2})$',trace,re.M)
+    return found and found.group(1)
+
+
+def measure(probe,names):
+    """Ask through all exits at once: one silent exit must not delay the others."""
+    names=sorted(names)
+    with ThreadPoolExecutor(max_workers=max(1,len(names))) as pool:
+        return dict(zip(names,pool.map(probe,names)))
+
+
 def choose_exits(groups):
     """Measure every exit once and answer for each selector of the runtime."""
-    known={name for group in groups.values() for name in group}
-    delays={name:proxy_delay(name) for name in sorted(known)}
+    guarded=groups.get(render_configs.GUARDED_SELECTOR,[])
+    plain={selector:names for selector,names in groups.items() if selector in SELECTORS}
+    delays=measure(proxy_delay,{name for names in plain.values() for name in names})
+    seen=measure(seen_exit,set(guarded)-{render_configs.BLOCKED})
     before=saved_choice()
-    chosen={selector:choose(before.get(selector),{x:delays[x] for x in groups[selector]},SELECTORS[selector])
-            for selector in groups}
-    if not all(chosen.values()):raise RuntimeError('NO_HEALTHY_PANEL_EXIT')
+    now=int(time.time()*1000)
+    chosen={selector:next_exit(PLANNER,selector,before.get(selector,{}),
+                {x:(delays[x],None) if delays[x] else None for x in names},SELECTORS[selector],now)
+            for selector,names in plain.items()}
+    if guarded:
+        selector=render_configs.GUARDED_SELECTOR
+        chosen[selector]=next_exit(PLANNER,selector,before.get(selector,{'name':render_configs.BLOCKED}),
+            seen,render_configs.GUARDED_TIERS,now,render_configs.BLOCKED)
     return chosen
 
 
 def use_exits(chosen):
     for selector,choice in chosen.items():select_region(selector,choice['name'])
-    if chosen!=saved_choice():atomic_write(CHOICE,json.dumps(chosen,sort_keys=True).encode())
+    atomic_write(CHOICE,json.dumps(chosen,sort_keys=True).encode())
 
 
 def wait_selector_ready():
@@ -213,7 +231,7 @@ def sync_once():
             source=current; transport='last-known-good'
         source=preserve_portable_groups(source,current)
         desired=render_configs.render_singbox(source,policy)
-        groups={x['tag']:x['outbounds'] for x in desired['outbounds'] if x.get('tag') in SELECTORS}
+        groups={x['tag']:x['outbounds'] for x in desired['outbounds'] if x.get('tag') in (*SELECTORS,render_configs.GUARDED_SELECTOR)}
         changed=desired!=current
         chosen={}
         if changed:

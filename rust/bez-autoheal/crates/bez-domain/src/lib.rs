@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 pub mod account_endpoint_scope;
 pub mod auto_route;
 pub mod codex;
+pub mod gain;
 pub mod geo;
 pub mod guarded_start;
 pub mod infrastructure;
