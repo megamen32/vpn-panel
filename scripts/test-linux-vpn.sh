@@ -102,8 +102,11 @@ way = {key: state["browserProxy"][key] for key in ("port", "revision")} if "brow
 print(json.dumps(ask(op="repair", method="GET", host=sys.argv[1], browserIngress=way) if way else state, separators=(",", ":")))' "$@"; }
 bezvpn profile smart > /dev/null || fail "the usual mode"
 bezvpn connection local --unverified; bezvpn browser install > /dev/null || fail "Chrome cannot be told about the client"
-bezvpn site blocked.example vpn > /dev/null && proxied blocked.example site || fail "one site is not led through the VPN: $(bezvpn site blocked.example)"
-bezvpn site blocked.example default > /dev/null && closed_to_proxy || fail "the choice for one site is not forgotten: $(bezvpn site blocked.example)"
+# An ordinary site: its page names the address that asked.
+from_home() { [[ $(at_home curl --silent --max-time 4 --proxy http://127.0.0.1:10809 http://direct.example/) == "direct 10.50.0.2" ]]; }
+from_home || fail "an ordinary site goes through the VPN: $(bezvpn site direct.example)"
+bezvpn site direct.example vpn > /dev/null && proxied direct.example direct && ! from_home || fail "one site is not led through the VPN: $(bezvpn site direct.example)"
+bezvpn site direct.example default > /dev/null && from_home || fail "the choice for one site is not forgotten: $(bezvpn site direct.example)"
 inside cat "$home/.local/share/bezvpn/README.md" | cmp - <(bezvpn help full) || fail "the guide is not next to the settings"
 [[ $(extension blocked.example) == *'"enabled":false'* ]] || fail "a site is touched although the person has not allowed it: $(extension blocked.example)"
 bezvpn heal on > /dev/null || fail "heal on"
