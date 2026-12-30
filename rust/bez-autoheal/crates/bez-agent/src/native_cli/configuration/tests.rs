@@ -63,3 +63,23 @@ fn dns_policy_preserves_order_and_ignores_ip_scopes() {
         .unwrap()
         .contains("ignored.test"));
 }
+
+// Protects: one name in other letters does not switch Smart DNS off.
+#[test]
+fn names_reach_smart_dns_as_dns_carries_them() {
+    let runtime = json!({"api":{"tag":"bez-api"},"routing":{"rules":[
+        {"outboundTag":"direct","domain":["domain:рф","full:Пример.РФ","domain:a_b.example"]}
+    ]}});
+    let rules = dns_rules(&runtime, &runtime);
+    assert_eq!(
+        rules[0],
+        json!(["direct", ["xn--p1ai"], ["xn--e1afmkfd.xn--p1ai"]])
+    );
+    bez_platform::policy::smart_dns::compile_smart_dns_config(
+        &json!({"service":"","socksPort":28108,"rules":rules}),
+        "macos",
+        std::path::Path::new("/tmp/cache.db"),
+        28108,
+    )
+    .unwrap();
+}
