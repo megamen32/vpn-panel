@@ -158,7 +158,9 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
     let automatic = chosen_automatically(by_groups, &picked, &group);
     let entrances = bez_probes::xray_config::probe_map(&config).unwrap_or_default();
     let mut members = if by_groups {
-        autoheal::members_of(&config, &group)
+        autoheal::configured_groups(&config)
+            .remove(&group)
+            .unwrap_or_default()
     } else {
         // Chosen by hand, it still may be worth knowing that another is faster.
         entrances
@@ -273,15 +275,18 @@ mod tests {
         assert!(!chosen_automatically(false, &BTreeMap::new(), "bez-de"));
     }
 
-    /// On the slow evening the rules named only the guard, never the group.
+    /// The guard stands above the rules of the group and does not hide them.
     #[test]
     fn a_guarded_group_still_has_its_servers() {
         let config = json!({"outbounds":[{"tag":"us","protocol":"vless"},{"tag":"fi","protocol":"vless"}],
-            "routing":{"rules":[{"type":"field","domain":["domain:claude.ai"],"balancerTag":"bez-egress-guard-claude"}],
+            "routing":{"rules":[
+                {"type":"field","domain":["domain:claude.ai"],"balancerTag":"bez-egress-guard-claude"},
+                {"type":"field","domain":["domain:claude.ai"],"balancerTag":"bez-user-claude"}],
             "balancers":[{"tag":"bez-user-claude","selector":["us","fi"]},
                 {"tag":"bez-egress-guard-claude","selector":["bez-egress-block"]}]}});
-        assert!(autoheal::configured_groups(&config).is_empty());
-        let mut members = autoheal::members_of(&config, "bez-user-claude");
+        let mut members = autoheal::configured_groups(&config)
+            .remove("bez-user-claude")
+            .unwrap();
         members.sort();
         assert_eq!(members, ["fi", "us"]);
     }

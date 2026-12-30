@@ -182,13 +182,6 @@ pub(super) fn configured_groups(config: &Value) -> BTreeMap<String, Vec<String>>
     groups.retain(|tag, _| !tag.starts_with("bez-egress-guard-"));
     groups
 }
-/// The servers a group may take. A group behind an egress guard is named by no
-/// rule, the rules name the guard, so `configured_groups` can leave it out.
-pub(super) fn members_of(config: &Value, group: &str) -> Vec<String> {
-    selector::auto_groups(&decode_selector(config), false)
-        .remove(group)
-        .unwrap_or_default()
-}
 pub(super) fn parse_observation(output: &str) -> Result<SelectorObservation> {
     let mut section: Option<usize> = None;
     let mut seen = [false; 2];
