@@ -63,7 +63,7 @@ fn group(mut v: Value) -> Option<Value> {
     let name = v["name"].as_str()?;
     if !id(v["id"].as_str()?)
         || name.trim().is_empty()
-        || name.encode_utf16().count() > 80
+        || name.chars().count() > 80
         || !(1..=128).contains(&v["domains"].as_array()?.len())
         || !matches!(v["country"].as_str()?, "auto" | "us" | "de" | "fi")
         || !matches!(v["strategy"].as_str()?, "leastping" | "maxspeed")

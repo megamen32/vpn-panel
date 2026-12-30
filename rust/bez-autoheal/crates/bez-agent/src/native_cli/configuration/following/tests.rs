@@ -63,7 +63,7 @@ fn own_rules_stand_above_the_author_and_unfollowing_returns_everything() {
     assert_eq!(following(&root).unwrap(), Some(author().id));
     assert_eq!(
         sites_of(&root),
-        json!({"example.org":"proxy","new.example":"direct"})
+        json!({"example.org":"proxy","new.example":"direct","panel.example":"direct"})
     );
     // The rules of the author are not shared further.
     assert_eq!(
@@ -120,7 +120,7 @@ fn a_synchronisation_restarts_routes_only_for_new_rules_and_keeps_old_ones() {
         Ok(String::new())
     };
     sync_with(&root, |_| panic!("nobody is followed"), count).unwrap();
-    let rules = json!({"new.example":"direct"});
+    let rules = json!({"new.example":"direct","panel.example":"proxy"});
     start_with(&root, author(), says(rules.clone()), count).unwrap();
     sync_with(&root, says(rules.clone()), count).unwrap();
     assert_eq!(restarts.get(), 1);
@@ -138,6 +138,49 @@ fn a_synchronisation_restarts_routes_only_for_new_rules_and_keeps_old_ones() {
     assert_eq!(sites_of(&root), rules);
     let shown = following_status(&root).unwrap()["error"].to_string();
     assert!(shown.contains("engine refused"), "{shown}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn following_again_an_author_who_stopped_keeps_the_rules() {
+    let root = fixture(json!({}));
+    let rules = json!({"new.example":"direct","panel.example":"proxy"});
+    start_with(&root, author(), says(rules.clone()), fine).unwrap();
+    let stopped = |author: &Author| {
+        Answer::Found(Publication {
+            id: author.id.clone(),
+            name: None,
+            revision: 2,
+            policy: None,
+        })
+    };
+    let status = start_with(&root, author(), stopped, fine).unwrap();
+    assert_eq!(status["active"], false);
+    assert_eq!(sites_of(&root), rules);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_domain_in_an_own_group_is_not_taken_by_a_site_rule_of_the_author() {
+    let root = fixture(json!({}));
+    let group = json!({"id":"work","name":"Work","domains":["work.example"],"country":"us","strategy":"leastping"});
+    write(
+        &root,
+        "site-routing.json",
+        &json!({"schema":2,"siteOverrides":{},"groupOverrides":{"work":{"owned":true,"values":group}}}),
+    );
+    // The panel has a group with the same ID and domain: that changes nothing.
+    write(
+        &root,
+        "recommended-policy.json",
+        &json!({"schema":2,"revision":"2026-12-01.1","sites":{"panel.example":"direct"},"groups":[group]}),
+    );
+    let rules = json!({"work.example":"direct","new.example":"direct"});
+    start_with(&root, author(), says(rules), fine).unwrap();
+    assert_eq!(
+        sites_of(&root),
+        json!({"new.example":"direct","panel.example":"direct"})
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

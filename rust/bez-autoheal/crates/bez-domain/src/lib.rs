@@ -4,7 +4,6 @@
 //! All side effects are represented as Effect values returned by reduce.
 
 pub mod reserve;
-pub mod second_engine;
 pub mod xray_settings;
 
 use serde::{Deserialize, Serialize};
@@ -924,7 +923,16 @@ fn telemetry_stream(state: &State, event: &StreamEvent) -> TelemetryEvent {
 pub fn is_server_protocol(protocol: Option<&str>) -> bool {
     matches!(
         protocol,
-        Some("vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria" | "hysteria2")
+        Some(
+            "vless"
+                | "vmess"
+                | "trojan"
+                | "shadowsocks"
+                | "hysteria"
+                | "hysteria2"
+                | "socks"
+                | "http"
+        )
     )
 }
 

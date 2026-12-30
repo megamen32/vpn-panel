@@ -5,6 +5,7 @@
 //! the flat form, and versions before it read both. So the saved files stay as
 //! they are, also for a return to an earlier version, and the engine is given a
 //! copy that went through here.
+use crate::reserve::without_sing_box;
 use serde_json::{json, Map, Value};
 use std::net::Ipv4Addr;
 
@@ -13,7 +14,7 @@ pub fn for_engine(mut config: Value) -> Value {
     if let Some(outbounds) = config.get_mut("outbounds").and_then(Value::as_array_mut) {
         *outbounds = std::mem::take(outbounds)
             .into_iter()
-            .flat_map(|outbound| allowed(flat(outbound)))
+            .flat_map(|outbound| allowed(flat(without_sing_box(outbound))))
             .collect();
     }
     config

@@ -43,8 +43,7 @@ state() { at_home curl --silent --max-time 5 http://127.0.0.1:28110/api/v1/state
 says_vpn() { [[ $(state) == *'"connection":"vpn"'* ]]; }
 says_vpn || fail "the page does not say that the VPN is on: $(state | head -c 300)"
 
-# sing-box is only for servers that Xray cannot reach.
-[[ -z $(ip netns pids bvhome | xargs -r ps -o comm= -p | grep sing-box) ]] || fail "sing-box runs without a reason"
+[[ -z $(inside find / -xdev -name 'sing-box*' -path '*bezvpn*' 2>/dev/null) ]] || fail "a second engine came along"
 
 say "Never through a forbidden country"
 api() { at_home curl --silent --max-time 10 "http://127.0.0.1:28110$1" "${@:2}"; }

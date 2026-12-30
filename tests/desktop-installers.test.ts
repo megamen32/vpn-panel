@@ -81,13 +81,14 @@ test("a release can publish an explicit subset of desktop packages",async()=>{
 
 test("Windows installer embeds the complete shared native client and pinned engine without personal files", () => {
  const source=windowsInstallerSource({artifact:"out/Bez.exe",payload:"work/native",icon:"icon/app.ico",site:"https://vpn.example"});
- for(const name of ["bezvpn.exe","bezvpn-tray.exe","bezvpn-engine.exe","bezvpn-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","sing-box.exe","engine-manifest.json"]){
+ for(const name of ["bezvpn.exe","bezvpn-tray.exe","bezvpn-engine.exe","bezvpn-dns.exe","runtime-manifest.json","xray.exe","geoip.dat","geosite.dat","engine-manifest.json"]){
   assert.ok(source.includes("File /oname="+name+" "), "missing complete payload component "+name);
  }
  assert.ok(source.includes('Icon "icon/app.ico"'));
  assert.match(source,/RequestExecutionLevel user/);
  assert.ok(source.includes('bezvpn.exe" setup --package "$EXEPATH" "https://vpn.example"'));
  assert.doesNotMatch(source,/powershell|\.ps1/i);
+ assert.doesNotMatch(source,/sing-box/i);
  assert.doesNotMatch(source,/File \/r|File \/oname=(?:native-client|config|state|activation)\./);
 });
 

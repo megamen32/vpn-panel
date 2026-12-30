@@ -14,8 +14,6 @@ mod package_renewal;
 mod policy;
 #[path = "native_xray/proxy.rs"]
 mod proxy;
-#[path = "native_xray/second.rs"]
-mod second;
 #[cfg(any(target_os = "linux", windows))]
 #[path = "native_xray/tunnel.rs"]
 mod tunnel;

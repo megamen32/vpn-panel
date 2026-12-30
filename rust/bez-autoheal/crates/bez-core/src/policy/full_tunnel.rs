@@ -1,6 +1,6 @@
-//! Pure rules of the full VPN on systems where sing-box carries the tunnel.
+//! Pure rules of the full VPN on Linux and Windows.
 //!
-//! Every program goes into the tunnel, sing-box hands it to the engine's local
+//! Every program goes into the tunnel, its carrier hands it to the engine's local
 //! SOCKS port. A site is chosen by its name: programs get a stand-in address,
 //! so the real question is asked only at the far end of the VPN and the local
 //! network never hears it. The engine itself is tied to the network card and
@@ -100,7 +100,6 @@ pub fn servers(engine: &Value) -> BTreeSet<String> {
         .flat_map(|outbound| {
             addresses(outbound)
                 .into_iter()
-                .chain(bez_domain::second_engine::address(outbound))
                 .map(|address| {
                     address
                         .trim_matches(|letter| matches!(letter, '[' | ']'))
@@ -320,7 +319,7 @@ pub fn engine(source: &Value, card: &str) -> Result<Value, String> {
     if card.is_empty() || card.len() > 256 || card.contains(char::is_control) {
         return Err("неизвестна сетевая карта с интернетом".into());
     }
-    let mut config = source.clone();
+    let mut config = bez_domain::reserve::past_tunnels(source.clone());
     let outbounds = config["outbounds"]
         .as_array_mut()
         .ok_or("в настройках ядра нет серверов")?;
@@ -528,9 +527,7 @@ mod tests {
         {"tag":"block","protocol":"blackhole"},
         {"tag":"chained","protocol":"trojan","settings":{"servers":[{"address":"2001:db8::5"}]},
          "streamSettings":{"sockopt":{"dialerProxy":"a"}}},
-        bez_domain::second_engine::door(
-            "tuic", "0123456789abcdef", json!({"tag":"tuic","server":"tu.example"})
-        )]});
+        {"tag":"reserve-socks-1080","protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":1080}]}}]});
         let config = engine(&source, "wlan0").unwrap();
         let sockopt = |index: usize| &config["outbounds"][index]["streamSettings"]["sockopt"];
         assert_eq!(sockopt(0), &json!({"tcpFastOpen":true,"interface":"wlan0"}));
@@ -542,13 +539,12 @@ mod tests {
         );
         assert_eq!(config["outbounds"][3], source["outbounds"][3]);
         assert!(sockopt(4)["interface"].is_null());
-        // sing-box listens on this computer and goes through the card itself.
-        assert!(sockopt(5)["interface"].is_null());
+        assert_eq!(config["outbounds"][5]["protocol"], "blackhole");
         assert_eq!(config["dns"]["servers"], json!(["tcp://1.1.1.1"]));
         assert!(engine(&source, "").is_err());
         assert_eq!(
             servers(&source).into_iter().collect::<Vec<_>>(),
-            ["2001:db8::5", "203.0.113.7", "tu.example", "vpn.example"]
+            ["2001:db8::5", "203.0.113.7", "vpn.example"]
         );
     }
     // Protects: the administrator's part takes nothing but servers and a port.

@@ -39,7 +39,7 @@ jobs:
     if: github.event.repository.private == false
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -306,11 +306,11 @@ jobs:
           $installer=$installers[0].FullName
           & ./scripts/test-windows-native.ps1 -PayloadDir $payload -InstallerPath $installer -ExpectedCommit $env:GITHUB_SHA -ExpectedVersion $manifest.version -ExpectedPlatform $env:BEZ_PLATFORM -ReportDir $report -RequireTrayRegistration:($env:REQUIRE_TRAY -eq 'true')
       - name: Update an installed client to a signed version
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: |
           $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
           $version=(Get-Content -LiteralPath (Join-Path $payload 'runtime-manifest.json') -Raw|ConvertFrom-Json).version
-          ./scripts/test-windows-update.ps1 -Engine $payload -Target $env:BEZ_RUST_TARGET -Platform $env:BEZ_PLATFORM -Version $version -Report (Join-Path $env:BEZ_CI_OUT 'update/update-result.json')
+          ./scripts/test-windows-update.ps1 -Engine $payload -SingBox (Join-Path $payload '../for-1.5/sing-box.exe') -Target $env:BEZ_RUST_TARGET -Platform $env:BEZ_PLATFORM -Version $version -Report (Join-Path $env:BEZ_CI_OUT 'update/update-result.json')
       - name: Restore owned Windows desktop fixture
         if: always()
         run: |
@@ -360,7 +360,7 @@ jobs:
           $ErrorActionPreference='Stop'
           $release=Join-Path $env:RUNNER_TEMP 'release'
           foreach($folder in 'parts','installer'){[void][IO.Directory]::CreateDirectory((Join-Path $release $folder))}
-          Copy-Item -Path (Join-Path $env:BEZ_CI_OUT ('installers/.build-'+$env:BEZ_PLATFORM+'/native/*')) -Destination (Join-Path $release 'parts')
+          Copy-Item -Path (Join-Path $env:BEZ_CI_OUT ('installers/.build-'+$env:BEZ_PLATFORM+'/native/*')),(Join-Path $env:BEZ_CI_OUT ('installers/.build-'+$env:BEZ_PLATFORM+'/for-1.5/sing-box.exe')) -Destination (Join-Path $release 'parts')
           Copy-Item -Path (Join-Path $env:BEZ_CI_OUT 'installers/*/*.exe'),(Join-Path $env:BEZ_CI_OUT 'installers/*/*.exe.json') -Destination (Join-Path $release 'installer')
       # Taken by `bez-release`: exactly what this check has just installed.
       - name: Keep the files for a release

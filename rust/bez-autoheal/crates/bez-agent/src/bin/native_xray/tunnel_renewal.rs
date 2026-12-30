@@ -2,7 +2,7 @@
 //! ordinary user, so nothing is believed but the signature of BezVPN: the files
 //! are read once, checked in memory, and only these bytes are written down.
 use super::{system, Result};
-use bez_core::policy::release::{carrier, TUNNEL_PROGRAM};
+use bez_core::policy::release::{TUNNEL_PROGRAM, XRAY};
 use bez_platform::release_files;
 use bez_platform::runtime_update::host_platform;
 use std::fs;
@@ -30,11 +30,7 @@ fn read(folder: &Path) -> Result<Vec<Part>> {
             &["tunnel", "ready"],
             part(TUNNEL_PROGRAM)?,
         ),
-        (
-            system::ENGINE_NAME,
-            &["version"],
-            part(carrier(&release.platform))?,
-        ),
+        (system::ENGINE_NAME, &["version"], part(XRAY)?),
     ])
 }
 fn starts(program: &Path, words: &[&str]) -> Result<()> {

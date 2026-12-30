@@ -6,6 +6,15 @@ use super::*;
 const ASIDE: &str = "before-update";
 /// While this list is there, the new version has not proved itself.
 const UNFINISHED: &str = "unfinished";
+/// Clients before 1.6 kept a second engine here. The Mac keeps its own choice.
+// REMOVE_AFTER(2027-06-30): nobody updates from 1.5 any more.
+const SECOND_ENGINE: Option<&str> = if cfg!(target_os = "macos") {
+    None
+} else if cfg!(windows) {
+    Some("sing-box.exe")
+} else {
+    Some("sing-box")
+};
 
 fn missing(path: &Path) -> bool {
     path.symlink_metadata().is_err()
@@ -74,11 +83,19 @@ pub(super) fn undo(bin: &Path) -> Result<bool> {
         }
         fs::rename(aside.join(name), bin.join(name))?;
     }
-    finish(bin)?;
+    settle(bin)?;
     Ok(true)
 }
-/// The new files stay.
+/// The new files stay, and what only the old version ran goes.
 pub(super) fn finish(bin: &Path) -> Result<()> {
+    settle(bin)?;
+    if let Some(name) = SECOND_ENGINE {
+        // One that still runs from here is removed the next time.
+        let _ = fs::remove_file(bin.join(name));
+    }
+    Ok(())
+}
+fn settle(bin: &Path) -> Result<()> {
     let aside = bin.join(ASIDE);
     if !missing(&aside.join(UNFINISHED)) {
         fs::remove_file(aside.join(UNFINISHED))?;
@@ -101,13 +118,15 @@ mod tests {
         for name in ["xray", "geoip.dat"] {
             fs::write(root.join("bin").join(name), "old").unwrap();
         }
-        for name in ["xray", "geoip.dat", "sing-box"] {
+        for name in ["xray", "geoip.dat", "geosite.dat"] {
             fs::write(root.join("new").join(name), "new").unwrap();
         }
         root
     }
     fn names() -> Vec<String> {
-        ["xray", "geoip.dat", "sing-box"].map(String::from).to_vec()
+        ["xray", "geoip.dat", "geosite.dat"]
+            .map(String::from)
+            .to_vec()
     }
     fn holds(root: &Path, text: &str) -> bool {
         ["xray", "geoip.dat"]
@@ -129,6 +148,21 @@ mod tests {
         assert!(!undo(&bin).unwrap());
         assert_eq!(fs::read_to_string(bin.join("xray")).unwrap(), "new");
         assert!(missing(&bin.join(ASIDE)));
+        fs::remove_dir_all(root).unwrap();
+    }
+    // Protects: version 1.5 that comes back finds the second engine it needs,
+    // and version 1.6 that stays does not keep it.
+    #[test]
+    fn the_second_engine_goes_only_with_the_version_that_ran_it() {
+        let Some(second) = SECOND_ENGINE else { return };
+        let root = folder("second");
+        let bin = root.join("bin");
+        fs::write(bin.join(second), "of 1.5").unwrap();
+        replace(&bin, &root.join("new"), &["xray".into()]).unwrap();
+        assert!(undo(&bin).unwrap());
+        assert!(!missing(&bin.join(second)));
+        finish(&bin).unwrap();
+        assert!(missing(&bin.join(second)));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

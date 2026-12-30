@@ -1,6 +1,5 @@
 //! Portable user-owned Xray proxy supervisor.
 use super::guard::{read_source, GuardWatch};
-use super::second::Second;
 use bez_platform::runtime_update::hash_bytes;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
@@ -300,7 +299,6 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
     let settings = super::android_tun::engine(root, &runtime, past_tunnels)?;
     let effective = engine_copy(root, settings)?;
     let parent = parent();
-    let mut second = Second::beside(binary, root, &runtime, bound.as_deref());
     let mut command = Command::new(binary);
     command
         .args(["run", "-config"])
@@ -337,7 +335,6 @@ fn keep(binary: &Path, config: &Path, past_tunnels: bool) -> Result<Option<i32>,
             return Ok(Some(status.code().unwrap_or(1)));
         }
         if guard_checked.elapsed() >= Duration::from_secs(1) {
-            second.iter_mut().for_each(Second::tick);
             guard.tick(binary, config, Some(&runtime), owned.child.id())?;
             guard_checked = Instant::now();
             // From Wi-Fi to a cable the engine has to follow; without any

@@ -2,8 +2,9 @@
 //! under the rules of this computer. The panel and the clients of every
 //! platform share this file. Only values and decisions, nothing is read or sent.
 use super::join_link;
-use super::site_rules::SitePolicy;
+use super::site_rules::{SiteGroup, SitePolicy, MAX_GROUPS, MAX_SITE_RULES};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// The letters of an invitation: none of them looks like another one.
@@ -134,6 +135,43 @@ pub struct Following {
     pub error: Option<String>,
 }
 
+/// One set of rules above another. The upper one decides for everything it
+/// names, the lower one for the rest and only as far as there is room.
+pub fn above(upper: &SitePolicy, lower: &SitePolicy) -> SitePolicy {
+    let claimed = upper
+        .groups
+        .iter()
+        .flat_map(|group| &group.domains)
+        .collect::<BTreeSet<_>>();
+    let sites = lower
+        .sites
+        .iter()
+        .filter(|(host, _)| !claimed.contains(host) && !upper.sites.contains_key(host))
+        .take(MAX_SITE_RULES.saturating_sub(upper.sites.len()))
+        .chain(&upper.sites)
+        .map(|(host, route)| (host.clone(), *route))
+        .collect();
+    let rest = lower
+        .groups
+        .iter()
+        .filter(|group| upper.groups.iter().all(|known| known.id != group.id))
+        .map(|group| SiteGroup {
+            domains: group
+                .domains
+                .iter()
+                .filter(|host| !claimed.contains(host))
+                .cloned()
+                .collect(),
+            ..group.clone()
+        })
+        .filter(|group| !group.domains.is_empty())
+        .take(MAX_GROUPS.saturating_sub(upper.groups.len()));
+    SitePolicy {
+        sites,
+        groups: upper.groups.iter().cloned().chain(rest).collect(),
+    }
+}
+
 /// What asking the panel gave.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
@@ -187,7 +225,7 @@ impl Following {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn id() -> AuthorId {
         AuthorId::read("K7QM-4TXD-9R2H").unwrap()
@@ -263,6 +301,42 @@ mod tests {
         }
         let again = offline.after(found(rules("proxy")), 8);
         assert!(again.active && again.policy == rules("proxy"));
+    }
+
+    #[test]
+    fn upper_rules_decide_what_they_name_and_leave_the_rest() {
+        let group = |id: &str, domains: Value| json!({"id":id,"name":id,"domains":domains,"country":"auto","strategy":"leastping"});
+        let policy = |value: Value| serde_json::from_value::<SitePolicy>(value).unwrap();
+        let lower = policy(json!({
+            "sites":{"both.example":"direct","below.example":"direct","grouped.example":"direct"},
+            "groups":[group("ai", json!(["old.example"])), group("chat", json!(["chat.example","grouped.example"]))]
+        }));
+        let upper = policy(json!({
+            "sites":{"both.example":"proxy"},
+            "groups":[group("ai", json!(["new.example"])), group("mine", json!(["grouped.example"]))]
+        }));
+        let both = serde_json::to_value(above(&upper, &lower)).unwrap();
+        assert_eq!(
+            both["sites"],
+            json!({"both.example":"proxy","below.example":"direct"})
+        );
+        let domains = both["groups"].as_array().unwrap().iter();
+        assert_eq!(
+            domains
+                .map(|group| group["domains"].clone())
+                .collect::<Vec<_>>(),
+            [
+                json!(["new.example"]),
+                json!(["grouped.example"]),
+                json!(["chat.example"])
+            ]
+        );
+        let nothing = policy(json!({"sites":{},"groups":[]}));
+        assert_eq!(above(&nothing, &lower), lower);
+        let many =
+            (0..MAX_GROUPS).map(|n| group(&format!("g{n}"), json!([format!("g{n}.example")])));
+        let full = policy(json!({"sites":{},"groups":many.collect::<Vec<_>>()}));
+        assert_eq!(above(&full, &lower).groups, full.groups);
     }
 
     #[test]

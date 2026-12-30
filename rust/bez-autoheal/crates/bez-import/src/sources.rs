@@ -3,7 +3,7 @@
 //! `mix` turns the panel's configuration and the state into the one to run.
 use crate::{answer::Plan, render, Imported, Skipped};
 use bez_domain::is_server_protocol;
-use bez_domain::reserve::{is_reserve, Reserve};
+use bez_domain::reserve::{self, is_reserve, Reserve};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -143,31 +143,40 @@ fn source_id(url: Option<&str>, imported: &Imported) -> String {
 }
 
 fn kept(imported: Imported) -> (Vec<Kept>, Vec<Skipped>) {
-    let mut skipped = imported.skipped;
     let servers = imported
         .servers
         .into_iter()
-        .filter_map(|server| match render::outbound(&server) {
-            Some(outbound) => Some(Kept {
-                tag: render::tag(&server),
-                protocol: server.login.protocol().into(),
-                note: server.note.map(str::to_owned),
-                name: server.name,
-                outbound,
-            }),
-            None => {
-                skipped.push(Skipped {
-                    name: server.name,
-                    reason: format!(
-                        "протокол {} пока не поддерживается",
-                        server.login.protocol()
-                    ),
-                });
-                None
-            }
+        .map(|server| Kept {
+            tag: render::tag(&server),
+            protocol: server.login.protocol().into(),
+            note: server.note.map(str::to_owned),
+            outbound: render::outbound(&server),
+            name: server.name,
         })
         .collect();
-    (servers, skipped)
+    (servers, imported.skipped)
+}
+
+/// What 1.5 has saved, without the servers that only sing-box could reach.
+// REMOVE_AFTER(2027-06-30): until then clients of 1.5 update.
+pub fn without_sing_box(mut state: Sources) -> Sources {
+    for source in &mut state.sources {
+        let (gone, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut source.servers)
+            .into_iter()
+            .map(|server| Kept {
+                outbound: reserve::without_sing_box(server.outbound),
+                ..server
+            })
+            .partition(|server| server.outbound["protocol"] == "blackhole");
+        source.servers = stay;
+        source
+            .skipped
+            .extend(gone.into_iter().map(|server| Skipped {
+                reason: format!("протокол {} не поддерживается", server.protocol),
+                name: server.name,
+            }));
+    }
+    state
 }
 
 fn source_name(name: &str) -> Result<String, String> {
@@ -250,9 +259,7 @@ pub fn change(state: &Sources, change: Change) -> Result<Sources, String> {
                     name: format!("порт {}", reserve.port),
                     protocol: reserve.protocol().into(),
                     note: None,
-                    outbound: reserve
-                        .outbound()
-                        .ok_or("не удалось записать запасной путь")?,
+                    outbound: reserve.outbound(),
                 }],
                 skipped: Vec::new(),
             };
@@ -595,6 +602,30 @@ mod tests {
         )
         .unwrap_err()
         .contains("уже добавлена"));
+    }
+    // Protects: after an update from 1.5 the program is still the last way, and
+    // a server of TUIC is named among those that are not taken.
+    #[test]
+    fn what_1_5_has_saved_is_read_without_sing_box() {
+        let now = with_program(&Sources::default());
+        let mut old = now.clone();
+        let door = |tag: &str, beyond: Value| json!({"tag": tag, "protocol": "vless", "bezBeyond": beyond});
+        let servers = &mut old.sources[0].servers;
+        servers[0].outbound = door(
+            "reserve-socks-1080",
+            json!({"type": "socks", "server": "127.0.0.1", "server_port": 1080}),
+        );
+        servers.push(Kept {
+            tag: "import-a".into(),
+            name: "Токио".into(),
+            protocol: "TUIC".into(),
+            note: None,
+            outbound: door("import-a", json!({"type": "tuic", "server": "tu.example"})),
+        });
+        let read = without_sing_box(old);
+        assert_eq!(read.sources[0].servers, now.sources[0].servers);
+        assert_eq!(read.sources[0].skipped[0].name, "Токио");
+        assert_eq!(without_sing_box(now.clone()), now);
     }
     fn tags(config: &Value) -> Vec<&str> {
         config["outbounds"]

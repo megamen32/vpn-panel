@@ -43,7 +43,7 @@ pub fn server(fields: &Fields) -> Result<Server, Skipped> {
         .trim()
         .parse::<u16>()
         .map_err(|_| skip("неверный порт".into()))?;
-    let own_transport = matches!(login, Login::Hysteria2 { .. } | Login::Tuic { .. });
+    let own_transport = matches!(login, Login::Hysteria2 { .. });
     let transport = if own_transport {
         Transport::Tcp
     } else {
@@ -142,14 +142,6 @@ fn login(fields: &Fields) -> Result<Login, String> {
             }),
             other => Err(format!("маскировка {other} не поддерживается")),
         },
-        "tuic" => Ok(Login::Tuic {
-            id: text("id"),
-            password: text("password"),
-            congestion: match fields.or("congestion", "cubic") {
-                kind @ ("cubic" | "new_reno" | "bbr") => kind.into(),
-                other => return Err(format!("режим {other} не поддерживается")),
-            },
-        }),
         "" => Err("неизвестный вид записи".into()),
         other => Err(format!("протокол {other} не поддерживается")),
     }
@@ -197,7 +189,7 @@ fn transport(fields: &Fields) -> Result<Transport, String> {
 }
 
 fn security(fields: &Fields, login: &Login, transport: &Transport) -> Result<Security, String> {
-    let always_tls = matches!(login, Login::Hysteria2 { .. } | Login::Tuic { .. });
+    let always_tls = matches!(login, Login::Hysteria2 { .. });
     let default = match login {
         _ if always_tls => "tls",
         Login::Trojan { .. } => "tls",

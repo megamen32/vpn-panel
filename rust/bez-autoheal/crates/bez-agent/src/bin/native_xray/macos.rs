@@ -549,8 +549,6 @@ fn run(binary: &Path, config: &Path) -> Result<i32> {
         socks,
     )
     .with_config_revision(source_revision.clone());
-    let mut second =
-        super::second::Second::beside(binary, root, &runtime_config, Some(physical.as_str()));
     let mut child = MacosXrayAdapter
         .apply(&plan)
         .map_err(|error| error.to_string())?;
@@ -577,7 +575,6 @@ fn run(binary: &Path, config: &Path) -> Result<i32> {
                 child.stop().map_err(|error| error.to_string())?;
                 return Err(error);
             }
-            second.iter_mut().for_each(super::second::Second::tick);
             guard_checked = Instant::now();
         }
         if checked.elapsed() >= Duration::from_secs(5) {

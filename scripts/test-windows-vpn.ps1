@@ -3,7 +3,7 @@
 # Needs an administrator and a machine that nobody works on.
 param(
  [Parameter(Mandatory)][string]$Programs, # bezvpn.exe, bezvpn-engine.exe, bezvpn-dns.exe, bez-release-sign.exe
- [Parameter(Mandatory)][string]$Engine,   # xray.exe, geoip.dat, geosite.dat, sing-box.exe
+ [Parameter(Mandatory)][string]$Engine,   # xray.exe, geoip.dat, geosite.dat, and sing-box.exe of 1.5
  [Parameter(Mandatory)][string]$Key       # signs versions that these programs trust
 )
 $ErrorActionPreference='Stop'
@@ -79,7 +79,7 @@ $before=Network
 try{
  Say 'A computer without the VPN'
  [void][IO.Directory]::CreateDirectory((Join-Path $App 'bin'))
- foreach($name in @('xray.exe','geoip.dat','geosite.dat','sing-box.exe')){Copy-Item -LiteralPath (Join-Path $Engine $name) -Destination (Join-Path $App 'bin')}
+ foreach($name in @('xray.exe','geoip.dat','geosite.dat')){Copy-Item -LiteralPath (Join-Path $Engine $name) -Destination (Join-Path $App 'bin')}
  $path=Get-NetRoute -DestinationPrefix '0.0.0.0/0'|Sort-Object {$_.RouteMetric+$_.InterfaceMetric}|Select-Object -First 1
  $address=(Get-NetIPAddress -InterfaceIndex $path.InterfaceIndex -AddressFamily IPv4|Select-Object -First 1).IPAddress
  $id=[Guid]::NewGuid().ToString()

@@ -1,5 +1,7 @@
 //! Keys, and the signed list of the files of a version.
-use bez_platform::policy::release::{file_name, parts, Part, Release, MAC_PACKAGE, SCHEMA, TUNNEL};
+use bez_platform::policy::release::{
+    file_name, parts, Part, Release, MAC_PACKAGE, SCHEMA, SING_BOX,
+};
 use bez_platform::release_files::{complete, hash, published, read, LIST, SIGNATURE, TEST_BUILD};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -119,6 +121,8 @@ pub fn all_for_people(key: &str, platform: &str, from: &Path) -> Result<()> {
 /// Lays the files out as they are published: by their sums, so that a file that
 /// has not changed since the last version is the same file. `package` is the
 /// installer that a Mac client before 1.5.0 opens. Gives the signature back.
+/// Without the file that clients before 1.6 ask for there is no version: they
+/// would never update again.
 pub fn pack(
     seal: &Seal,
     version: &str,
@@ -128,10 +132,8 @@ pub fn pack(
     out: &Path,
     package: Option<&Path>,
 ) -> Result<String> {
-    // A staged bridge still ships the legacy binary for installed Mac validators.
-    let legacy = platform.starts_with("macos-") && from.join(TUNNEL).try_exists()?;
     let lying = parts(platform)
-        .chain(legacy.then_some(TUNNEL))
+        .chain([SING_BOX])
         .map(|part| (part, from.join(file_name(platform, part))))
         .chain(package.map(|package| (MAC_PACKAGE, package.to_owned())))
         .collect::<Vec<_>>();
@@ -218,35 +220,14 @@ mod tests {
             let keys = [own];
             let verified = read(&list, &signature, &keys, "macos-arm64").unwrap();
             assert!(read(&list, &"00".repeat(64), &keys, "macos-arm64").is_err());
-            assert_eq!(
-                verified.parts.contains_key(TUNNEL),
-                from.join(TUNNEL).exists()
-            );
+            assert!(!verified.parts.contains_key(SING_BOX));
             complete(&verified, &from).unwrap();
             serde_json::from_slice::<Release>(&list).unwrap()
         };
-        let tunnel = from.join("sing-box");
-        fs::write(&tunnel, "legacy").unwrap();
-        let legacy = packed(Some(package.as_path()));
-        let previous = folder.join("previous");
-        fs::rename(out.join("macos-arm64"), &previous).unwrap();
-        fs::remove_file(&tunnel).unwrap();
-        assert!(!packed(None).parts.contains_key("sing-box"));
-        let restored = read(
-            &fs::read(previous.join(LIST)).unwrap(),
-            &fs::read_to_string(previous.join(SIGNATURE)).unwrap(),
-            &[bytes(&known).unwrap()],
-            "macos-arm64",
-        )
-        .unwrap();
-        assert!(complete(&restored, &from).is_err());
-        fs::copy(
-            out.join("files").join(&legacy.parts[TUNNEL].sha256),
-            &tunnel,
-        )
-        .unwrap();
-        complete(&restored, &from).unwrap();
-        fs::remove_file(tunnel).unwrap();
+        let refused = pack(&seal, "1.5.0", &commit, "macos-arm64", &from, &out, None);
+        assert!(refused.is_err(), "clients of 1.5 cannot take this");
+        fs::write(from.join(SING_BOX), "for 1.5").unwrap();
+        assert!(packed(None).parts.contains_key(SING_BOX));
         let listed = &packed(Some(package.as_path())).parts[MAC_PACKAGE].sha256;
         assert_eq!(
             fs::read(out.join("files").join(listed)).unwrap(),
