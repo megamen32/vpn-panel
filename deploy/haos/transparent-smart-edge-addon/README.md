@@ -31,6 +31,14 @@ second source tree to edit. See the
 [owner matrix](../../../rust/bez-autoheal/docs/shared-autoheal-owners.md) for
 the distinct regional, OpenAI, Codex and local-repair contours.
 
+The AI and Telegram lanes follow the rule of the desktop client
+(`bez-domain/src/gain.rs`): a healthy lane is left only for one that is three
+times faster in two rounds in a row, a failed lane at once. The AI route also
+has a country guard. Each round asks through every lane which country the
+Internet sees; a lane from a denied country (`RU`) or an unknown one is not
+used, and without an admitted lane the selector stands on `ai-blocked`, which
+rejects. After a start the route is therefore closed until the first round.
+
 `/data/config.json` is the durable, panel-rendered SmartDNS policy. On first
 boot only, a direct-only safe default is created there. Each start writes
 listener/proxy overrides to `/data/runtime-config.json` without modifying the

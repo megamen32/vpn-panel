@@ -1,3 +1,11 @@
+## 0.1.42
+
+- Choose the regional AI and Telegram lanes by the same Rust rule as the client on a computer: a healthy lane stays until another one is three times faster, and by at least 50 ms, in two rounds in a row. `ROUTE_HEALTH_SWITCH_GAIN_PERCENT` sets another gain. The 30 percent rule and its smoothed latency are gone.
+- Guard the AI route by the country that the Internet sees. A lane that leaves from Russia, or whose country is unknown for three minutes, carries no Claude traffic. Without an admitted lane, and until the first measurement after a start, the route is closed instead of open.
+- Apply the guard to the TLS edge's own attempts through the other lanes as well. A lane that a person on the LAN chose by hand stays that lane.
+- Add `claudeusercontent.com` to the default AI domains.
+- Keep the new planner state in its own file, so an older version can be started again without cleaning up.
+
 ## 0.1.41
 
 - Use one shared Rust decision core for regional Telegram/AI selection, OpenAI stability and rollback, Codex upload selection, and local TPROXY repair.
