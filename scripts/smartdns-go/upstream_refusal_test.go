@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -73,5 +76,31 @@ func TestUpstreamAnswered(t *testing.T) {
 		if got := upstreamAnswered(c.err); got != c.want {
 			t.Errorf("upstreamAnswered(%v) = %v, want %v", c.err, got, c.want)
 		}
+	}
+}
+
+type refusingDoH struct{ calls int }
+
+func (rt *refusingDoH) RoundTrip(request *http.Request) (*http.Response, error) {
+	rt.calls++
+	query, err := io.ReadAll(request.Body)
+	if err != nil {
+		return nil, err
+	}
+	body := io.NopCloser(bytes.NewReader(makeErrorResponse(query, 2)))
+	return &http.Response{StatusCode: http.StatusOK, Body: body, Header: http.Header{}}, nil
+}
+
+func TestRefusalsDoNotOpenTheDoHBreaker(t *testing.T) {
+	doh := &refusingDoH{}
+	resolver := &proxyDoHResolver{client: &http.Client{Transport: doh}, endpoint: "https://example.org/dns-query"}
+	for i := 0; i < 5; i++ {
+		_, err := resolver.query(context.Background(), dnsTypedQuery("broken.test", 0x2211, 1))
+		if !upstreamAnswered(err) || err == nil {
+			t.Fatalf("query %d: error = %v, want a refusal", i, err)
+		}
+	}
+	if doh.calls != 5 {
+		t.Fatalf("backend calls = %d, want 5", doh.calls)
 	}
 }
