@@ -255,21 +255,77 @@ fn merge_defaults(recommended: &Value, base: &Value) -> Result<sites::SitePolicy
     Ok(policy)
 }
 
-pub(super) fn recommended(root: &Path, base: Option<&Value>) -> Result<sites::SitePolicy> {
-    let stored = optional_json(
+/// What the panel recommends to everybody.
+fn from_panel(root: &Path) -> Result<Value> {
+    optional_json(
         &root.join("recommended-policy.json"),
         json!({"sites":{},"groups":[]}),
-    )?;
-    let source = if let Some(base) = base {
-        base.clone()
-    } else {
-        source_config(root)?
-    };
-    merge_defaults(&stored, &source)
+    )
+}
+/// What stands under the person's own rules: those of the author they follow,
+/// and under them the recommendations of the panel.
+fn published(root: &Path) -> Result<Value> {
+    let mut panel = from_panel(root)?;
+    if let Some(author) = super::following::received(root)? {
+        let lower: sites::SitePolicy = serde_json::from_value(json!({
+            "sites":panel.get("sites").cloned().unwrap_or_else(||json!({})),
+            "groups":panel.get("groups").cloned().unwrap_or_else(||json!([]))
+        }))?;
+        let both = bez_platform::policy::follow::above(&author, &lower);
+        panel["sites"] = serde_json::to_value(both.sites)?;
+        panel["groups"] = serde_json::to_value(both.groups)?;
+    }
+    Ok(panel)
+}
+pub(super) fn recommended(root: &Path, base: Option<&Value>) -> Result<sites::SitePolicy> {
+    under(root, base, &published(root)?)
+}
+fn under(root: &Path, base: Option<&Value>, stored: &Value) -> Result<sites::SitePolicy> {
+    match base {
+        Some(base) => merge_defaults(stored, base),
+        None => merge_defaults(stored, &source_config(root)?),
+    }
 }
 
+/// The rules of this person without those of the author they follow: only
+/// these are shared, so nobody's rules travel further than to their followers.
+pub(super) fn own(root: &Path) -> Result<sites::SitePolicy> {
+    over(root, under(root, None, &from_panel(root)?)?)
+}
 pub(super) fn effective(root: &Path, base: Option<&Value>) -> Result<sites::SitePolicy> {
-    let mut desired = serde_json::to_value(recommended(root, base)?)?;
+    over(root, recommended(root, base)?)
+}
+/// Domains that this person put into a group. Nobody else's rule for the
+/// single site takes them out of it; what the group had before stays below.
+pub(super) fn put_into_groups(below: &Value, local: &Value) -> BTreeSet<String> {
+    let domains = |group: &Value| {
+        group["domains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>()
+    };
+    let inherited = |id: &str| {
+        let mut groups = below.as_array().into_iter().flatten();
+        groups.find(|group| group["id"] == id).map(domains)
+    };
+    let entries = local["groupOverrides"].as_object().into_iter().flatten();
+    entries
+        .filter(|(_, entry)| !entry.is_null() && entry["deleted"] != true)
+        .flat_map(
+            |(id, entry)| match (entry["owned"] == true, inherited(id)) {
+                (true, _) => domains(&entry["values"]),
+                (false, Some(before)) => &domains(&entry["values"]) - &before,
+                (false, None) => BTreeSet::new(),
+            },
+        )
+        .collect()
+}
+/// The person's own rules above the given ones.
+fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
+    let mut desired = serde_json::to_value(below)?;
     let local = optional_json(
         &root.join("site-routing.json"),
         json!({"schema":2,"siteOverrides":{},"groupOverrides":{}}),
@@ -281,18 +337,18 @@ pub(super) fn effective(root: &Path, base: Option<&Value>) -> Result<sites::Site
         // Retain their owned groups and full site map during import.
         let old: sites::SitePolicy = serde_json::from_value(local)?;
         sites::validate_site_policy(&old)?;
-        desired["sites"] = serde_json::to_value(&old.sites)?;
+        desired["sites"] = json!({});
         let overrides = old
             .groups
             .iter()
             .map(|group| (group.id.clone(), json!({"owned":true,"values":group})))
             .collect::<serde_json::Map<_, _>>();
-        json!({"schema":2,"siteOverrides":{},"groupOverrides":overrides})
+        json!({"schema":2,"siteOverrides":old.sites,"groupOverrides":overrides})
     };
-    for (host, value) in local["siteOverrides"]
+    let own_sites = local["siteOverrides"]
         .as_object()
-        .ok_or("invalid site overrides")?
-    {
+        .ok_or("invalid site overrides")?;
+    for (host, value) in own_sites {
         if value.is_null() {
             desired["sites"]
                 .as_object_mut()
@@ -300,6 +356,14 @@ pub(super) fn effective(root: &Path, base: Option<&Value>) -> Result<sites::Site
                 .remove(host);
         } else {
             desired["sites"][host] = value.clone();
+        }
+    }
+    for host in put_into_groups(&desired["groups"], &local) {
+        if !own_sites.contains_key(&host) {
+            desired["sites"]
+                .as_object_mut()
+                .ok_or("invalid sites")?
+                .remove(&host);
         }
     }
     let mut groups = desired["groups"]
@@ -437,7 +501,7 @@ pub(super) fn routing_defaults(
     base: &Value,
     defaults: &sites::SitePolicy,
 ) -> Result<sites::SitePolicy> {
-    let recommended = optional_json(&root.join("recommended-policy.json"), json!({}))?;
+    let recommended = published(root)?;
     let mut groups = base["bezPolicy"]["groups"]
         .as_array()
         .into_iter()

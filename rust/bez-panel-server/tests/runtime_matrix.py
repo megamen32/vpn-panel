@@ -31,7 +31,7 @@ def check_routes(address, internal):
         assert code == 200 and json.loads(body)['clients'] == []
     assert request(internal, 'POST', sync, 'synthetic')[0] == 405
     inventory = Path(__file__).with_name('routes.txt').read_text().splitlines()
-    assert len(set(inventory)) == len(inventory) == 145
+    assert len(set(inventory)) == len(inventory) == 147
     failures = []
     for row in inventory:
         method, template = row.split()

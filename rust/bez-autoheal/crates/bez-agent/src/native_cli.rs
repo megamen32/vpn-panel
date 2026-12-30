@@ -341,6 +341,7 @@ pub fn is_command(args: &[String]) -> bool {
             | "update"
             | "policy-sync"
             | "policy-share"
+            | "follow"
             | "source"
             | "decisions"
             | "heal"
@@ -380,7 +381,10 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
         check_stop()?;
     }
     let _lock = if mutating {
-        Some(RuntimeLock::acquire(&root)?)
+        // Switching off waits for a slow request to the site to end, because
+        // nobody may be looking at the answer, as with a phone's notification.
+        let patience = Duration::from_secs(if cleanup { 45 } else { 5 });
+        Some(RuntimeLock::acquire_with_timeout(&root, patience)?)
     } else {
         None
     };
@@ -432,6 +436,7 @@ fn only_reads(parts: &[&str]) -> bool {
             | ["site", _, "--json"]
             | ["site-policy"]
             | ["policy-share"]
+            | ["follow"]
             | ["custom", "show" | "path"]
             | ["heal"]
             | ["heal", "status" | "list"]
@@ -671,6 +676,12 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         ["policy-share", "set", choice] => Ok(format!(
             "{}\n",
             configuration::set_sharing(&root, &serde_json::from_str(choice)?)?
+        )),
+        ["follow"] => Ok(format!("{}\n", configuration::following_status(&root)?)),
+        ["follow", "off"] => Ok(format!("{}\n", configuration::stop_following(&root)?)),
+        ["follow", author] => Ok(format!(
+            "{}\n",
+            configuration::start_following(&root, author)?
         )),
         ["exit-country", profile, country, ai] => set_country(&root, profile, country, ai),
         ["exit-country"] => configuration::country_choice(&root, false),

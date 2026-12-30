@@ -4,6 +4,7 @@ use super::*;
 use bez_platform::policy::join_link::Invitation;
 
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const AFTER_START: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(super) async fn read() -> WebResponse {
     native_json_read(&["source", "list", "--json"]).await
@@ -71,10 +72,21 @@ pub(super) async fn apply(payload: &serde_json::Value) -> WebResponse {
 
 /// Providers change servers without a word, so the lists refresh by themselves.
 pub(super) async fn keep_fresh() {
+    // A phone may stop the client long before an hour is over.
+    let mut pause = if cfg!(target_os = "android") {
+        AFTER_START
+    } else {
+        CHECK_EVERY
+    };
     loop {
-        tokio::time::sleep(CHECK_EVERY).await;
+        tokio::time::sleep(pause).await;
+        pause = CHECK_EVERY;
         // A busy client is asked again in an hour; the page shows failures.
         let _ = native_command(vec!["source".into(), "refresh-due".into()]).await;
+        // Elsewhere the update service brings the rules; a phone has none.
+        if cfg!(target_os = "android") {
+            let _ = native_command(vec!["policy-sync".into()]).await;
+        }
     }
 }
 
