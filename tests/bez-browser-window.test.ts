@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { browserCard } from '../browser/bez-recovery/popup-core.js';
+import { browserCard, failure } from '../browser/bez-recovery/popup-core.js';
 import { addSeen, followSite, hostRows, hostsMessage, MAX_HOSTS } from '../browser/bez-recovery/page-hosts-core.js';
 import { createPageHosts } from '../browser/bez-recovery/page-hosts.js';
 import { createSiteController } from '../browser/bez-recovery/site-controller.js';
@@ -19,6 +19,23 @@ test('the window speaks of joining Chrome only when Chrome goes past the client'
   assert.equal(browserCard(none, link('disabled', false), true)?.button, null);
   // The setting is in the profile: it can always be taken off.
   for (const status of ['ready', 'unavailable', 'changed', 'blocked']) assert.equal(browserCard({ enabled: true, canDisable: true, status }, link('ready', true), true)?.button?.enable, false);
+});
+
+test('a page that did not open is the main news, with the way tried and the reason', () => {
+  const direct = { ...site('a.org'), chosen: true };
+  const said = (status: string, options = {}) => failure(status, options as any)?.text;
+  for (const quiet of ['unobserved', 'loading', 'loaded', 'recovered']) assert.equal(failure(quiet, { site: direct }), null);
+  assert.match(said('disabled', { site: direct })!, /^Пробовали напрямую\. Для сайта стоит ваше правило «напрямую»/);
+  // The person's own rule is the reason, whatever else went wrong.
+  assert.match(said('native_unavailable', { site: direct })!, /ваше правило/);
+  assert.match(said('disabled', { site: site('a.org'), connection: link('ready', true) })!, /В профиле BezVPN/);
+  assert.match(said('disabled', { site: site('a.org'), connection: link('disabled', true) })!, /выключена в BezVPN/);
+  assert.equal(said('failed', { site: site('a.org', 'proxy') }), 'Пробовали через VPN.');
+  assert.match(said('proxy_failed', { site: site('a.org') })!, /тоже не отвечает/);
+  assert.equal(said('proxy_failed', { site: site('a.org', 'proxy') }), 'Пробовали через VPN. Возможно, дело в самом сайте.');
+  assert.match(said('failed', { site: direct, bypass: true })!, /мимо BezVPN/);
+  assert.equal(failure('probing', { site: site('a.org') } as any)?.trying, true);
+  assert.match(said('something_new')!, /не закончилась/);
 });
 
 test('names of a page are few, public and without addresses', () => {

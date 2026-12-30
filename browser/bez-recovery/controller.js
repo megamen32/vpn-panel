@@ -113,7 +113,10 @@ export function createController(io) {
     try { if (browserProxy) prepared = await browserProxy.prepareRequest(prepared.request); }
     catch { await dispatch({ type: 'connection', connection: null }); return; }
     try {
-      connection = validateStatusReply(await io.nativeMessage(prepared.request), id);
+      const reply = await io.nativeMessage(prepared.request);
+      // The client is changing a route, often for the very page being repaired.
+      if (reply?.status === 'busy' && reply.id === id) return;
+      connection = validateStatusReply(reply, id);
       if (browserProxy && !browserProxy.isCurrent(prepared.lease)) connection = null;
       if (!connection || (prepared.lease?.mode === 'browser' && connection.status !== 'ready')) browserProxy?.unavailable();
     } catch { browserProxy?.unavailable(); }

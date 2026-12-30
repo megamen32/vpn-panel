@@ -11,13 +11,19 @@ export function createProxyController(io) {
     state = next;
     if (invalidated) { try { io.onInvalidated?.(next.status); } catch { /* Authority was already revoked. */ } }
   };
-  const unavailable = () => publish(reduceProxy(state, { type: 'unavailable' }));
+  const revoke = () => publish(reduceProxy(state, { type: 'unavailable' }));
+  /**
+   * Bad news from outside: the client did not answer, or a proxy failed. It says
+   * something about our own setting only while that setting is on. Otherwise
+   * Chrome follows the system, and there is nothing here to lose.
+   */
+  const unavailable = () => { if (state.enabled) revoke(); };
   const ready = (async () => {
     const enabled = await io.loadEnabled();
     // An explicit gesture received during storage loading takes precedence.
     if (state.generation === 0 && enabled === true) publish(reduceProxy(state, { type: 'intent', enabled: true }));
     await observe();
-  })().catch(() => { storageHealthy = false; unavailable(); });
+  })().catch(() => { storageHealthy = false; revoke(); });
   let queue = ready;
 
   function serial(action) {
@@ -28,8 +34,12 @@ export function createProxyController(io) {
 
   async function descriptor() {
     const id = `ingress-${io.now().toString(36)}-${++sequence}`;
-    try { return descriptorFromStatus(await io.nativeMessage({ version: 1, id, op: 'status' }), id); }
-    catch { return null; }
+    try {
+      const reply = await io.nativeMessage({ version: 1, id, op: 'status' });
+      // Busy with a route change, perhaps our own: nothing new is known.
+      if (reply?.status === 'busy' && reply.id === id) return state.descriptor;
+      return descriptorFromStatus(reply, id);
+    } catch { return null; }
   }
 
   async function observe() {
@@ -38,7 +48,7 @@ export function createProxyController(io) {
     let setting = null;
     try { setting = await io.getSetting({ incognito: false }); } catch { /* No readback means no readiness. */ }
     if (generation !== state.generation) return false;
-    if (!setting) { unavailable(); return false; }
+    if (!setting) { revoke(); return false; }
     publish(reduceProxy(state, { type: 'observed', descriptor: native, setting }));
     return true;
   }
@@ -64,16 +74,16 @@ export function createProxyController(io) {
         // Chrome clears only this extension's slot, even under a higher-precedence owner.
         // Do this even if saving Off failed; startup never reapplies a remembered setting.
         try { await io.clearSetting({ scope: 'regular_only' }); }
-        catch { unavailable(); return proxyView(state, storageHealthy); }
+        catch { revoke(); return proxyView(state, storageHealthy); }
         if (generation === state.generation) await observe();
         return proxyView(state, storageHealthy);
       }
-      if (!saved || generation !== state.generation) { if (!saved) unavailable(); return proxyView(state, storageHealthy); }
+      if (!saved || generation !== state.generation) { if (!saved) revoke(); return proxyView(state, storageHealthy); }
       const native = await descriptor();
       let setting = null;
       try { setting = await io.getSetting({ incognito: false }); } catch { /* Unavailable. */ }
       if (generation !== state.generation) return proxyView(state, storageHealthy);
-      if (!native || !setting) { unavailable(); return proxyView(state, storageHealthy); }
+      if (!native || !setting) { revoke(); return proxyView(state, storageHealthy); }
       if (setting.levelOfControl !== 'controllable_by_this_extension' && !recognizedOwnSetting(setting)) {
         publish(reduceProxy(state, { type: 'observed', descriptor: native, setting }));
         return proxyView(state, storageHealthy);
@@ -82,7 +92,7 @@ export function createProxyController(io) {
       try {
         if (!ownedProxyMatches(setting, native)) await io.setSetting({ scope: 'regular_only', value: proxySetting(native) });
         if (generation === state.generation) await observe();
-      } catch { unavailable(); }
+      } catch { revoke(); }
       return proxyView(state, storageHealthy);
     });
   }
