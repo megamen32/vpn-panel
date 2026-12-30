@@ -1,8 +1,10 @@
 use bez_gateway::compose::{compose, sample, Options};
 use bez_gateway::dns;
 use bez_gateway::names::Name;
+use bez_gateway::pick::{groups, healths, pick, Health};
 use bez_gateway::step::{fetched, step, Action, Model, Seen, Timing};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 const LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 7, 9);
@@ -324,4 +326,98 @@ fn servers_are_written_in_the_form_new_xray_accepts() {
         first["streamSettings"],
         servers()["outbounds"][1]["streamSettings"]
     );
+}
+
+fn health(rows: &[(&str, u64, u64, u64)]) -> BTreeMap<String, Health> {
+    rows.iter()
+        .map(|(tag, probes, lost, average_ms)| {
+            let health = Health {
+                probes: *probes,
+                lost: *lost,
+                average_ms: *average_ms,
+            };
+            (tag.to_string(), health)
+        })
+        .collect()
+}
+
+#[test]
+fn a_server_that_loses_connections_is_left_and_a_good_one_is_kept() {
+    let members = ["home", "far", "dead"].map(str::to_owned);
+    for (what, now, rows, expected) in [
+        (
+            "too early",
+            None,
+            vec![("home", 2, 0, 90), ("far", 3, 0, 300), ("dead", 3, 3, 0)],
+            None,
+        ),
+        (
+            "first choice",
+            None,
+            vec![("home", 3, 0, 90), ("far", 3, 0, 300), ("dead", 3, 3, 0)],
+            Some("home"),
+        ),
+        (
+            "every other time",
+            Some("home"),
+            vec![("home", 10, 5, 90), ("far", 10, 0, 300)],
+            Some("far"),
+        ),
+        (
+            "one lost probe",
+            Some("home"),
+            vec![("home", 10, 1, 90), ("far", 10, 0, 80)],
+            None,
+        ),
+        (
+            "a bit slower",
+            Some("far"),
+            vec![("home", 10, 0, 150), ("far", 10, 0, 300)],
+            None,
+        ),
+        (
+            "much slower",
+            Some("far"),
+            vec![("home", 10, 0, 90), ("far", 10, 0, 900)],
+            Some("home"),
+        ),
+        (
+            "the whole network was down",
+            Some("far"),
+            vec![("home", 10, 4, 90), ("far", 10, 4, 100)],
+            None,
+        ),
+        (
+            "nothing works",
+            Some("far"),
+            vec![("home", 10, 10, 0), ("far", 10, 10, 0)],
+            None,
+        ),
+        (
+            "removed from the subscription",
+            Some("old"),
+            vec![("home", 10, 0, 90)],
+            None,
+        ),
+    ] {
+        assert_eq!(pick(now, &members, &health(&rows)), expected, "{what}");
+    }
+}
+
+#[test]
+fn reads_the_report_of_xray() {
+    let report = json!({"observatory":{
+        "a":{"alive":true,"health_ping":{"all":10,"average":334554981,"fail":2}},
+        "b":{"health_ping":{"all":4,"fail":4}}}});
+    assert_eq!(
+        healths(&report),
+        health(&[("a", 10, 2, 334), ("b", 4, 4, 0)])
+    );
+}
+
+#[test]
+fn every_group_of_the_configuration_can_be_moved() {
+    let config = made(&[]).config;
+    assert_eq!(groups(&config).len(), 2);
+    assert_eq!(groups(&config)[0].1, ["us-reality"]);
 }

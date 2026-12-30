@@ -17,8 +17,8 @@ NanoKVM своим DNS-сервером, и только сайты из спи�
 С компьютера в той же сети, где `ADDRESS` это адрес NanoKVM:
 
 ```sh
-gunzip -c bezvpn-nanokvm-0.1.0.tar.gz | ssh root@ADDRESS 'tar xf - -C /root'
-ssh -t root@ADDRESS /root/bezvpn-nanokvm-0.1.0/bez-gateway install
+gunzip -c bezvpn-nanokvm-0.1.1.tar.gz | ssh root@ADDRESS 'tar xf - -C /root'
+ssh -t root@ADDRESS /root/bezvpn-nanokvm-0.1.1/bez-gateway install
 ```
 
 Программа ждёт ссылку на подписку: вставьте её и нажмите Enter. Установка
@@ -34,7 +34,8 @@ ssh -t root@ADDRESS /root/bezvpn-nanokvm-0.1.0/bez-gateway install
 3. В настройках DHCP указать этот адрес единственным DNS-сервером.
 4. Переподключить телефоны и компьютеры к Wi-Fi.
 
-Новый адрес сети устройство находит само. Если NanoKVM выключить, сайты
+Устройство само уходит с сервера, который теряет соединения или стал втрое
+медленнее другого, обычно за минуту или две. Новый адрес сети устройство находит само. Если NanoKVM выключить, сайты
 перестанут находиться у всех, пока в роутере не вернут прежний DNS. Второй
 DNS-сервер от этого спасает, но тогда часть запросов пойдёт мимо, и сайты из
 списка будут открываться через раз.

@@ -1,8 +1,8 @@
 use bez_gateway::dns;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -113,6 +113,20 @@ pub fn ask(server: Ipv4Addr, host: &str) -> Option<Ipv4Addr> {
     let mut buffer = [0; 1500];
     let size = socket.recv(&mut buffer).ok()?;
     dns::address(id, &buffer[..size])
+}
+
+/// A JSON page of a program on this device.
+pub fn local(listen: &str, path: &str) -> Result<Value, Failure> {
+    let limit = Some(Duration::from_secs(3));
+    let mut stream = TcpStream::connect(listen).map_err(say(listen))?;
+    stream
+        .set_read_timeout(limit)
+        .and_then(|_| write!(stream, "GET {path} HTTP/1.0\r\n\r\n"))
+        .map_err(say(listen))?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).map_err(say(listen))?;
+    let (_, body) = text.split_once("\r\n\r\n").ok_or("no answer")?;
+    serde_json::from_str(body).map_err(say(listen))
 }
 
 /// The link goes to curl through a pipe, so it is not in the process list.

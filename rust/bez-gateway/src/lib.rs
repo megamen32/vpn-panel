@@ -4,4 +4,5 @@
 pub mod compose;
 pub mod dns;
 pub mod names;
+pub mod pick;
 pub mod step;
