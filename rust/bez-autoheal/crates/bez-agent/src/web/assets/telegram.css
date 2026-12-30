@@ -1,0 +1,9 @@
+    #telegram-proxy { max-width: 1140px; }
+    #telegram-proxy p, #telegram-proxy li { font-size: 14px; line-height: 1.5; max-width: 760px; overflow-wrap: anywhere; }
+    #telegram-proxy ul { margin: 12px 0; padding-left: 20px; color: var(--muted); }
+    #telegram-link { display: inline-flex; align-items: center; text-decoration: none; }
+    #telegram-link[hidden] { display: none; }
+    #telegram-link + ul { margin-top: 14px; }
+    #telegram-proxy .quality-details-link { margin-top: 0; }
+    #telegram-help h3 { margin: 16px 0 0; font-size: 15px; }
+    #telegram-help p { margin: 6px 0 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
