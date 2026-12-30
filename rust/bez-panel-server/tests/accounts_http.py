@@ -134,6 +134,7 @@ with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subproc
                            'VPN_PANEL_SMART_DNS_POLICY':str(policy_alias),
                            'VPN_PANEL_TEST_PLAN':str(plan_link),
                            'VPN_PANEL_SERVICE_CATALOG':str(draft),
+                           'VPN_PANEL_DEFAULT_AUTHOR':'k7qm4txd9r2h',
                            'VPN_PANEL_INFRA_CONFIG':str(infra),'VPN_PANEL_ROUTER_HOST':'',
                            'VPN_PANEL_MATRIX_SCRIPT':str(matrix),
                            'VPN_PANEL_QUICK_SCRIPT':str(matrix),'VPN_PANEL_HEALTH_SCRIPT':str(matrix),
@@ -566,6 +567,7 @@ exit 7
         sql("insert into vpn_clients(account_id,enabled,xray_uuid) select id,true,gen_random_uuid() from accounts where login='friend'")
         sql("insert into subscription_tokens(client_id,token) select v.id,'friend-token' from vpn_clients v join accounts a on a.id=v.account_id where a.login='friend'")
         me,friend=own(token),own('friend-token')
+        assert desktop('client-policy?schema=2',token)[0]['defaultAuthor']=='K7QM-4TXD-9R2H'
         assert me==own(token) and not me['active'] and me['id']!=friend['id']
         address_of=lambda who: '/'+who['id'].replace('-','')
         empty=ask('GET',author=address_of(me))

@@ -158,13 +158,13 @@ pub(super) enum RepairOutcome {
 fn cli_outcome(outcome: RepairOutcome) -> String {
     match outcome {
         RepairOutcome::DirectAvailable { host, successes } => {
-            format!("bez heal: {host}: правило не требуется, прямой путь {successes}/2\n")
+            format!("bezvpn heal: {host}: правило не требуется, прямой путь {successes}/2\n")
         }
         RepairOutcome::Repaired { host, .. } => {
-            format!("bez heal: {host} → proxy на 24 часа; HTTPS 2/2\n")
+            format!("bezvpn heal: {host} → proxy на 24 часа; HTTPS 2/2\n")
         }
         RepairOutcome::ProxyFailed { host, successes } => {
-            format!("bez heal: {host}: proxy {successes}/2; предыдущие правила восстановлены\n")
+            format!("bezvpn heal: {host}: proxy {successes}/2; предыдущие правила восстановлены\n")
         }
     }
 }
@@ -433,11 +433,11 @@ pub(super) fn execute(root: &Path, args: &[&str]) -> Result<String> {
             if state(root)?["enabled"] != true {
                 return Err("repair setting readback failed".into());
             }
-            Ok("bez heal: включено; используйте test URL или replay HAR\n".into())
+            Ok("bezvpn heal: включено; используйте test URL или replay HAR\n".into())
         }
         ["off"] => {
             configuration::write_heal_policy(root, &json!({"enabled":false,"rules":[]}))?;
-            Ok("bez heal: выключено; временные правила удалены\n".into())
+            Ok("bezvpn heal: выключено; временные правила удалены\n".into())
         }
         ["drop", value] => {
             let (host, _) = target(value)?;
@@ -448,7 +448,7 @@ pub(super) fn execute(root: &Path, args: &[&str]) -> Result<String> {
                 .retain(|rule| rule["host"] != host);
             configuration::write_heal_policy(root, &next)?;
             audit(root, &host, "removed")?;
-            Ok(format!("bez heal: правило {host} удалено\n"))
+            Ok(format!("bezvpn heal: правило {host} удалено\n"))
         }
         ["test", url] => test(root, url),
         ["replay", file] => {
@@ -456,7 +456,7 @@ pub(super) fn execute(root: &Path, args: &[&str]) -> Result<String> {
                 serde_json::from_slice(&read_file(Path::new(file), MAX_FILE, false)?)?;
             let urls = replay_targets(&value)?;
             if urls.is_empty() {
-                return Ok("bez heal: в HAR нет подходящих неудачных HTTPS запросов\n".into());
+                return Ok("bezvpn heal: в HAR нет подходящих неудачных HTTPS запросов\n".into());
             }
             let mut output = String::new();
             for url in urls {
@@ -465,7 +465,7 @@ pub(super) fn execute(root: &Path, args: &[&str]) -> Result<String> {
             }
             Ok(output)
         }
-        _ => Err("usage: bez heal on|off|status|list|test URL|replay HAR|drop HOST".into()),
+        _ => Err("usage: bezvpn heal on|off|status|list|test URL|replay HAR|drop HOST".into()),
     }
 }
 
@@ -661,7 +661,7 @@ mod browser_recovery_tests {
                 host: "example.org".into(),
                 expires_at: 86_500
             }),
-            "bez heal: example.org → proxy на 24 часа; HTTPS 2/2\n"
+            "bezvpn heal: example.org → proxy на 24 часа; HTTPS 2/2\n"
         );
         assert!(cli_outcome(RepairOutcome::DirectAvailable {
             host: "example.org".into(),

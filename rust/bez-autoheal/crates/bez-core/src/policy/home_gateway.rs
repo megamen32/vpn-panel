@@ -59,6 +59,8 @@ pub enum Kept {
     Guard,
     /// The person asked for a country, and the router chooses its own.
     Country,
+    /// The person picked a server by hand, and the router would replace it.
+    Picked,
     /// Something here is not a plain site name, and the router knows only names.
     Unnamed,
 }
@@ -69,7 +71,12 @@ pub struct Group {
 }
 
 /// Which sites go through which group. The first rule about a site wins.
-pub fn groups(config: &Value, policy: &SitePolicy, main_country: bool) -> BTreeMap<String, Group> {
+pub fn groups(
+    config: &Value,
+    policy: &SitePolicy,
+    main_country: bool,
+    picked: &BTreeMap<String, String>,
+) -> BTreeMap<String, Group> {
     let mut seen = BTreeSet::new();
     let mut found = BTreeMap::<String, Group>::new();
     for rule in config["routing"]["rules"].as_array().into_iter().flatten() {
@@ -118,6 +125,7 @@ pub fn groups(config: &Value, policy: &SitePolicy, main_country: bool) -> BTreeM
             Some(row) if row.egress_guard.is_some() => group.kept = Some(Kept::Guard),
             Some(row) if row.country.as_str() != "auto" => group.kept = Some(Kept::Country),
             None if main_country => group.kept = Some(Kept::Country),
+            _ if picked.contains_key(tag) => group.kept = Some(Kept::Picked),
             _ => {}
         }
     }
@@ -227,6 +235,7 @@ pub fn decide(before: Standing, group: &Group, seen: &Seen, now: u64) -> (Standi
         let why = match kept {
             Kept::Guard => why("guard", "Для этих сайтов включена защита, поэтому VPN держит сам компьютер"),
             Kept::Country => why("country", "Для этих сайтов выбрана страна, а роутер выбирает её сам. VPN держит компьютер"),
+            Kept::Picked => why("picked", "Для этих сайтов сервер выбран вручную, поэтому VPN держит компьютер"),
             Kept::Unnamed => why("addresses", "Часть этой группы задана адресами, а роутер различает только имена сайтов. VPN держит компьютер"),
         };
         return (own(rest), why);

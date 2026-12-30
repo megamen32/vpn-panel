@@ -330,7 +330,9 @@ fn without_stale_vote(state: State, group: &GroupRound, samples: &[Sample], now:
         .active
         .as_deref()
         .is_some_and(|active| proposed_target(active, samples, &group.policy, now).is_some());
-    if !group.policy.sticky || failed || wanted {
+    // A round in which nobody answered compared nothing: the row is broken.
+    let compared = samples.iter().any(|row| row.reachable);
+    if !group.policy.sticky || compared && (failed || wanted) {
         return state;
     }
     with_group(&state, &group.group, |entry| entry.vote = None)

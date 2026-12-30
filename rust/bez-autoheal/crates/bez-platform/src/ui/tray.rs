@@ -1,4 +1,4 @@
-//! Pure view model for the BezVPN macOS menu-bar tray.
+//! Pure view model of the BezVPN tray, one for every system.
 //!
 //! The legacy tray fetched status and executed CLI commands itself.  This
 //! module keeps the visible labels, ordering, and command vocabulary while
@@ -10,11 +10,13 @@ use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 mod compact;
+mod groups;
 pub mod icon;
 mod protection;
+pub mod turn;
 pub use compact::{
-    compact_mac_tray_view, CompactMacTrayView, DesktopTrafficStatus, DesktopTrayContext,
-    DesktopTrayRoute, DesktopTrayStatus, DesktopTrayTraffic,
+    tray_view, DesktopTrafficStatus, DesktopTrayContext, DesktopTrayRoute, DesktopTrayStatus,
+    DesktopTrayTraffic, TrayChoice, TrayView,
 };
 
 pub type EndpointId = String;
@@ -188,12 +190,7 @@ pub struct DesktopTrayRouting {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopTraySnapshot {
     #[serde(skip)]
-    protection: Vec<protection::Group>,
-    #[serde(skip)]
-    lan_discovery: Option<(u64, bool)>,
-    /// The router carries the VPN for some sites of this computer.
-    #[serde(skip)]
-    router_carries: bool,
+    protection: Vec<String>,
     pub schema: String,
     pub contract_version: u32,
     pub client_version: String,
@@ -219,25 +216,17 @@ pub struct TrayTransition {
 }
 
 impl DesktopTraySnapshot {
+    /// The country guard holds this group closed.
+    fn blocks(&self, group: &str) -> bool {
+        self.protection.iter().any(|row| row == group)
+    }
+
     pub fn transition_active(&self) -> bool {
         self.transition.as_ref().is_some_and(|value| value.active)
     }
 
     pub fn from_value(value: serde_json::Value) -> Result<Self, String> {
         let protection = protection::groups(&value);
-        let marker = &value["autoHeal"]["state"]["lanDiscovery"];
-        let lan_discovery = ["key", "path"]
-            .iter()
-            .all(|field| {
-                marker[*field].as_str().is_some_and(|v| {
-                    !v.is_empty() && v != "unknown" && value["network"][*field] == v
-                })
-            })
-            .then(|| marker["at"].as_u64().zip(marker["verified"].as_bool()))
-            .flatten();
-        let router_carries = value["autoHeal"]["state"]["homeGateway"]["groups"]
-            .as_object()
-            .is_some_and(|rows| rows.values().any(|row| row["carrier"] == "router"));
         let state: Self = serde_json::from_value(value)
             .map_err(|error| format!("Некорректное состояние BezVPN: {error}"))?;
         if state.schema != "bez.desktop.state.v1" || state.contract_version != 1 {
@@ -271,8 +260,6 @@ impl DesktopTraySnapshot {
         }
         Ok(Self {
             protection,
-            lan_discovery,
-            router_carries,
             ..state
         })
     }
@@ -346,7 +333,7 @@ fn validate_desktop_node(
         if object.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "action" | "value" | "enabled" | "transport" | "confirmation"
+                "action" | "value" | "group" | "enabled" | "transport" | "confirmation"
             )
         }) || !object
             .get("action")

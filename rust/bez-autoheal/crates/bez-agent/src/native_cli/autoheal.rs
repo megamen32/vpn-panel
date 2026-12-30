@@ -7,6 +7,7 @@ use bez_core::route_choice::{
     candidate_admitted, egress_admitted, fresh_egress_ip, group_policy, quality, sample_country,
     service_probe_admitted, GroupPolicy, GroupRound, Quality, Sample,
 };
+use bez_core::route_gain::after_switch;
 use bez_domain::macos_reducer::Strategy;
 use bez_platform::runtime_update::hash_bytes;
 use bez_runtime::macos_selector::{self as selector, SelectorConfigInput, SelectorObservation};
@@ -36,6 +37,11 @@ pub(super) fn diagnostic_speed(endpoint: &str) -> Result<Value> {
 
 pub(super) fn selected_route(root: &Path, group: &str) -> Result<Option<String>> {
     Ok(engine::observe(root, group)?.effective_tag(None))
+}
+
+/// Moves one selector of the running engine, by the wish of a person.
+pub(super) fn select(root: &Path, group: &str, server: &str) -> Result<()> {
+    engine::select(root, group, Some(server))
 }
 
 pub(super) fn check_decisions(root: &Path, file: Option<&Path>) -> Result<String> {

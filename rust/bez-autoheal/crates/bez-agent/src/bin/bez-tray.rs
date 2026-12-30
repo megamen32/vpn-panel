@@ -1,14 +1,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! Native, read-only-on-startup desktop tray for the shared BezVPN API.
 //! Network changes happen only after a menu click and through the API owner.
-#[cfg(any(target_os = "macos", windows, test))]
-#[path = "bez_tray/commands.rs"]
-mod commands;
 #[path = "bez_tray/http.rs"]
 mod http;
 #[cfg(target_os = "macos")]
 #[path = "bez_tray/macos_icon.rs"]
 mod macos_icon;
+#[cfg(any(target_os = "macos", windows, test))]
+#[path = "bez_tray/model.rs"]
+mod model;
 #[cfg(any(windows, test))]
 #[path = "bez_tray/registration.rs"]
 mod registration;
@@ -39,7 +39,11 @@ fn main() {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default();
-                state.menu = state.menu_at(now.as_millis() as u64, true);
+                let context = bez_platform::ui::tray::DesktopTrayContext {
+                    now_unix_ms: now.as_millis() as u64,
+                    ..Default::default()
+                };
+                state.menu = bez_platform::ui::tray::tray_view(Some(&state), context).menu;
                 println!("{}", serde_json::to_string(&state).expect("tray snapshot"));
             }
             Err(error) => {
@@ -87,15 +91,12 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::http::{self, ActionOutcome, Client};
-    use super::{commands, macos_icon};
-    use bez_platform::ui::tray::{
-        compact_mac_tray_view, CompactMacTrayView, DesktopMenuNode, DesktopTrayContext,
-        DesktopTraySnapshot,
-    };
+    use super::http::{self, Client};
+    use super::macos_icon;
+    use super::model::{worker, Effect, Event, Model, Work};
+    use bez_platform::ui::tray::{DesktopMenuNode, TrayView};
     use serde_json::{json, Value};
     use std::cell::RefCell;
-    use std::collections::BTreeMap;
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Write};
@@ -111,19 +112,7 @@ mod macos {
     type Id = *mut c_void;
     type Sel = *mut c_void;
 
-    enum Work {
-        Refresh,
-        Action(Value),
-    }
-
-    enum Event {
-        Snapshot(Result<DesktopTraySnapshot, String>),
-        Action(Result<ActionOutcome, String>),
-        Probe(Result<ActionOutcome, String>),
-    }
-
     struct NativeState {
-        app: Id,
         status_item: Id,
         button: Id,
         menu: Id,
@@ -131,13 +120,7 @@ mod macos {
         client: Client,
         sender: Sender<Work>,
         receiver: Receiver<Event>,
-        snapshot: Option<DesktopTraySnapshot>,
-        api_error: Option<String>,
-        action_message: Option<String>,
-        action_failed: bool,
-        busy: bool,
-        probing: bool,
-        pending: Option<Value>,
+        model: Model,
         menu_open: bool,
         dirty: bool,
         last_render_second: u64,
@@ -224,52 +207,7 @@ mod macos {
         let _: () = send0(object, selector("release"));
     }
 
-    fn worker(client: Client, receiver: Receiver<Work>, sender: Sender<Event>) {
-        if sender.send(Event::Snapshot(client.snapshot())).is_err() {
-            return;
-        }
-        // The action runs on its own thread so state keeps refreshing and the
-        // menu bar can show each stage of the change.
-        let running = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        loop {
-            let interval =
-                http::poll_interval(running.load(std::sync::atomic::Ordering::Acquire) != 0);
-            match receiver.recv_timeout(interval) {
-                Ok(Work::Action(payload)) => {
-                    running.fetch_add(1, std::sync::atomic::Ordering::Release);
-                    let (sender, running) = (sender.clone(), std::sync::Arc::clone(&running));
-                    std::thread::spawn(move || {
-                        let probe = commands::is_probe(&payload);
-                        let result = client.action(payload);
-                        running.fetch_sub(1, std::sync::atomic::Ordering::Release);
-                        let _ = sender.send(if probe {
-                            Event::Probe(result)
-                        } else {
-                            Event::Action(result)
-                        });
-                        let _ = sender.send(Event::Snapshot(client.snapshot()));
-                    });
-                }
-                Ok(Work::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-            if sender
-                .send(Event::Snapshot(client.observe(
-                    running.load(std::sync::atomic::Ordering::Acquire) != 0,
-                )))
-                .is_err()
-            {
-                return;
-            }
-        }
-    }
-
-    unsafe fn add_node(
-        menu: Id,
-        node: &DesktopMenuNode,
-        target: Id,
-        tooltips: &BTreeMap<String, String>,
-    ) {
+    unsafe fn add_node(menu: Id, node: &DesktopMenuNode, target: Id) {
         if node.kind == "separator" {
             let item = send0::<Id>(class("NSMenuItem"), selector("separatorItem"));
             let _: () = send_id(menu, selector("addItem:"), item);
@@ -294,9 +232,6 @@ mod macos {
             if node.checked { 1 } else { 0 },
         );
         let _: () = send_id(item, selector("setIdentifier:"), string(&node.id));
-        if let Some(tooltip) = tooltips.get(&node.id) {
-            let _: () = send_id(item, selector("setToolTip:"), string(tooltip));
-        }
         if actionable {
             let _: () = send_id(item, selector("setTarget:"), target);
             let represented = json!({"payload":node.payload,"local":node.local}).to_string();
@@ -310,7 +245,7 @@ mod macos {
             let submenu = new_object("NSMenu");
             let _: () = send_bool(submenu, selector("setAutoenablesItems:"), false);
             for child in &node.children {
-                add_node(submenu, child, target, tooltips);
+                add_node(submenu, child, target);
             }
             let _: () = send_id(item, selector("setSubmenu:"), submenu);
             release(submenu);
@@ -319,80 +254,28 @@ mod macos {
         release(item);
     }
 
-    fn presentation(state: &NativeState) -> CompactMacTrayView {
-        let mut view = compact_mac_tray_view(
-            state.snapshot.as_ref(),
-            DesktopTrayContext {
-                busy: state.busy,
-                api_error: state.api_error.as_deref(),
-                action_message: state.action_message.as_deref(),
-                action_failed: state.action_failed,
-                now_unix_ms: now_millis(),
-            },
-        );
-        if let Some(pending) = &state.pending {
-            if let Some(row) = view.menu.iter_mut().find(|i| i.id == "compact-busy") {
-                row.label = if commands::is_stop(pending) {
-                    "Выключу после текущего изменения".into()
-                } else {
-                    "Следом сменю выход".into()
-                };
-            }
-        }
-        if state.probing {
-            if let Some(exits) = view.menu.iter_mut().find(|i| i.id == "endpoint") {
-                for row in &mut exits.children {
-                    if row.payload.as_ref().is_some_and(commands::is_probe) {
-                        row.enabled = false;
-                    }
-                }
-            }
-            if !view.menu.iter().any(|i| i.id == "probe-progress") {
-                let row = DesktopMenuNode {
-                    id: "probe-progress".into(),
-                    kind: "status".into(),
-                    label: "Проверяю выходы…".into(),
-                    enabled: false,
-                    checked: false,
-                    local: None,
-                    payload: None,
-                    children: vec![],
-                };
-                view.menu.insert(0, row);
-            }
-        }
-        view
-    }
-
-    fn dispatch(state: &mut NativeState, payload: Value) {
-        let probe = commands::is_probe(&payload);
-        if probe && state.probing {
-            return;
-        }
+    /// Goes on to the next state and does what the step asks for. A question
+    /// and the exit run an event loop, so they go back to the caller.
+    fn proceed(
+        state: &mut NativeState,
+        step: impl FnOnce(Model) -> (Model, Option<Effect>),
+    ) -> Option<Effect> {
+        let (model, effect) = step(std::mem::take(&mut state.model));
+        state.model = model;
         state.dirty = true;
-        if state.busy && !probe {
-            state.pending = commands::pending(state.pending.as_ref(), &payload);
-            return;
-        }
-        state.action_failed = false;
-        state.action_message = None;
-        if state.sender.send(Work::Action(payload)).is_err() {
-            state.action_failed = true;
-            state.action_message = Some("Рабочий поток BezVPN завершился".into());
-        } else if probe {
-            state.probing = true;
-        } else {
-            state.busy = true;
+        match effect {
+            Some(Effect::Send(payload)) => {
+                // The worker lives as long as the program.
+                let _ = state.sender.send(Work::Action(payload));
+                None
+            }
+            other => other,
         }
     }
 
     /// Keep observations current while an open menu retains its action targets.
     /// Action payloads are rebuilt only after close, avoiding a changed click target.
-    unsafe fn update_open_menu(
-        menu: Id,
-        nodes: &[DesktopMenuNode],
-        tooltips: &BTreeMap<String, String>,
-    ) {
+    unsafe fn update_open_menu(menu: Id, nodes: &[DesktopMenuNode]) {
         let count = send0::<isize>(menu, selector("numberOfItems"));
         for index in 0..count {
             let item = send_i64::<Id>(menu, selector("itemAtIndex:"), index);
@@ -407,7 +290,6 @@ mod macos {
             let id = CStr::from_ptr(raw).to_string_lossy();
             let Some(node) = nodes.iter().find(|node| node.id == id.as_ref()) else {
                 let _: () = send_bool(item, selector("setEnabled:"), false);
-                let _: () = send_id(item, selector("setToolTip:"), ptr::null_mut());
                 // A disappeared observation must not retain an old confirmed
                 // route. Preserve action objects, but invalidate read-only rows.
                 if send0::<Id>(item, selector("representedObject")).is_null() {
@@ -418,18 +300,13 @@ mod macos {
                     );
                     let submenu = send0::<Id>(item, selector("submenu"));
                     if !submenu.is_null() {
-                        update_open_menu(submenu, &[], tooltips);
+                        update_open_menu(submenu, &[]);
                     }
                 }
                 continue;
             };
             if matches!(node.kind.as_str(), "status" | "submenu") {
                 let _: () = send_id(item, selector("setTitle:"), string(&node.label));
-                let tooltip = tooltips
-                    .get(&node.id)
-                    .map(|tooltip| string(tooltip))
-                    .unwrap_or(ptr::null_mut());
-                let _: () = send_id(item, selector("setToolTip:"), tooltip);
             }
             // Never enable a stale action while retaining its old represented object.
             if !node.enabled {
@@ -438,13 +315,13 @@ mod macos {
             if node.kind == "submenu" {
                 let submenu = send0::<Id>(item, selector("submenu"));
                 if !submenu.is_null() {
-                    update_open_menu(submenu, &node.children, tooltips);
+                    update_open_menu(submenu, &node.children);
                 }
             }
         }
     }
 
-    fn tooltip(state: &NativeState, view: &CompactMacTrayView) -> String {
+    fn tooltip(state: &NativeState, view: &TrayView) -> String {
         match &state.icon_error {
             Some(error) => format!("{}\n{}", view.tooltip, http::display_text(error)),
             None => view.tooltip.clone(),
@@ -453,12 +330,8 @@ mod macos {
 
     unsafe fn render(state: &mut NativeState) {
         let refresh_only = !state.dirty;
-        let view = presentation(state);
-        let _: () = send_id(
-            state.button,
-            selector("setTitle:"),
-            string(&view.button_title),
-        );
+        let view = state.model.view(now_millis());
+        let _: () = send_id(state.button, selector("setTitle:"), string(""));
         let _: () = send_id(
             state.button,
             selector("setAccessibilityLabel:"),
@@ -486,11 +359,11 @@ mod macos {
             string(&tooltip(state, &view)),
         );
         if state.menu_open || refresh_only {
-            update_open_menu(state.menu, &view.menu, &view.tooltips);
+            update_open_menu(state.menu, &view.menu);
         } else {
             let _: () = send0(state.menu, selector("removeAllItems"));
             for node in &view.menu {
-                add_node(state.menu, node, state.target, &view.tooltips);
+                add_node(state.menu, node, state.target);
             }
         }
         state.dirty = false;
@@ -516,7 +389,7 @@ mod macos {
     }
 
     unsafe fn write_receipt(state: &NativeState) -> Result<(), String> {
-        let presentation = presentation(state);
+        let presentation = state.model.view(now_millis());
         let window = send0::<Id>(state.button, selector("window"));
         let visible = send0::<bool>(state.status_item, selector("isVisible"));
         let window_visible = !window.is_null() && send0::<bool>(window, selector("isVisible"));
@@ -535,17 +408,17 @@ mod macos {
             "observedAtMs":now_millis(), "statusItemVisible":visible, "buttonWindowVisible":window_visible,
             "title":if title_empty { "" } else { "!" }, "tooltip":tooltip(state, &presentation),
             "accessibilityLabel":presentation.accessibility_label,
-            "apiConnected":state.api_error.is_none() && state.snapshot.is_some(),
+            "apiConnected":state.model.api_error.is_none() && state.model.snapshot.is_some(),
             "iconOnly":title_empty && has_image, "templateImage":template,
             "imageSize":{"width":width,"height":height},
             "statusItemLength":send0::<f64>(state.status_item, selector("length")),
             "iconPlan":presentation.icon_plan, "renderedSymbols":state.rendered_symbols, "iconError":state.icon_error,
-            "connection":state.snapshot.as_ref().map(|value| &value.connection),
-            "routing":state.snapshot.as_ref().map(|value| &value.routing),
-            "clientVersion":state.snapshot.as_ref().map(|value| &value.client_version),
-            "busy":state.busy, "menuOpen":state.menu_open, "menu":presentation.menu,
+            "connection":state.model.snapshot.as_ref().map(|value| &value.connection),
+            "routing":state.model.snapshot.as_ref().map(|value| &value.routing),
+            "clientVersion":state.model.snapshot.as_ref().map(|value| &value.client_version),
+            "busy":state.model.turn.changing(), "menuOpen":state.menu_open, "menu":presentation.menu,
             "lastRenderedSecond":state.last_render_second,
-            "lastAction":state.action_message, "lastActionFailed":state.action_failed
+            "lastAction":state.model.failure, "lastActionFailed":state.model.failure.is_some()
         });
         let temporary = parent.join(format!(".tray-state-{}.tmp", std::process::id()));
         let mut file = OpenOptions::new()
@@ -613,52 +486,12 @@ mod macos {
 
     unsafe extern "C" fn tick(_target: Id, _selector: Sel, _timer: Id) {
         let pool = new_object("NSAutoreleasePool");
-        let mut confirmations = Vec::new();
+        let mut effects = Vec::new();
         STATE.with(|slot| {
             let mut slot = slot.borrow_mut();
             let Some(state) = slot.as_mut() else { return };
             while let Ok(event) = state.receiver.try_recv() {
-                state.dirty = true;
-                match event {
-                    Event::Snapshot(Ok(snapshot)) => {
-                        state.snapshot = Some(snapshot);
-                        state.api_error = None;
-                    }
-                    Event::Snapshot(Err(error)) => state.api_error = Some(error),
-                    Event::Probe(result) => {
-                        state.probing = false;
-                        if let Err(error) = result {
-                            state.action_failed=true;
-                            state.action_message=Some(format!("Проверка: {error}"));
-                        }
-                    }
-                    Event::Action(Ok(ActionOutcome::Complete(message))) => {
-                        state.busy = false;
-                        state.action_failed = false;
-                        state.action_message = Some(message);
-                    }
-                    Event::Action(Err(error)) => {
-                        state.busy = false;
-                        state.action_failed = true;
-                        state.action_message = Some(if error.contains("previous state restored") {
-                            "Выход не прошёл проверку. Возвращено прежнее подключение. Проверьте все выходы.".into()
-                        } else { format!("Ошибка: {error}") });
-                    }
-                    Event::Action(Ok(ActionOutcome::Confirmation {
-                        payload,
-                        message,
-                        confirmation,
-                    })) => {
-                        if state.pending.as_ref().is_some_and(commands::is_stop) {
-                            state.busy = false;
-                        } else { confirmations.push((payload, message, confirmation)); }
-                    }
-                }
-            }
-            if !state.busy {
-                if let Some(next) = state.pending.take() {
-                    if commands::is_stop(&next) || !state.action_failed { dispatch(state,next); }
-                }
+                effects.extend(proceed(state, |model| model.step(event)));
             }
             let second = now_millis() / 1000;
             // A long action may delay worker snapshots. Age-sensitive labels and
@@ -672,30 +505,21 @@ mod macos {
             }
         });
         // NSAlert runs a nested event loop: never hold the RefCell borrow.
-        for (payload, message, confirmation) in confirmations {
+        for effect in effects {
+            let Effect::Ask { payload, message } = effect else {
+                let app = send0::<Id>(class("NSApplication"), selector("sharedApplication"));
+                let _: () = send_id(app, selector("terminate:"), ptr::null_mut());
+                continue;
+            };
             let approved = confirmation_dialog(&message);
             STATE.with(|slot| {
                 let mut slot = slot.borrow_mut();
                 let Some(state) = slot.as_mut() else { return };
                 if approved {
-                    if state
-                        .sender
-                        .send(Work::Action(http::confirmed_payload(
-                            payload,
-                            &confirmation,
-                        )))
-                        .is_err()
-                    {
-                        state.busy = false;
-                        state.action_failed = true;
-                        state.action_message = Some("Рабочий поток BezVPN завершился".into());
-                    }
+                    let _ = state.sender.send(Work::Action(payload));
                 } else {
-                    state.busy = false;
-                    state.action_failed = false;
-                    state.action_message = Some("Действие отменено".into());
+                    proceed(state, |model| model.step(Event::Declined));
                 }
-                state.dirty = true;
             });
         }
         let _: () = send0(pool, selector("drain"));
@@ -731,33 +555,19 @@ mod macos {
         else {
             return;
         };
-        let mut quit = ptr::null_mut();
         STATE.with(|slot| {
             let mut slot = slot.borrow_mut();
             let Some(state) = slot.as_mut() else { return };
             match value.get("local").and_then(Value::as_str) {
-                Some("quit") => quit = state.app,
-                Some("logs") => {
-                    let path = std::env::var_os("HOME")
-                        .map(PathBuf::from)
-                        .map(|home| home.join("Library/Logs/BezVPN.log"));
-                    if let Some(path) = path.filter(|path| path.is_file()) {
-                        if Command::new("/usr/bin/open").arg(&path).spawn().is_ok() {
-                            return;
-                        }
-                    }
-                    state.action_failed = true;
-                    state.action_message =
-                        Some("Не удалось открыть ~/Library/Logs/BezVPN.log".into());
-                    state.dirty = true;
+                Some("quit") => {
+                    proceed(state, Model::quit);
                 }
                 Some("open") => {
                     if let Err(error) = Command::new("/usr/bin/open")
                         .arg(state.client.url())
                         .spawn()
                     {
-                        state.action_failed = true;
-                        state.action_message = Some(format!("Не удалось открыть BezVPN: {error}"));
+                        state.model.failure = Some(format!("Не удалось открыть BezVPN: {error}"));
                         state.dirty = true;
                     }
                 }
@@ -766,15 +576,12 @@ mod macos {
                 }
                 None => {
                     if let Some(payload) = value.get("payload").filter(|value| value.is_object()) {
-                        dispatch(state, payload.clone());
+                        proceed(state, |model| model.choose(payload));
                     }
                 }
                 _ => {}
             }
         });
-        if !quit.is_null() {
-            let _: () = send_id(quit, selector("terminate:"), ptr::null_mut());
-        }
     }
 
     unsafe fn delegate() -> Id {
@@ -821,7 +628,6 @@ mod macos {
         let (event_sender, event_receiver) = mpsc::channel();
         STATE.with(|slot| {
             let mut state = NativeState {
-                app,
                 status_item,
                 button,
                 menu,
@@ -829,13 +635,7 @@ mod macos {
                 client,
                 sender: work_sender,
                 receiver: event_receiver,
-                snapshot: None,
-                api_error: None,
-                action_message: None,
-                action_failed: false,
-                busy: false,
-                probing: false,
-                pending: None,
+                model: Model::default(),
                 menu_open: false,
                 dirty: true,
                 last_render_second: 0,
@@ -848,7 +648,11 @@ mod macos {
         });
         thread::Builder::new()
             .name("bezvpn-tray-api".into())
-            .spawn(move || worker(client, work_receiver, event_sender))
+            .spawn(move || {
+                worker(client, work_receiver, move |event| {
+                    event_sender.send(event).is_ok()
+                })
+            })
             .expect("tray API worker");
         let timer_function: unsafe extern "C" fn(Id, Sel, f64, Id, Sel, Id, bool) -> Id =
             transmute(objc_msgSend as *const ());

@@ -290,7 +290,7 @@ fn installed_native_commands_have_no_shell_dependency() {
     );
     assert_eq!(run(&["endpoint", "list"]), "de-route\n");
     assert_eq!(run(&["endpoint", "status"]), "auto-maxspeed\n");
-    assert!(run(&["help"]).contains("connection"));
+    assert!(run(&["help", "full"]).contains("connection smart-dns"));
     assert!(run(&["smart-dns-health", "get"]).contains("\"timeout\":12"));
     fs::remove_dir_all(dir).unwrap();
 }

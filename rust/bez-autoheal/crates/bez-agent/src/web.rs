@@ -28,6 +28,7 @@ mod sources;
 mod support;
 mod tailscale;
 mod tray_status;
+mod tutorial;
 
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
@@ -92,7 +93,7 @@ fn interactive_page(csrf_token: &str) -> WebResponse {
         StatusCode::Ok,
         ContentType::Html,
         for_this_device(
-            include_str!("web/assets/advanced.html"),
+            &tutorial::into_page(include_str!("web/assets/advanced.html")),
             cfg!(target_os = "android"),
         )
         .replace("\"__BEZ_CSRF__\"", &token)
@@ -118,6 +119,8 @@ fn a_phone_is_called_a_phone() {
     assert!(phone.contains("На этом телефоне"));
     assert!(!phone.contains("компьютер"));
 }
+
+pub(crate) use operations::recent_history;
 
 pub(crate) fn current_network_context() -> serde_json::Value {
     operations::access_network()
@@ -417,6 +420,7 @@ async fn handle_native_legacy(
             "/api/following" => following::read().await,
             "/api/sources" => sources::read().await,
             "/api/tailscale-smart" => tailscale::read().await,
+            "/api/tutorial" => tutorial::read(),
             "/api/egress" => tailscale::egress().await,
             "/api/auto-heal" => WebResponse::new(
                 StatusCode::Ok,
@@ -494,8 +498,18 @@ async fn handle_native_legacy(
     if path == "/api/sources" {
         return Some(sources::apply(&payload).await);
     }
+    if path == "/api/tutorial" {
+        return Some(tutorial::apply(&payload));
+    }
     if path == "/api/tailscale-smart" {
         return Some(tailscale::apply(&payload).await);
+    }
+    if path == "/api/site-diagnosis" {
+        let site = payload["address"].as_str().unwrap_or_default();
+        return Some(match bez_platform::policy::site_rules::site_host(site) {
+            Ok(host) => native_json_read(&["why", host.as_str(), "--json"]).await,
+            Err(_) => action_error_response("invalid_hostname"),
+        });
     }
     if path == "/api/connection-compare" {
         if !payload.as_object().is_some_and(|object| object.is_empty()) {

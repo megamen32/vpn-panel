@@ -1,9 +1,10 @@
 //! These protect the balance: a slow server is left, a small difference does
 //! not cost the person the address, and every outcome is explained.
 use super::*;
-use crate::control::{advance, initial, Event, Measured, Outcome};
+use crate::control::{advance, initial, Event, Measured, Outcome, Step};
 use crate::route_choice::{group_policy, proposed_target, GroupRound};
 use crate::selector::SelectorObservation;
+use bez_domain::macos_reducer::ReducerState as State;
 use serde_json::json;
 
 const NOW: u64 = 1_800_000_000_000;
@@ -96,26 +97,27 @@ fn below_the_limit_a_much_better_server_is_taken_even_if_it_misses_the_limit_too
     assert_eq!(proposed_target("us", &alike, &policy, NOW), None);
 }
 
+/// One round of a fast group that keeps its address.
+fn round(state: &State, active: &str, at_ms: u64, samples: Vec<Sample>) -> Step {
+    let round = GroupRound {
+        group: "bez-user-g".into(),
+        observed: SelectorObservation {
+            override_tag: Some(active.into()),
+            selected_tag: None,
+        },
+        active: Some(active.into()),
+        pending_candidate: None,
+        policy: policy("maxspeed", "sticky", None),
+        endpoints: samples.iter().map(|row| row.endpoint.clone()).collect(),
+    };
+    let groups = vec![Measured { round, samples }];
+    advance(state, &Event::Measured { at_ms, groups }).unwrap()
+}
+
 /// One bad round must not cost the address; two in a row do. Afterwards the
 /// new server is kept just as firmly.
 #[test]
 fn a_kept_server_is_changed_once_and_then_kept() {
-    let policy = policy("maxspeed", "sticky", None);
-    let round = |state: &_, active: &str, at_ms: u64, samples: Vec<Sample>| {
-        let round = GroupRound {
-            group: "bez-user-g".into(),
-            observed: SelectorObservation {
-                override_tag: Some(active.into()),
-                selected_tag: None,
-            },
-            active: Some(active.into()),
-            pending_candidate: None,
-            policy: policy.clone(),
-            endpoints: samples.iter().map(|row| row.endpoint.clone()).collect(),
-        };
-        let groups = vec![Measured { round, samples }];
-        advance(state, &Event::Measured { at_ms, groups }).unwrap()
-    };
     let night = || that_night().to_vec();
     let calm = || vec![row("us", "US", 300, 30.0), row("fi", "FI", 580, 39.0)];
 
@@ -189,4 +191,59 @@ fn own_limits_decide_alone_until_a_gain_is_chosen() {
         proposed_target("us", &slow, &policy, NOW).as_deref(),
         Some("fi")
     );
+}
+
+/// Three rounds: better, nobody answers, better. Two good rounds in a row are
+/// needed, and these are not in a row.
+#[test]
+fn a_round_without_any_answer_breaks_the_confirmation() {
+    let good = || vec![row("us", "US", 900, 5.0), row("fi", "FI", 300, 39.0)];
+    let silent = || {
+        good()
+            .into_iter()
+            .map(|sample| Sample {
+                reachable: false,
+                ..sample
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = round(&initial(), "us", NOW, good());
+    assert!(first.switches.is_empty());
+    let second = round(&first.state, "us", NOW + 1000, silent());
+    let third = round(&second.state, "us", NOW + 2000, good());
+    assert!(third.switches.is_empty());
+    let fourth = round(&third.state, "us", NOW + 3000, good());
+    assert_eq!(fourth.switches.len(), 1);
+}
+
+#[test]
+fn a_kept_address_is_not_given_up_for_an_assumed_speed() {
+    let policy = policy("balanced", "sticky", None);
+    let present = row("us", "US", 100, 2.0);
+    let mut rival = row("fi", "FI", 100, 39.0);
+    assert!(worth_moving(&present, &rival, &policy));
+    rival.speed_mbps = None;
+    assert!(!worth_moving(&present, &rival, &policy));
+}
+
+#[test]
+fn an_answer_within_the_first_millisecond_is_a_measurement() {
+    let policy = policy("leastping", "adaptive", None);
+    assert!(worth_moving(
+        &row("us", "US", 500, 5.0),
+        &row("fi", "FI", 0, 5.0),
+        &policy
+    ));
+}
+
+#[test]
+fn a_move_that_failed_is_not_described_as_done() {
+    let plan = Why::new("faster", "Теперь сервер лучше");
+    let code = |outcome| after_switch(plan.clone(), outcome).code;
+    assert_eq!(code(Outcome::Confirmed), "faster");
+    assert_eq!(code(Outcome::PreflightFailed), "not-moved");
+    assert_eq!(code(Outcome::RolledBack), "not-moved");
+    // Nobody knows here that the former server is still in use.
+    assert_eq!(code(Outcome::Superseded), "superseded");
+    assert_eq!(code(Outcome::RollbackFailed), "not-restored");
 }

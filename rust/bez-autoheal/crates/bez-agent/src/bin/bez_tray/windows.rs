@@ -1,12 +1,9 @@
 //! Win32 notification-area renderer for the same menu and HTTP owner as macOS.
 //! Opening the tray only reads the local API; mutations require a menu click.
-use super::commands::{is_probe, Turn};
-use super::http::{self, ActionOutcome, Client};
+use super::http::{self, Client};
+use super::model::{worker, Effect, Event, Model, Work};
 use super::registration::{self, Command};
-use bez_platform::{
-    adapters::windows_native as os,
-    ui::tray::{DesktopMenuNode, DesktopTraySnapshot},
-};
+use bez_platform::{adapters::windows_native as os, ui::tray::DesktopMenuNode};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
@@ -25,16 +22,6 @@ use api::*;
 
 const ICON_EVENT: u32 = WM_APP + 1;
 const WORK_EVENT: u32 = WM_APP + 2;
-enum Work {
-    Refresh,
-    Action(Value),
-    Stop,
-}
-enum Event {
-    Snapshot(Result<DesktopTraySnapshot, String>),
-    Action(Result<ActionOutcome, String>),
-    Probe(Result<ActionOutcome, String>),
-}
 struct State {
     hwnd: Hwnd,
     icon_on: Icon,
@@ -46,11 +33,7 @@ struct State {
     notification_accepted_attempts: u64,
     taskbar_created: u32,
     client: Client,
-    snapshot: Option<DesktopTraySnapshot>,
-    api_error: Option<String>,
-    last_action: Option<String>,
-    action_failed: bool,
-    turn: Turn,
+    model: Model,
     menu_open: bool,
     sender: Sender<Work>,
     receiver: Receiver<Event>,
@@ -67,88 +50,18 @@ fn receipt_path() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .unwrap_or(os::default_state_dir()?.join("tray-state.json")))
 }
-fn title(state: &State) -> String {
-    state
-        .snapshot
-        .as_ref()
-        .map(|s| s.button_title().into())
-        .unwrap_or_else(|| "BezVPN · ?".into())
-}
-fn tooltip(state: &State) -> String {
-    if let Some(error) = &state.api_error {
-        format!("BezVPN: {}", http::display_text(error))
-    } else {
-        state
-            .snapshot
-            .as_ref()
-            .map(|s| format!("{} · {}", s.status_label, s.connection_status))
-            .unwrap_or_else(|| "BezVPN: получаю состояние…".into())
-    }
-}
-fn local_node(id: &str, label: &str, action: &str) -> DesktopMenuNode {
-    DesktopMenuNode {
-        id: id.into(),
-        kind: "action".into(),
-        label: label.into(),
-        enabled: true,
-        checked: false,
-        payload: None,
-        local: Some(action.into()),
-        children: vec![],
-    }
-}
-fn nodes(state: &State) -> Vec<DesktopMenuNode> {
-    let mut nodes = state
-        .snapshot
-        .as_ref()
-        .map(|s| s.menu_at(now_ms(), state.api_error.is_none()))
-        .unwrap_or_else(|| {
-            vec![
-                local_node("windows-open", "Открыть BezVPN", "open"),
-                local_node("windows-refresh", "Обновить состояние", "refresh"),
-                local_node("windows-quit", "Закрыть значок", "quit"),
-            ]
-        });
-    let said = state.turn.says();
-    let last = || state.last_action.as_deref();
-    if let Some(message) = state.api_error.as_deref().or(said).or_else(last) {
-        nodes.insert(
-            0,
-            DesktopMenuNode {
-                id: "windows-result".into(),
-                kind: "status".into(),
-                label: http::display_text(message),
-                enabled: false,
-                checked: false,
-                payload: None,
-                local: None,
-                children: vec![],
-            },
-        );
-    }
-    fn availability(nodes: &mut [DesktopMenuNode], usable: &impl Fn(&Value) -> bool) {
-        for node in nodes {
-            if node.payload.as_ref().is_some_and(|choice| !usable(choice)) {
-                node.enabled = false;
-            }
-            availability(&mut node.children, usable);
-        }
-    }
-    availability(&mut nodes, &|choice| {
-        state.api_error.is_none() && state.turn.accepts(choice)
-    });
-    nodes
-}
 fn receipt(state: &State) -> Result<(), String> {
+    let view = state.model.view(now_ms());
+    let snapshot = state.model.snapshot.as_ref();
     let body = json!({"schema":"bez.tray.state.v1","renderer":"rust-win32","pid":std::process::id(),
         "observedAtMs":now_ms(),"nativeIconRegistered":state.registered,"statusItemVisible":state.registered,
         "notificationAreaPresent":unsafe { !FindWindowW(wide("Shell_TrayWnd").as_ptr(),ptr::null()).is_null() },
         "notificationOperation":state.notification_operation,"notificationFirstOperation":state.notification_first_operation,
         "notificationAttempts":state.notification_attempts,"notificationAcceptedAttempts":state.notification_accepted_attempts,"nativeWindow":state.hwnd as usize,
         "buttonWindowVisible":Value::Null,"visibility":"notification-area-or-overflow",
-        "title":title(state),"tooltip":tooltip(state),"apiConnected":state.snapshot.is_some()&&state.api_error.is_none(),
-        "connection":state.snapshot.as_ref().map(|s|&s.connection),"clientVersion":state.snapshot.as_ref().map(|s|&s.client_version),
-        "busy":state.turn.changing,"probing":state.turn.probing,"menuOpen":state.menu_open,"menu":nodes(state),"lastAction":state.last_action,"lastActionFailed":state.action_failed});
+        "title":"","tooltip":view.tooltip,"apiConnected":snapshot.is_some()&&state.model.api_error.is_none(),
+        "connection":snapshot.map(|s|&s.connection),"clientVersion":snapshot.map(|s|&s.client_version),
+        "busy":state.model.turn.changing(),"menuOpen":state.menu_open,"menu":view.menu,"lastAction":state.model.failure,"lastActionFailed":state.model.failure.is_some()});
     os::atomic_write(&receipt_path()?, body.to_string().as_bytes())
 }
 pub fn inspect() -> Result<(), String> {
@@ -195,8 +108,9 @@ unsafe fn icon_data(state: &State) -> NotifyIconData {
     data.callback = ICON_EVENT;
     // Colour means that traffic goes through BezVPN right now. Off and "no answer"
     // are grey, and the tooltip tells which of the two it is.
-    let working = state.api_error.is_none()
+    let working = state.model.api_error.is_none()
         && state
+            .model
             .snapshot
             .as_ref()
             .is_some_and(|snapshot| snapshot.connection != "off");
@@ -205,7 +119,7 @@ unsafe fn icon_data(state: &State) -> NotifyIconData {
     } else {
         state.icon_off
     };
-    set_text(&mut data.tip, &tooltip(state));
+    set_text(&mut data.tip, &state.model.view(now_ms()).tooltip);
     data
 }
 unsafe fn refresh_icon(state: &mut State, add: bool) {
@@ -238,107 +152,42 @@ unsafe fn refresh_icon(state: &mut State, add: bool) {
             state.notification_accepted_attempts.saturating_add(1);
     }
 }
-fn post(tx: &Sender<Event>, hwnd: isize, event: Event) -> bool {
-    let ok = tx.send(event).is_ok();
-    if ok {
-        unsafe {
-            PostMessageW(hwnd as Hwnd, WORK_EVENT, 0, 0);
+/// Goes on to the next state and does what the step asks for. A question and the
+/// exit run a message loop, so they go back to the caller.
+fn proceed(
+    state: &mut State,
+    step: impl FnOnce(Model) -> (Model, Option<Effect>),
+) -> Option<Effect> {
+    let (model, effect) = step(std::mem::take(&mut state.model));
+    state.model = model;
+    match effect {
+        Some(Effect::Send(payload)) => {
+            // The worker lives as long as the program.
+            let _ = state.sender.send(Work::Action(payload));
+            None
         }
-    }
-    ok
-}
-fn worker(client: Client, hwnd: isize, rx: Receiver<Work>, tx: Sender<Event>) {
-    if !post(&tx, hwnd, Event::Snapshot(client.snapshot())) {
-        return;
-    }
-    // The action runs on its own thread so the stages of the change show.
-    let running = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    loop {
-        let active = running.load(std::sync::atomic::Ordering::Acquire) != 0;
-        let interval = http::poll_interval(active);
-        match rx.recv_timeout(interval) {
-            Ok(Work::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Ok(Work::Action(payload)) => {
-                running.fetch_add(1, std::sync::atomic::Ordering::Release);
-                let (tx, running) = (tx.clone(), std::sync::Arc::clone(&running));
-                std::thread::spawn(move || {
-                    let probe = is_probe(&payload);
-                    let result = client.action(payload);
-                    running.fetch_sub(1, std::sync::atomic::Ordering::Release);
-                    let event = if probe { Event::Probe } else { Event::Action };
-                    post(&tx, hwnd, event(result));
-                    post(&tx, hwnd, Event::Snapshot(client.snapshot()));
-                });
-            }
-            Ok(Work::Refresh) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-        let active = running.load(std::sync::atomic::Ordering::Acquire) != 0;
-        if !post(&tx, hwnd, Event::Snapshot(client.observe(active))) {
-            return;
-        }
-    }
-}
-/// Sends what the turn starts, and forgets the answer to the previous choice.
-fn proceed(state: &mut State, step: impl FnOnce(Turn) -> (Turn, Option<Value>)) {
-    let (turn, start) = step(std::mem::take(&mut state.turn));
-    state.turn = turn;
-    if let Some(payload) = start {
-        state.last_action = None;
-        let _ = state.sender.send(Work::Action(payload));
+        other => other,
     }
 }
 unsafe fn drain_events() {
-    let mut confirmations = vec![];
+    let mut effects = vec![];
     STATE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(state) = slot.as_mut() else {
             return;
         };
         while let Ok(event) = state.receiver.try_recv() {
-            match event {
-                Event::Snapshot(Ok(snapshot)) => {
-                    state.snapshot = Some(snapshot);
-                    state.api_error = None;
-                }
-                Event::Snapshot(Err(error)) => state.api_error = Some(error),
-                Event::Probe(result) => {
-                    state.turn = std::mem::take(&mut state.turn).probed();
-                    if let Err(error) = result {
-                        state.last_action = Some(format!("Проверка: {error}"));
-                        state.action_failed = true;
-                    }
-                }
-                Event::Action(Ok(ActionOutcome::Complete(message))) => {
-                    state.last_action = Some(message);
-                    state.action_failed = false;
-                    proceed(state, |turn| turn.changed(false));
-                }
-                Event::Action(Err(error)) => {
-                    state.last_action = Some(error);
-                    state.action_failed = true;
-                    proceed(state, |turn| turn.changed(true));
-                }
-                // Nobody has to agree to a change that a stop follows.
-                Event::Action(Ok(ActionOutcome::Confirmation { .. })) if state.turn.will_stop() => {
-                    proceed(state, |turn| turn.changed(false))
-                }
-                Event::Action(Ok(ActionOutcome::Confirmation {
-                    payload,
-                    message,
-                    confirmation,
-                })) => confirmations.push((payload, message, confirmation)),
-            }
+            effects.extend(proceed(state, |model| model.step(event)));
         }
         refresh_icon(state, false);
         let _ = receipt(state);
     });
-    for (payload, message, confirmation) in confirmations {
-        let hwnd = STATE.with(|s| {
-            s.borrow()
-                .as_ref()
-                .map(|s| s.hwnd)
-                .unwrap_or(ptr::null_mut())
-        });
+    let hwnd = STATE.with(|s| s.borrow().as_ref().map_or(ptr::null_mut(), |s| s.hwnd));
+    for effect in effects {
+        let Effect::Ask { payload, message } = effect else {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            continue;
+        };
         let approved = MessageBoxW(
             hwnd,
             wide(&http::display_text(&message)).as_ptr(),
@@ -348,14 +197,9 @@ unsafe fn drain_events() {
         STATE.with(|slot| {
             if let Some(state) = slot.borrow_mut().as_mut() {
                 if approved {
-                    let _ = state.sender.send(Work::Action(http::confirmed_payload(
-                        payload,
-                        &confirmation,
-                    )));
+                    let _ = state.sender.send(Work::Action(payload));
                 } else {
-                    state.last_action = Some("Действие отменено".into());
-                    let _ = state.sender.send(Work::Refresh);
-                    proceed(state, |turn| turn.changed(false));
+                    proceed(state, |model| model.step(Event::Declined));
                 }
             }
         });
@@ -411,8 +255,7 @@ unsafe fn open(client: Client, hwnd: Hwnd) {
     if result as isize <= 32 {
         STATE.with(|slot| {
             if let Some(s) = slot.borrow_mut().as_mut() {
-                s.last_action = Some("Не удалось открыть браузер".into());
-                s.action_failed = true;
+                s.model.failure = Some("Не удалось открыть браузер".into());
             }
         });
     }
@@ -422,7 +265,7 @@ unsafe fn popup(hwnd: Hwnd) {
         let mut slot = slot.borrow_mut();
         slot.as_mut().map(|s| {
             s.menu_open = true;
-            nodes(s)
+            s.model.view(now_ms()).menu
         })
     });
     let Some(rendered) = rendered else { return };
@@ -456,9 +299,11 @@ unsafe fn popup(hwnd: Hwnd) {
         return;
     };
     match node.local.as_deref() {
-        Some("quit") => {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        }
+        Some("quit") => STATE.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                proceed(s, Model::quit);
+            }
+        }),
         Some("open") => {
             let client = STATE.with(|s| s.borrow().as_ref().map(|s| s.client));
             if let Some(client) = client {
@@ -474,7 +319,7 @@ unsafe fn popup(hwnd: Hwnd) {
             if let Some(payload) = node.payload {
                 STATE.with(|slot| {
                     if let Some(s) = slot.borrow_mut().as_mut() {
-                        proceed(s, |turn| turn.choose(&payload));
+                        proceed(s, |model| model.choose(&payload));
                     }
                 });
             }
@@ -504,13 +349,7 @@ unsafe extern "system" fn window_proc(
     match message {
         ICON_EVENT => {
             match lparam as u32 {
-                WM_RBUTTONUP | WM_CONTEXTMENU => popup(hwnd),
-                WM_LBUTTONDBLCLK => {
-                    let c = STATE.with(|s| s.borrow().as_ref().map(|s| s.client));
-                    if let Some(c) = c {
-                        open(c, hwnd);
-                    }
-                }
+                WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU => popup(hwnd),
                 _ => {}
             };
             0
@@ -630,11 +469,7 @@ pub fn run(client: Client) -> Result<(), String> {
             notification_accepted_attempts: 0,
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             client,
-            snapshot: None,
-            api_error: None,
-            last_action: None,
-            action_failed: false,
-            turn: Turn::default(),
+            model: Model::default(),
             menu_open: false,
             sender: work_tx,
             receiver: event_rx,
@@ -644,7 +479,15 @@ pub fn run(client: Client) -> Result<(), String> {
         STATE.with(|slot| *slot.borrow_mut() = Some(state));
         SetTimer(hwnd, 1, 1000, ptr::null());
         let raw = hwnd as isize;
-        thread::spawn(move || worker(client, raw, work_rx, event_tx));
+        thread::spawn(move || {
+            worker(client, work_rx, move |event| {
+                let sent = event_tx.send(event).is_ok();
+                if sent {
+                    PostMessageW(raw as Hwnd, WORK_EVENT, 0, 0);
+                }
+                sent
+            })
+        });
         let mut message: Message = std::mem::zeroed();
         loop {
             let status = GetMessageW(&mut message, ptr::null_mut(), 0, 0);

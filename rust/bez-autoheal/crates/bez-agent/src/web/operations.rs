@@ -105,7 +105,7 @@ pub(super) fn read_state_json(name: &str) -> WebResponse {
         Err(error) => native_failure("state_unavailable", &error),
     }
 }
-pub(super) fn recent_history() -> Result<Value, String> {
+pub(crate) fn recent_history() -> Result<Value, String> {
     history_store::recent(&root()?)
 }
 pub(super) fn diagnostic_history(requested: &str, network_key: &str) -> Result<Value, String> {

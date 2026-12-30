@@ -396,6 +396,8 @@ async fn guard_loop() {
         ticker.tick().await;
         // Egress admission expires independently of the optional quality scheduler.
         if !stop_latched() {
+            // A failed attempt is repeated by the next tick.
+            let _ = tokio::task::spawn_blocking(crate::native_cli::keep_group_exits).await;
             let admission = tokio::task::spawn_blocking(crate::native_cli::egress_guard_tick).await;
             update(|value| {
                 value["egressGuard"] = match admission {

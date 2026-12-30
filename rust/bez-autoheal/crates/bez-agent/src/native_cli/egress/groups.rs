@@ -166,6 +166,11 @@ pub(crate) fn reconcile(root: &Path) -> Result<Value> {
     reconcile_with(root, || reconcile_inner(root, 0, &|| Ok(None)))
 }
 
+/// For a command that already holds the runtime lock.
+pub(in crate::native_cli) fn reconcile_now(root: &Path) -> Result<Value> {
+    reconcile_with(root, || reconcile_inner(root, REUSE_MS, &|| Ok(None)))
+}
+
 /// The scheduler's tick and auto-heal. Trace probes take up to 6 s each and
 /// run without the runtime lock: probe() rechecks the config, engine and
 /// network under its own store lock. Only the lease commit takes the runtime
@@ -204,6 +209,7 @@ pub(super) fn reconcile_inner(
     let revision = hash_bytes(&bytes);
     let pid = owned_child_pid(root, &revision)?;
     let policy = configuration::merged_site_policy(root)?;
+    let exits = group_exits::in_force(root, &config, &policy)?;
     let network = crate::web::current_network_context();
     let network_key = network["key"].as_str().unwrap_or("unknown");
     let nodes = bez_probes::xray_config::probe_map(&config)?;
@@ -226,12 +232,14 @@ pub(super) fn reconcile_inner(
         let guard = group.egress_guard.as_ref().ok_or("guard disappeared")?;
         let group_tag = bez_platform::policy::site_rules::site_group_tag(group);
         let guard_tag = format!("{GUARD_PREFIX}{}", group.id);
-        let manual = !matches!(
-            desktop.selected_endpoint.as_str(),
-            "auto" | "auto-maxspeed" | "auto-balanced"
-        );
-        let selected = if manual {
+        let picked = if group_exits::automatic(&desktop.selected_endpoint) {
+            exits.get(&group_tag).cloned()
+        } else {
             Some(desktop.selected_endpoint.clone())
+        };
+        let manual = picked.is_some();
+        let selected = if manual {
+            picked
         } else {
             autoheal::selected_route(root, &group_tag).ok().flatten()
         };
@@ -327,6 +335,10 @@ pub(super) fn reconcile_inner(
    "scope":"TCP exit seen by the site; UDP blocked","allowCountries":guard.allow_countries,"denyCountries":guard.deny_countries,"denyIps":guard.deny_ips}));
     }
     let _commit = commit_lock()?;
+    // A pick made while the exits were being checked must not be undone.
+    if group_exits::in_force(root, &config, &policy)? != exits {
+        return Err(COMMIT_DEFERRED.into());
+    }
     let current = read_file(&root.join("config.json"), MAX_FILE, false)?;
     let network_now = crate::web::current_network_context();
     if hash_bytes(&current) != revision

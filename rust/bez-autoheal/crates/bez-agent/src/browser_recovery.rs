@@ -9,6 +9,7 @@ use std::path::Path;
 
 pub(crate) const HOST_NAME: &str = "com.bezrabotnyi.bez.recovery";
 pub(crate) const ORIGIN: &str = "chrome-extension://pdhmbckigbfbpjehgcakfnkglfdjplbj/";
+const MAX_SITES: usize = 64;
 const MAX_FRAME: usize = 64 * 1024;
 const MANAGED_DESCRIPTION: &str = "Bez Smart browser recovery (managed by bez browser install)";
 
@@ -25,6 +26,11 @@ pub(crate) enum Action {
     /// The person looks at the route of one site or, with a choice, sets it.
     Site {
         host: String,
+        choice: Option<SiteChoice>,
+    },
+    /// The same for the names a page takes its parts from.
+    Sites {
+        hosts: Vec<SiteHost>,
         choice: Option<SiteChoice>,
     },
     /// The extension is here; nothing is asked.
@@ -129,6 +135,8 @@ pub(crate) struct Reply {
     extension_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     site: Option<SiteView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sites: Option<Vec<SiteView>>,
 }
 
 impl Reply {
@@ -146,6 +154,7 @@ impl Reply {
             browser_proxy: None,
             extension_version: None,
             site: None,
+            sites: None,
         }
     }
 
@@ -164,6 +173,11 @@ impl Reply {
 
     pub(crate) fn with_site(mut self, site: SiteView) -> Self {
         self.site = Some(site);
+        self
+    }
+
+    pub(crate) fn with_sites(mut self, sites: Vec<SiteView>) -> Self {
+        self.sites = Some(sites);
         self
     }
 
@@ -347,6 +361,7 @@ fn parse_extension(value: &Value) -> Option<(String, bool)> {
 fn parse_choice(value: &Value) -> Option<SiteChoice> {
     match value.as_str()? {
         "direct" => Some(SiteChoice::Direct),
+        "direct-unguarded" => Some(SiteChoice::DirectUnguarded),
         "proxy" => Some(SiteChoice::Proxy),
         "default" => Some(SiteChoice::Default),
         other => ExitCountry::parse(other.strip_prefix("only-")?)
@@ -354,6 +369,18 @@ fn parse_choice(value: &Value) -> Option<SiteChoice> {
             .filter(|country| country.is_real())
             .map(SiteChoice::Only),
     }
+}
+
+/// Every name must be good: a list with a part left out would mislead.
+fn parse_hosts(value: &Value) -> Option<Vec<SiteHost>> {
+    let names = value.as_array()?;
+    if !(1..=MAX_SITES).contains(&names.len()) {
+        return None;
+    }
+    names
+        .iter()
+        .map(|name| SiteHost::parse(&public_hostname(name.as_str()?)?).ok())
+        .collect()
 }
 
 fn safe_id(value: &str) -> bool {
@@ -412,7 +439,8 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
     if id.is_empty()
         || value["version"].as_u64() != Some(1)
         || object.contains_key("voice") != (value["op"] == "voice")
-        || (object.contains_key("choice") && value["op"] != "site")
+        || (object.contains_key("choice") && value["op"] != "site" && value["op"] != "sites")
+        || object.contains_key("hosts") != (value["op"] == "sites")
         || object.contains_key("extension") != (value["op"] == "hello")
         || object.keys().any(|key| {
             ![
@@ -420,6 +448,7 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
                 "id",
                 "op",
                 "host",
+                "hosts",
                 "method",
                 "browserIngress",
                 "extension",
@@ -459,6 +488,27 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
                 choice: object
                     .get("choice")
                     .map(|value| parse_choice(value).ok_or_else(invalid))
+                    .transpose()?,
+            }
+        }
+        Some("sites") if object.len() == 4 + usize::from(object.contains_key("choice")) => {
+            let hosts = parse_hosts(&value["hosts"]).ok_or_else(invalid)?;
+            // A warning is about one site, and so is the consent.
+            let single = hosts.len() == 1;
+            Action::Sites {
+                hosts,
+                choice: object
+                    .get("choice")
+                    .map(|value| {
+                        // A country would close many sites at once.
+                        parse_choice(value)
+                            .filter(|choice| match choice {
+                                SiteChoice::Only(_) => false,
+                                SiteChoice::DirectUnguarded => single,
+                                _ => true,
+                            })
+                            .ok_or_else(invalid)
+                    })
                     .transpose()?,
             }
         }

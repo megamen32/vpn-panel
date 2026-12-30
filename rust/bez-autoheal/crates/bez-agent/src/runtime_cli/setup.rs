@@ -92,6 +92,12 @@ pub(super) fn older_than_installed(package: &str) -> Result<bool> {
     Ok(runtime_update::current_manifest(&runtime_root()?)?
         .is_some_and(|installed| bez_platform::policy::release::newer(&installed.version, package)))
 }
+/// The application brings its programs only to a person who has none or older
+/// ones. The same version of another build is no reason to install it again.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn only_opens(installed: Option<&str>, shipped: &str) -> bool {
+    installed.is_some_and(|installed| !bez_platform::policy::release::newer(shipped, installed))
+}
 
 pub(super) fn setup(words: &[&str]) -> Result<String> {
     let programs = programs()?;

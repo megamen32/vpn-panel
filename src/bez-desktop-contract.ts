@@ -19,6 +19,13 @@ export const BEZ_DESKTOP_CONTRACT = {
     { id: "vpn", label: "VPN", aliases: ["vpn"] },
     { id: "smart-dns", label: "Smart DNS", aliases: ["smart-dns"] },
   ],
+  /** What goes through the VPN. The connection follows from it. */
+  modes: [
+    { id: "smart", label: "Умный" },
+    { id: "except-ru", label: "Всё, кроме русского" },
+    { id: "full", label: "Всё" },
+    { id: "proxy", label: "Только прокси" },
+  ],
   transports: [{ id: "http", label: "HTTP / HTTPS" }, { id: "socks", label: "SOCKS" }],
   hostsGroups: [
     { id: "all", label: "Все записи" }, { id: "openai", label: "OpenAI" },
@@ -34,7 +41,9 @@ export const BEZ_DESKTOP_CONTRACT = {
   actions: {
     profile: { value: "profile" },
     connection: { value: "connection" },
+    mode: { value: "mode" },
     endpoint: { value: "endpoint", requiresRunning: true },
+    "group-endpoint": { value: "group-endpoint", requiresRunning: true },
     "endpoint-auto-ping": { value: "none", requiresRunning: true },
     "endpoint-auto-speed": { value: "none", requiresRunning: true },
     "endpoint-auto-balanced": { value: "none", requiresRunning: true },
@@ -60,6 +69,9 @@ export const BEZ_DESKTOP_CONTRACT = {
     { id: "network", kind: "status", labelPath: "network.label", labelPrefix: "Сеть: ", omitEmpty: true },
     { id: "connection-state", kind: "status", labelPath: "connectionStatus" },
     { id: "open", kind: "action", label: "Открыть BezVPN", local: "open" },
+    { id: "mode", kind: "submenu", label: "Что через VPN", children: [
+      { id: "mode", kind: "repeat", registry: "modes", action: "mode", selectedPath: "mode" },
+    ] },
     { id: "routing", kind: "submenu", label: "Маршрутизация", children: [
       { id: "profile", kind: "repeat", registry: "profiles", capability: "profiles", action: "profile", selectedPath: "routing.mode" },
     ] },

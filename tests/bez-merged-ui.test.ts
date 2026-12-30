@@ -114,6 +114,6 @@ test("the Chrome block names the one thing that still stops it", () => {
   const status = (over: Record<string, unknown>) => { api.renderBrowserRecovery(chrome(over)); return get("browser-recovery-status").textContent; };
   assert.match(status({}), /^Работает при любом способе подключения/);
   assert.match(status({ routing: { mode: "full" } }), /профиле Smart/);
-  assert.match(status({ connection: "local" }), /Подключить Chrome к BezVPN/);
+  assert.match(status({ connection: "local" }), /Подключить этот Chrome/);
   assert.match(status({ running: false }), /когда BezVPN подключится/);
 });

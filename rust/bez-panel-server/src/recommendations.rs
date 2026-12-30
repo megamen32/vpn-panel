@@ -1,4 +1,4 @@
-use bez_platform::site_rules::{SiteEgressGuard, SiteGroupSelection};
+use bez_platform::site_rules::{validate_site_policy, SiteEgressGuard, SiteGroupSelection};
 use serde_json::{json, Value};
 use std::{collections::HashSet, path::PathBuf};
 use tokio::io::AsyncReadExt;
@@ -202,6 +202,9 @@ fn parse(base: &Value, mut v: Value) -> Option<Value> {
     v.as_object_mut()?.remove("ai");
     v["schema"] = json!(2);
     v["groups"] = Value::Array(groups);
+    // A client refuses a policy whole, so the last word is its own check.
+    let policy = serde_json::from_value(json!({"sites":v["sites"],"groups":v["groups"]})).ok()?;
+    validate_site_policy(&policy).ok()?;
     (!same || v == *base).then_some(v)
 }
 const MAX: usize = 256 * 1024;

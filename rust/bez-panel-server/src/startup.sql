@@ -206,8 +206,10 @@ create table if not exists bez_invites (
   created_at timestamptz not null default now(),
   expires_at timestamptz not null,
   used_at timestamptz,
-  device_hash text
+  device_hash text,
+  settings jsonb
 );
+alter table bez_invites add column if not exists settings jsonb;
 create index if not exists bez_invites_account_idx on bez_invites(account_id, created_at desc);
 
 -- Site rules that a person shares with those who follow their ID.

@@ -170,6 +170,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message.type === 'set_voice' && typeof message.enabled === 'boolean') return setVoice(message.enabled).catch(() => false);
     if (message.type === 'get_site') return site.inspect(tabId);
     if (message.type === 'choose_site') return site.choose(tabId, message.host, message.choice);
+    if (message.type === 'get_hosts') return site.many(message.hosts);
+    if (message.type === 'choose_hosts') return site.many(message.hosts, message.choice);
     await controller.ready;
     if (message.type === 'get_view') return controller.view(tabId);
     if (message.type === 'connection') void hello(true);

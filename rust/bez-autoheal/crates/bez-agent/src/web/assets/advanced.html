@@ -466,6 +466,15 @@
     #site-route { display:block; margin-top:14px; font-size:16px; overflow-wrap:anywhere; }
     #site-route:empty { display:none; }
     #site-check .notice { margin-top:4px; }
+    #site-diagnosis { margin-top:16px; border-top:1px solid var(--line); padding-top:14px; }
+    #site-diagnosis h3 { font-size:15px; overflow-wrap:anywhere; }
+    #site-diagnosis .site-fine { margin-top:8px; color:var(--muted); font-size:13px; }
+    #site-diagnosis .site-problem { margin-top:12px; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+    #site-diagnosis .site-problem strong { display:block; font-size:14px; color:#e8c07a; }
+    #site-diagnosis dl { display:grid; grid-template-columns:minmax(0,160px) minmax(0,1fr); gap:6px 14px; margin:14px 0; font-size:13px; line-height:1.5; }
+    #site-diagnosis dt { color:var(--muted); }
+    #site-diagnosis dd { margin:0; overflow-wrap:anywhere; }
+    @media (max-width:560px) { #site-diagnosis dl { grid-template-columns:minmax(0,1fr); gap:0; } #site-diagnosis dd { margin-bottom:8px; } }
     #site-list { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
     #site-saved { border-top:1px solid var(--line); margin-top:12px; padding-top:10px; }
     #site-saved summary { cursor:pointer; font-size:13px; color:var(--muted); }
@@ -559,13 +568,14 @@
 
   .friend-rule{display:flex;align-items:flex-start;gap:10px;padding:6px 0;overflow-wrap:anywhere}
 .friend-rule input{flex:none;margin-top:4px}
+/* __BEZ_TUTORIAL_CSS__ */
 </style>
 </head>
 <body>
 <div class="shell">
   <aside>
     <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BezVPN</div></a><div class="local">На этом компьютере</div></div>
-    <nav class="primary-nav" aria-label="Разделы BezVPN"><a id="dashboard-link" href="#dashboard" aria-current="page">Главная</a><a id="settings-link" href="#settings">Настройки</a></nav>
+    <nav class="primary-nav" aria-label="Разделы BezVPN"><a id="dashboard-link" href="#dashboard" aria-current="page">Главная</a><a id="settings-link" href="#settings">Настройки</a><a id="tutorial-link" href="#site-check">Обучение</a></nav>
   </aside>
   <main>
     <header>
@@ -587,10 +597,12 @@
         <div class="fact"><span class="label">Сервер</span><span class="value" id="fact-endpoint">—</span></div>
       </div>
     </section>
+    <div id="tutorial" role="region" aria-label="Обучение" hidden><div aria-live="polite"><span class="mini-label" id="tutorial-count"></span><strong id="tutorial-title"></strong><p id="tutorial-text"></p></div><div class="controls"><button type="button" class="primary" id="tutorial-next">Дальше</button><button type="button" class="secondary" id="tutorial-close">Закрыть обучение</button></div></div>
     <section id="site-check"><h2>Как открывается сайт?</h2>
 <form id="site-form"><label for="site-address">Адрес сайта</label><div class="controls"><input type="text" inputmode="url" id="site-address" placeholder="youtube.com" autocomplete="off" autocapitalize="off" spellcheck="false" required><button class="secondary" type="submit">Проверить</button></div></form>
 <div id="site-answer" role="status" aria-live="polite"><strong id="site-route"></strong><p id="site-result" class="notice"></p></div>
-<div id="site-actions" class="controls" hidden><button type="button" class="primary" data-site-action="proxy">Открывать через VPN</button><button type="button" class="primary" data-site-action="direct">Открывать напрямую</button><button type="button" class="secondary" data-site-action="default">Убрать моё правило</button></div>
+<div id="site-actions" class="controls" hidden><button type="button" class="primary" data-site-action="proxy">Открывать через VPN</button><button type="button" class="primary" data-site-action="direct">Открывать напрямую</button><button type="button" class="secondary" data-site-action="default">Убрать моё правило</button><button type="button" class="secondary" id="site-why">Почему так?</button></div>
+<div id="site-diagnosis" aria-live="polite" hidden></div>
 <a class="quality-details-link" href="#site-settings">Мои правила для сайтов</a></section>
     <section id="dashboard-quality" class="dashboard-quality">
   <div class="quality-heading"><div><h2>Качество подключения</h2><p id="dashboard-chart-context">Читаем замеры…</p></div>
@@ -671,7 +683,7 @@
     <label>Сайты<textarea id="group-domains" rows="3" required spellcheck="false" placeholder="youtube.com&#10;instagram.com&#10;facebook.com"></textarea></label>
     <p class="hint">По одному домену в строке. Новые домены включают поддомены; точные правила профиля сохраняются.</p>
     <label class="group-enabled"><input id="group-sticky" type="checkbox"> Удерживать подходящий IP</label>
-    <p class="hint">Для сайтов, которым не нравится смена адреса. Пока ваши пороги соблюдаются, IP сохраняется. Без порогов BezVPN уйдёт с сервера, только если другой втрое быстрее. Предпочтительная страна учитывается при первом выборе и замене маршрута.</p>
+    <p class="hint">Для сайтов, которым не нравится смена адреса. Если ниже выбрано «Решает BezVPN», IP сохраняется, пока соблюдаются ваши пороги, а без порогов BezVPN уйдёт с сервера, только если другой втрое быстрее. Выбранный вами выигрыш действует вместо этих правил. Предпочтительная страна учитывается при первом выборе и замене маршрута.</p>
     <label>Когда переходить на другой сервер<select id="group-gain"></select></label>
     <label class="group-enabled"><input id="group-system" type="checkbox"> Разрешить проверенный системный маршрут или внешний VPN</label>
     <p class="hint">BezVPN может использовать текущий системный выход после проверки. При собственном VPN/TUN BezVPN этот вариант не предлагается.</p>
@@ -3252,9 +3264,48 @@ function showSite(result) {
   siteAddress.value=result.host;
   showSiteAnswer(siteAnswer(result,current?.running), siteReason(result) + (result.activeRoute ? " · " + result.activeRoute : ""));
   const choices=siteChoices(result);
-  for(const button of siteActions.querySelectorAll("button")) button.hidden=!choices.includes(button.dataset.siteAction);
+  for(const button of siteActions.querySelectorAll("[data-site-action]")) button.hidden=!choices.includes(button.dataset.siteAction);
   siteActions.hidden=false;
 }
+const siteDiagnosis=document.getElementById("site-diagnosis"), siteWhy=document.getElementById("site-why");
+function hideDiagnosis(){siteDiagnosis.hidden=true;siteDiagnosis.replaceChildren();siteWhy.disabled=false;}
+function siteNode(tag,text,className){const node=document.createElement(tag);node.textContent=text;if(className)node.className=className;return node;}
+function siteSpeed(value){return value==null?"—":value.toFixed(value<10?1:0).replace(".",",")+" Мбит/с";}
+// All sentences come from the client, so every device tells the same story.
+function diagnosisNodes(found){
+  const nodes=[siteNode("h3",found.title)];
+  if(!found.problems.length)nodes.push(siteNode("p","Проблем не видно.","site-fine"));
+  for(const problem of found.problems){
+    const box=siteNode("div","","site-problem");
+    box.append(siteNode("strong",problem.title),siteNode("span",problem.detail));nodes.push(box);
+  }
+  const path=document.createElement("dl");
+  for(const line of found.path)path.append(siteNode("dt",line.label),siteNode("dd",line.text));
+  nodes.push(path);
+  if(found.servers.length>1){
+    const table=siteNode("table","","quality-table"),head=document.createElement("tr"),body=document.createElement("tbody");
+    for(const name of ["Сервер","Ответ","Скорость"]){const cell=siteNode("th",name);cell.scope="col";head.append(cell);}
+    for(const server of found.servers){
+      const row=document.createElement("tr"),name=siteNode("td",server.name);
+      if(server.active)name.append(siteNode("span","сейчас","history-role"));
+      row.append(name,siteNode("td",server.latencyMs==null?"—":server.latencyMs+" мс"),siteNode("td",siteSpeed(server.speedMbps)));body.append(row);
+    }
+    const top=document.createElement("thead");top.append(head);table.append(top,body);nodes.push(table);
+  }
+  return nodes;
+}
+async function explainSite(){
+  const host=inspectedSite,epoch=siteEpoch;
+  if(!host||siteSaving)return;
+  siteWhy.disabled=true;siteDiagnosis.hidden=false;
+  siteDiagnosis.replaceChildren(siteNode("p","Проверяем путь, выход и скорость. Это займёт до 20 секунд.","site-fine"));
+  let nodes;
+  try{nodes=diagnosisNodes(await request("/api/site-diagnosis",{address:host}));}
+  catch(e){nodes=[siteNode("p","Не получилось проверить: "+e.message,"site-fine")];}
+  if(epoch!==siteEpoch)return;
+  siteDiagnosis.replaceChildren(...nodes);siteWhy.disabled=false;
+}
+siteWhy.addEventListener("click",explainSite);
 async function loadSiteList(){
  const list=document.getElementById("site-list");
  try{const data=await request("/api/site-rules");list.replaceChildren();
@@ -3271,7 +3322,7 @@ async function querySite(action){
  if(!address)return;
  const epoch=++siteEpoch;
  siteSaving=action!=="check";siteAddress.disabled=siteSaving;
- siteActions.hidden=true;
+ siteActions.hidden=true;hideDiagnosis();
  showSiteAnswer("",siteSaving?"Применяем правило…":"Проверяем правила…");
  try{const r=await request("/api/site-rule",{address,action});if(epoch!==siteEpoch)return;showSite(r);
  if(siteSaving&&document.getElementById("site-saved").open)await loadSiteList();
@@ -3282,7 +3333,7 @@ async function querySite(action){
  finally{if(epoch===siteEpoch){siteSaving=false;siteAddress.disabled=false;}}
 }
 document.getElementById("site-form").addEventListener("submit",ev=>{ev.preventDefault();querySite("check");});
-siteAddress.addEventListener("input",()=>{siteEpoch++;inspectedSite=null;siteActions.hidden=true;showSiteAnswer("","");});
+siteAddress.addEventListener("input",()=>{siteEpoch++;inspectedSite=null;siteActions.hidden=true;hideDiagnosis();showSiteAnswer("","");});
 siteActions.addEventListener("click",ev=>{const button=ev.target.closest("[data-site-action]");if(button)querySite(button.dataset.siteAction);});
 document.getElementById("site-saved").addEventListener("toggle",ev=>{if(ev.target.open)loadSiteList();});
 function friendRule(kind,key,title,shared){
@@ -3343,7 +3394,7 @@ function renderFollowing(data){
   document.getElementById("following-form").hidden=!!data.author;
   document.getElementById("following-now").hidden=!data.author;
   if(data.author){
-    document.getElementById("following-who").textContent="Вы подписаны на "+(data.name?"«"+data.name+"», ID ":"")+data.author+" ("+data.site+")";
+    document.getElementById("following-who").textContent="Вы подписаны на "+(data.name?"«"+data.name+"», ID ":"")+data.author+" ("+data.site+")"+(data.byDefault?". Эту подписку предлагает ваш сайт, от неё можно отказаться.":"");
     const rows=[...data.groups.map(groupLine),...data.sites.map(site=>site.host+" · "+routeWord(site.route))].map(text=>{const row=document.createElement("p");row.className="friend-rule";row.textContent=text;return row});
     document.getElementById("following-rules").replaceChildren(...rows);
     document.getElementById("following-list").hidden=!rows.length;
@@ -3784,7 +3835,7 @@ function browserHealStatus(data, host, enabled) {
   if (!enabled) return "Выключено: BezVPN не добавляет правила для недоступных сайтов.";
   if (!data.running) return "Начнёт работать, когда BezVPN подключится.";
   if (data.routing?.mode !== "smart") return "Работает только в профиле Smart, а сейчас выбран другой. Поменять его можно в расширенных настройках.";
-  if (data.connection === "local") return "Сейчас браузер идёт мимо BezVPN. Нажмите на значок расширения в Chrome и выберите «Подключить Chrome к BezVPN».";
+  if (data.connection === "local") return "Сейчас браузер идёт мимо BezVPN. Нажмите на значок расширения в Chrome и выберите «Подключить этот Chrome».";
   return "Работает при любом способе подключения, пока выбран профиль Smart.";
 }
 /** Pure: the steps are open while the extension is missing, later only if asked for. */
@@ -3890,6 +3941,7 @@ setInterval(()=>{if (activePage === "advanced" && !document.hidden) refreshDiagn
 setInterval(()=>{if ((activePage === "advanced" || quickCheckAt) && !document.hidden) refreshAutoHeal();}, 5000);
 setInterval(()=>{if (activePage === "advanced" && !document.hidden) renewDesktopState();}, 5000);
 setInterval(()=>{if (updateView && activePage === "advanced" && !document.hidden) refreshUpdate();}, 5000);
+/* __BEZ_TUTORIAL_JS__ */
 </script>
 </body>
 </html>

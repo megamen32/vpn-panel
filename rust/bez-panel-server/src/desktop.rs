@@ -478,6 +478,9 @@ async fn read(
                 .collect::<serde_json::Map<_, _>>();
             doc["endpointLabels"] = Value::Object(labels);
             doc["sharedPolicy"] = shared_policy::own(&ctx.store, token).await?;
+            if let Some(id) = shared_policy::default_author() {
+                doc["defaultAuthor"] = json!(id);
+            }
             publication
         } else {
             // A client that cannot enforce a guard keeps its previous

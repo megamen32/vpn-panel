@@ -5,6 +5,7 @@
 //! gain; a group that keeps its address moves only when the present server has
 //! become several times worse. The person may set the gain for either.
 
+use crate::control::Outcome;
 use crate::route_choice::{
     balanced_cost, egress_admitted, fresh_egress_ip, quality, sample_country, GroupPolicy, Quality,
     Sample,
@@ -59,7 +60,7 @@ fn times(sample: &Sample, strategy: Strategy) -> Option<(f64, f64)> {
         Strategy::Balanced => Some((balanced_cost(sample), 100.0)),
         Strategy::MaxSpeed => None,
     }
-    .filter(|(time, _)| time.is_finite() && *time > 0.0)
+    .filter(|(time, _)| time.is_finite() && *time >= 0.0)
 }
 
 fn speed(sample: &Sample) -> Option<f64> {
@@ -70,6 +71,14 @@ fn speed(sample: &Sample) -> Option<f64> {
 
 /// Whether `after` is so much better than `before` that the group should move.
 pub fn worth_moving(before: &Sample, after: &Sample, policy: &GroupPolicy) -> bool {
+    // An unmeasured speed is only assumed: no address is given up for it.
+    if policy.sticky
+        && policy.strategy == Strategy::Balanced
+        && speed(before).is_some()
+        && speed(after).is_none()
+    {
+        return false;
+    }
     let factor = wanted_gain(policy).map(|percent| 1.0 + f64::from(percent) / 100.0);
     match policy.strategy {
         Strategy::MaxSpeed => speed(before)
@@ -102,6 +111,26 @@ impl Why {
             code,
             text: text.into(),
         }
+    }
+}
+
+/// A planned move that did not happen must not be described as one, and the
+/// former server is named only when it is certainly the one in use.
+pub fn after_switch(plan: Why, outcome: Outcome) -> Why {
+    match outcome {
+        Outcome::Confirmed => plan,
+        Outcome::PreflightFailed | Outcome::RolledBack => Why::new(
+            "not-moved",
+            "Хотели перейти на другой сервер, но последняя проверка не прошла. Остались на прежнем.",
+        ),
+        Outcome::Superseded => Why::new(
+            "superseded",
+            "Хотели перейти на другой сервер, но за это время выбор или сеть изменились.",
+        ),
+        Outcome::RollbackFailed => Why::new(
+            "not-restored",
+            "Перейти на другой сервер не удалось, и возврат на прежний не подтверждён.",
+        ),
     }
 }
 

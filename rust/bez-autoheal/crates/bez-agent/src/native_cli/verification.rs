@@ -65,6 +65,7 @@ fn healing_enabled(root: &Path) -> bool {
 }
 fn automatic(root: &Path) -> bool {
     DesktopSnapshot::read(root).is_ok_and(|state| state.selected_endpoint.starts_with("auto"))
+        && group_exits::main_pick(root).is_none()
         && healing_enabled(root)
 }
 
@@ -334,9 +335,10 @@ fn measure(root: &Path, mode: &str) -> Evidence {
         };
     };
     let engine = desktop.socks_listening;
+    let selected = group_exits::main_endpoint(root, &desktop.selected_endpoint);
     let (path, exit) = if engine {
         std::thread::scope(|scope| {
-            let exit = scope.spawn(|| exit_works(root, &desktop.selected_endpoint));
+            let exit = scope.spawn(|| exit_works(root, &selected));
             let path = path_works(&desktop, mode);
             (path, exit.join().unwrap_or(Exit::None))
         })
@@ -390,7 +392,8 @@ fn identity(root: &Path, mode: &str, selected: &str, network: &Value) -> Identit
     }
 }
 fn identity_now(root: &Path, mode: &str) -> Option<Identity> {
-    let selected = DesktopSnapshot::read(root).ok()?.selected_endpoint;
+    let common = DesktopSnapshot::read(root).ok()?.selected_endpoint;
+    let selected = group_exits::main_endpoint(root, &common);
     let network = crate::web::current_network_context();
     Some(identity(root, mode, &selected, &network))
 }
@@ -487,6 +490,8 @@ pub(super) fn started(root: &Path) -> Result<()> {
 #[derive(Default)]
 pub(crate) struct Watcher {
     looked: Option<Instant>,
+    /// How many times in a row Smart DNS itself was found broken.
+    broken: u8,
 }
 impl Watcher {
     /// Nothing waits for a decision: keep the measurement fresh.
@@ -507,8 +512,23 @@ impl Watcher {
             identity_now(root, &mode)
                 .is_some_and(|now| latest.is_some_and(|latest| latest.identity == now))
         };
-        if due || !same() {
-            measure_and_keep(root, &mode);
+        if !due && same() {
+            return;
+        }
+        let evidence = measure_and_keep(root, &mode);
+        if mode != "smart-dns" || !healing_enabled(root) {
+            self.broken = 0;
+            return;
+        }
+        let (broken, leave) = pulse::way_broken(self.broken, evidence);
+        self.broken = broken;
+        if leave {
+            // Busy with a wish of the person: that decides about the connection.
+            if let Ok(Some(_lock)) = RuntimeLock::try_acquire(root) {
+                if let Err(error) = switching::leave_smart_dns(root) {
+                    eprintln!("BezVPN: Smart DNS broke, the VPN did not start: {error}");
+                }
+            }
         }
     }
 }
@@ -540,6 +560,12 @@ pub(super) fn watch(root: &Path, watcher: &mut Watcher) -> Result<()> {
         Step::Confirm => write(root, &policy::confirmed(check)),
         Step::Hold => write(root, &policy::held(check, now_ms())),
         Step::Wait => write(root, &policy::waiting(check)),
+        // Smart DNS does not work here: the same mode goes on through the VPN.
+        Step::Restore(Problem::Path)
+            if check.mode == "smart-dns" && switching::leave_smart_dns(root).is_ok() =>
+        {
+            Ok(())
+        }
         Step::Restore(problem) => restore(root, check, problem).map(|_| ()),
         Step::Close(problem) => write(root, &policy::closed(check, problem, now_ms())),
     }

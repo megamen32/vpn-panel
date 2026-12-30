@@ -28,3 +28,10 @@ fn a_group_name_is_as_long_as_the_client_allows() {
     assert!(accepted(&base(), &json!({}), &groups(80)).is_some());
     assert!(accepted(&base(), &json!({}), &groups(81)).is_none());
 }
+
+#[test]
+fn a_group_that_a_client_would_refuse_is_not_accepted() {
+    let groups = json!([{"id":"work","name":"Work","domains":["work.example"],"country":"auto","strategy":"leastping",
+        "selection":{"mode":"sticky","affinity":"egress-ip","switchGainPercent":0}}]);
+    assert!(accepted(&base(), &json!({}), &groups).is_none());
+}

@@ -1,4 +1,5 @@
-import { readSiteReply, siteHost, siteRequest, validChoice } from './site-core.js';
+import { readSiteReply, readSitesReply, siteHost, siteRequest, sitesRequest, validChoice } from './site-core.js';
+import { MAX_HOSTS } from './page-hosts-core.js';
 
 const CONFIRM_TRIES = 6;
 const CONFIRM_EVERY_MS = 5_000;
@@ -14,8 +15,9 @@ export function createSiteController(io) {
       return siteHost(tab?.pendingUrl || tab?.url);
     } catch { return null; }
   }
+  const nextId = () => `site-${io.now().toString(36)}-${++sequence}`;
   async function ask(host, choice) {
-    const request = siteRequest(`site-${io.now().toString(36)}-${++sequence}`, host, choice);
+    const request = siteRequest(nextId(), host, choice);
     try { return readSiteReply(await io.nativeMessage(request), request); }
     catch { return { status: 'native_unavailable', site: null }; }
   }
@@ -54,5 +56,18 @@ export function createSiteController(io) {
       return { host, ...result, changing: false };
     } finally { changing = null; }
   }
-  return { inspect, choose };
+
+  /** Several names at once. The page is not reloaded: the person may change a few more. */
+  async function many(hosts, choice) {
+    const known = choice === undefined || choice === 'direct' || choice === 'proxy' || choice === 'default' || (choice === 'direct-unguarded' && hosts?.length === 1);
+    const clean = Array.isArray(hosts) && hosts.length > 0 && hosts.length <= MAX_HOSTS && hosts.every(host => typeof host === 'string' && siteHost(`https://${host}/`) === host);
+    if (!clean || !known) return { status: 'error', sites: null };
+    if (choice && changing) return { status: 'busy', sites: null };
+    const request = sitesRequest(nextId(), hosts, choice);
+    if (choice) changing = hosts[0];
+    try { return readSitesReply(await io.nativeMessage(request), request); }
+    catch { return { status: 'native_unavailable', sites: null }; }
+    finally { if (choice) changing = null; }
+  }
+  return { inspect, choose, many };
 }

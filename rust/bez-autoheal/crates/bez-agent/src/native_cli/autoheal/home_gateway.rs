@@ -202,13 +202,32 @@ fn point(root: &Path, group: &str, target: &str) -> Result<()> {
         .ok_or_else(|| "the engine did not confirm the change".into())
 }
 
+/// Saves the exit for `install`, which reads it from there. A failure leaves
+/// what was saved before, so an exit that never ran is not brought back later.
+fn save_for(root: &Path, entrance: &Entrance, install: impl FnOnce() -> Result<()>) -> Result<()> {
+    let path = root.join(SAVED);
+    let before = saved(root)?;
+    atomic_write(&path, &serde_json::to_vec(entrance)?)?;
+    install().inspect_err(|_| {
+        let restored = match before {
+            Some(before) => serde_json::to_vec(&before)
+                .map_err(Into::into)
+                .and_then(|bytes| atomic_write(&path, &bytes)),
+            None => fs::remove_file(&path).map_err(Into::into),
+        };
+        if let Err(error) = restored {
+            eprintln!("home gateway: the earlier exit was not restored: {error}");
+        }
+    })
+}
+
 fn place(root: &Path, entrance: &Entrance) -> Result<()> {
-    atomic_write(&root.join(SAVED), &serde_json::to_vec(entrance)?)?;
-    let runner = native_runner()?;
-    let result = run(&runner, &["routes-refresh"], None, 90)?;
-    (result.status == 0)
-        .then_some(())
-        .ok_or_else(|| "the exit to the router was not added".into())
+    save_for(root, entrance, || {
+        let result = run(&native_runner()?, &["routes-refresh"], None, 90)?;
+        (result.status == 0)
+            .then_some(())
+            .ok_or_else(|| "the exit to the router was not added".into())
+    })
 }
 
 fn row(carrier: Carrier, why: &Why) -> Value {
@@ -234,6 +253,7 @@ pub(in crate::native_cli) fn tick(door: Option<&RouterDoor>, verified: bool) -> 
         &ctx.config,
         &sites,
         main_country != country::ExitCountry::Auto,
+        &ctx.picked,
     )
     .into_iter()
     .filter(|(tag, _)| ctx.groups.contains_key(tag))
@@ -333,9 +353,12 @@ pub(in crate::native_cli) fn tick(door: Option<&RouterDoor>, verified: bool) -> 
                 shown = Carrier::Own;
             }
             (Carrier::Own, true) => {
-                let back = memory
-                    .previous
-                    .remove(tag)
+                let former = memory.previous.remove(tag);
+                let back = ctx
+                    .picked
+                    .get(tag)
+                    .cloned()
+                    .or(former)
                     .filter(|server| ctx.groups[tag].contains(server));
                 // A failure leaves the group at the router until the next look.
                 if point(&root, tag, back.as_deref().unwrap_or("-r")).is_err() {
@@ -373,6 +396,24 @@ mod tests {
         );
         assert_eq!(found["a.example"], [Ipv4Addr::new(203, 0, 113, 7)]);
         assert!(!found.contains_key("b.example"));
+    }
+
+    // Protects: an exit the engine refused does not return with the next settings.
+    #[test]
+    fn a_failed_installation_leaves_the_earlier_exit() {
+        let root = std::env::temp_dir().join(format!("bez-home-exit-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let exit = |last| Entrance {
+            address: Ipv4Addr::new(203, 0, 113, last),
+            interface: "en0".into(),
+        };
+        let fail = || Err("refused".into());
+        assert!(save_for(&root, &exit(7), fail).is_err());
+        assert_eq!(saved(&root).unwrap(), None);
+        save_for(&root, &exit(7), || Ok(())).unwrap();
+        assert!(save_for(&root, &exit(8), fail).is_err());
+        assert_eq!(saved(&root).unwrap(), Some(exit(7)));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -1,7 +1,11 @@
 //! Signs this computer in with an invitation of the site.
-use super::configuration::{change_profile, policy_sync, SavedFiles};
+use super::configuration::{
+    change_profile, follow, following, following_status, policy_sync, set_country, SavedFiles,
+};
 use super::*;
+use bez_platform::policy::exit_country::ExitCountry;
 use bez_platform::policy::join_link::{self, account, refusal, Account, Invitation};
+use bez_platform::policy::ready_settings::{Present, ReadySettings};
 
 const ACCOUNT: &str = "native-client.json";
 const FILES: [&str; 11] = [
@@ -144,19 +148,105 @@ fn enter(
         return Err(taken().into());
     }
     let host = origin.trim_start_matches("https://");
+    let ready = account.settings.clone().wanted(Present {
+        used: current.is_some() || sources::without_panel(root)?,
+        following: following(root)?.is_some(),
+    });
     if same && root.join("config.json").exists() {
-        return Ok(format!("Этот компьютер уже подключён к сайту {host}\n"));
+        let problem = finish(root, &ready);
+        let _ = policy_sync(root);
+        let waiting = awaited(root, &ready);
+        return Ok(format!(
+            "Этот компьютер уже подключён к сайту {host}\n{problem}{waiting}"
+        ));
     }
     let saved = SavedFiles::take(root, &FILES)?;
-    sign_in(root, &account, saved, |profile| {
-        change_profile(root, profile, false)
+    sign_in(root, &account, saved, |usual| {
+        in_profile(&ready, usual, |profile| {
+            change_profile(root, profile, false)
+        })
     })?;
     remove_if_exists(&root.join(INVITATION_PROBLEM))?;
+    let problem = finish(root, &ready);
     // The recommended rules come again by themselves; the servers are here.
     let _ = policy_sync(root);
+    let waiting = awaited(root, &ready);
     Ok(format!(
-        "Компьютер подключён к сайту {host}. Осталось включить BezVPN\n"
+        "Компьютер подключён к сайту {host}. Осталось включить BezVPN\n{problem}{waiting}"
     ))
+}
+
+/// The profile of the link when it loads, otherwise the usual one: settings
+/// never cost a person the connection itself.
+fn in_profile(
+    ready: &ReadySettings,
+    usual: &str,
+    load: impl Fn(&str) -> Result<String>,
+) -> Result<String> {
+    match ready.profile.map(|profile| profile.name()) {
+        Some(profile) if profile != usual => load(profile).or_else(|_| load(usual)),
+        _ => load(usual),
+    }
+}
+
+/// The rest of the settings, once the servers are here. The computer is signed
+/// in already, so a refusal is told and changes nothing else.
+fn finish(root: &Path, ready: &ReadySettings) -> String {
+    let choose = |country: ExitCountry| -> Result<String> {
+        let profile = DesktopSnapshot::read(root)?.profile;
+        let code = serde_json::to_value(country)?;
+        set_country(root, &profile, code.as_str().unwrap_or("auto"), "null")
+    };
+    let country = ready
+        .country
+        .filter(|country| country.is_real())
+        .map(|country| {
+            choose(country)
+                .map(|_| String::new())
+                .map_err(|error| format!("Страна выхода из ссылки не выбрана: {error}\n"))
+        });
+    let profile = ready
+        .profile
+        .map(|wanted| match DesktopSnapshot::read(root) {
+            Ok(now) if now.profile == wanted.name() => Ok(String::new()),
+            _ => Err("Режим из ссылки не загрузился, его можно выбрать в настройках\n".to_owned()),
+        });
+    let author = ready.follow.as_ref().map(|author| {
+        follow(root, author)
+            .map(|()| String::new())
+            .map_err(|error| format!("Подписка на правила из ссылки не включена: {error}\n"))
+    });
+    [profile, country, author]
+        .into_iter()
+        .flatten()
+        .filter_map(|done| done.err())
+        .collect()
+}
+
+/// What the person must know when the author from the link gave no rules.
+fn awaited(root: &Path, ready: &ReadySettings) -> String {
+    ready
+        .follow
+        .as_ref()
+        .and_then(|_| following_status(root).ok())
+        .map(|now| not_yet(&now))
+        .unwrap_or_default()
+}
+/// A person whom nobody followed for them has been told so by `finish`.
+fn not_yet(now: &Value) -> String {
+    if now["author"].is_null() {
+        return String::new();
+    }
+    match now["error"].as_str() {
+        Some(reason) => {
+            format!("Правила автора из ссылки пока не пришли: {reason}. BezVPN попробует снова\n")
+        }
+        None if now["receivedAtMs"].is_null() => {
+            "Правила автора из ссылки пока не пришли. BezVPN попробует снова\n".into()
+        }
+        None if now["active"] != true => "Автор из ссылки сейчас не делится правилами\n".into(),
+        None => String::new(),
+    }
 }
 
 /// Everything about the old account returns when the new one does not load.
@@ -217,7 +307,22 @@ mod tests {
         Account {
             origin: "https://vpn.example".into(),
             token: "a-new-key".into(),
+            settings: ReadySettings::default(),
         }
+    }
+
+    #[test]
+    fn rules_of_the_author_that_did_not_come_are_told() {
+        let told = |received: Value, active: bool, error: Value| {
+            not_yet(
+                &json!({"author":"K7QM4TXD9R2H","receivedAtMs":received,"active":active,"error":error}),
+            )
+        };
+        assert_eq!(told(json!(1), true, Value::Null), "");
+        assert!(told(Value::Null, false, json!("сайт не ответил")).contains("сайт не ответил"));
+        assert!(told(Value::Null, false, Value::Null).contains("пока не пришли"));
+        assert!(told(json!(1), false, Value::Null).contains("не делится"));
+        assert_eq!(not_yet(&json!({"author":null})), "");
     }
 
     #[test]
@@ -256,6 +361,32 @@ mod tests {
         ] {
             assert_eq!(text(&root.join(name)).unwrap(), before, "{name}");
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn settings_of_a_link_never_cost_the_connection() {
+        let ready = ReadySettings::offered(&json!({"settings":{"profile":"all"}}));
+        let load = |broken: &'static str| {
+            move |profile: &str| -> Result<String> {
+                if profile == broken {
+                    Err("no servers".into())
+                } else {
+                    Ok(profile.to_owned())
+                }
+            }
+        };
+        assert_eq!(in_profile(&ready, "smart", load("none")).unwrap(), "all");
+        assert_eq!(in_profile(&ready, "smart", load("all")).unwrap(), "smart");
+        assert_eq!(
+            in_profile(&ReadySettings::default(), "ru", load("none")).unwrap(),
+            "ru"
+        );
+        let root = fixture();
+        let country = ReadySettings::offered(&json!({"settings":{"country":"de"}}));
+        assert!(finish(&root, &country).contains("Страна выхода"));
+        assert_eq!(finish(&root, &ReadySettings::default()), "");
+        assert!(finish(&root, &ready).contains("Режим"));
         fs::remove_dir_all(root).unwrap();
     }
 

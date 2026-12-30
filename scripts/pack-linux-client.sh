@@ -26,6 +26,7 @@ BezVPN для Linux
 Сразу со своей подпиской: ./setup 'https://адрес-подписки'
 Страница управления:     http://127.0.0.1:28110/
 В терминале:             bezvpn on, bezvpn off, bezvpn status
+Всё о командах:          bezvpn help full        (и для ИИ-агентов)
 Удалить:                 bezvpn remove          (настройки останутся)
                          bezvpn remove --settings
 
