@@ -1,3 +1,6 @@
+// REMOVE_AFTER(2027-03-30): the Mac client of 1.4 in shell and Python, with the
+// macos-*.ts files it is made of. The client in Rust replaces it. First move
+// macosPackagePostinstall out: scripts/build-desktop-installers.mjs still calls it.
 import { getInfrastructureConfig } from "./infrastructure-config.js";
 import { macosConnectionControlPython, macosConnectionControlShell } from "./macos-connection-control.js";
 import { macosCanaryLatchShell, macosCanaryActivationCheck } from "./macos-canary-latch.js";

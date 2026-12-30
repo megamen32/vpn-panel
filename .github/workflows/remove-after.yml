@@ -1,0 +1,32 @@
+name: Remove after
+
+# Old code carries REMOVE_AFTER(date) and says what replaces it. From the day
+# after the date this turns red: on every pull request, and once a week on main,
+# so that a quiet month does not hide it. See AGENTS.md.
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  marks:
+    name: No code past its date
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Look for marks past their date
+        run: python3 scripts/check_remove_after.py
+
+      - name: Test the check itself
+        if: ${{ !cancelled() }}
+        run: pipx run pytest==9.1.1 -q tests/test_check_remove_after.py

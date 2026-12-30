@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# REMOVE_AFTER(2027-03-30): a one-time move of August 2026, done. Nothing replaces it.
 set -euo pipefail
 
 ROOT=/home/vpnuser/apps/vpn-panel

@@ -1,3 +1,5 @@
+// REMOVE_AFTER(2027-03-30): the pages of the panel on Node, and every file in src/
+// that only they and their tests use. rust/bez-panel-server serves the panel now.
 import { smartDnsDeliveryHtml } from "./smart-dns-delivery-view.js";
 import type { HaosPolicyDeliveryStatus } from "./haos-policy-sync.js";
 import { desktopInstallSection } from "./bez-desktop-install-ui.js";
