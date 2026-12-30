@@ -68,18 +68,21 @@ function Get-InstallerAppRoot([string]$App) {
 # Every process of the installed client, by PID and by the program it runs.
 function Get-InstallerOwnedProcesses([string]$App) {
   $root=Get-InstallerAppRoot $App
-  return @(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and [IO.Path]::GetFullPath($_.ExecutablePath).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {[pscustomobject]@{pid=[int]$_.ProcessId;executable=[string]$_.ExecutablePath}})
+  return @(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -and [IO.Path]::GetFullPath($_.ExecutablePath).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {[pscustomobject]@{pid=[int]$_.ProcessId;executable=[string]$_.ExecutablePath;created=$_.CreationDate}})
 }
 # Stop the processes of the installed client and wait until they are really
-# gone. A program that is not ours is never touched, and the ones that survive
-# are returned, so the caller keeps the network isolation instead of claiming
-# that the machine is clean.
-function Stop-InstallerOwnedProcesses([string]$App,[object[]]$Processes,[scriptblock]$Stop,[scriptblock]$Alive,[int]$Seconds=20) {
+# gone. The live identity of every program is proven again before the stop, so
+# a pid that Windows gave to a stranger in the meantime is never touched. A
+# program that is not ours is never stopped, and the ones that survive are
+# returned, so the caller keeps the network isolation instead of claiming that
+# the machine is clean.
+function Stop-InstallerOwnedProcesses([string]$App,[object[]]$Processes,[scriptblock]$Stop,[scriptblock]$Alive,[scriptblock]$Verify,[int]$Seconds=20) {
   $root=Get-InstallerAppRoot $App
   foreach($process in @($Processes)){
    if(-not $process.executable){continue}
    $program=[IO.Path]::GetFullPath([string]$process.executable)
    if(-not $program.StartsWith($root,[StringComparison]::OrdinalIgnoreCase)){continue}
+   if(-not (& $Verify $process)){continue}
    & $Stop ([int]$process.pid)
   }
   $deadline=[DateTime]::UtcNow.AddSeconds($Seconds)
@@ -89,8 +92,20 @@ function Stop-InstallerOwnedProcesses([string]$App,[object[]]$Processes,[scriptb
    Start-Sleep -Milliseconds 250
   }while([DateTime]::UtcNow -lt $deadline)
   $remaining=@(& $Alive)
-  $survivors=@(foreach($process in @($Processes)){if($remaining -contains [int]$process.pid){(''+$process.pid+' '+$process.executable)}})
+  # Every program that is still alive is named, also one that the first look
+  # did not see, so the caller never mistakes a leftover for a clean stop.
+  $survivors=@(foreach($processId in $remaining){
+   $known=@(@($Processes)|Where-Object {[int]$_.pid -eq [int]$processId})
+   if($known){(''+$processId+' '+$known[0].executable)}else{(''+$processId+' not in the initial snapshot')}
+  })
   return $survivors
+}
+# The identity of a live process is compared with the snapshot by its program
+# and by the moment it started, so a reused pid never passes for one of ours.
+function Test-InstallerOwnedProcessIdentity {
+  param($Owned)
+  $live=Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$Owned.pid)" -ErrorAction SilentlyContinue
+  return [bool]($live -and $live.ExecutablePath -and [IO.Path]::GetFullPath([string]$live.ExecutablePath) -ieq [IO.Path]::GetFullPath([string]$Owned.executable) -and $Owned.created -and $live.CreationDate -eq [DateTime]$Owned.created)
 }
 # The network of the machine before the smoke: the hosts file, the proxy and
 # the start with Windows.
@@ -461,12 +476,14 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
      }
     }
    }
+  }catch{$errors.Add('Managed runtime cleanup: '+$_.Exception.Message)}
+  try {
    # A program of the client that the managed stop did not reach is stopped by
    # its own identity, and its exit is confirmed before the machine is called
    # clean.
    Write-SmokePhase 'installer-cleanup-processes-begin'
    $ownedProcesses=@(Get-InstallerOwnedProcesses $App)
-   $survivors=@(Stop-InstallerOwnedProcesses $App $ownedProcesses {param($processId) Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue} { @(Get-InstallerOwnedProcesses $App|ForEach-Object {$_.pid}) })
+   $survivors=@(Stop-InstallerOwnedProcesses $App $ownedProcesses {param($processId) Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue} { @(Get-InstallerOwnedProcesses $App|ForEach-Object {$_.pid}) } {param($owned) Test-InstallerOwnedProcessIdentity -Owned $owned})
    Write-SmokePhase 'installer-cleanup-processes-end'
    $result.ownedProcessSurvivors=$survivors
    if($survivors.Count){

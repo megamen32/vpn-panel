@@ -272,8 +272,9 @@ try {
  Assert-Settings $before (Get-SettingsHashes $app $preservedNames)
 } catch {$failures.Add($_.Exception.Message)} finally {
  Write-SmokePhase 'cleanup-begin'
+ $left=@()
+ $clientsStopped=$false
  try {
-  $left=@()
   if(Test-Path -LiteralPath (Join-Path $app 'runtime')){
    [void](Invoke-Bounded -File $bez -Arguments @('runtime','stop') -Seconds 20)
    foreach($job in @(Get-ChildItem -LiteralPath (Join-Path $app 'runtime-jobs') -Filter '*.json' -ErrorAction SilentlyContinue)){
@@ -282,18 +283,24 @@ try {
     if($running -and $running.Path -and [IO.Path]::GetFullPath($running.Path) -ieq [IO.Path]::GetFullPath($record.executable)){$left+=$record.pid}
    }
   }
-  # A program of the client that the managed stop did not reach is stopped by
-  # its own identity, and its exit is confirmed.
+ } catch {$failures.Add('Managed runtime cleanup: '+$_.Exception.Message)}
+ # A program of the client that the managed stop did not reach is stopped by
+ # its own identity, and its exit is confirmed.
+ try {
   $ownedProcesses=@(Get-InstallerOwnedProcesses $app)
-  $survivors=@(Stop-InstallerOwnedProcesses $app $ownedProcesses {param($processId) Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue} { @(Get-InstallerOwnedProcesses $app|ForEach-Object {$_.pid}) })
+  $survivors=@(Stop-InstallerOwnedProcesses $app $ownedProcesses {param($processId) Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue} { @(Get-InstallerOwnedProcesses $app|ForEach-Object {$_.pid}) } {param($owned) Test-InstallerOwnedProcessIdentity -Owned $owned})
   if($left.Count){$failures.Add('Owned desktop processes survived runtime stop: '+($left -join ', '))}
   Assert-True ($survivors.Count -eq 0) ('Owned desktop processes survived the cleanup: '+($survivors -join '; '))
+  $report.ownedProcessSurvivors=$survivors
   $report.ownedProcessesStopped=$true
+  # The network is only given back once no program of the client is alive any
+  # more, so a leftover can never wake up on a machine without its isolation.
+  $clientsStopped=$true
  } catch {$failures.Add('Cleanup: '+$_.Exception.Message)}
  try {
   # The network of this machine is given back exactly as it was, also when a
-  # step of the smoke failed.
-  if($networkSnapshot){Restore-InstallerNetworkSnapshot $networkSnapshot $hostsPath {param($saved) Restore-InstallerRegistryValue $saved}}
+  # step of the smoke failed, but only while no client is running any more.
+  if($networkSnapshot){Restore-InstallerNetworkSnapshot $networkSnapshot $hostsPath {param($saved) Restore-InstallerRegistryValue $saved} $clientsStopped}
  } catch {$failures.Add('Network restore: '+$_.Exception.Message)}
  try {
   if($initialNetwork){

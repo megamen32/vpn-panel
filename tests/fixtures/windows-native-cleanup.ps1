@@ -24,25 +24,43 @@ $stranger=[pscustomobject]@{pid=4102;executable=(Join-Path $Temporary 'elsewhere
 $stopped=[Collections.Generic.List[int]]::new()
 $script:running=@{4101=$true}
 $stop={param($processId) $script:stopped.Add([int]$processId);$script:running.Remove([int]$processId)}
+$verify={param($owned) $script:running.ContainsKey([int]$owned.pid)}
 $list={ @($script:running.Keys) }
-$survivors=@(Stop-InstallerOwnedProcesses $app @($ours,$stranger) $stop $list 2)
+$survivors=@(Stop-InstallerOwnedProcesses $app @($ours,$stranger) $stop $list $verify 2)
 Assert-True ($survivors.Count -eq 0) 'A stopped program of the client was reported as alive'
 Assert-True ($script:stopped.Contains(4101)) 'The program of the client was not stopped'
 Assert-True (-not $script:stopped.Contains(4102)) 'A program of another program was stopped'
 
+# A pid that Windows gave to a stranger in the meantime is never stopped: the
+# live identity of the program is proven again before the stop.
+$reused=[pscustomobject]@{pid=8101;executable=(Join-Path $app 'runtime/bez.exe')}
+$stopped=[Collections.Generic.List[int]]::new()
+$script:running=@{}
+$verify={param($owned) $script:running.ContainsKey([int]$owned.pid)}
+$list={ @() }
+$survivors=@(Stop-InstallerOwnedProcesses $app @($reused) $stop $list $verify 1)
+Assert-True ($stopped.Count -eq 0) 'A pid that no longer belongs to the client was stopped'
+Assert-True ($survivors.Count -eq 0) 'A program that ended was reported as alive'
+
 # The cleanup waits until the program is really gone.
-$polls=0
+$stopped=[Collections.Generic.List[int]]::new()
 $script:polls=0
 $stop={param($processId) }
+$verify={param($owned) $true}
 $list={ $script:polls++; if($script:polls -lt 3){return @(5101)};return @() }
-$survivors=@(Stop-InstallerOwnedProcesses $app @([pscustomobject]@{pid=5101;executable=(Join-Path $app 'runtime/bez.exe')}) $stop $list 3)
+$survivors=@(Stop-InstallerOwnedProcesses $app @([pscustomobject]@{pid=5101;executable=(Join-Path $app 'runtime/bez.exe')}) $stop $list $verify 3)
 Assert-True ($survivors.Count -eq 0) 'A program that ended was reported as alive'
 Assert-True ($script:polls -ge 3) 'The cleanup did not wait for the program to end'
 
 # A program that survives the stop is named, so the caller keeps the isolation.
-$survivors=@(Stop-InstallerOwnedProcesses $app @([pscustomobject]@{pid=6101;executable=(Join-Path $app 'runtime/bez.exe')}) $stop { @([int]6101) } 1)
-Assert-True ($survivors.Count -eq 1) 'A program that survived the cleanup was not reported'
+# A program that starts later and was never in the snapshot is named too.
+$stop={param($processId) }
+$verify={param($owned) $true}
+$list={ @(6101,6199) }
+$survivors=@(Stop-InstallerOwnedProcesses $app @([pscustomobject]@{pid=6101;executable=(Join-Path $app 'runtime/bez.exe')}) $stop $list $verify 1)
+Assert-True ($survivors.Count -eq 2) 'Not every program that survived the cleanup was reported'
 Assert-True ($survivors[0].StartsWith('6101 ')) 'The program that survived was not named by its pid and program'
+Assert-True ($survivors[1].StartsWith('6199 not in the initial snapshot')) 'A program outside the snapshot was not named as a stranger'
 
 # The network of the machine is given back exactly as it was.
 $hosts=Join-Path $Temporary 'hosts'
@@ -66,4 +84,4 @@ $restored=Restore-InstallerNetworkSnapshot $snapshot $hosts $restoreValue $false
 Assert-True ($restored -eq $false) 'The isolation was given back while a client was running'
 Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($hosts)) -ceq [Convert]::ToBase64String($changed)) 'The hosts file was changed while a client was running'
 Assert-True ($script:given.Count -eq 0) 'The proxy was changed while a client was running'
-@{schema='bez.windows.native.cleanup.acceptance.v1';ownedProcessStopped=$true;strangerUntouched=$true;exitConfirmed=$true;survivorNamed=$true;networkGivenBack=$true;isolationKept=$true}|ConvertTo-Json -Compress
+@{schema='bez.windows.native.cleanup.acceptance.v1';ownedProcessStopped=$true;strangerUntouched=$true;reusedPidUntouched=$true;exitConfirmed=$true;survivorNamed=$true;straySurvivorNamed=$true;networkGivenBack=$true;isolationKept=$true}|ConvertTo-Json -Compress

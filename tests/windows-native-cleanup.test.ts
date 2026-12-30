@@ -16,7 +16,7 @@ test("Windows native cleanup stops the programs of the client and gives the netw
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const evidence = JSON.parse(result.stdout.trim());
     assert.equal(evidence.schema, "bez.windows.native.cleanup.acceptance.v1");
-    for (const field of ["ownedProcessStopped", "strangerUntouched", "exitConfirmed", "survivorNamed", "networkGivenBack", "isolationKept"]) {
+    for (const field of ["ownedProcessStopped", "strangerUntouched", "reusedPidUntouched", "exitConfirmed", "survivorNamed", "straySurvivorNamed", "networkGivenBack", "isolationKept"]) {
       assert.equal(evidence[field], true, field);
     }
   } finally { await rm(temporary, {recursive: true, force: true}); }
