@@ -10,15 +10,22 @@
 //! (site(ip, host, port) for Sites). Never cache misses or recycle slots.
 //! Keep the literal DOH address outside the tunnel. Port zero selects ephemeral.
 use super::Result;
-use bez_core::policy::smart_dns::native::DOH;
-use bez_platform::adapters::macos_xray::SmartSlots;
+use bez_core::policy::smart_dns::native::upstream_reply;
+use bez_platform::adapters::macos_xray::{Answer, SmartSlots};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::{fs::OpenOptionsExt, net::UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+use upstream::Upstream;
+
+#[path = "upstream.rs"]
+mod upstream;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,14 +36,34 @@ struct Config {
     routes: PathBuf,
 }
 
-struct Server {
+/// What the listener and the workers share.
+struct Shared {
     device: Option<String>,
     config: Config,
-    slots: SmartSlots,
+    slots: Mutex<SmartSlots>,
     udp: UdpSocket,
-    tcp: TcpListener,
+    /// The saved addresses may differ from the ones in memory: start again.
+    broken: Mutex<Option<String>>,
     _lock: File,
 }
+
+struct Server {
+    shared: Arc<Shared>,
+    tcp: TcpListener,
+    queue: SyncSender<Job>,
+}
+
+/// Work that may wait for the network or for a slow client.
+enum Job {
+    Ask(Vec<u8>, SocketAddr, Instant),
+    Stream(TcpStream, Instant),
+}
+
+/// Questions asked outside at the same time. Each worker keeps one connection.
+const WORKERS: usize = 16;
+const QUEUE: usize = 1024;
+/// The system asks again after this time, an older question helps nobody.
+const STALE: Duration = Duration::from_secs(5);
 
 fn err(e: io::Error) -> String {
     e.to_string()
@@ -126,127 +153,139 @@ impl Server {
             install(&config, device.as_deref(), &route)?;
         }
         let (udp, tcp) = bind_pair(config.port).map_err(err)?;
-        Ok(Self {
+        let shared = Arc::new(Shared {
             device,
             config,
-            slots,
+            slots: Mutex::new(slots),
             udp,
-            tcp,
+            broken: Mutex::new(None),
             _lock: lock,
+        });
+        Ok(Self {
+            queue: workers(&shared),
+            shared,
+            tcp,
         })
     }
 
-    fn step(&mut self, forward: impl FnOnce(&[u8]) -> Result<Vec<u8>>) -> Result<()> {
-        let mut fds = [self.udp.as_raw_fd(), self.tcp.as_raw_fd()].map(|fd| libc::pollfd {
+    /// Answers from the rules leave at once, whatever the network does.
+    fn step(&self) -> Result<()> {
+        if let Some(error) = lock(&self.shared.broken).take() {
+            return Err(error);
+        }
+        let mut fds = [self.shared.udp.as_raw_fd(), self.tcp.as_raw_fd()].map(|fd| libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         });
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, 500) } < 0 {
             return Err(err(io::Error::last_os_error()));
         }
-        let mut disk_error = None;
-        let commit = |data: &str, route: &str| {
-            install(&self.config, self.device.as_deref(), route)?;
-            persist(&self.config.snapshot, data).map_err(|e| {
-                disk_error = Some(err(e));
-                "snapshot failed".to_owned()
-            })
-        };
-        let result = if fds[0].revents & libc::POLLIN != 0 {
-            self.slots.udp_once(&self.udp, commit, forward)
-        } else {
-            let mut stream = self.tcp.accept().map_err(err)?.0;
-            stream.set_read_timeout(TIMEOUT).map_err(err)?;
-            stream.set_write_timeout(TIMEOUT).map_err(err)?;
-            self.slots.tcp_once(&mut stream, commit, forward)
-        };
-        // Restart from disk if rename succeeded but the directory sync failed.
-        if let Some(error) = disk_error {
-            return Err(error);
+        if fds[0].revents & libc::POLLIN != 0 {
+            note(self.datagram());
         }
-        if result.is_err() {
-            eprintln!("Smart DNS request rejected");
+        if fds[1].revents & libc::POLLIN != 0 {
+            let stream = self.tcp.accept().map_err(err)?.0;
+            self.hand_over(Job::Stream(stream, Instant::now()));
         }
         Ok(())
     }
+
+    fn datagram(&self) -> Result<()> {
+        let mut packet = vec![0; 65535];
+        let (n, peer) = self.shared.udp.recv_from(&mut packet).map_err(err)?;
+        if !peer.ip().is_loopback() {
+            return Err("non-local DNS request".into());
+        }
+        match self.shared.decide(&packet[..n], false)? {
+            Answer::Ready(reply) => self.shared.udp.send_to(&reply, peer).map_err(err)?,
+            Answer::Ask(raw) => {
+                self.hand_over(Job::Ask(raw, peer, Instant::now()));
+                0
+            }
+        };
+        Ok(())
+    }
+
+    /// A full queue drops the question: the client repeats it.
+    fn hand_over(&self, job: Job) {
+        let _ = self.queue.try_send(job);
+    }
 }
 
-// Use the OS HTTPS library in-process. A fresh easy handle keeps certificate
-// and hostname verification enabled and redirect following disabled.
-fn doh(raw: &[u8]) -> Result<Vec<u8>> {
-    use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
-    type Handle = *mut c_void;
-    #[cfg_attr(
-        target_os = "linux",
-        link(name = "libcurl.so.4", kind = "dylib", modifiers = "+verbatim")
-    )]
-    #[cfg_attr(not(target_os = "linux"), link(name = "curl"))]
-    unsafe extern "C" {
-        fn curl_easy_init() -> Handle;
-        fn curl_easy_cleanup(h: Handle);
-        fn curl_easy_setopt(h: Handle, opt: c_int, ...) -> c_int;
-        fn curl_easy_getinfo(h: Handle, key: c_int, ...) -> c_int;
-        fn curl_easy_perform(h: Handle) -> c_int;
-        fn curl_slist_append(list: Handle, value: *const c_char) -> Handle;
-        fn curl_slist_free_all(list: Handle);
+impl Shared {
+    fn decide(&self, query: &[u8], tcp: bool) -> Result<Answer> {
+        // One lock from the choice of an address to its record on the disk.
+        lock(&self.slots).decide(query, tcp, |data, route| {
+            install(&self.config, self.device.as_deref(), route)?;
+            persist(&self.config.snapshot, data).map_err(|e| {
+                // The rename may have succeeded although the directory sync failed.
+                *lock(&self.broken) = Some(err(e));
+                "snapshot failed".to_owned()
+            })
+        })
     }
-    extern "C" fn receive(p: *const u8, size: usize, count: usize, ctx: Handle) -> usize {
-        let n = size.saturating_mul(count);
-        let bytes = unsafe { &mut *ctx.cast::<Vec<u8>>() };
-        if n == 0 || n > 65535 - bytes.len() {
-            return 0;
+
+    fn work(&self, job: Job, upstream: &mut Upstream) -> Result<()> {
+        match job {
+            Job::Ask(_, _, at) | Job::Stream(_, at) if at.elapsed() > STALE => Ok(()),
+            Job::Ask(raw, peer, _) => {
+                let reply = upstream_reply(&raw, &upstream.ask(&raw)?, false)?;
+                self.udp.send_to(&reply, peer).map(drop).map_err(err)
+            }
+            Job::Stream(mut stream, _) => {
+                let query = read_frame(&mut stream).map_err(err)?;
+                let reply = match self.decide(&query, true)? {
+                    Answer::Ready(reply) => reply,
+                    Answer::Ask(raw) => upstream_reply(&raw, &upstream.ask(&raw)?, true)?,
+                };
+                stream.write_all(&reply).map_err(err)
+            }
         }
-        bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(p, n) });
-        n
     }
-    let (ip, host) = DOH;
-    let url = CString::new(format!("https://{host}/dns-query")).unwrap();
-    #[cfg(test)]
-    let url = std::env::var("BEZ_DNS_TEST_PORT")
-        .ok()
-        .map(|port| CString::new(format!("http://127.0.0.1:{port}/dns-query")).unwrap())
-        .unwrap_or(url);
-    let entry = CString::new(format!("{host}:443:{ip}")).unwrap();
-    let mut bytes = Vec::<u8>::new();
-    // All borrowed buffers and lists outlive synchronous perform and cleanup.
-    unsafe {
-        let h = curl_easy_init();
-        if h.is_null() {
-            return Err("HTTPS initialization failed".into());
-        }
-        let resolve = curl_slist_append(std::ptr::null_mut(), entry.as_ptr());
-        let content = curl_slist_append(
-            std::ptr::null_mut(),
-            c"Content-Type: application/dns-message".as_ptr(),
-        );
-        let headers = if content.is_null() {
-            content
-        } else {
-            curl_slist_append(content, c"Accept: application/dns-message".as_ptr())
-        };
-        let mut status: c_long = 0;
-        let mut media: *const c_char = std::ptr::null();
-        let ok = !resolve.is_null() && !headers.is_null()
-            && curl_easy_setopt(h,10002,url.as_ptr())==0 // URL
-            && curl_easy_setopt(h,10004,c"".as_ptr())==0 // disable environment proxies
-            && curl_easy_setopt(h,10203,resolve)==0 // RESOLVE
-            && curl_easy_setopt(h,13,4 as c_long)==0 // TIMEOUT
-            && curl_easy_setopt(h,10023,headers)==0 // HTTPHEADER
-            && curl_easy_setopt(h,60,raw.len() as c_long)==0 // POSTFIELDSIZE
-            && curl_easy_setopt(h,10015,raw.as_ptr())==0 // POSTFIELDS
-            && curl_easy_setopt(h,10001,&mut bytes as *mut Vec<u8>)==0 // WRITEDATA
-            && curl_easy_setopt(h,20011,receive as extern "C" fn(_,_,_,_)->_)==0
-            && curl_easy_perform(h)==0
-            && curl_easy_getinfo(h,0x200002,&mut status)==0 && status==200
-            && curl_easy_getinfo(h,0x100012,&mut media)==0 && !media.is_null()
-            && CStr::from_ptr(media).to_bytes().eq_ignore_ascii_case(b"application/dns-message");
-        curl_easy_cleanup(h);
-        curl_slist_free_all(resolve);
-        curl_slist_free_all(if headers.is_null() { content } else { headers });
-        ok.then_some(bytes)
-            .ok_or_else(|| "direct DoH failed".into())
+}
+
+fn workers(shared: &Arc<Shared>) -> SyncSender<Job> {
+    let (queue, jobs) = sync_channel(QUEUE);
+    let jobs = Arc::new(Mutex::new(jobs));
+    for _ in 0..WORKERS {
+        let (shared, jobs) = (shared.clone(), jobs.clone());
+        thread::spawn(move || {
+            let mut upstream = Upstream::default();
+            loop {
+                let job = lock(&jobs).recv();
+                match job {
+                    Ok(job) => note(shared.work(job, &mut upstream)),
+                    Err(_) => return,
+                }
+            }
+        });
     }
+    queue
+}
+
+fn read_frame(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+    if !stream.peer_addr()?.ip().is_loopback() {
+        return Err(io::Error::other("non-local DNS request"));
+    }
+    stream.set_read_timeout(TIMEOUT)?;
+    stream.set_write_timeout(TIMEOUT)?;
+    let mut length = [0; 2];
+    stream.read_exact(&mut length)?;
+    let mut packet = vec![0; 2 + u16::from_be_bytes(length) as usize];
+    packet[..2].copy_from_slice(&length);
+    stream.read_exact(&mut packet[2..])?;
+    Ok(packet)
+}
+
+fn note(result: Result<()>) {
+    if result.is_err() {
+        eprintln!("Smart DNS request rejected");
+    }
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn install(config: &Config, device: Option<&str>, route: &str) -> Result<()> {
@@ -256,123 +295,19 @@ fn install(config: &Config, device: Option<&str>, route: &str) -> Result<()> {
     }
 }
 pub(super) fn native(input: String, name: &str) -> Result<i32> {
-    let mut daemon = Server::open(input.as_bytes(), Some(name.into()))?;
+    let daemon = Server::open(input.as_bytes(), Some(name.into()))?;
     loop {
-        daemon.step(doh)?;
+        daemon.step()?;
     }
 }
 pub(super) fn serve(input: impl Read) -> Result<i32> {
-    let mut daemon = Server::open(input, None)?;
-    println!("{}", daemon.udp.local_addr().map_err(err)?);
+    let daemon = Server::open(input, None)?;
+    println!("{}", daemon.shared.udp.local_addr().map_err(err)?);
     loop {
-        daemon.step(doh)?;
+        daemon.step()?;
     }
 }
 
 #[cfg(test)]
-#[test]
-fn daemon_loopback() {
-    use std::process::{Command, Stdio};
-    if std::env::var_os("BEZ_DNS_TEST_PORT").is_some() {
-        super::execute(&["serve".into()]).unwrap();
-        return;
-    }
-    use std::io::{BufRead, BufReader};
-    use std::net::TcpStream;
-    use std::os::unix::net::UnixListener;
-    let dir = std::env::temp_dir().join(format!("dns-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let routes = dir.join("routes");
-    let listener = UnixListener::bind(&routes).unwrap();
-    let snapshot = dir.join("slots");
-    let query = b"\x01\x02\x01\0\0\x01\0\0\0\0\0\0\x04site\x07chatgpt\x03com\0\0\x01\0\x01";
-    let mut direct = *query;
-    direct[18] = b'b';
-    let adapter = std::thread::spawn(move || {
-        for ok in [false, true, true] {
-            let mut stream = listener.accept().unwrap().0;
-            let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
-            assert_eq!(line, "198.18.0.1/32\n");
-            stream
-                .write_all(if ok { b"OK\n" } else { b"NO\n" })
-                .unwrap();
-        }
-    });
-    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = upstream.local_addr().unwrap().port();
-    let fixture = std::thread::spawn(move || {
-        let mut peer = BufReader::new(upstream.accept().unwrap().0);
-        let mut line = String::new();
-        peer.read_line(&mut line).unwrap();
-        assert!(line.starts_with("POST /dns-query "));
-        while line != "\r\n" {
-            line.clear();
-            assert!(peer.read_line(&mut line).unwrap() > 0);
-        }
-        let mut reply = *query;
-        peer.read_exact(&mut reply).unwrap();
-        assert_eq!(reply, direct);
-        reply[2] = 0x81;
-        reply[3] = 0x80;
-        write!(peer.get_mut(),"HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\n\r\n",reply.len()).unwrap();
-        peer.get_mut().write_all(&reply).unwrap();
-    });
-    for first in [true, false] {
-        let config = serde_json::json!({"port":0,"snapshot":snapshot,"routes":routes,"policy":{"rules":[["proxy",["chatgpt.com"],[]]]}});
-        let mut worker = Command::new(std::env::current_exe().unwrap())
-            .args(["daemon_loopback", "--nocapture"])
-            .env("BEZ_DNS_TEST_PORT", port.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        worker
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(config.to_string().as_bytes())
-            .unwrap();
-        let addr = BufReader::new(worker.stdout.take().unwrap())
-            .lines()
-            .find_map(|line| line.unwrap().parse::<std::net::SocketAddr>().ok())
-            .unwrap();
-        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
-        udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut buf = [0; 512];
-        if first {
-            udp.send_to(b"bad", addr).unwrap();
-            let mut tcp = TcpStream::connect(addr).unwrap();
-            tcp.write_all(&[&[0, query.len() as u8][..], query].concat())
-                .unwrap();
-            assert_eq!(tcp.read(&mut buf).unwrap(), 0);
-            assert!(!snapshot.exists());
-            udp.send_to(&direct, addr).unwrap();
-            assert_eq!(udp.recv(&mut buf).unwrap(), direct.len());
-            udp.send_to(query, addr).unwrap();
-            let n = udp.recv(&mut buf).unwrap();
-            assert_eq!(&buf[n - 4..n], &[198, 18, 0, 1]);
-        }
-        let mut tcp = TcpStream::connect(addr).unwrap();
-        udp.send_to(query, addr).unwrap();
-        tcp.write_all(&[&[0, query.len() as u8][..], query].concat())
-            .unwrap();
-        tcp.read_exact(&mut buf[..2]).unwrap();
-        let n = u16::from_be_bytes([buf[0], buf[1]]) as usize;
-        tcp.read_exact(&mut buf[..n]).unwrap();
-        assert_eq!(&buf[n - 4..n], &[198, 18, 0, 1]);
-        let n = udp.recv(&mut buf).unwrap();
-        assert_eq!(&buf[n - 4..n], &[198, 18, 0, 1]);
-        worker.kill().unwrap();
-        worker.wait().unwrap();
-        let slots =
-            SmartSlots::new(&config["policy"], &fs::read_to_string(&snapshot).unwrap()).unwrap();
-        assert_eq!(
-            slots.destination([198, 18, 0, 1].into()).unwrap(),
-            "site.chatgpt.com"
-        );
-    }
-    fixture.join().unwrap();
-    adapter.join().unwrap();
-    fs::remove_dir_all(dir).unwrap();
-}
+#[path = "server_tests.rs"]
+mod tests;
