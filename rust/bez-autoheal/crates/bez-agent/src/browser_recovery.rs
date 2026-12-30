@@ -10,6 +10,8 @@ use std::path::Path;
 pub(crate) const HOST_NAME: &str = "com.bezrabotnyi.bez.recovery";
 pub(crate) const ORIGIN: &str = "chrome-extension://pdhmbckigbfbpjehgcakfnkglfdjplbj/";
 const MAX_SITES: usize = 64;
+/// Each of them is asked over the network.
+const MAX_STALLED: usize = 8;
 const MAX_FRAME: usize = 64 * 1024;
 const MANAGED_DESCRIPTION: &str = "Bez Smart browser recovery (managed by bez browser install)";
 
@@ -33,11 +35,20 @@ pub(crate) enum Action {
         hosts: Vec<SiteHost>,
         choice: Option<SiteChoice>,
     },
+    /// Names that did not answer the page: which of them would the VPN open?
+    Stalled(Vec<StalledName>),
     /// The extension is here; nothing is asked.
     Hello {
         version: String,
         site_access: bool,
     },
+}
+
+/// A name that the browser waited for in vain, and how long ago.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StalledName {
+    pub(crate) host: SiteHost,
+    pub(crate) ages_ms: Vec<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Deserialize)]
@@ -383,6 +394,25 @@ fn parse_hosts(value: &Value) -> Option<Vec<SiteHost>> {
         .collect()
 }
 
+fn parse_stalled(value: &Value) -> Option<Vec<StalledName>> {
+    let rows = value.as_array()?;
+    if !(1..=MAX_STALLED).contains(&rows.len()) {
+        return None;
+    }
+    rows.iter()
+        .map(|row| {
+            let ages = row["agesMs"].as_array()?;
+            if row.as_object()?.len() != 2 || !(1..=MAX_STALLED).contains(&ages.len()) {
+                return None;
+            }
+            Some(StalledName {
+                host: SiteHost::parse(&public_hostname(row["host"].as_str()?)?).ok()?,
+                ages_ms: ages.iter().map(Value::as_u64).collect::<Option<_>>()?,
+            })
+        })
+        .collect()
+}
+
 fn safe_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 96
@@ -441,6 +471,7 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
         || object.contains_key("voice") != (value["op"] == "voice")
         || (object.contains_key("choice") && value["op"] != "site" && value["op"] != "sites")
         || object.contains_key("hosts") != (value["op"] == "sites")
+        || object.contains_key("stalled") != (value["op"] == "stalled")
         || object.contains_key("extension") != (value["op"] == "hello")
         || object.keys().any(|key| {
             ![
@@ -449,6 +480,7 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
                 "op",
                 "host",
                 "hosts",
+                "stalled",
                 "method",
                 "browserIngress",
                 "extension",
@@ -511,6 +543,9 @@ fn parse_request(bytes: &[u8]) -> Result<Request, InvalidRequest> {
                     })
                     .transpose()?,
             }
+        }
+        Some("stalled") if object.len() == 4 => {
+            Action::Stalled(parse_stalled(&value["stalled"]).ok_or_else(invalid)?)
         }
         Some("repair") if value["method"] == "GET" => Action::Repair {
             host: value["host"]
