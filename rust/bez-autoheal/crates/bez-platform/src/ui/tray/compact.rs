@@ -336,7 +336,7 @@ fn modes(snapshot: &DesktopTraySnapshot) -> Vec<DesktopMenuNode> {
     let shared = shared(snapshot, "mode").map_or(&[][..], |row| row.children.as_slice());
     note.into_iter()
         .chain(shared.iter().map(|row| DesktopMenuNode {
-            hint: hints::mode(&row.id, snapshot.socks),
+            hint: hints::mode(&row.id, snapshot.socks, snapshot.connection == "off"),
             ..row.clone()
         }))
         .chain(own)
