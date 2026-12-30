@@ -74,17 +74,17 @@ for address, name in (("93.184.0.10", "site"), ("93.184.0.20", "direct"), ("10.5
     start(http.server.ThreadingHTTPServer((address, 80), Page), name)
 country = http.server.ThreadingHTTPServer(("1.1.1.1", 443), Country)
 safe = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); safe.load_cert_chain(here / "world.pem", here / "world.key")
-country.socket = safe.wrap_socket(country.socket, server_side=True)
+country.socket = safe.wrap_socket(country.socket, server_side=True, do_handshake_on_connect=False)
 start(country)
 class Check(Page):
     def do_GET(self):
         self.send_response(204 if self.path == "/generate_204" else 200); self.send_header("Content-Length", "0"); self.end_headers()
     do_HEAD = do_GET
 site = http.server.ThreadingHTTPServer(("93.184.0.10", 443), Page)
-site.socket = safe.wrap_socket(site.socket, server_side=True)
+site.socket = safe.wrap_socket(site.socket, server_side=True, do_handshake_on_connect=False)
 start(site, "site")
 check = http.server.ThreadingHTTPServer(("93.184.0.50", 443), Check)
-check.socket = safe.wrap_socket(check.socket, server_side=True)
+check.socket = safe.wrap_socket(check.socket, server_side=True, do_handshake_on_connect=False)
 start(check)
 class Releases(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args): super().__init__(*args, directory=here / "releases")

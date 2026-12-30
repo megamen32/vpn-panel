@@ -1,0 +1,15 @@
+diff --git a/rust/bez-autoheal/crates/bez-probes/src/lib.rs b/rust/bez-autoheal/crates/bez-probes/src/lib.rs
+index 9aff879..e4699b1 100644
+--- a/rust/bez-autoheal/crates/bez-probes/src/lib.rs
++++ b/rust/bez-autoheal/crates/bez-probes/src/lib.rs
+@@ -108,6 +108,10 @@ impl SocksProbeExecutor {
+         }
+         let mut roots = RootCertStore::empty();
+         roots.extend(TLS_SERVER_ROOTS.iter().cloned());
++        // STAND ONLY: the stand's sites are signed by the stand itself.
++        if let Ok(own) = <tokio_rustls::rustls::pki_types::CertificateDer as tokio_rustls::rustls::pki_types::pem::PemObject>::pem_file_iter("/etc/ssl/certs/ca-certificates.crt") {
++            roots.add_parsable_certificates(own.flatten());
++        }
+         let config = ClientConfig::builder()
+             .with_root_certificates(roots)
+             .with_no_client_auth();
