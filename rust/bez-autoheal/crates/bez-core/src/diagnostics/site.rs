@@ -55,6 +55,15 @@ pub struct Opened {
     pub first_byte_ms: Option<u64>,
 }
 
+/// What is known about a router above that has a VPN of its own.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HomeRouter {
+    /// The engine sends the group to the router now.
+    pub leads: bool,
+    /// Why it does, or why it does not.
+    pub why: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     pub host: String,
@@ -70,6 +79,7 @@ pub struct Facts {
     pub rounds: usize,
     pub empty_rounds: usize,
     pub reason: Option<String>,
+    pub router: HomeRouter,
     /// The group accepts only some countries and no server is admitted now.
     pub closed: bool,
     pub opened: Option<Opened>,
@@ -170,9 +180,12 @@ impl Facts {
     fn through_vpn(&self) -> bool {
         self.running && self.way == Way::Vpn
     }
+    fn by_router(&self) -> bool {
+        self.through_vpn() && self.router.leads
+    }
     /// Only then a comparison of servers is owed at all.
     fn compares(&self) -> bool {
-        self.through_vpn() && self.automatic && self.servers.len() > 1
+        self.through_vpn() && !self.router.leads && self.automatic && self.servers.len() > 1
     }
     fn taken_over(&self) -> bool {
         self.compares()
@@ -323,6 +336,9 @@ fn title(facts: &Facts) -> String {
     } else {
         "пойдёт"
     };
+    if facts.by_router() {
+        return format!("{host} идёт через VPN домашнего роутера");
+    }
     match (facts.way, facts.active().filter(|_| facts.running)) {
         (Way::Vpn, Some(server)) => format!("{host} {will} через VPN, сервер «{}»", server.name),
         (Way::Vpn, None) => format!("{host} {will} через VPN"),
@@ -347,6 +363,10 @@ fn choice(facts: &Facts) -> Option<String> {
     if !facts.through_vpn() || facts.active.is_none() {
         return None;
     }
+    if facts.by_router() {
+        // The router chooses its server itself and does not tell which.
+        return None;
+    }
     Some(if !facts.automatic {
         "Сервер выбрали вы, BezVPN его сам не меняет.".into()
     } else if facts.servers.len() == 1 {
@@ -360,6 +380,18 @@ fn choice(facts: &Facts) -> Option<String> {
             |reason| format!("{}.", reason.trim_end_matches('.')),
         )
     })
+}
+
+/// Silent without a router: most people have none and need not read about it.
+fn router(facts: &Facts) -> Option<String> {
+    let why = facts.router.why.as_deref().filter(|_| facts.through_vpn());
+    match why {
+        Some(why) => Some(format!("{}.", why.trim_end_matches('.'))),
+        None if facts.by_router() => {
+            Some("VPN для этих сайтов держит роутер, сервер выбирает он сам.".into())
+        }
+        None => None,
+    }
 }
 
 fn exit(facts: &Facts) -> Option<String> {
@@ -421,6 +453,7 @@ pub fn diagnose(facts: &Facts) -> Diagnosis {
     let path = [
         ("Правило", Some(rule(facts))),
         ("Почему этот сервер", choice(facts)),
+        ("Домашний роутер", router(facts)),
         ("Выход", exit(facts)),
         ("Ответ сайта", opened(facts)),
         ("Скорость", speed),
@@ -431,7 +464,7 @@ pub fn diagnose(facts: &Facts) -> Diagnosis {
     let mut servers = facts
         .servers
         .iter()
-        .filter(|_| facts.through_vpn())
+        .filter(|_| facts.through_vpn() && !facts.router.leads)
         .map(|server| {
             let active = Some(&server.id) == facts.active.as_ref();
             // An answer that came through another server is not this one's.

@@ -4,11 +4,14 @@ use super::*;
 use bez_core::diagnostics::{
     checks::{checks, Checks},
     lane::check_lane,
-    site::{as_text, diagnose, Author, Facts, Opened, Server, Way},
+    site::{as_text, diagnose, Author, Facts, HomeRouter, Opened, Server, Way},
 };
+use bez_core::policy::home_gateway;
 use bez_platform::policy::site_rules::{site_group_tag, SiteHost, SitePolicy};
 
 const DAY_MS: u64 = 86_400_000;
+/// The word about the router is saved again every five minutes.
+const ROUTER_WORD_MS: u64 = 900_000;
 /// The balancer of a closed group leads here.
 const CLOSED: &str = "bez-egress-block";
 
@@ -36,6 +39,19 @@ fn author(decision: &Value) -> Author {
     } else {
         Author::Default
     }
+}
+/// The engine tells whether the router leads the group. The saved words explain
+/// it only while they are fresh and speak of the same state.
+fn home_router(saved: &Value, group: &str, active: Option<&str>, now: u64) -> HomeRouter {
+    let leads = active == Some(home_gateway::TAG);
+    let row = &saved["groups"][group];
+    let fresh = saved["atUnixMs"]
+        .as_u64()
+        .is_some_and(|at| now.saturating_sub(at) <= ROUTER_WORD_MS);
+    let why = (fresh && (row["carrier"] == "router") == leads)
+        .then(|| row["why"]["text"].as_str().map(str::to_owned))
+        .flatten();
+    HomeRouter { leads, why }
 }
 /// Whether the server of this group is left to the automatic choice.
 fn chosen_automatically(by_groups: bool, picked: &BTreeMap<String, String>, group: &str) -> bool {
@@ -181,7 +197,17 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
     let closed = selected.as_deref() == Some(CLOSED);
     let active = selected.filter(|id| id != CLOSED);
     // The server in use is told by name even if the group no longer lists it.
-    members.extend(active.clone().filter(|id| !members.contains(id)));
+    members.extend(
+        active
+            .clone()
+            .filter(|id| id != home_gateway::TAG && !members.contains(id)),
+    );
+    let router = home_router(
+        &autoheal::home_gateway::last_seen(root),
+        &group,
+        active.as_deref(),
+        egress::now_ms(),
+    );
     let network = crate::web::current_network_context();
     let since = egress::now_ms().saturating_sub(DAY_MS);
     // Without the history there is still the rule, the server and the exit.
@@ -212,6 +238,7 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
     );
     facts.automatic = automatic;
     facts.running = running;
+    facts.router = router;
     (facts.closed, facts.active) = (closed, active);
     if !facts.running {
         return Ok(facts);
@@ -273,6 +300,31 @@ mod tests {
         assert!(!chosen_automatically(true, &picked, "bez-user-claude"));
         assert!(chosen_automatically(true, &picked, "bez-de"));
         assert!(!chosen_automatically(false, &BTreeMap::new(), "bez-de"));
+    }
+
+    #[test]
+    fn words_about_the_router_must_fit_what_the_engine_does() {
+        let saved = |carrier: &str| {
+            json!({"atUnixMs":1_000,
+            "groups":{"bez-de":{"carrier":carrier,"why":{"code":"x","text":"потому"}}}})
+        };
+        let at_router = Some(home_gateway::TAG);
+        let told = |carrier: &str, active, now| home_router(&saved(carrier), "bez-de", active, now);
+        assert_eq!(
+            told("router", at_router, 2_000).why.as_deref(),
+            Some("потому")
+        );
+        assert!(told("own", at_router, 2_000).leads);
+        assert_eq!(told("own", at_router, 2_000).why, None);
+        assert_eq!(
+            told("own", Some("fi"), 2_000).why.as_deref(),
+            Some("потому")
+        );
+        assert_eq!(told("own", Some("fi"), 1_001 + ROUTER_WORD_MS).why, None);
+        assert_eq!(
+            home_router(&Value::Null, "bez-de", Some("fi"), 0),
+            HomeRouter::default()
+        );
     }
 
     /// The guard stands above the rules of the group and does not hide them.
