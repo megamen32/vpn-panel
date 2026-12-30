@@ -207,7 +207,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const run = async () => {
     if (message.type === 'set_voice' && typeof message.enabled === 'boolean') return setVoice(message.enabled).catch(() => false);
     if (message.type === 'get_site') return site.inspect(tabId);
-    if (message.type === 'choose_site') return site.choose(tabId, message.host, message.choice);
+    if (message.type === 'choose_site') {
+      const answer = await site.choose(tabId, message.host, message.choice);
+      if (answer.status === 'ready') await stalls.settled([message.host]);
+      return answer;
+    }
     if (message.type === 'get_hosts') return site.many(message.hosts);
     if (message.type === 'choose_hosts') {
       const answer = await site.many(message.hosts, message.choice);

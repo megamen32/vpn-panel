@@ -160,6 +160,14 @@ test('a choice of the person ends the offer for good, and a press is about what 
   assert.deepEqual(await f.watch.view(1), { hosts: [] });
 });
 
+test('an offer never holds more names than one press can take', async () => {
+  const names = Array.from({ length: 70 }, (_, at) => `n${at}.org`);
+  const f = fixture(names);
+  await f.page(1, names);
+  await f.pass(STALL.tickMs * 12);
+  assert.equal((await f.watch.view(1)).hosts.length, 64);
+});
+
 test('a new screen of the same document keeps what was seen, and http is not watched', async () => {
   const f = fixture(['b.org']);
   await f.page(1, ['b.org']);
