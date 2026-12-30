@@ -10,7 +10,7 @@ use bez_core::policy::home_gateway;
 use bez_platform::policy::site_rules::{site_group_tag, SiteHost, SitePolicy};
 
 const DAY_MS: u64 = 86_400_000;
-/// The saved word about the router is written with a round of checks.
+/// The word about the router is saved again every five minutes.
 const ROUTER_WORD_MS: u64 = 900_000;
 /// The balancer of a closed group leads here.
 const CLOSED: &str = "bez-egress-block";
@@ -202,9 +202,8 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
             .clone()
             .filter(|id| id != home_gateway::TAG && !members.contains(id)),
     );
-    let state = optional_json(&root.join("auto-heal-state.json"), json!({})).unwrap_or_default();
     let router = home_router(
-        &state["homeGateway"],
+        &autoheal::home_gateway::last_seen(root),
         &group,
         active.as_deref(),
         egress::now_ms(),
