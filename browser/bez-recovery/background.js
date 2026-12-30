@@ -173,7 +173,7 @@ chrome.webRequest.onBeforeRequest.addListener(details => { stalls.open(details.t
 chrome.webRequest.onErrorOccurred.addListener(details => dispatch(requestEvent('failed', details)), filter);
 chrome.webRequest.onCompleted.addListener(details => { stalls.loaded(details.tabId); dispatch({ type: 'completed', tabId: details.tabId, requestId: details.requestId }); }, filter);
 chrome.tabs.onRemoved.addListener(tabId => { stalls.close(tabId); dispatch({ type: 'closed', tabId }); });
-chrome.tabs.onReplaced.addListener((_added, removed) => dispatch({ type: 'closed', tabId: removed }));
+chrome.tabs.onReplaced.addListener((_added, removed) => { stalls.close(removed); dispatch({ type: 'closed', tabId: removed }); });
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (typeof change.url === 'string') dispatch({ type: 'tab_changed', tabId, url: change.url });
 });
@@ -181,7 +181,10 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 // webNavigation and webRequest ordering is unspecified. These events only
 // invalidate a different target; webRequest alone establishes the GET method.
 const changed = details => {
-  if (details.frameId === 0) dispatch({ type: 'tab_changed', tabId: details.tabId, url: details.url });
+  if (details.frameId !== 0) return;
+  // The requests above are https only: elsewhere the old offer has no page.
+  if (!/^https:/u.test(details.url)) stalls.close(details.tabId);
+  dispatch({ type: 'tab_changed', tabId: details.tabId, url: details.url });
 };
 chrome.webNavigation.onBeforeNavigate.addListener(changed);
 chrome.webNavigation.onCommitted.addListener(details => {
