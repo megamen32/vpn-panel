@@ -90,7 +90,7 @@ non_local_ipv4() {
 }
 
 with_smart_dns_public_edge_ip() {
-    jq -c --arg edge_ipv4 "$smart_dns_public_edge_ip" '.edge_ipv4 = $edge_ipv4'
+    jq -c --arg edge_ipv4 "$smart_dns_public_edge_ip" --arg url "$smart_dns_sync_url" '.edge_ipv4 = $edge_ipv4 | .smartdns_sync_url = $url'
 }
 
 validate_inputs() {

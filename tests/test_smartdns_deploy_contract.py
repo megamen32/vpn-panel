@@ -135,6 +135,17 @@ class PolicyProjection(unittest.TestCase):
             with self.subTest(host=host), self.assertRaises(ValueError):
                 self.module.project_policy({"directDns": {"host": host}, "rules": []}, {"rules": [], "policyRevision": "a" * 64})
 
+    def test_projected_target_keeps_its_sync_and_excludes_its_dns_peers(self):
+        policy = {"rules": [], "policyRevision": "a" * 64, "sync": {"url": "http://other.example.test"}}
+        target = {
+            "directDns": {"host": "9.9.9.11"},
+            "lanDnsPeers": ["9.9.9.9"],
+            "sync": {"url": "http://panel.example.test/sync", "token": "fixture"},
+        }
+        self.assertEqual(self.module.project_policy(target, policy)["sync"], target["sync"])
+        with self.assertRaisesRegex(ValueError, "outside the LAN serving pool"):
+            self.module.project_policy({**target, "directDns": {"host": "9.9.9.9"}}, policy)
+
     def test_invalid_revision_is_rejected(self):
         with self.assertRaises(ValueError):
             self.module.project_policy({"directDns": {"host": "9.9.9.11"}}, {"rules": [], "policyRevision": "stale"})
