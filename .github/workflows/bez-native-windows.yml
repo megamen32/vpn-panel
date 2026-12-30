@@ -16,5 +16,5 @@ jobs:
           rustc --edition 2021 --test -C debuginfo=2 p.rs -o p.exe
           $cdb=(Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue).FullName
           "cdb: $cdb"
-          foreach($t in 'an_open','the_hint'){ "=== $t"; & $cdb -g -G -lines -y "srv*C:\sym*https://msdl.microsoft.com/download/symbols;." -c 'sxd ibp; .lastevent; r; kP 40; q' .\p.exe $t --nocapture --test-threads=1 2>&1 | Select-Object -Last 90 }
-          exit 0
+          foreach($t in 'an_open','the_hint'){ "=== $t"; & $cdb -g -G -lines -y "srv*C:\sym*https://msdl.microsoft.com/download/symbols;." -c 'sxd ibp; .lastevent; r; kP 40; q' .\p.exe $t --nocapture --test-threads=1 2>&1 | Select-Object -Last 40 }
+          .\p.exe --nocapture --test-threads=1; exit $LASTEXITCODE

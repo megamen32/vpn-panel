@@ -136,12 +136,18 @@ pub unsafe fn show() {
     SendMessageW(window, TTM_UPDATETIPTEXTW, 0, info);
     let mut mouse = Point::default();
     GetCursorPos(&mut mouse);
-    let size = SendMessageW(window, TTM_GETBUBBLESIZE, 0, info);
-    let size = ((size & 0xffff) as i32, ((size >> 16) & 0xffff) as i32);
-    let (x, y) = hints::place((mouse.x, mouse.y), size, area(mouse));
-    let place = (x as u16 as u32 | ((y as u16 as u32) << 16)) as isize;
-    SendMessageW(window, TTM_TRACKPOSITION, 0, place);
+    let (mouse, area) = ((mouse.x, mouse.y), area(mouse));
+    let put = |size| {
+        let (x, y) = hints::place(mouse, size, area);
+        let place = (x as u16 as u32 | ((y as u16 as u32) << 16)) as isize;
+        SendMessageW(window, TTM_TRACKPOSITION, 0, place);
+    };
+    // It has a size only once it is shown: Windows crashes when asked before.
+    put((0, 0));
     SendMessageW(window, TTM_TRACKACTIVATE, 1, info);
+    let mut shown = Rect::default();
+    GetWindowRect(window, &mut shown);
+    put((shown.right - shown.left, shown.bottom - shown.top));
     // Above the menu, which opened later: topmost, same place, not activated.
     SetWindowPos(
         window,

@@ -125,7 +125,6 @@ pub const TTF_TRANSPARENT: u32 = 0x100;
 pub const TTM_TRACKACTIVATE: u32 = 0x411;
 pub const TTM_TRACKPOSITION: u32 = 0x412;
 pub const TTM_SETMAXTIPWIDTH: u32 = 0x418;
-pub const TTM_GETBUBBLESIZE: u32 = 0x41e;
 pub const TTM_ADDTOOLW: u32 = 0x432;
 pub const TTM_UPDATETIPTEXTW: u32 = 0x439;
 pub const IMAGE_ICON: u32 = 1;
