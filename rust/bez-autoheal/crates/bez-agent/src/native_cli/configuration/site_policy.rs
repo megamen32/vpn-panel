@@ -1,6 +1,7 @@
 //! What the person decides about sites: which go through the VPN, by which
 //! country, and how a new decision gets into the running engine.
 use super::*;
+use bez_platform::policy::shared_policy::Step;
 
 /// Which sites Smart DNS sends through the VPN. A profile that sends everything
 /// there names none, so the list of the ordinary profile helps out. Without an
@@ -366,6 +367,12 @@ pub(in crate::native_cli) fn policy_sync(root: &Path) -> Result<String> {
     if root.join("bundle-offline").exists() {
         return Ok("BezVPN: offline recommendations preserved\n".into());
     }
+    // The author's rules do not depend on the account of this computer.
+    let panel = panel_sync(root);
+    sync_following(root)?;
+    panel
+}
+fn panel_sync(root: &Path) -> Result<String> {
     if super::sources::without_panel(root)? {
         return Ok("BezVPN: рекомендации приходят с панелью, аккаунта на ней нет\n".into());
     }
@@ -405,13 +412,12 @@ pub(in crate::native_cli) fn policy_sync(root: &Path) -> Result<String> {
     super::route_catalog::sync_endpoint_labels(root, &value);
     super::tailscale::sync_gateway_policy(root, &value)?;
     let message = apply_recommendations(root, &value, refresh_routes)?;
-    Ok(
-        if share_after_sync(root, &value, |body| send_to_panel(&conf, body))? {
-            format!("{message}BezVPN: ваши правила сайтов отправлены друзьям\n")
-        } else {
-            message
-        },
-    )
+    let shared = share_after_sync(root, &value, |body| send_to_panel(&conf, body))?;
+    Ok(match shared {
+        Step::Nothing => message,
+        Step::Send => format!("{message}BezVPN: ваши правила сайтов отправлены подписчикам\n"),
+        Step::Withdraw => format!("{message}BezVPN: ваши правила сайтов больше не раздаются\n"),
+    })
 }
 
 pub(super) fn apply_recommendations(

@@ -83,8 +83,8 @@ with server('1.5.0') as proc:
             assert 'data-ready="windows-x64 linux-x64 linux-arm64" data-site="https://example.org"' in shown and 'bez install' not in shown
         script=call('/install/linux').decode()
         assert "link=''\npackages='https://example.org/install/bez-package'" in script and subprocess.run(['sh','-n'],input=script,text=True).returncode==0
-        def invite():
-            made=json.loads(call(make+'self',data={}))
+        def invite(settings={}):
+            made=json.loads(call(make+'self',data=settings))
             assert re.fullmatch(r'https://example\.org/join/[0-9A-Z]{4}(-[0-9A-Z]{4}){3}',made['link'])
             days=(datetime.datetime.fromisoformat(made['expiresAt'].replace('Z','+00:00'))-datetime.datetime.now(datetime.timezone.utc)).total_seconds()/86400
             assert 2.99<days<3.01
@@ -122,6 +122,16 @@ with server('1.5.0') as proc:
         call(path+'/download/windows-x64',**gone)
         told=subprocess.run(['sh'],input=call(path+'/linux').decode(),capture_output=True,text=True)
         assert told.returncode==1 and 'уже подключила другое устройство' in told.stderr
+        # Settings that come with a link: shown before, given with the account.
+        _,ready=invite(dict(profile='all',country='',follow='self'))
+        shown=call(ready).decode()
+        assert 'через VPN идёт всё;' in shown and 'можно отписаться' in shown and '__SETTINGS__' not in shown
+        settings=json.loads(call(ready,data=mine))['settings']
+        assert settings['profile']=='all' and 'country' not in settings and re.fullmatch(r'[0-9A-Z]{4}(-[0-9A-Z]{4}){2}',settings['follow'])
+        _,again=invite(dict(country='de',follow=settings['follow'].lower()))
+        assert json.loads(call(again,data=mine))['settings']==dict(country='de',follow=settings['follow'])
+        for wrong in [dict(follow='somebody'),dict(follow='0000-0000-0000'),dict(profile='custom'),dict(profile='smart',country='us'),dict(more=1)]:
+            call(make+'self',data=wrong,status=400)
         # A phone gets the subscription only after the button.
         _,phone=invite()
         first,second=dict(device='phone-number-one-1'),dict(device='phone-number-two-2')

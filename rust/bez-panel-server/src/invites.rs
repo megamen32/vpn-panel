@@ -4,15 +4,17 @@ use super::{
     Reply, Role, Router, Shared, State, StatusCode, UNAVAILABLE,
 };
 use crate::packages::{filename, published, serve, PLATFORMS};
+use crate::sessions::shared_policies;
 use axum::{
     body::Bytes,
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{get, post},
 };
 use bez_panel_server::{
     invitation::{self, Code, InviteState},
     presentation::phone_links,
 };
+use bez_platform::policy::ready_settings::ReadySettings;
 use rand::{rngs::OsRng, RngCore};
 
 pub(super) fn routes() -> Router<Shared> {
@@ -68,7 +70,48 @@ fn device(body: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn create(State(c): State<Shared>, Path(account): Path<String>, headers: HeaderMap) -> Reply {
+const NOT_SETTINGS: &str = "Такого автора нет. Проверьте ID, он выглядит так: XXXX-XXXX-XXXX";
+/// `follow` is an ID of an author or `self`, the account that makes the link.
+async fn settings(
+    c: &Shared,
+    actor: &str,
+    body: &[u8],
+) -> Result<Result<ReadySettings, &'static str>, StatusCode> {
+    if body.is_empty() {
+        return Ok(Ok(ReadySettings::default()));
+    }
+    let Ok(mut asked) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Ok(Err(NOT_SETTINGS));
+    };
+    if let Some(fields) = asked.as_object_mut() {
+        // An untouched field of the form is an empty text.
+        fields.retain(|_, value| value.as_str() != Some(""));
+        if fields.get("follow").is_some_and(|who| who == "self") {
+            let actor = actor.parse().map_err(|_| UNAVAILABLE)?;
+            let id = shared_policies::own_id(&c.store.db, actor).await?;
+            fields.insert("follow".into(), json!(id));
+        }
+    }
+    let Ok(ready) = serde_json::from_value::<ReadySettings>(asked) else {
+        return Ok(Err(NOT_SETTINGS));
+    };
+    if let Some(conflict) = ready.conflict() {
+        return Ok(Err(conflict));
+    }
+    // A mistyped ID would leave the friend without rules and without a word.
+    let known = match &ready.follow {
+        Some(id) => shared_policies::read(&c.store.db, id).await?.is_some(),
+        None => true,
+    };
+    Ok(known.then_some(ready).ok_or(NOT_SETTINGS))
+}
+
+async fn create(
+    State(c): State<Shared>,
+    Path(account): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Reply {
     // Another site must not be able to make a link in the name of who is signed in.
     if !from_us(&c, &headers) {
         return Ok(failed(StatusCode::FORBIDDEN, "Origin rejected"));
@@ -91,6 +134,14 @@ async fn create(State(c): State<Shared>, Path(account): Path<String>, headers: H
     if owner(&c, id).await?.is_none() {
         return Ok(failed(StatusCode::NOT_FOUND, "VPN account unavailable"));
     }
+    let ready = match settings(&c, &actor.account_id, &body).await? {
+        Ok(ready) => ready,
+        Err(told) => return Ok(failed(StatusCode::BAD_REQUEST, told)),
+    };
+    let ready = (!ready.is_empty())
+        .then(|| serde_json::to_string(&ready))
+        .transpose()
+        .map_err(|_| UNAVAILABLE)?;
     let mut random = [0; 16];
     OsRng.try_fill_bytes(&mut random).map_err(|_| UNAVAILABLE)?;
     let code = Code::new(random);
@@ -99,12 +150,13 @@ async fn create(State(c): State<Shared>, Path(account): Path<String>, headers: H
         .await
         .map_err(|_| UNAVAILABLE)?;
     let until: String = sqlx::query_scalar(
-        r#"INSERT INTO bez_invites(code_hash, account_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))
+        r#"INSERT INTO bez_invites(code_hash, account_id, expires_at, settings) VALUES ($1, $2, now() + make_interval(days => $3), $4::jsonb)
            RETURNING to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')"#,
     )
     .bind(code.digest())
     .bind(id)
     .bind(invitation::DAYS)
+    .bind(ready)
     .fetch_one(&c.store.db)
     .await
     .map_err(|_| UNAVAILABLE)?;
@@ -137,26 +189,53 @@ async fn take(
     c: &Shared,
     code: &str,
     device: &str,
-) -> Result<Result<String, InviteState>, StatusCode> {
+) -> Result<Result<(String, ReadySettings), InviteState>, StatusCode> {
     let Some(code) = Code::read(code) else {
         return Ok(Err(InviteState::Unknown));
     };
-    let account: Option<i64> = sqlx::query_scalar(
+    let row: Option<(i64, Option<String>)> = sqlx::query_as(
         "UPDATE bez_invites SET used_at=coalesce(used_at,now()), device_hash=coalesce(device_hash,$2)
-          WHERE code_hash=$1 AND expires_at>now() AND (used_at IS NULL OR device_hash=$2) RETURNING account_id",
+          WHERE code_hash=$1 AND expires_at>now() AND (used_at IS NULL OR device_hash=$2) RETURNING account_id, settings::text",
     )
     .bind(code.digest())
     .bind(invitation::digest(device))
     .fetch_optional(&c.store.db)
     .await
     .map_err(|_| UNAVAILABLE)?;
-    let Some(account) = account else {
+    let Some((account, ready)) = row else {
         return Ok(Err(state(c, Some(&code)).await?));
     };
     Ok(owner(c, account)
         .await?
-        .map(|(_, token)| token)
+        .map(|(_, token)| (token, kept(ready)))
         .ok_or(InviteState::Unknown))
+}
+
+/// Settings written by another version of the panel never spoil a link.
+fn kept(settings: Option<String>) -> ReadySettings {
+    settings
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .map(|settings: serde_json::Value| ReadySettings::offered(&json!({"settings":settings})))
+        .unwrap_or_default()
+}
+/// What the page of a link tells about its settings.
+async fn told(c: &Shared, code: Option<&Code>) -> Result<String, StatusCode> {
+    let Some(code) = code else {
+        return Ok(String::new());
+    };
+    let settings: Option<Option<String>> =
+        sqlx::query_scalar("SELECT settings::text FROM bez_invites WHERE code_hash=$1")
+            .bind(code.digest())
+            .fetch_optional(&c.store.db)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+    let ready = kept(settings.flatten());
+    let author = match &ready.follow {
+        Some(id) => shared_policies::read(&c.store.db, id).await?,
+        None => None,
+    };
+    let name = author.and_then(|author| author.name);
+    Ok(ready.told(name.as_deref()))
 }
 
 async fn installers(c: &Shared) -> Vec<&'static str> {
@@ -171,7 +250,12 @@ async fn installers(c: &Shared) -> Vec<&'static str> {
     ready
 }
 async fn page(State(c): State<Shared>, Path(code): Path<String>) -> Reply {
-    let state = state(&c, Code::read(&code).as_ref()).await?;
+    let code = Code::read(&code);
+    let state = state(&c, code.as_ref()).await?;
+    let ready_settings = match state {
+        InviteState::Fresh => told(&c, code.as_ref()).await?,
+        _ => String::new(),
+    };
     let (status, ready) = match state {
         InviteState::Unknown => (StatusCode::NOT_FOUND, Vec::new()),
         InviteState::Fresh => (StatusCode::OK, installers(&c).await),
@@ -179,7 +263,7 @@ async fn page(State(c): State<Shared>, Path(code): Path<String>) -> Reply {
     };
     Ok(private((
         status,
-        axum::response::Html(invitation::page(state, &ready)),
+        axum::response::Html(invitation::page(state, &ready, &ready_settings)),
     )))
 }
 async fn qr(State(c): State<Shared>, Path(code): Path<String>) -> Reply {
@@ -259,7 +343,8 @@ async fn phone(
     };
     Ok(match take(&c, &code, &format!("phone:{device}")).await? {
         Err(state) => refused(state),
-        Ok(token) => {
+        // The applications of a phone take servers only, not settings.
+        Ok((token, _)) => {
             let link = format!(
                 "{}/sub/{}/plain",
                 site(&c),
@@ -277,6 +362,12 @@ async fn enter(State(c): State<Shared>, Path(code): Path<String>, body: Bytes) -
     };
     Ok(match take(&c, &code, &device).await? {
         Err(state) => refused(state),
-        Ok(token) => private(Json(super::provision(&c, &token))).into_response(),
+        Ok((token, ready)) => {
+            let mut answer = super::provision(&c, &token);
+            if !ready.is_empty() {
+                answer["settings"] = json!(ready);
+            }
+            private(Json(answer))
+        }
     })
 }

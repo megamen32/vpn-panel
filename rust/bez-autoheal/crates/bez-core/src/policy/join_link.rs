@@ -1,5 +1,6 @@
 //! An invitation of the site: `https://SITE/join/XXXX-XXXX-XXXX-XXXX`. The code
 //! is good for one device and is exchanged for the account of this computer.
+use super::ready_settings::ReadySettings;
 use serde_json::Value;
 
 const CODE_LETTERS: usize = 16;
@@ -15,6 +16,8 @@ pub struct Invitation {
 pub struct Account {
     pub origin: String,
     pub token: String,
+    /// What the person who gave the link has prepared.
+    pub settings: ReadySettings,
 }
 
 /// The code as the site keeps it, whatever way a person typed it.
@@ -91,6 +94,7 @@ pub fn account(origin: &str, answer: &Value) -> Option<Account> {
     .then(|| Account {
         origin: origin.to_owned(),
         token: token.to_owned(),
+        settings: ReadySettings::offered(answer),
     })
 }
 
