@@ -478,10 +478,13 @@ pub(super) fn switch_failed(root: &Path, mode: &str, previous: &str) {
     let check = policy::begin(mode, previous, read(root), now_ms());
     let _ = write(root, &policy::failed(check, now_ms()));
 }
-/// The person switched BezVPN off or took over: nothing is left to verify.
-pub(super) fn dismiss(root: &Path) {
+/// The person switched BezVPN off or took over: nothing is left to verify, and
+/// what they left behind is not brought back by itself. `mode` is what they
+/// have now.
+pub(super) fn dismiss(root: &Path, mode: &str) {
     if let Some(check) = read(root) {
-        let _ = write(root, &policy::confirmed(check));
+        let mode = mode.to_owned();
+        let _ = write(root, &policy::confirmed(Check { mode, ..check }));
     }
 }
 /// After a start the system may already use our proxy, DNS or tunnel.
@@ -492,6 +495,10 @@ pub(super) fn started(root: &Path) -> Result<()> {
         return Ok(());
     }
     let _lock = RuntimeLock::acquire(root)?;
+    if gone(root, mode) {
+        // Smart DNS went away while nobody watched: the watcher goes on from here.
+        return Ok(());
+    }
     write(root, &policy::begin(mode, "local", read(root), now_ms()))
 }
 /// What the watcher remembers between its ticks.
@@ -631,6 +638,19 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn what_the_person_left_is_not_brought_back() {
+        let root = directory("dismiss");
+        let lost = || policy::lost_smart_dns(read(&root).as_ref(), "local", true);
+        let check = policy::confirmed(policy::begin("smart-dns", "local", None, 1));
+        write(&root, &check).unwrap();
+        assert!(lost());
+        dismiss(&root, "local");
+        assert!(!lost());
+        assert_eq!(read(&root).unwrap().status, Status::Confirmed);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn names(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
     }
@@ -698,7 +718,7 @@ mod tests {
         let shown = view(&root).unwrap();
         assert_eq!(shown["problem"], "no-exit");
         assert_eq!(shown["lastIncident"]["mode"], "vpn");
-        dismiss(&root);
+        dismiss(&root, "off");
         let shown = view(&root).unwrap();
         assert_eq!(shown["problem"], Value::Null);
         assert_eq!(shown["lastIncident"]["code"], "no-exit");

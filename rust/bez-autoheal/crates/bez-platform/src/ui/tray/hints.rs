@@ -13,8 +13,14 @@ pub(super) const SERVER: &str = "Останется этот сервер, по�
 pub(super) const OPEN: &str = "Все настройки, правила сайтов и проверки. Откроется в браузере";
 pub(super) const QUIT: &str = "Закрывает BezVPN полностью, вместе с прокси и этим значком, и освобождает память. Сеть работает как без BezVPN. Чтобы вернуть, откройте приложение BezVPN";
 
-/// `socks` is the port of the proxy that stays when the VPN is off.
-pub(super) fn mode(id: &str, socks: u16) -> Option<String> {
+/// `socks` is the port of the proxy that stays when the VPN is off. After a full
+/// stop there is no proxy either, until the person chooses the row.
+pub(super) fn mode(id: &str, socks: u16, stopped: bool) -> Option<String> {
+    let first = if stopped {
+        "Сейчас BezVPN остановлен целиком, нажмите, чтобы прокси заработал. "
+    } else {
+        ""
+    };
     Some(match id {
         "mode:smart" => {
             "Через VPN идут только сайты, которым он нужен, остальные напрямую. Подходит почти всегда"
@@ -23,7 +29,7 @@ pub(super) fn mode(id: &str, socks: u16) -> Option<String> {
         "mode:except-ru" => "Русские сайты идут напрямую, все остальные через VPN".into(),
         "mode:full" => "Через VPN идут все сайты, русские тоже".into(),
         "mode:proxy" => format!(
-            "Сайты идут напрямую, без VPN. Но отдельной программе VPN можно оставить. \
+            "{first}Сайты идут напрямую, без VPN. Но отдельной программе VPN можно оставить. \
              Например, в Telegram укажите прокси SOCKS5: сервер 127.0.0.1, порт {socks}. \
              Он будет работать через BezVPN и в этом режиме"
         ),

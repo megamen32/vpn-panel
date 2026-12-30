@@ -345,6 +345,10 @@ fn without_the_vpn_the_menu_says_switched_off() {
     for connection in ["off", "local"] {
         let mut state = input();
         state["connection"] = json!(connection);
-        assert_eq!(view(state).menu[0].label, "Выключено");
+        let menu = view(state).menu;
+        assert_eq!(menu[0].label, "Выключено");
+        // After a full stop Telegram finds no proxy until this row is chosen.
+        let hint = find(&menu, "mode:proxy").hint.as_ref().unwrap();
+        assert_eq!(hint.contains("остановлен"), connection == "off");
     }
 }

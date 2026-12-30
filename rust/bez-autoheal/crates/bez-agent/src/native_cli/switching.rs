@@ -122,6 +122,10 @@ pub(super) fn change_mode(root: &Path, name: &str) -> Result<String> {
             }
         })?;
     }
+    if steps.ways.is_empty() {
+        // Already connected like that, and now it is what the person wants.
+        verification::dismiss(root, verification::canonical(&connected));
+    }
     if let Err(error) = first_working(&steps.ways, |way| connection(root, way)) {
         // The connection went back, so the rules go back with it.
         if steps.profile.is_some() {

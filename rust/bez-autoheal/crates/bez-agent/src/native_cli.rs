@@ -539,7 +539,12 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["network-services"] => Ok(format!("{}\n", system::network_payload(&root)?)),
         ["network-services", request] => {
-            change_network_service(&root, &serde_json::from_str(request)?)
+            let request: Value = serde_json::from_str(request)?;
+            let done = change_network_service(&root, &request)?;
+            if request["action"] == "dns" && request["mode"] != "smart" {
+                verification::dismiss(&root, "local");
+            }
+            Ok(done)
         }
         ["network"] => network_status(false),
         ["network", "--brief"] => network_status(true),
@@ -583,7 +588,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         ["on"] => connection(&root, everyday_mode()),
         ["off"] | ["connection" | "tray-connection", "off"] => {
             shutdown(&root)?;
-            verification::dismiss(&root);
+            verification::dismiss(&root, "off");
             Ok("BezVPN выключен, прежние настройки сети возвращены\n".into())
         }
         ["connection" | "tray-connection", mode] => connection(&root, mode),
@@ -595,6 +600,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["service-dns-restore", service] => {
             system::restore_service_dns(&root, service)?;
+            verification::dismiss(&root, "local");
             Ok("BezVPN: previous DNS restored\n".into())
         }
         ["hosts"] | ["hosts", "status"] => hosts_status(&root),
@@ -603,7 +609,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         ["vpn"] | ["vpn", "status"] => Ok(format!("VPN tunnel: {}\n", vpn_status()?)),
         ["vpn", "off"] => {
             vpn_off(&root)?;
-            verification::dismiss(&root);
+            verification::dismiss(&root, "local");
             Ok("BezVPN: VPN tunnel disabled\n".into())
         }
         ["vpn", "setup"] => {
