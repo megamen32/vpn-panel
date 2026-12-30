@@ -609,6 +609,7 @@ fn history_view(network: &Value, config: &Value) -> Value {
         .flatten();
     let decisions = if same_network && warning.is_none() {
         let mut decisions = state["decisions"].clone();
+        crate::native_cli::group_exits::current(&mut decisions);
         if let Some(groups) = decisions.as_object_mut() {
             for (group, decision) in groups {
                 let failures = state["checks"].as_array().into_iter().flatten()

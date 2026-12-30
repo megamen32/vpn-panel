@@ -641,7 +641,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
             let why = step
                 .decisions
                 .get(&group)
-                .map(|plan| after_switch(plan.why.clone(), result.outcome == Outcome::Confirmed));
+                .map(|plan| after_switch(plan.why.clone(), result.outcome));
             decisions[&group] = json!({"active":result.observed.as_ref().and_then(|v|v.effective_tag(None)),
                 "candidate":target,"status":result.outcome.wire(),"reason":result.reason,"why":why});
             if root.join(JOURNAL).symlink_metadata().is_ok() {

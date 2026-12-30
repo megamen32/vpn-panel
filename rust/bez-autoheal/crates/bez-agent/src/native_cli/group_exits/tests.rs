@@ -80,3 +80,47 @@ fn a_damaged_record_is_not_taken_for_an_automatic_choice() {
     write(&home.0, &GroupExits::default()).unwrap();
     assert!(!home.0.join(FILE).exists());
 }
+
+// Protects: the automatic choice refuses a group that stands on a foreign
+// server, so a group without a pick must get back to one of its own.
+#[test]
+fn a_group_without_its_pick_returns_to_its_own_servers() {
+    let mut config = config();
+    config["routing"]["balancers"][1]["selector"] = json!(["fi"]);
+    config["routing"]["rules"] =
+        json!([{"type":"field","domain":["claude.ai"],"balancerTag":"bez-user-claude"}]);
+    let back = |active| way_back(&config, "bez-user-claude", active);
+    assert_eq!(back(Some("de")).as_deref(), Some("fi"));
+    assert_eq!(back(Some("fi")), None);
+
+    let home = home();
+    let groups = configuration::merged_site_policy(&home.0).unwrap();
+    write(&home.0, &GroupExits::default().with("claude", Some("de"))).unwrap();
+    into_fallbacks(&home.0, &mut config, &groups).unwrap();
+    assert_eq!(config["routing"]["balancers"][1]["fallbackTag"], "fi");
+}
+
+#[test]
+fn a_main_pick_whose_server_is_gone_holds_nothing() {
+    let home = home();
+    fs::write(home.0.join("config.json"), config().to_string()).unwrap();
+    let pick = |server| write(&home.0, &GroupExits::default().with(MAIN, Some(server))).unwrap();
+    pick("de");
+    assert_eq!(main_endpoint(&home.0, "auto"), "de");
+    assert_eq!(listed(&home.0, "auto")[0]["selected"], "de");
+    pick("gone");
+    assert_eq!(main_endpoint(&home.0, "auto"), "auto");
+    assert_eq!(listed(&home.0, "auto")[0]["selected"], "auto");
+}
+
+#[test]
+fn an_old_round_does_not_speak_for_the_picks_of_now() {
+    let mut old = json!({"bez-all":decision("fi"),"bez-user-claude":{"status":"keep"},
+        "bez-user-ai":{"status":"keep"}});
+    let picked = BTreeMap::from([("bez-user-claude".to_owned(), "de".to_owned())]);
+    replace(old.as_object_mut().unwrap(), &picked);
+    assert_eq!(
+        old,
+        json!({"bez-user-claude":decision("de"),"bez-user-ai":{"status":"keep"}})
+    );
+}
