@@ -75,10 +75,12 @@ pub(super) fn dns_rules(base: &Value, runtime: &Value) -> Vec<Value> {
         let suffix = domains
             .iter()
             .filter_map(|v| v.strip_prefix("domain:"))
+            .filter_map(wire_name)
             .collect::<Vec<_>>();
         let exact = domains
             .iter()
             .filter_map(|v| v.strip_prefix("full:"))
+            .filter_map(wire_name)
             .collect::<Vec<_>>();
         if !suffix.is_empty() || !exact.is_empty() {
             result.push(json!([action, suffix, exact]));
@@ -90,6 +92,18 @@ pub(super) fn dns_rules(base: &Value, runtime: &Value) -> Vec<Value> {
         bez_platform::policy::hosts::CANONICAL_HOSTS_DOMAINS
     ]));
     result
+}
+
+/// A name as DNS carries it: `рф` becomes `xn--p1ai`. Smart DNS refuses the
+/// whole list over one name in other letters, so what cannot be carried is left
+/// out.
+fn wire_name(name: &str) -> Option<String> {
+    let name = match url::Host::parse(name) {
+        Ok(url::Host::Domain(ascii)) => ascii,
+        _ => name.to_owned(),
+    };
+    let carried = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-".contains(c);
+    (!name.is_empty() && name.len() <= 253 && name.chars().all(carried)).then_some(name)
 }
 
 pub(super) fn preserve_selection_compat(current: &Value, desired: &Value) -> Value {
