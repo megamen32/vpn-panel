@@ -288,7 +288,17 @@ async fn linux(State(c): State<Shared>, Path(code): Path<String>) -> Reply {
     };
     Ok(private(text))
 }
-/// The same file for everybody; the installer reads the code from its own name.
+/// The name of a downloaded installer: the code of the invitation and, between
+/// two `_`, this site. A file name cannot hold a port, so such a site is left out.
+fn installer_name(code: &str, site: &str, ending: &str) -> String {
+    let host = site.trim_start_matches("https://");
+    match site.starts_with("https://") && !host.contains(['/', ':', '_']) {
+        true => format!("BezVPN-{code}_{host}_{ending}"),
+        false => format!("BezVPN-{code}{ending}"),
+    }
+}
+/// The same file for everybody; the installer reads the code and the site from
+/// its own name.
 async fn download(
     State(c): State<Shared>,
     Path((code, platform)): Path<(String, String)>,
@@ -310,7 +320,7 @@ async fn download(
             serve(
                 &c.packages,
                 &platform,
-                &format!("BezVPN-{}{ending}", code.written()),
+                &installer_name(&code.written().to_string(), site(&c), ending),
             )
             .await
         }
