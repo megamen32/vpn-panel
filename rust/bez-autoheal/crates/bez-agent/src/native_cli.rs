@@ -1,12 +1,14 @@
 //! Native desktop commands. Product state stays in the installed files;
 //! system changes use the existing narrow, durable OS helper.
 mod readback;
+pub(crate) mod reference;
 pub(crate) use readback::*;
 mod state_files;
 use state_files::*;
 mod runtime_lock;
 pub(crate) use runtime_lock::*;
 mod process;
+use bez_core::policy::group_exit;
 use bez_platform::adapters::macos_live::DesktopSnapshot;
 use bez_platform::adapters::macos_user_cli::{self, TelemetryAction};
 use bez_platform::policy::release::{file_name, TUNNEL_PROGRAM};
@@ -39,6 +41,7 @@ pub(crate) mod full_tunnel;
 #[cfg(target_os = "android")]
 #[path = "native_cli/android_tunnel.rs"]
 pub(crate) mod full_tunnel;
+pub(crate) mod group_exits;
 mod healing;
 mod invitation;
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
@@ -47,6 +50,7 @@ pub(crate) use invitation::{HOME_SITE, INVITATION_PROBLEM};
 mod launchctl_state;
 mod log_limits;
 pub(crate) use log_limits::{own_logs, shorten_logs};
+mod site;
 mod smart_dns_probe;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub(crate) use launchctl_state::disabled as desktop_service_disabled;
@@ -72,6 +76,7 @@ mod plain;
 mod process_capture;
 pub(crate) mod progress;
 mod route_catalog;
+mod site_diagnosis;
 mod sources;
 mod tailscale;
 mod traffic;
@@ -205,6 +210,17 @@ pub use codex::*;
 pub(crate) fn egress_status() -> Result<Value> {
     egress::status(&state_dir()?)
 }
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use autoheal::home_gateway::RouterDoor;
+/// One look at the router above: does it carry the VPN for this computer?
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn home_gateway_tick(door: Option<&RouterDoor>, verified: bool) -> Result<Value> {
+    autoheal::home_gateway::tick(door, verified)
+}
+/// Returns the picked servers to an engine that has started anew.
+pub(crate) fn keep_group_exits() -> Result<()> {
+    group_exits::keep(&state_dir()?)
+}
 pub(crate) fn egress_guard_tick() -> Result<Value> {
     let root = state_dir()?;
     if !root.join("config.json").is_file() {
@@ -300,10 +316,7 @@ pub fn knows(args: &[String]) -> bool {
 pub fn is_command(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some(
-            "help"
-            | "--help"
-            | "-h"
-            | "proxy"
+            "proxy"
             | "unproxy"
             | "proxy-mode"
             | "telemetry"
@@ -328,6 +341,7 @@ pub fn is_command(args: &[String]) -> bool {
             | "full"
             | "ru"
             | "custom"
+            | "mode"
             | "tailscale-smart"
             | "routes"
             | "egress"
@@ -336,6 +350,8 @@ pub fn is_command(args: &[String]) -> bool {
             | "exit-country"
             | "vpn"
             | "route-check"
+            | "site"
+            | "why"
             | "site-policy"
             | "custom-policy"
             | "update"
@@ -362,11 +378,50 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
         return Err(reason.into());
     }
     let root = state_dir()?;
-    let parts: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mutating = !matches!(
+    let mut parts: Vec<&str> = args.iter().map(String::as_str).collect();
+    parts.truncate(without_json(&parts));
+    let mutating = !only_reads(&parts);
+    let cleanup = matches!(
         parts.as_slice(),
-        ["help" | "--help" | "-h"]
-            | ["status"]
+        ["off"]
+            | ["off", "--verify"]
+            | ["guarded-start", "recover", _]
+            | ["connection" | "tray-connection", "off" | "local"]
+            | ["mode", "proxy"]
+            | ["vpn", "off"]
+            | ["hosts", "off"]
+            | ["service-dns-restore", _]
+            | ["telemetry", "off"]
+            | ["browser", "remove"]
+    );
+    if mutating && !cleanup {
+        check_stop()?;
+    }
+    let _lock = if mutating {
+        // Switching off waits for a slow request to the site to end, because
+        // nobody may be looking at the answer, as with a phone's notification.
+        let patience = Duration::from_secs(if cleanup { 45 } else { 5 });
+        Some(RuntimeLock::acquire_with_timeout(&root, patience)?)
+    } else {
+        None
+    };
+    if !guard() {
+        return Err("support_consent_expired".into());
+    }
+    if mutating {
+        if cleanup {
+            let _ = configuration::recover_heal_transaction(&root, false);
+        } else {
+            configuration::recover_heal_transaction(&root, true)?;
+        }
+    }
+    progress::tracked(&root, &parts, || dispatch(&root, &parts))
+}
+/// Such a command changes nothing and waits for nobody.
+fn only_reads(parts: &[&str]) -> bool {
+    matches!(
+        parts,
+        ["status"]
             | ["tailscale-smart"]
             | ["tailscale-smart", "status" | "plan"]
             | ["routes"]
@@ -391,6 +446,14 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["vpn"]
             | ["vpn", "status" | "kill-switch"]
             | ["route-check", _]
+            | ["exit-country"]
+            | ["exit-country", "--json"]
+            | ["site"]
+            | ["site", _]
+            | ["site", _, "--json"]
+            | ["site-policy"]
+            | ["why", _]
+            | ["why", _, "--json"]
             | ["policy-share"]
             | ["follow"]
             | ["custom", "show" | "path"]
@@ -402,43 +465,29 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
             | ["source", "list"]
             | ["source", "list", "--json"]
             | ["browser", "status" | "reveal"]
+    )
+}
+/// Agents ask every command for JSON; these never answer otherwise.
+fn without_json(parts: &[&str]) -> usize {
+    let always = matches!(
+        parts,
+        [
+            "network" | "routes" | "egress" | "heal" | "site-policy",
+            "--json"
+        ] | [
+            "egress" | "tailscale-smart",
+            "status" | "check" | "plan",
+            "--json"
+        ] | ["heal", "status" | "list", "--json"]
+            | ["custom", "show", "--json"]
+            | ["smart-dns-health", "get" | "verify", "--json"]
+            | ["route-check", _, "--json"]
     );
-    let cleanup = matches!(
-        parts.as_slice(),
-        ["off"]
-            | ["off", "--verify"]
-            | ["guarded-start", "recover", _]
-            | ["connection" | "tray-connection", "off" | "local"]
-            | ["vpn", "off"]
-            | ["hosts", "off"]
-            | ["service-dns-restore", _]
-            | ["telemetry", "off"]
-            | ["browser", "remove"]
-    );
-    if mutating && !cleanup {
-        check_stop()?;
-    }
-    let _lock = if mutating {
-        Some(RuntimeLock::acquire(&root)?)
-    } else {
-        None
-    };
-    if !guard() {
-        return Err("support_consent_expired".into());
-    }
-    if mutating {
-        if cleanup {
-            let _ = configuration::recover_heal_transaction(&root, false);
-        } else {
-            configuration::recover_heal_transaction(&root, true)?;
-        }
-    }
-    progress::tracked(&root, &parts, || dispatch(&root, &parts))
+    parts.len() - usize::from(always)
 }
 fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
     let root = root_path.to_path_buf();
     match parts {
-        ["help" | "--help" | "-h"] => Ok(help().into()),
         ["heal", rest @ ..] => healing::execute(&root, rest),
         ["source", rest @ ..] => sources::execute(&root, rest),
         ["decisions", "check"] => autoheal::check_decisions(&root, None),
@@ -448,18 +497,21 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["status"] => human_status(&root),
         ["endpoint"] | ["endpoint", "status"] => {
-            Ok(format!("{}\n", text(&root.join("endpoint"))?.trim()))
+            let picked = group_exits::main_pick(&root);
+            let mode = text(&root.join("endpoint"))?;
+            Ok(format!("{}\n", picked.as_deref().unwrap_or(mode.trim())))
         }
         ["endpoint", "list"] => {
             let config = base_config(&root)?;
             Ok(format!("{}\n", candidates(&config).join("\n")))
         }
         ["endpoint", "auto"] | ["endpoint", "auto", "maxspeed"] => {
-            change_endpoint(&root, "auto-maxspeed")
+            automatic_main(&root, "auto-maxspeed")
         }
-        ["endpoint", "auto", "leastping"] => change_endpoint(&root, "auto"),
-        ["endpoint", "auto", "balanced"] => change_endpoint(&root, "auto-balanced"),
-        ["endpoint", name] => change_endpoint(&root, name),
+        ["endpoint", "auto", "leastping"] => automatic_main(&root, "auto"),
+        ["endpoint", "auto", "balanced"] => automatic_main(&root, "auto-balanced"),
+        ["endpoint", "group", id, choice] => group_exits::change(&root, id, choice),
+        ["endpoint", name] => group_exits::change(&root, group_exit::MAIN, name),
         ["telemetry", mode] => {
             let action = match *mode {
                 "on" => TelemetryAction::On,
@@ -513,7 +565,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["cline"] => {
             let d = DesktopSnapshot::read(&root)?;
-            Ok(format!("Cline / VS Code через BezVPN\nHTTP proxy: http://127.0.0.1:{}\nSOCKS5: 127.0.0.1:{}\nVS Code settings: {{\"http.proxy\":\"http://127.0.0.1:{}\",\"http.proxySupport\":\"override\"}}\nДля CLI: eval \"$(bez proxy)\"\nПроверка: bez check\n",d.http_port,d.socks_port,d.http_port))
+            Ok(format!("Cline / VS Code через BezVPN\nHTTP proxy: http://127.0.0.1:{}\nSOCKS5: 127.0.0.1:{}\nVS Code settings: {{\"http.proxy\":\"http://127.0.0.1:{}\",\"http.proxySupport\":\"override\"}}\nДля CLI: eval \"$(bezvpn proxy)\"\nПроверка: bezvpn check\n",d.http_port,d.socks_port,d.http_port))
         }
         ["check"] => check_traffic(&root),
         ["check", "--json"] => Ok(format!("{}\n", check_json(&root)?)),
@@ -598,6 +650,7 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             change_profile(&root, profile, false)?;
             connection(&root, "local")
         }
+        ["mode", name] => switching::change_mode(&root, name),
         ["custom", "show"] => Ok(format!(
             "{}\n",
             optional_json(
@@ -654,6 +707,21 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             configuration::start_following(&root, author)?
         )),
         ["exit-country", profile, country, ai] => set_country(&root, profile, country, ai),
+        ["exit-country"] => configuration::country_choice(&root, false),
+        ["exit-country", "--json"] => configuration::country_choice(&root, true),
+        ["exit-country", country] => {
+            let profile = DesktopSnapshot::read(&root)?.profile;
+            set_country(&root, &profile, country, "null")
+        }
+        ["site", rest @ ..] => site::execute(&root, rest),
+        ["site-policy"] => Ok(format!(
+            "{}\n",
+            serde_json::to_string_pretty(&configuration::merged_site_policy(&root)?)?
+        )),
+        ["site-policy", "--file", file] => {
+            let wanted = read_file(Path::new(file), MAX_FILE, false)?;
+            configuration::write_site_policy(&root, &serde_json::from_slice(&wanted)?)
+        }
         ["site-policy", value] => {
             configuration::write_site_policy(&root, &serde_json::from_str(value)?)
         }
@@ -688,12 +756,11 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
             }
             configuration::write_custom_policy(&root, &serde_json::from_str(value)?, false)
         }
+        ["why", site] => site_diagnosis::text_for(&root, site),
+        ["why", site, "--json"] => site_diagnosis::json_for(&root, site),
         ["route-check", host] => Ok(format!("{}\n", configuration::route_check(&root, host)?)),
-        _ => Err("invalid native command arguments; see bez help".into()),
+        _ => Err(reference::WRONG_WORDS.into()),
     }
-}
-pub fn help() -> &'static str {
-    "BezVPN\nКоманды: bezvpn <команда>\n\n  status [--json]          Текущий статус\n  on                      Подключить так, как эта система умеет лучше всего\n  connection off|local|global|http|socks|vpn|smart-dns\n  profile smart|full|ru|custom\n  smart|full|ru [--local|--global]\n  endpoint list|status|auto [leastping|maxspeed|balanced]|<route>\n  source list|add <ссылка> [название]|refresh|remove <id>|use all|own|<id>\n  follow <ID>|off          Подписаться на настройки другого человека\n  proxy-mode [http|socks]   Вид системного прокси\n  proxy | unproxy          Переменные окружения для терминала\n  tailscale-smart status|plan|apply|restore [JSON]\n  routes                  Каталог: вход, выход, VPS, реле\n  egress status|check     Измеренный IP и допуск групп\n  network [--brief]        Физическая сеть\n  network-services        Сетевые службы\n  hosts status|sync|vpn2|vusa|fin|off\n  vpn on [sing-box]|off|status\n  vpn setup                Один раз разрешить полный VPN\n  vpn kill-switch on|off   Без VPN интернет остаётся закрыт\n  smart-dns-health get|verify|set <JSON>\n  decisions check [файл]  Повторить решения автовыбора из журнала\n  telemetry on|off|status\n  heal on|off|status|test URL|replay HAR|drop HOST\n  codex [args]             Запустить установленный Codex через BezVPN\n  web | check | logs | cline\n  update | upgrade | auto-update on|off|status|check|now\n  off                     Остановить BezVPN и восстановить сеть\n  remove [--settings]      Удалить программу, с ключом и настройки (Linux, Windows)\n"
 }
 pub fn secure_token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -771,6 +838,8 @@ fn restart_daemon(root: &Path) -> Result<()> {
     android::ensure_remembering(root, &before)?;
     #[cfg(not(target_os = "android"))]
     ensure_daemon(root)?;
+    // The picks come first; a failure is repaired by the next tick.
+    let _ = group_exits::after_start(root);
     // Without it a person waits for the next round, up to several minutes. A
     // server picked by hand needs no choice, and a round comes anyway.
     #[cfg(not(target_os = "android"))]
@@ -915,6 +984,12 @@ pub(crate) fn watch_connection(watcher: &mut ConnectionWatcher) -> Result<()> {
 pub(crate) fn round_urgent(root: &Path, last_round: Option<u64>) -> bool {
     verification::round_urgent(root, last_round)
 }
+pub fn quit() -> Result<()> {
+    switching::quit(&state_dir()?)
+}
+pub fn resume_after_quit() -> Result<()> {
+    switching::resume(&state_dir()?)
+}
 /// Resume only a previously requested local runtime. Existing external system
 /// proxy changes are respected and no proxy setting is changed during login.
 /// On the other systems the supervisor of services does it.
@@ -1012,8 +1087,13 @@ pub fn effective_site_policy() -> Result<Value> {
         &state_dir()?,
     )?)?)
 }
-fn change_endpoint(root: &Path, endpoint: &str) -> Result<String> {
-    configuration::change_endpoint(root, endpoint)
+/// The way of choosing servers is common; only the main group stops being
+/// picked. A pick of an earlier version was for everything and ends as a whole.
+fn automatic_main(root: &Path, mode: &str) -> Result<String> {
+    if group_exits::read(root)?.of(group_exit::MAIN).is_some() {
+        group_exits::change(root, group_exit::MAIN, "auto")?;
+    }
+    configuration::change_endpoint(root, mode)
 }
 fn change_profile(root: &Path, profile: &str, offline: bool) -> Result<String> {
     configuration::change_profile(root, profile, offline)

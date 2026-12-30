@@ -1,4 +1,6 @@
 /** Pure browser recovery policy. All time, browser state and native replies are inputs. */
+import { descriptorFromStatus } from './proxy-core.js';
+
 export const LIMITS = Object.freeze({
   maxTabs: 32,
   maxCooldowns: 64,
@@ -117,7 +119,7 @@ function validExpiry(expiry, now) {
 
 export function validateStatusReply(reply, id) {
   if (!record(reply) || reply.version !== 1 || reply.id !== id || !READINESS_STATUSES.has(reply.status) || reply.ok !== (reply.status === 'ready') || typeof reply.enabled !== 'boolean' || typeof reply.connected !== 'boolean') return null;
-  return { status: reply.status, enabled: reply.enabled, connected: reply.connected };
+  return { status: reply.status, enabled: reply.enabled, connected: reply.connected, joinable: descriptorFromStatus(reply, id) !== null && !reply.connected };
 }
 
 function repairStatus(reply, job, now) {
@@ -302,7 +304,7 @@ export function reduce(previous, event) {
       if (validTab(event.tabId)) delete state.tabs[event.tabId];
       break;
     case 'connection':
-      state.connection = record(event.connection) && READINESS_STATUSES.has(event.connection.status) ? { status: event.connection.status, enabled: event.connection.enabled === true, connected: event.connection.connected === true } : { status: 'native_unavailable', enabled: false, connected: false };
+      state.connection = record(event.connection) && READINESS_STATUSES.has(event.connection.status) ? { status: event.connection.status, enabled: event.connection.enabled === true, connected: event.connection.connected === true, joinable: event.connection.joinable === true } : { status: 'native_unavailable', enabled: false, connected: false };
       break;
     default:
       break;

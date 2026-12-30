@@ -1,11 +1,27 @@
-//! Pure, compact macOS presentation of the authenticated desktop snapshot.
+//! The one tray menu of every system: how BezVPN is doing,
+//! what goes through the VPN and through which server. All else is on the page.
 //! Metrics are observations, never inferred from a selected endpoint or a mode.
 use super::icon::{icon_plan, IconPlan, IconState};
-use super::{DesktopMenuNode, DesktopTraySnapshot};
+use super::turn::Turn;
+use super::{groups, DesktopMenuNode, DesktopTraySnapshot};
+use crate::policy::route_mode::limited;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::Value;
+use std::collections::BTreeSet;
 
 const LIVE_TRAFFIC_MAX_AGE_SECONDS: u64 = 15;
+
+/// A server that this group may use, with its latest check.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayChoice {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub latency_ms: Option<f64>,
+    #[serde(default)]
+    pub reachable: Option<bool>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +45,17 @@ pub struct DesktopTrayRoute {
     pub speed_test_age_seconds: Option<u64>,
     pub measurement_source: String,
     pub measurement_scope: String,
+    /// "auto" or the server that the person chose for this group.
+    #[serde(default)]
+    pub selected: Option<String>,
+    #[serde(default)]
+    pub choices: Vec<TrayChoice>,
+    /// Why the automatic choice is on this server.
+    #[serde(default)]
+    pub why: Option<String>,
+    /// The router above carries the VPN for these sites.
+    #[serde(default)]
+    pub at_router: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -98,7 +125,16 @@ impl DesktopTrayStatus {
                     .chain(route.route_source.iter())
                     .chain(route.latency_measured_at.iter())
                     .chain(route.speed_test_measured_at.iter())
+                    .chain(route.selected.iter())
+                    .chain(route.why.iter())
                     .any(|value| !valid_text(value, 512))
+                || route.choices.len() > 256
+                || route.choices.iter().any(|choice| {
+                    choice.id.is_empty()
+                        || !valid_text(&choice.id, 256)
+                        || !valid_text(&choice.label, 512)
+                        || !valid_number(choice.latency_ms)
+                })
                 || !valid_number(route.latency_ms)
                 || !valid_number(route.speed_test_mbps)
                 || route.measurement_source != "endpoint-diagnostics"
@@ -128,25 +164,23 @@ impl DesktopTrayStatus {
     }
 }
 
+/// What the tray itself knows beside the state of the client.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DesktopTrayContext<'a> {
-    pub busy: bool,
+    pub turn: Option<&'a Turn>,
     pub api_error: Option<&'a str>,
-    pub action_message: Option<&'a str>,
-    pub action_failed: bool,
+    /// The last choice failed and the person has not made another one.
+    pub failure: Option<&'a str>,
     pub now_unix_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CompactMacTrayView {
-    /// The two-axis image owns a fixed-width status item; text is accessibility-only.
-    pub button_title: String,
+pub struct TrayView {
     pub icon_plan: IconPlan,
     pub accessibility_label: String,
     pub tooltip: String,
     pub menu: Vec<DesktopMenuNode>,
-    pub tooltips: BTreeMap<String, String>,
 }
 
 fn text(value: &str) -> String {
@@ -163,7 +197,7 @@ fn text(value: &str) -> String {
         .collect()
 }
 
-fn label(value: &str) -> String {
+pub(super) fn label(value: &str) -> String {
     let value = text(value);
     if value.chars().count() > 115 {
         value.chars().take(114).chain(['…']).collect()
@@ -190,182 +224,6 @@ fn local(id: &str, label: &str, action: &str) -> DesktopMenuNode {
     result.enabled = true;
     result.local = Some(action.into());
     result
-}
-
-fn contains_local(nodes: &[DesktopMenuNode], action: &str) -> bool {
-    nodes
-        .iter()
-        .any(|node| node.local.as_deref() == Some(action) || contains_local(&node.children, action))
-}
-
-fn disabled_api_actions(nodes: &mut [DesktopMenuNode], disconnected: bool) {
-    for node in nodes {
-        if let Some(p) = &node.payload {
-            let allowed = matches!(
-                p["action"].as_str(),
-                Some(
-                    "off"
-                        | "endpoint"
-                        | "endpoint-auto-ping"
-                        | "endpoint-auto-speed"
-                        | "endpoint-auto-balanced"
-                        | "check"
-                )
-            ) || (p["action"] == "connection" && p["value"] == "off");
-            node.enabled &= !disconnected && allowed;
-        }
-        disabled_api_actions(&mut node.children, disconnected);
-    }
-}
-
-fn connection_label(connection: &str) -> &'static str {
-    match connection {
-        "off" => "Выключено",
-        "local" => "Локальный прокси",
-        "global" | "http" | "socks" => "Системный прокси",
-        "vpn" => "VPN",
-        "smart-dns" => "Smart DNS",
-        _ => "Подключение неизвестно",
-    }
-}
-
-fn routing_label(snapshot: &DesktopTraySnapshot) -> String {
-    match snapshot.routing.mode.as_deref() {
-        Some("smart") => "Smart",
-        Some("all" | "full") => "Full",
-        Some("ru" | "except-ru") => "Кроме РФ",
-        Some("custom") => "Мои правила",
-        _ => "Маршрутизация неизвестна",
-    }
-    .into()
-}
-
-fn age(age: Option<u64>, elapsed: u64) -> String {
-    match age.map(|age| age.saturating_add(elapsed)) {
-        Some(seconds) if seconds < 60 => format!("{seconds} с назад"),
-        Some(seconds) if seconds < 3_600 => format!("{} мин назад", seconds / 60),
-        Some(seconds) if seconds < 86_400 => format!("{} ч назад", seconds / 3_600),
-        Some(seconds) => format!("{} дн назад", seconds / 86_400),
-        None => "без даты".into(),
-    }
-}
-
-fn route_name(route: &DesktopTrayRoute) -> String {
-    if !route.verified {
-        return "не подтверждён".into();
-    }
-    match route.endpoint.as_deref() {
-        Some("direct") => "напрямую".into(),
-        Some("block" | "blocked" | "blackhole") => "заблокировано".into(),
-        Some(endpoint) => route
-            .endpoint_label
-            .as_ref()
-            .filter(|name| !name.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| endpoint_name(endpoint, route.exit_country.as_deref())),
-        None => "не определён".into(),
-    }
-}
-fn endpoint_name(endpoint: &str, country: Option<&str>) -> String {
-    if let Some(country) = country {
-        return country.into();
-    }
-    let prefix = endpoint.split(['-', '_']).next().unwrap_or_default();
-    match prefix.to_ascii_lowercase().as_str() {
-        "fi" => "Финляндия".into(),
-        "de" => "Германия".into(),
-        "us" => "США".into(),
-        "nl" => "Нидерланды".into(),
-        "fr" => "Франция".into(),
-        "gb" | "uk" => "Великобритания".into(),
-        _ => "подключённый сервер".into(),
-    }
-}
-fn group_name(route: &DesktopTrayRoute) -> String {
-    let role = route.role.trim();
-    match role.to_ascii_lowercase().as_str() {
-        "ai" => "ИИ".into(),
-        "claude" => "Claude".into(),
-        "openai" => "OpenAI".into(),
-        "video" => "Видео".into(),
-        "default" | "other" | "остальное" => "Остальное".into(),
-        "main" | "primary" => "Основной маршрут".into(),
-        _ if role.is_empty() => "Группа маршрутов".into(),
-        _ => role.into(),
-    }
-}
-
-/// The server, and the country of its exit where the name does not tell it.
-fn server(route: &DesktopTrayRoute) -> String {
-    let name = route_name(route);
-    match &route.exit_country {
-        Some(country) if route.verified && !name.contains(country.as_str()) => {
-            format!("{name} · выход: {country}")
-        }
-        _ => name,
-    }
-}
-
-fn has_endpoint_measurements(route: &DesktopTrayRoute) -> bool {
-    route.verified
-        && route.endpoint.as_deref().is_some_and(|endpoint| {
-            !matches!(endpoint, "direct" | "block" | "blocked" | "blackhole")
-        })
-}
-
-fn latency(route: &DesktopTrayRoute, elapsed: u64) -> String {
-    if !has_endpoint_measurements(route) {
-        return "нет данных".into();
-    }
-    route
-        .latency_ms
-        .map(|value| {
-            format!(
-                "{value:.0} мс ({})",
-                age(route.latency_age_seconds, elapsed)
-            )
-        })
-        .unwrap_or_else(|| "нет данных".into())
-}
-
-fn speed_test(route: &DesktopTrayRoute, elapsed: u64) -> String {
-    if !has_endpoint_measurements(route) {
-        return "нет данных".into();
-    }
-    route
-        .speed_test_mbps
-        .map(|value| {
-            format!(
-                "{value:.1} Мбит/с ({})",
-                age(route.speed_test_age_seconds, elapsed)
-            )
-        })
-        .unwrap_or_else(|| "нет данных".into())
-}
-
-fn route_tooltip(route: &DesktopTrayRoute, elapsed: u64) -> String {
-    let mut lines = vec![
-        format!(
-            "Маршрут: {}",
-            if route.verified {
-                "подтверждён"
-            } else {
-                "не подтверждён"
-            }
-        ),
-        format!("Выход: {}", server(route)),
-        format!("Задержка: {}", latency(route, elapsed)),
-        format!("Последний замер скорости: {}", speed_test(route, elapsed)),
-        "Замеры относятся к выходу; несколько групп могут использовать один выход.".into(),
-        format!("Источник: {}", route.measurement_source),
-    ];
-    if let Some(value) = &route.latency_measured_at {
-        lines.push(format!("Проверка задержки: {value}"));
-    }
-    if let Some(value) = &route.speed_test_measured_at {
-        lines.push(format!("Замер скорости: {value}"));
-    }
-    lines.join("\n")
 }
 
 fn rate(value: Option<f64>) -> String {
@@ -426,345 +284,140 @@ fn traffic_label(
 }
 
 /// The stage label of a connection change the client reports as running.
-fn transition_stage(snapshot: Option<&DesktopTraySnapshot>) -> Option<String> {
-    snapshot
-        .filter(|snapshot| snapshot.transition_active())
-        .map(|snapshot| text(&snapshot.status_label))
-        .filter(|stage| !stage.trim().is_empty())
+fn transition_stage(snapshot: &DesktopTraySnapshot) -> Option<String> {
+    Some(text(&snapshot.status_label))
+        .filter(|stage| snapshot.transition_active() && !stage.trim().is_empty())
 }
 
-pub fn compact_mac_tray_view(
+/// The first line: the most important thing now, and only that.
+fn summary(snapshot: Option<&DesktopTraySnapshot>, context: DesktopTrayContext<'_>) -> String {
+    let waiting = context.turn.and_then(Turn::says);
+    let Some(snapshot) = snapshot.filter(|_| context.api_error.is_none()) else {
+        return match context.api_error {
+            Some(_) => "Нет связи с BezVPN".into(),
+            None => "Получаю состояние BezVPN…".into(),
+        };
+    };
+    let stage = transition_stage(snapshot);
+    match (waiting, stage, context.failure) {
+        (_, Some(stage), _) => stage,
+        (Some(waiting), ..) => waiting.into(),
+        (_, _, Some(failure)) if !failure.trim().is_empty() => text(failure),
+        _ if snapshot.connection == "off" => "Выключено".into(),
+        _ => text(&snapshot.status_label),
+    }
+}
+
+fn shared<'a>(snapshot: &'a DesktopTraySnapshot, id: &str) -> Option<&'a DesktopMenuNode> {
+    snapshot.menu.iter().find(|node| node.id == id)
+}
+
+/// The choice of what goes through the VPN, and the person's own list of
+/// rules when that is what is on.
+fn modes(snapshot: &DesktopTraySnapshot) -> Vec<DesktopMenuNode> {
+    let own = (snapshot.routing.mode.as_deref() == Some("custom")
+        && !matches!(snapshot.connection.as_str(), "off" | "local"))
+    .then(|| DesktopMenuNode {
+        checked: true,
+        ..node("mode:custom", "status", "Мои правила")
+    });
+    // A connection chosen by hand may be unable to do what the rules say.
+    let rules = snapshot.routing.mode.as_deref().unwrap_or("");
+    let note = limited(rules, &snapshot.connection).map(|_| {
+        let text = "Smart DNS ведёт только сайты из «Умного». Выберите режим ещё раз";
+        node("mode:limited", "status", text)
+    });
+    let shared = shared(snapshot, "mode").map_or(&[][..], |row| row.children.as_slice());
+    note.into_iter()
+        .chain(shared.iter().cloned())
+        .chain(own)
+        .collect()
+}
+
+fn available(node: DesktopMenuNode, usable: &impl Fn(&Value) -> bool) -> DesktopMenuNode {
+    DesktopMenuNode {
+        enabled: node.enabled && node.payload.as_ref().is_none_or(usable),
+        children: node
+            .children
+            .into_iter()
+            .map(|child| available(child, usable))
+            .collect(),
+        ..node
+    }
+}
+
+pub fn tray_view(
     snapshot: Option<&DesktopTraySnapshot>,
     context: DesktopTrayContext<'_>,
-) -> CompactMacTrayView {
-    let mut menu = Vec::new();
-    let mut tooltips = BTreeMap::new();
-    let mut details = Vec::new();
+) -> TrayView {
+    let current = snapshot.filter(|_| context.api_error.is_none());
     let status = snapshot.and_then(|snapshot| snapshot.tray_status.as_ref());
-    let elapsed = status
-        .map(|status| {
-            context
-                .now_unix_ms
-                .saturating_sub(status.observed_at_unix_ms)
-                / 1_000
-        })
-        .unwrap_or(0);
-    let stage = transition_stage(snapshot);
-    // Whether it works, in the words of the page. A stage has a line of its own.
-    let summary = match snapshot {
-        _ if context.api_error.is_some() => "Состояние BezVPN недоступно".into(),
-        None => "Получаю состояние BezVPN…".into(),
-        Some(_) if stage.is_some() => "Меняю подключение…".into(),
-        Some(snapshot) => text(&snapshot.status_label),
-    };
-    menu.push(node("compact-summary", "status", label(&summary)));
-    let mode = snapshot.map(|snapshot| match snapshot.connection.as_str() {
-        "off" => format!("Выключено · {} сохранён", routing_label(snapshot)),
-        connection => format!(
-            "{} · {}",
-            routing_label(snapshot),
-            connection_label(connection)
-        ),
-    });
-    if let Some(mode) = &mode {
-        menu.push(node("compact-mode", "status", label(mode)));
-    }
-    // A change reported by the client names its stage; only an unexplained wait is generic.
-    let changing = context.busy || stage.is_some();
-    if let Some(stage) = &stage {
-        menu.push(node("compact-busy", "status", label(stage)));
-    } else if context.busy {
-        menu.push(node("compact-busy", "status", "Выполняется действие…"));
-    } else if context.action_failed {
-        let message = context
-            .action_message
-            .map(text)
-            .filter(|message| !message.trim().is_empty())
-            .unwrap_or_else(|| "Не удалось выполнить действие".into());
-        menu.push(node("compact-action-error", "status", label(&message)));
-        if let Some(message) = context.action_message {
-            tooltips.insert("compact-action-error".into(), text(message));
-        }
-    }
-    if let Some(item) =
-        snapshot.and_then(|s| s.protection_menu(context.now_unix_ms, context.api_error.is_none()))
-    {
-        menu.push(item);
-    }
-    if let Some((_, verified)) = snapshot.and_then(|s| s.lan_discovery).filter(|(at, _)| {
-        context.api_error.is_none()
-            && context
-                .now_unix_ms
-                .checked_sub(*at)
-                .is_some_and(|age| age < 60_000)
-    }) {
-        let message = if verified {
-            "Smart DNS роутера · подтверждён"
-        } else {
-            "Smart DNS роутера · подпись не проверена"
-        };
-        menu.push(node("lan-smartdns", "status", message));
-    }
     let off = snapshot.is_some_and(|snapshot| snapshot.connection == "off");
-    let active = status
-        .and_then(|status| status.active.as_ref())
-        .filter(|_| !off);
-    let primary_name = active.map(server).unwrap_or_else(|| {
-        if off {
-            "выключен".into()
-        } else {
-            "не определён".into()
-        }
-    });
-    let choice = snapshot.and_then(|snapshot| {
-        let selected = status?.selected_endpoint.as_deref()?;
-        let exits = snapshot.menu.iter().find(|node| node.id == "endpoint")?;
-        exits.children.iter().find(|row| {
-            row.checked
-                && row.payload.as_ref().is_some_and(|payload| {
-                    payload["action"] == "endpoint" && payload["value"] == selected
-                })
-        })
-    });
-    let primary = match choice {
-        _ if context.api_error.is_some() => format!("Последний основной выход: {primary_name}"),
-        Some(row) if active.is_none() && !off => {
-            format!("Выбран выход: {} · трафик не подтверждён", row.label)
-        }
-        _ => format!("Основной выход: {primary_name}"),
+    let summary = summary(snapshot, context);
+    let blocked = |route: &DesktopTrayRoute| current.is_some_and(|now| now.blocks(&route.group));
+    let routes = status
+        .filter(|_| !off)
+        .map_or(&[][..], |status| status.groups.as_slice());
+    let section = |id: &str, title: &str, rows: Vec<DesktopMenuNode>| {
+        let head = [
+            node(&format!("{id}-line"), "separator", ""),
+            node(&format!("{id}-title"), "status", title),
+        ];
+        let head = head.into_iter().filter(|_| !rows.is_empty());
+        head.chain(rows.iter().cloned()).collect::<Vec<_>>()
     };
-    menu.push(node("compact-primary", "status", label(&primary)));
-    let measurements = active
-        .map(|route| {
-            format!(
-                "Задержка: {} · замер скорости: {}",
-                latency(route, elapsed),
-                speed_test(route, elapsed)
-            )
-        })
-        .unwrap_or_else(|| "Задержка и замер скорости: нет данных".into());
-    let measurement_line = if active.is_none() && choice.is_some() && !off {
-        String::new()
-    } else {
-        menu.push(node("compact-measurements", "status", label(&measurements)));
-        format!("\n{measurements}")
+    let rows = routes
+        .iter()
+        .map(|route| groups::menu(route, blocked(route)))
+        .collect::<Vec<_>>();
+    let usable = |choice: &Value| {
+        context.api_error.is_none() && context.turn.is_none_or(|turn| turn.accepts(choice))
     };
-    if let Some(route) = active {
-        let tooltip = route_tooltip(route, elapsed);
-        tooltips.insert("compact-primary".into(), tooltip.clone());
-        tooltips.insert("compact-measurements".into(), tooltip);
-    }
-    let traffic = traffic_label(status.map(|status| &status.traffic), context, elapsed);
-    menu.push(node("compact-traffic", "status", traffic.clone()));
-    let mut traffic_tooltip = String::from(
-        "Текущий трафик процесса Xray в BezVPN. Это не скорость всей сети и не результат теста канала.",
-    );
-    if let Some(status) = status {
-        if let Some(source) = &status.traffic.source {
-            traffic_tooltip.push_str(&format!("\nИсточник: {source}"));
-        }
-        if let Some(seconds) = status.traffic.sample_seconds {
-            traffic_tooltip.push_str(&format!("\nОкно измерения: {seconds} с"));
-        }
-        traffic_tooltip.push_str(&format!(
-            "\nВозраст: {}",
-            age(status.traffic.age_seconds, elapsed)
-        ));
-    }
-    tooltips.insert("compact-traffic".into(), traffic_tooltip);
-
-    let mut groups = node(
-        "compact-groups",
-        "submenu",
-        if context.api_error.is_some() {
-            "Выходы групп · последние данные"
-        } else {
-            "Выходы групп"
-        },
-    );
-    if let Some(status) = status {
-        for (index, route) in status.groups.iter().enumerate() {
-            let id = format!("compact-group-{index}");
-            let role = group_name(route);
-            let mut title = format!(
-                "{}{} → {}",
-                if context.api_error.is_some() {
-                    "Последнее: "
-                } else {
-                    ""
-                },
-                role,
-                server(route)
-            );
-            match route.route_source.as_deref() {
-                Some("guard-tcp") => title.push_str(" · Правило с защитой"),
-                Some("manual") | Some("manual-override") => title.push_str(" · Вручную"),
-                _ => {}
-            }
-            if has_endpoint_measurements(route) {
-                title.push_str(&format!(
-                    " · {} · замер {}",
-                    latency(route, elapsed),
-                    speed_test(route, elapsed)
-                ));
-            }
-            groups.children.push(node(&id, "status", label(&title)));
-            let historical = if context.api_error.is_some() {
-                "Последние сохранённые данные; текущий маршрут не подтверждён.\n"
-            } else {
-                ""
-            };
-            tooltips.insert(
-                id,
-                format!("{historical}{title}\n{}", route_tooltip(route, elapsed)),
-            );
-        }
-    }
-    if groups.children.is_empty() {
-        groups.children.push(node(
-            "compact-groups-unavailable",
-            "status",
-            "Подтверждённые маршруты пока недоступны",
-        ));
-    }
-    menu.push(groups);
-    menu.push(node("compact-actions-separator", "separator", ""));
-
-    if let Some(snapshot) = snapshot {
-        if off {
-            let option = |mode: &str| {
-                snapshot
-                    .menu
-                    .iter()
-                    .find(|node| node.id == "connection")?
-                    .children
-                    .iter()
-                    .find(|node| {
-                        node.enabled
-                            && node.payload.as_ref().is_some_and(|p| {
-                                p["action"] == "connection"
-                                    && p["value"] == mode
-                                    && p.get("transport").is_none()
-                            })
-                    })
-            };
-            let mode = crate::policy::connection_check::preferred_mode(true, |mode| {
-                option(mode).is_some()
-            });
-            if let Some(action) = option(mode) {
-                let mut on = action.clone();
-                on.id = "compact-on".into();
-                on.label = format!("Включить · {}", connection_label(mode));
-                menu.push(on);
-            }
-        }
-        let mut used = BTreeSet::new();
-        for id in [
-            "probe-progress",
-            "probe-choice",
-            "open",
-            "routing",
-            "connection",
-            "endpoint",
-            "off",
-        ] {
-            if let Some(original) = snapshot.menu.iter().find(|node| node.id == id) {
-                let mut item = original.clone();
-                if id == "endpoint" {
-                    item.label = "Выбрать выход · последние проверки".into();
-                    let mut check = node("compact-check", "action", "Проверить все выходы");
-                    check.enabled = item.enabled && !off;
-                    check.payload = Some(serde_json::json!({"action":"check"}));
-                    let mut smart = node(
-                        "compact-smart",
-                        "action",
-                        "Проверить все и применить правила Авто",
-                    );
-                    smart.enabled = check.enabled && choice.is_none();
-                    smart.payload = Some(serde_json::json!({"action":"check-smart"}));
-                    item.children.insert(0, smart);
-                    item.children.insert(0, check);
-                }
-                used.insert(original.id.clone());
-                menu.push(item);
-            }
-        }
-        for original in &snapshot.menu {
-            if used.contains(&original.id)
-                || original.local.as_deref() == Some("quit")
-                || original.kind == "separator"
-            {
-                continue;
-            }
-            // Repeated status lines carry no new information in the compact menu.
-            if matches!(original.id.as_str(), "status" | "connection-state") {
-                continue;
-            }
-            details.push(original.clone());
-        }
-    }
-    if !contains_local(&menu, "open") && !contains_local(&details, "open") {
-        menu.push(local("compact-open", "Открыть BezVPN", "open"));
-    }
-    if let Some(message) = context.action_message {
-        details.push(node("compact-last-action", "status", "Последнее действие"));
-        tooltips.insert("compact-last-action".into(), text(message));
-    }
-    if let Some(error) = context.api_error {
-        details.push(node(
-            "compact-api-error",
-            "status",
-            "Ошибка связи с клиентом",
-        ));
-        tooltips.insert("compact-api-error".into(), text(error));
-    }
-    if !contains_local(&menu, "refresh") && !contains_local(&details, "refresh") {
-        details.push(local("compact-refresh", "Обновить состояние", "refresh"));
-    }
-    let mut more = node("compact-details", "submenu", "Подробнее");
-    more.children = details;
-    menu.push(more);
-    menu.push(local("compact-logs", "Открыть журнал BezVPN", "logs"));
-    menu.push(node("compact-exit-separator", "separator", ""));
-    if let Some(quit) = snapshot.and_then(|snapshot| {
-        snapshot
-            .menu
-            .iter()
-            .find(|node| node.local.as_deref() == Some("quit"))
-    }) {
-        menu.push(quit.clone());
-    } else if !contains_local(&menu, "quit") {
-        menu.push(local("compact-quit", "Закрыть трей", "quit"));
-    }
-    if changing || context.api_error.is_some() {
-        disabled_api_actions(&mut menu, context.api_error.is_some());
-    }
+    let menu = std::iter::once(node("summary", "status", label(&summary)))
+        .chain(section(
+            "mode",
+            "Что через VPN",
+            snapshot.map_or(vec![], modes),
+        ))
+        .chain(section("servers", "Через какой сервер", rows))
+        .chain([
+            node("actions-line", "separator", ""),
+            local("open", "Открыть BezVPN", "open"),
+            local("quit", "Выйти из BezVPN", "quit"),
+        ])
+        .map(|row| available(row, &usable))
+        .collect();
+    let changing = context.turn.is_some_and(Turn::changing)
+        || snapshot.is_some_and(DesktopTraySnapshot::transition_active);
     let icon_plan = icon_plan(&IconState::observe(
         snapshot,
         changing,
         context.api_error.is_some(),
     ));
-    let accessibility_label = format!("{summary}. {}. {primary}", icon_plan.accessibility_label);
-    let mode = mode.map(|mode| format!("\n{mode}")).unwrap_or_default();
-    let mut tooltip = format!("BezVPN\n{summary}{mode}\n{primary}{measurement_line}\n{traffic}");
-    if context.api_error.is_some() {
-        tooltip
-            .push_str("\nМаршруты ниже — последние данные, не подтверждение текущего соединения");
-    }
-    match &stage {
-        Some(stage) => tooltip.push_str(&format!("\n{stage}")),
-        None if context.busy => tooltip.push_str("\nВыполняется действие"),
-        None => {}
-    }
-    if let Some(error) = context.api_error {
-        tooltip.push_str(&format!("\n{}", text(error)));
-    }
-    CompactMacTrayView {
-        button_title: String::new(),
+    let elapsed = status.map_or(0, |status| {
+        context
+            .now_unix_ms
+            .saturating_sub(status.observed_at_unix_ms)
+            / 1_000
+    });
+    let first = routes
+        .first()
+        .filter(|_| current.is_some())
+        .map(|route| groups::title(route, blocked(route)));
+    let traffic = current
+        .filter(|_| !off)
+        .and(status)
+        .map(|status| traffic_label(Some(&status.traffic), context, elapsed));
+    let reason = context.api_error.map(text);
+    let tooltip = [Some(format!("BezVPN: {summary}")), first, traffic, reason]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+    TrayView {
+        accessibility_label: format!("{summary}. {}", icon_plan.accessibility_label),
         icon_plan,
-        accessibility_label,
         tooltip,
         menu,
-        tooltips,
     }
 }

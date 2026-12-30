@@ -262,6 +262,11 @@ pub(super) async fn desktop_state(
             payload["statusLabel"] = payload["mainStatus"]["title"].clone();
             payload["connectionStatus"] = payload["mainStatus"]["detail"].clone();
         }
+        payload["mode"] = serde_json::json!(bez_platform::policy::route_mode::observed(
+            payload["routing"]["mode"].as_str().unwrap_or(""),
+            payload["connection"].as_str().unwrap_or(""),
+        )
+        .map(bez_platform::policy::route_mode::RouteMode::id));
         native::capabilities(&mut payload, native_supports);
         payload["capabilities"]["unavailable"] =
             serde_json::json!(crate::native_cli::refused_modes());

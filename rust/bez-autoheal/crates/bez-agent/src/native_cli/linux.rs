@@ -88,7 +88,7 @@ pub(super) fn ensure_daemon(root: &Path) -> Result<()> {
     while !answers(root, &desktop) {
         if Instant::now() >= deadline {
             let _ = stop_daemon(root);
-            return Err("ядро не открыло свои локальные порты: проверьте, не заняты ли они, и посмотрите `bez logs`".into());
+            return Err("ядро не открыло свои локальные порты: проверьте, не заняты ли они, и посмотрите `bezvpn logs`".into());
         }
         std::thread::sleep(Duration::from_millis(100));
     }

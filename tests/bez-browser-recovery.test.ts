@@ -261,7 +261,7 @@ test('native status distinguishes an installed but disabled/disconnected client 
     });
     await controller.ready;
     await controller.refreshConnection();
-    assert.deepEqual(controller.view(7).connection, { status: fixture.status, enabled: fixture.enabled, connected: fixture.connected });
+    assert.deepEqual(controller.view(7).connection, { status: fixture.status, enabled: fixture.enabled, connected: fixture.connected, joinable: false });
     assert.equal(messages.length, 1);
     assert.equal(messages[0].op, 'status');
     assert(!Object.hasOwn(messages[0], 'host'));

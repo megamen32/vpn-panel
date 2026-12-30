@@ -520,3 +520,11 @@ fn update_receipts_use_the_same_utc_clock_on_every_platform() {
     assert_eq!(utc_timestamp(951782400), "2000-02-29T00:00:00Z");
     assert_eq!(utc_timestamp(1796819814), "2026-12-09T12:36:54Z");
 }
+
+#[test]
+fn the_application_opens_unless_it_brings_a_newer_version() {
+    assert!(setup::only_opens(Some("1.6.0"), "1.6.0"));
+    assert!(setup::only_opens(Some("1.6.1"), "1.6.0"));
+    assert!(!setup::only_opens(Some("1.5.2"), "1.6.0"));
+    assert!(!setup::only_opens(None, "1.6.0"));
+}

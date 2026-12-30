@@ -147,7 +147,7 @@ fn v1_contract_matches_shared_metadata_shape() {
         );
     }
     assert_eq!(contract["menu"][0]["id"], "status");
-    assert_eq!(contract["menu"][9]["id"], "hosts");
+    assert_eq!(contract["menu"][10]["id"], "hosts");
 }
 
 #[test]

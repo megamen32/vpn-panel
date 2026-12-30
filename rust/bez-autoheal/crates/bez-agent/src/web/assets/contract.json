@@ -2,7 +2,7 @@
   "schema": "bez.desktop.contract.v1",
   "stateSchema": "bez.desktop.state.v1",
   "contractVersion": 1,
-  "clientVersion": "1.4.4",
+  "clientVersion": "1.6.0",
   "profiles": [
     {
       "id": "smart",
@@ -79,6 +79,24 @@
       ]
     }
   ],
+  "modes": [
+    {
+      "id": "smart",
+      "label": "Умный"
+    },
+    {
+      "id": "except-ru",
+      "label": "Всё, кроме русского"
+    },
+    {
+      "id": "full",
+      "label": "Всё"
+    },
+    {
+      "id": "proxy",
+      "label": "Только прокси"
+    }
+  ],
   "transports": [
     {
       "id": "http",
@@ -146,8 +164,15 @@
     "connection": {
       "value": "connection"
     },
+    "mode": {
+      "value": "mode"
+    },
     "endpoint": {
       "value": "endpoint",
+      "requiresRunning": true
+    },
+    "group-endpoint": {
+      "value": "group-endpoint",
       "requiresRunning": true
     },
     "endpoint-auto-ping": {
@@ -242,6 +267,20 @@
       "kind": "action",
       "label": "Открыть BezVPN",
       "local": "open"
+    },
+    {
+      "id": "mode",
+      "kind": "submenu",
+      "label": "Что через VPN",
+      "children": [
+        {
+          "id": "mode",
+          "kind": "repeat",
+          "registry": "modes",
+          "action": "mode",
+          "selectedPath": "mode"
+        }
+      ]
     },
     {
       "id": "routing",

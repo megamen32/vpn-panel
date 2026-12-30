@@ -66,7 +66,7 @@ pub struct NotifyIconData {
 pub const WM_DESTROY: u32 = 0x0002;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_CLOSE: u32 = 0x0010;
-pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_CONTEXTMENU: u32 = 0x007b;
 pub const WM_APP: u32 = 0x8000;

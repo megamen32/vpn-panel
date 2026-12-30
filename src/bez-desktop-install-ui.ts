@@ -7,13 +7,14 @@ import { bezInstallerCommand } from "./macos-installer.js";
 import { bezWindowsInstallerCommand } from "./windows-installer.js";
 import { issueMacosInstallGrant, issueWindowsInstallGrant } from "./macos-install-grant.js";
 /** One file for both servers, it lies with the newer one. */
-const invite = readFileSync(new URL("../rust/bez-panel-server/src/presentation_assets/account-invite.html", import.meta.url), "utf8").trimEnd();
+const asset = (name: string) => readFileSync(new URL("../rust/bez-panel-server/src/presentation_assets/" + name, import.meta.url), "utf8").trimEnd();
+const invite = asset("account-invite.html");
 /** One link for any device: it finds the system itself and needs no password. */
 export function inviteSection(account: string, admin = false): string {
   const words = admin
     ? { TITLE: "Invitation link", ABOUT: `Connects one device without a login and password. Valid for ${INVITE_DAYS} days.`, MAKE: "Create a link", FAILED: "The link was not created", COPY: "Copy" }
     : { TITLE: "Ссылка для подключения", ABOUT: `Подключает одно устройство без логина и пароля. Действует ${INVITE_DAYS} дня.`, MAKE: "Создать ссылку", FAILED: "Ссылка не создалась", COPY: "Копировать" };
-  return Object.entries({ ...words, ACCOUNT: escapeHtml(account) }).reduce((html, [mark, value]) => html.replace(`__${mark}__`, () => value), invite);
+  return Object.entries({ ...words, ACCOUNT: escapeHtml(account), SETTINGS: asset(admin ? "invite-settings-admin.html" : "invite-settings.html") }).reduce((html, [mark, value]) => html.replace(`__${mark}__`, () => value), invite);
 }
 export function desktopInstallSection(input:{baseUrl:string;accountId:string;token:string;admin?:boolean}):string {
   const account = input.admin ? input.accountId : "self";

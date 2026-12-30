@@ -8,7 +8,7 @@ const site = (overrides = {}) => ({
   exitConfirmed: null, countries: [{ code: 'us', label: 'США' }], ...overrides,
 });
 const reply = (request: any, overrides = {}) => ({ version: 1, id: request.id, ok: true, status: 'ready', site: site(overrides) });
-const labels = (value: any) => siteModel(value).buttons.map((button: any) => button.choice);
+const labels = (value: any) => [siteModel(value).button].map((button: any) => button.choice);
 
 test('a rule needs only a public host name', () => {
   assert.equal(siteHost('http://A.org:8080/x?token=1'), 'a.org');
@@ -20,13 +20,34 @@ test('a rule needs only a public host name', () => {
 test('only a route other than the current one is offered', () => {
   assert.deepEqual(labels(site({ route: 'proxy' })), ['direct']);
   assert.deepEqual(labels(site({ route: 'direct' })), ['proxy']);
-  assert.deepEqual(labels(site({ route: 'conditional' })), ['proxy', 'direct']);
-  assert.deepEqual(labels(site({ route: 'proxy', held: 'AI' })), []);
+  // Never two buttons and never none: a closed or mixed route can be opened through the VPN.
+  assert.deepEqual(labels(site({ route: 'conditional' })), ['proxy']);
+  assert.deepEqual(labels(site({ route: 'block' })), ['proxy']);
+  assert.deepEqual(labels(site({ route: 'proxy', held: 'AI' })), ['direct-unguarded']);
+  assert.deepEqual(labels(site({ route: 'direct', held: 'AI' })), ['proxy']);
   assert.equal(siteModel(site()).canReset, false);
   assert.equal(siteModel(site({ chosen: true })).canReset, true);
-  assert.equal(siteModel(site({ route: 'proxy', country: 'us' })).now, 'Сейчас: через VPN, только США');
-  assert.match(siteModel(site({ running: false })).now, /BezVPN выключен/);
-  assert.deepEqual(siteModel(null).buttons, []);
+  assert.equal(siteModel(site({ route: 'proxy', country: 'us' })).way, 'Через VPN, только США');
+  assert.equal(siteModel(site({ running: false })).way, 'BezVPN выключен');
+  assert.equal(siteModel(null).button, null);
+});
+
+test('the window does not say "through the VPN" when Chrome goes past it', () => {
+  const past = siteModel(site({ route: 'proxy' }), true);
+  assert.equal(past.way, 'Мимо BezVPN');
+  assert.match(past.detail, /через VPN/);
+});
+
+test('a checked country is left only after a warning', () => {
+  for (const guarded of [{ held: 'AI' }, { country: 'us' }]) assert.match(siteModel(site({ route: 'proxy', ...guarded })).button.warning, /настоящую страну/);
+  assert.equal(siteModel(site({ route: 'proxy' })).button.warning, '');
+});
+
+test('a route that stayed the same after a choice is explained', () => {
+  assert.match(siteMessage('ready', site({ route: 'proxy' }), 'direct'), /правило сильнее/);
+  assert.equal(siteMessage('ready', site({ route: 'direct' }), 'direct'), '');
+  assert.match(siteMessage('ready', site({ route: 'proxy', held: 'AI' })), /«AI» следит/);
+  assert.match(siteMessage('ready', site({ route: 'direct', held: 'AI' })), /настоящую страну/);
 });
 
 test('a foreign, malformed or old answer never becomes a route', () => {

@@ -1,0 +1,7 @@
+    #tutorial { margin: 0 clamp(16px,3.3vw,40px) 10px; padding: 16px 18px; background: var(--selected); border: 1px solid var(--violet); border-radius: var(--radius); scroll-margin-top: 14px; }
+    #tutorial strong { display: block; margin-top: 2px; font-size: 17px; letter-spacing: -.02em; overflow-wrap: anywhere; }
+    #tutorial p { margin: 5px 0 0; font-size: 14px; line-height: 1.5; max-width: 700px; overflow-wrap: anywhere; }
+    #tutorial .controls { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
+    #tutorial[data-done="true"] strong::before { content: "✓ "; color: var(--mint); }
+    .tutorial-target { border-color: var(--violet) !important; box-shadow: 0 0 0 1px var(--violet) !important; }
+    @media (max-width: 700px) { #tutorial { margin: 0 14px 10px; } }

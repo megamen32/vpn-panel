@@ -20,6 +20,14 @@ FAKE_IP="203.0.113.7"
 DNS_TEST_PORT=1053
 SINGBOX_HTTP_PORT=23128
 PANEL_RELAY_TAG="telegram-proxy5-panel"
+# Two choices, because the rules ask for two things: "vusa" wants the USA and
+# takes another country only as a reserve, "vpn2" wants the best of all. The
+# panel relay adds one more hop: it answers about as soon as a direct exit but
+# carries several times less, so it is a reserve, however fast it answers.
+US_SELECTOR="panel-vusa-priority"
+FAST_SELECTOR="panel-vpn2-fast"
+SELECTORS={US_SELECTOR:(("us-regional",),(PANEL_RELAY_TAG,),("fi-regional","de-regional")),
+           FAST_SELECTOR:(("fi-regional","de-regional","us-regional"),(PANEL_RELAY_TAG,))}
 PANEL_PUBLIC_HOST = operator_text("portableHaosIntel.panelPublicHost", "", env="BEZ_PORTABLE_PANEL_PUBLIC_HOST")
 PANEL_PUBLIC_PORT=443
 PANEL_PUBLIC_SNI = operator_text("portableHaosIntel.panelPublicSni", "", env="BEZ_PORTABLE_PANEL_PUBLIC_SNI")
@@ -77,7 +85,7 @@ def render_singbox(src, policy, proxy_port=SINGBOX_HTTP_PORT, clash_port=9095,
         raise ValueError("INVALID_PROXY_PORT")
     if not isinstance(src,dict) or not isinstance(src.get("outbounds"),list):
         raise ValueError("HAOS_TRANSPORT_NOT_AVAILABLE")
-    outbounds=copy.deepcopy([x for x in src["outbounds"] if x.get("tag")!="panel-vusa-priority"])
+    outbounds=copy.deepcopy([x for x in src["outbounds"] if x.get("tag") not in SELECTORS])
     names=[x.get("tag") for x in outbounds]
     if len(set(names))!=len(names) or any(x not in names for x in ("world-auto","de-regional","us-regional","telegram-auto")):
         raise ValueError("HAOS_AUTO_GROUPS_INCOMPLETE")
@@ -105,17 +113,16 @@ def render_singbox(src, policy, proxy_port=SINGBOX_HTTP_PORT, clash_port=9095,
     rows=policy.get("rules") if isinstance(policy,dict) else None
     if not isinstance(rows,list):
         raise ValueError("PANEL_RULES_MISSING")
-    # The panel relay owns AUTO and non-RU Proxy5 failover. Native regional
-    # transports remain reserves when that provisioned relay is absent or fails.
-    targets={"vpn2":"panel-vusa-priority","vusa":"panel-vusa-priority","direct":"direct"}
+    targets={"vpn2":FAST_SELECTOR,"vusa":US_SELECTOR,"direct":"direct"}
     vusa_required=any(isinstance(r,dict) and "internalDns" in r.get("conditions",[])
                       and ("vusa" in r.get("through",[]) or "vpn2" in r.get("through",[])) for r in rows)
     if vusa_required:
-        candidates=[tag for tag in (PANEL_RELAY_TAG,"us-regional","fi-regional","de-regional") if tag in names]
-        outbounds.append({"type":"selector","tag":"panel-vusa-priority",
-                          "outbounds":candidates,"default":candidates[0],
-                          "interrupt_exist_connections":False})
-        names.append("panel-vusa-priority")
+        for selector,tiers in SELECTORS.items():
+            candidates=[tag for tier in tiers for tag in tier if tag in names]
+            outbounds.append({"type":"selector","tag":selector,
+                              "outbounds":candidates,"default":candidates[0],
+                              "interrupt_exist_connections":False})
+        names.extend(SELECTORS)
     selected=[]
     for row in rows:
         if not isinstance(row,dict) or "internalDns" not in row.get("conditions",[]):
@@ -136,7 +143,7 @@ def render_singbox(src, policy, proxy_port=SINGBOX_HTTP_PORT, clash_port=9095,
                           "outbound":outbound}))
     selected.sort(key=lambda item:item[0],reverse=True)
     include=[rule for _,rule in selected]+[
-      {"inbound":["transparent-edge-http"],"domain_suffix":["telegram.org","telegram.me","t.me","tdesktop.com","telegra.ph"],"outbound":"panel-vusa-priority" if "panel-vusa-priority" in names else "telegram-auto"},
+      {"inbound":["transparent-edge-http"],"domain_suffix":["telegram.org","telegram.me","t.me","tdesktop.com","telegra.ph"],"outbound":US_SELECTOR if US_SELECTOR in names else "telegram-auto"},
       {"inbound":["transparent-edge-http"],"domain_suffix":["openai.com","chatgpt.com","anthropic.com","claude.ai","claude.com","oaistatic.com","oaiusercontent.com"],"outbound":"ai-route"},
     ]
     if "ai-route" not in names:
@@ -156,7 +163,7 @@ def render_singbox(src, policy, proxy_port=SINGBOX_HTTP_PORT, clash_port=9095,
                    "auto_route":True,"route_address":TELEGRAM_DC_CIDRS}],
       "outbounds":outbounds,
       "route":{"rules":include+[{"ip_cidr":TELEGRAM_DC_CIDRS,
-                                 "outbound":"panel-vusa-priority" if "panel-vusa-priority" in names else "world-auto"}],"final":"panel-vusa-priority" if "panel-vusa-priority" in names else "world-auto","auto_detect_interface":True},
+                                 "outbound":US_SELECTOR if US_SELECTOR in names else "world-auto"}],"final":FAST_SELECTOR if FAST_SELECTOR in names else "world-auto","auto_detect_interface":True},
     }
     if vusa_required or (isinstance(src.get("experimental"),dict) and "clash_api" in src["experimental"]):
         base["experimental"]={"clash_api":{"external_controller":"127.0.0.1:"+str(clash_port)}}

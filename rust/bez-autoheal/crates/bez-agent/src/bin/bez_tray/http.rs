@@ -15,7 +15,7 @@ pub struct Client {
 }
 
 pub enum ActionOutcome {
-    Complete(String),
+    Complete,
     Confirmation {
         payload: Value,
         message: String,
@@ -41,165 +41,12 @@ impl Client {
     }
 
     pub fn snapshot(&self) -> Result<DesktopTraySnapshot, String> {
-        self.observe(false)
-    }
-
-    pub fn observe(&self, probing: bool) -> Result<DesktopTraySnapshot, String> {
-        let (status, mut body) =
+        let (status, body) =
             self.request("GET", "/api/v1/state", None, None, Duration::from_secs(8))?;
         if status != 200 {
             return Err(response_error(status, &body));
         }
-        // REMOVE_AFTER(2027-12-31): 1.4 only reports progress on the diagnostics page.
-        if probing && body.get("diagnosticProgress").is_none() && body.is_object() {
-            if let Ok((200, progress)) = self.request(
-                "GET",
-                "/api/diagnostics",
-                None,
-                None,
-                Duration::from_secs(2),
-            ) {
-                body["diagnosticProgress"] = progress;
-            }
-        }
-        Self::menu_snapshot(body)
-    }
-
-    fn menu_snapshot(mut body: Value) -> Result<DesktopTraySnapshot, String> {
-        let endpoint = body
-            .get_mut("endpoint")
-            .map(Value::take)
-            .unwrap_or_default();
-        let progress = body
-            .get_mut("diagnosticProgress")
-            .map(Value::take)
-            .unwrap_or_default();
-        let decisions = body
-            .pointer_mut("/autoHeal/state/decisions")
-            .map(Value::take)
-            .unwrap_or_default();
-        let detail = body["autoHeal"]["state"]["detail"]
-            .as_str()
-            .map(display_text);
-        let mut snapshot = DesktopTraySnapshot::from_value(body)?;
-        if let Some(menu) = snapshot.menu.iter_mut().find(|node| node.id == "endpoint") {
-            let candidates = endpoint["candidates"]
-                .as_array()
-                .map_or(&[][..], Vec::as_slice);
-            let manual = candidates
-                .iter()
-                .any(|c| c["id"].is_string() && c["id"] == endpoint["selected"]);
-            let proposal = candidates
-                .iter()
-                .filter(|c| c["reachable"] == true && c["eligible"] != false)
-                .filter_map(|c| Some((c["latencyMs"].as_u64()?, c["label"].as_str()?)))
-                .min();
-            let reason = if manual {
-                "Выход закреплён вручную. Для смены включите Авто".to_owned()
-            } else {
-                detail
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Авто учитывает правила групп и доступность".into())
-            };
-            let explanation = match proposal {
-                Some((ms, name)) if !manual => format!(
-                    "Предложение по задержке: {} · {ms} мс. Это не подтверждение выбранного маршрута. {reason}",
-                    display_text(name)
-                ),
-                _ => reason,
-            };
-            for row in &mut menu.children {
-                let Some(payload) = &row.payload else {
-                    continue;
-                };
-                match payload["action"].as_str() {
-                    Some("endpoint") => {
-                        let Some(candidate) =
-                            candidates.iter().find(|c| c["id"] == payload["value"])
-                        else {
-                            continue;
-                        };
-                        if manual {
-                            row.checked = payload["value"] == endpoint["selected"];
-                        }
-                        let result = match candidate["reachable"].as_bool() {
-                            Some(false) => "нет ответа".into(),
-                            Some(true) => candidate["latencyMs"]
-                                .as_u64()
-                                .map_or_else(|| "доступен".into(), |ms| format!("{ms} мс")),
-                            None => "нет замера".into(),
-                        };
-                        row.label = format!("{} · {result}", row.label);
-                    }
-                    Some(action) if manual && action.starts_with("endpoint-auto-") => {
-                        row.checked = false
-                    }
-                    _ => {}
-                }
-            }
-            if snapshot.connection != "off" {
-                let mut why = status_row("probe-choice", explanation);
-                if !manual {
-                    why.children = decisions
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .take(32)
-                        .enumerate()
-                        .filter_map(|(index, (group, item))| {
-                            let reason = item["qualityReason"]
-                                .as_str()
-                                .or_else(|| item["reason"].as_str())?;
-                            let route = item["candidate"].as_str()?;
-                            if item["active"].as_str() == Some(route) {
-                                return None;
-                            }
-                            let name = candidates
-                                .iter()
-                                .find(|candidate| candidate["id"] == route)
-                                .and_then(|c| c["label"].as_str())
-                                .map(display_text)
-                                .unwrap_or_else(|| "другой сервер".into());
-                            let group = match group.to_ascii_lowercase().as_str() {
-                                "ai" | "claude" | "openai" => "ИИ и Claude",
-                                "video" => "Видео",
-                                "default" | "other" => "Остальное",
-                                _ => "Группа маршрутов",
-                            };
-                            Some(status_row(
-                                &format!("probe-reason-{index}"),
-                                display_text(&format!("{group} · предложение: {name}: {reason}")),
-                            ))
-                        })
-                        .collect();
-                    if !why.children.is_empty() {
-                        why.kind = "submenu".into();
-                        why.enabled = true;
-                        why.label =
-                            format!("Предложения Авто (не активные выходы) · {}", why.label);
-                    }
-                }
-                snapshot.menu.push(why);
-                if let (Some(done), Some(total)) =
-                    (progress["done"].as_u64(), progress["total"].as_u64())
-                {
-                    if progress["running"] == true {
-                        let phase = if progress["phase"] == "throughput" {
-                            "Замер скорости"
-                        } else if progress["source"] == "background" {
-                            "Фоновая проверка"
-                        } else {
-                            "Проверка выходов"
-                        };
-                        snapshot.menu.push(status_row(
-                            "probe-progress",
-                            format!("{phase} · {done} из {total}"),
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(snapshot)
+        DesktopTraySnapshot::from_value(body)
     }
 
     fn session(&self) -> Result<String, String> {
@@ -222,19 +69,13 @@ impl Client {
     /// Called only after an explicit menu action. A CSRF mismatch is safe to
     /// retry once because the server rejected the request before dispatch.
     pub fn action(&self, payload: Value) -> Result<ActionOutcome, String> {
-        let smart = payload["action"] == "check-smart";
-        let empty = json!({});
         let mut result = None;
         for attempt in 0..2 {
             let csrf = self.session()?;
             let response = self.request(
                 "POST",
-                if smart {
-                    "/api/auto-heal/run"
-                } else {
-                    "/api/v1/actions"
-                },
-                Some(if smart { &empty } else { &payload }),
+                "/api/v1/actions",
+                Some(&payload),
                 Some(&csrf),
                 Duration::from_secs(180),
             )?;
@@ -251,10 +92,6 @@ impl Client {
     }
 
     fn outcome(payload: Value, status: u16, body: Value) -> Result<ActionOutcome, String> {
-        // The running round already publishes to the same state we poll.
-        if status == 409 && payload["action"] == "check" && body["code"] == "diagnostics_busy" {
-            return Ok(ActionOutcome::Complete("Проверка уже выполняется".into()));
-        }
         if status == 409
             && body.get("code").and_then(Value::as_str) == Some("confirmation_required")
         {
@@ -279,15 +116,7 @@ impl Client {
         if !(200..300).contains(&status) {
             return Err(response_error(status, &body));
         }
-        let message = if status == 202 {
-            "Действие запущено; состояние обновляется".to_owned()
-        } else {
-            body.get("message")
-                .and_then(Value::as_str)
-                .map(display_text)
-                .unwrap_or_else(|| "Действие выполнено".into())
-        };
-        Ok(ActionOutcome::Complete(message))
+        Ok(ActionOutcome::Complete)
     }
 
     fn request(
@@ -388,19 +217,6 @@ impl Client {
     }
 }
 
-fn status_row(id: &str, label: String) -> bez_platform::ui::tray::DesktopMenuNode {
-    bez_platform::ui::tray::DesktopMenuNode {
-        id: id.into(),
-        kind: "status".into(),
-        label: label.chars().take(180).collect(),
-        enabled: false,
-        checked: false,
-        payload: None,
-        local: None,
-        children: vec![],
-    }
-}
-
 fn header_end(bytes: &[u8]) -> Option<usize> {
     bytes.windows(4).position(|window| window == b"\r\n\r\n")
 }
@@ -490,66 +306,6 @@ mod tests {
             .unwrap();
         });
         Client { port }
-    }
-
-    #[test]
-    fn auto_marks_lowest_ping_and_non_active_group_choice_as_proposals() {
-        let s=Client::menu_snapshot(json!({
-            "schema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.5.0",
-            "connection":"global","statusLabel":"Smart","connectionStatus":"OK",
-            "endpoint":{"selected":"auto","candidates":[
-                {"id":"us","label":"USA","reachable":true,"latencyMs":123},
-                {"id":"de","label":"Germany","reachable":true,"eligible":false,"latencyMs":10}]},
-            "autoHeal":{"state":{"decisions":{"AI":{"candidate":"us","reason":"Жду повторной проверки"}}}},
-            "menu":[{"id":"endpoint","kind":"submenu","label":"Exit"}]
-        })).unwrap();
-        let why = s.menu.iter().find(|row| row.id == "probe-choice").unwrap();
-        assert!(why.label.contains("Предложение по задержке: USA · 123"));
-        assert!(why.label.contains("не подтверждение выбранного маршрута"));
-        assert!(why.children.iter().any(|row| row
-            .label
-            .contains("ИИ и Claude · предложение: USA: Жду повторной проверки")));
-        assert!(why
-            .label
-            .starts_with("Предложения Авто (не активные выходы)"));
-    }
-
-    #[test]
-    fn an_existing_probe_round_satisfies_only_a_check_request() {
-        let busy = json!({"code":"diagnostics_busy","error":"Проверка уже выполняется"});
-        assert!(Client::outcome(json!({"action":"check"}), 409, busy.clone()).is_ok());
-        assert!(Client::outcome(json!({"action":"endpoint"}), 409, busy).is_err());
-        assert!(Client::outcome(json!({"action":"check"}), 409, json!({"code":"other"})).is_err());
-    }
-
-    #[test]
-    fn manual_exit_has_one_tick_and_last_probe_result() {
-        let client = serve_once(
-            json!({
-                "schema":"bez.desktop.state.v1","contractVersion":1,"clientVersion":"1.4.4",
-                "connection":"local","statusLabel":"Smart","connectionStatus":"Local",
-                "diagnosticProgress":{"running":true,"done":2,"total":5},"endpoint":{"selected":"us","candidates":[{"id":"us","reachable":true,"latencyMs":123},{"id":"de","reachable":false}]},
-                "menu":[{"id":"endpoint","kind":"submenu","label":"Exit","children":[
-                    {"id":"auto-ping","label":"Auto","kind":"action","checked":true,"payload":{"action":"endpoint-auto-ping"}},
-                    {"id":"endpoint-item:us","label":"US","kind":"action","checked":true,"payload":{"action":"endpoint","value":"us"}},
-                    {"id":"endpoint-item:de","label":"DE","kind":"action","payload":{"action":"endpoint","value":"de"}}
-                ]}]
-            }),
-            |_| {},
-        );
-        let snapshot = client.snapshot().unwrap();
-        assert!(snapshot
-            .menu
-            .iter()
-            .any(|n| n.id == "probe-choice" && n.label.contains("вручную")));
-        assert!(snapshot
-            .menu
-            .iter()
-            .any(|n| n.id == "probe-progress" && n.label.contains("2 из 5")));
-        let rows = &snapshot.menu[0].children;
-        assert!(!rows[0].checked && rows[1].checked);
-        assert_eq!(rows[1].label, "US · 123 мс");
-        assert_eq!(rows[2].label, "DE · нет ответа");
     }
 
     #[test]

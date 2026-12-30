@@ -91,6 +91,17 @@ fn with_route(map: Value, endpoint: &str, value: Option<Value>) -> Value {
     };
     Value::Object(map)
 }
+/// The store with a new observation of one route, or without it.
+fn remembered(
+    mut state: Value,
+    site: Option<&str>,
+    endpoint: &str,
+    value: Option<Value>,
+) -> Result<Value> {
+    let place = slot(&mut state, site)?;
+    *place = with_route(place.take(), endpoint, value);
+    Ok(state)
+}
 /// Drops observations of routes the current config no longer has.
 fn retain_bound(state: Value, bound: impl Fn(&str) -> bool) -> Value {
     let keep = |map: &Value| -> Value {
@@ -163,7 +174,7 @@ fn site_trace_host(host: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
 }
-fn trace_once(proxy: SocketAddr, url: &str) -> Result<ObservedEgress> {
+pub(super) fn trace_once(proxy: SocketAddr, url: &str) -> Result<ObservedEgress> {
     let body = checked(
         Path::new("/usr/bin/curl"),
         &[
@@ -310,14 +321,11 @@ fn probe(
                 route_revision: endpoint_revision,
                 source,
             };
-            let current = std::mem::take(slot(&mut state, site)?);
-            *slot(&mut state, site)? =
-                with_route(current, endpoint, Some(serde_json::to_value(&value)?));
+            state = remembered(state, site, endpoint, Some(serde_json::to_value(&value)?))?;
             Some(value)
         }
         Err(_) => {
-            let current = std::mem::take(slot(&mut state, site)?);
-            *slot(&mut state, site)? = with_route(current, endpoint, None);
+            state = remembered(state, site, endpoint, None)?;
             None
         }
     };
@@ -457,17 +465,21 @@ pub(super) fn enabled(config: &Value) -> bool {
                 .is_some_and(|tag| tag.starts_with(GUARD_PREFIX))
         })
 }
+/// The person's direct sites that a guarded group would otherwise hold.
+pub(super) const GUARDED_DIRECT: &str = "bez-site-direct-guarded";
 pub(super) fn materialize_guards(
     config: &mut Value,
     policy: &bez_platform::policy::site_rules::SitePolicy,
+    unguarded: &std::collections::BTreeSet<bez_platform::policy::site_rules::SiteHost>,
 ) -> Result<()> {
+    use bez_platform::policy::site_rules::{domain_in_scope, SiteRoute};
     let rules = config["routing"]["rules"]
         .as_array_mut()
         .ok_or("missing rules")?;
     rules.retain(|rule| {
         !rule["ruleTag"]
             .as_str()
-            .is_some_and(|tag| tag.starts_with(GUARD_PREFIX))
+            .is_some_and(|tag| tag.starts_with(GUARD_PREFIX) || tag == GUARDED_DIRECT)
     });
     let balancers = config["routing"]["balancers"]
         .as_array_mut()
@@ -501,17 +513,29 @@ pub(super) fn materialize_guards(
     let rules = config["routing"]["rules"]
         .as_array_mut()
         .ok_or("missing rules")?;
-    let position = rules
+    // A site leaves its group only with the consent of the person: a direct rule
+    // saved long ago or received from someone else does not lift the check. The
+    // ordinary rule for direct sites stands lower, where the guard would have
+    // taken the site already. Its tag is another one: the engine refuses rules
+    // with equal tags.
+    let own = policy
+        .sites
         .iter()
-        .position(|rule| {
-            let tag = rule["ruleTag"].as_str().unwrap_or("");
-            tag != "bez-api"
-                && tag != "bez-control-direct"
-                && !tag.starts_with("bez-canary-")
-                && tag != "bez-dns-no-host"
+        .filter(|(host, route)| {
+            **route == SiteRoute::Direct
+                && unguarded.contains(*host)
+                && groups
+                    .iter()
+                    .any(|g| g.domains.iter().any(|d| domain_in_scope(host, d)))
         })
-        .unwrap_or(rules.len());
+        .map(|(host, _)| format!("full:{}", host.as_str()))
+        .collect::<Vec<_>>();
     let mut guards = Vec::new();
+    if !own.is_empty() {
+        guards.push(
+            json!({"ruleTag":GUARDED_DIRECT,"type":"field","domain":own,"outboundTag":"direct"}),
+        );
+    }
     for group in groups {
         let tag = format!("{GUARD_PREFIX}{}", group.id);
         let domains = group
@@ -522,8 +546,16 @@ pub(super) fn materialize_guards(
         guards.push(json!({"ruleTag":format!("{tag}-udp"),"type":"field","network":"udp","domain":domains,"outboundTag":"bez-egress-block"}));
         guards.push(json!({"ruleTag":tag,"type":"field","network":"tcp","domain":domains,"balancerTag":tag}));
     }
-    rules.splice(position..position, guards);
+    let (own, others): (Vec<_>, Vec<_>) = std::mem::take(rules).into_iter().partition(own_listener);
+    *rules = own.into_iter().chain(guards).chain(others).collect();
     Ok(())
+}
+/// A rule for a listener of the client itself. It stands before the guards: a
+/// check of one server must leave through that server, also for a guarded site.
+fn own_listener(rule: &Value) -> bool {
+    let tag = rule["ruleTag"].as_str().unwrap_or("");
+    matches!(tag, "bez-api" | "bez-control-direct" | "bez-dns-no-host")
+        || tag.starts_with("bez-canary-")
 }
 pub(super) fn system_route_allowed(root: &Path) -> bool {
     ["vpn-native", "native-xray-state.json", "service-smart-dns"]

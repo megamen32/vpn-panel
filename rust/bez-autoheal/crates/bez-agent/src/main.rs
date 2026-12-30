@@ -68,7 +68,9 @@ async fn main() -> std::process::ExitCode {
     match execute().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+            let told = native_cli::reference::explained(&arguments, &error.to_string());
+            eprintln!("{told}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -86,6 +88,13 @@ async fn execute() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(result) = browser_recovery::dispatch(&arguments) {
         return result.map_err(|error| -> Box<dyn std::error::Error> { error });
+    }
+    if let Some(help) = native_cli::reference::asked(&arguments) {
+        print!(
+            "{}",
+            help.map_err(|error| -> Box<dyn std::error::Error> { error })?
+        );
+        return Ok(());
     }
     tracing_subscriber::fmt()
         .with_env_filter("bez_agent=info")
@@ -118,8 +127,9 @@ async fn execute() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         return Ok(());
     }
-    if arguments.is_empty() || matches!(arguments[0].as_str(), "help" | "--help" | "-h") {
-        print!("{}", native_cli::help());
+    // A Mac has opened its window above: these words alone are its application.
+    if arguments.is_empty() {
+        print!("{}", native_cli::reference::start());
         return Ok(());
     }
     if native_cli::knows(&arguments) {
@@ -212,8 +222,8 @@ fn dispatch_typed_command(arguments: &[String]) -> Result<bool, Box<dyn std::err
         Some(command) => command,
         None if native_cli::is_command(arguments) => return Err(native_cli::NOT_SET_UP.into()),
         None => {
-            let unknown = arguments.join(" ");
-            return Err(format!("нет команды «{unknown}», все команды: bezvpn help").into());
+            let words = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+            return Err(native_cli::reference::unknown(&words).into());
         }
     };
     match command {
@@ -647,6 +657,12 @@ async fn serve_desktop(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(all(unix, not(target_os = "android")))]
             if let Ok(Err(error)) = tokio::task::spawn_blocking(runtime_cli::keep_command).await {
                 eprintln!("the command `bezvpn` is not there: {error}");
+            }
+            #[cfg(not(target_os = "android"))]
+            if let Ok(Err(error)) =
+                tokio::task::spawn_blocking(native_cli::reference::keep_file).await
+            {
+                eprintln!("the guide for `bezvpn help` is not written: {error}");
             }
             if let Ok(Err(error)) =
                 tokio::task::spawn_blocking(native_cli::refresh_browser_extension).await

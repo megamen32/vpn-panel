@@ -108,7 +108,7 @@ fn decided(decision: &str) -> Option<ChoiceStatus> {
             "Подходящий сервер не подтверждён",
             "Попробуем ещё раз сами.",
         ),
-        "superseded" => (Good, "Сервер выбрали вы", "BezVPN не меняет его сам."),
+        "manual" | "superseded" => (Good, "Сервер выбрали вы", "BezVPN не меняет его сам."),
         _ => return None,
     };
     Some(status(tone, title, detail))

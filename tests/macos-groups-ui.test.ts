@@ -283,3 +283,23 @@ for(const [name,source] of sources){
     assert.equal(ui.writes.at(-1).group.selection.allowSystem,false);
   });
 }
+
+for(const [name,source] of sources){
+  test(name+" saves how much faster another server must be and keeps an unlisted value",async()=>{
+    const ui=groupRuntime(source);
+    ui.api.openGroup(ui.api.state().data.groups[0]);
+    assert.equal(ui.get("group-gain").value,"");
+    ui.get("group-gain").value="200";
+    await ui.api.changeGroup("save");
+    assert.deepEqual(ui.writes.at(-1).group.selection,{mode:"adaptive",affinity:"egress-ip",switchGainPercent:200});
+    ui.api.openGroup(ui.api.state().data.groups[0]);
+    assert.equal(ui.get("group-gain").value,"200");
+    ui.get("group-gain").value="";
+    await ui.api.changeGroup("save");
+    assert.equal(ui.writes.at(-1).group.selection.switchGainPercent,null);
+    ui.model.groups[0].selection={mode:"sticky",affinity:"egress-ip",switchGainPercent:75};
+    ui.api.renderGroups(clone(ui.model));ui.api.openGroup(ui.api.state().data.groups[0]);
+    await ui.api.changeGroup("save");
+    assert.equal(ui.writes.at(-1).group.selection.switchGainPercent,75);
+  });
+}

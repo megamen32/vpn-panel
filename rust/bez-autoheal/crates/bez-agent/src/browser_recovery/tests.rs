@@ -464,6 +464,7 @@ fn a_site_choice_is_one_of_the_known_words_and_belongs_to_its_operation() {
     for (word, choice) in [
         (None, None),
         (Some("direct"), Some(SiteChoice::Direct)),
+        (Some("direct-unguarded"), Some(SiteChoice::DirectUnguarded)),
         (Some("proxy"), Some(SiteChoice::Proxy)),
         (Some("default"), Some(SiteChoice::Default)),
         (Some("only-us"), Some(SiteChoice::Only(ExitCountry::Us))),
@@ -480,5 +481,51 @@ fn a_site_choice_is_one_of_the_known_words_and_belongs_to_its_operation() {
         serde_json::json!({"version":1,"id":"s","op":"repair","host":"a.org","method":"GET","choice":"direct"}),
     ] {
         assert!(parse(value).is_err());
+    }
+}
+
+#[test]
+fn the_names_of_a_page_are_asked_and_changed_together() {
+    let parse = |hosts: serde_json::Value, choice: Option<&str>| {
+        let mut value = serde_json::json!({"version":1,"id":"s","op":"sites","hosts":hosts});
+        if let Some(choice) = choice {
+            value["choice"] = choice.into();
+        }
+        parse_request(&serde_json::to_vec(&value).unwrap()).map(|request| request.action)
+    };
+    let hosts = ["a.org", "cdn.a.org"]
+        .map(|host| SiteHost::parse(host).unwrap())
+        .to_vec();
+    let names = serde_json::json!(["A.org", "cdn.a.org"]);
+    assert_eq!(
+        parse(names.clone(), Some("direct")).unwrap(),
+        Action::Sites {
+            hosts: hosts.clone(),
+            choice: Some(SiteChoice::Direct)
+        }
+    );
+    assert_eq!(
+        parse(names.clone(), None).unwrap(),
+        Action::Sites {
+            hosts,
+            choice: None
+        }
+    );
+    for word in ["only-us", "direct-unguarded"] {
+        assert!(parse(names.clone(), Some(word)).is_err());
+    }
+    let one = serde_json::json!(["a.org"]);
+    assert!(parse(one, Some("direct-unguarded")).is_ok());
+    let many = (0..=MAX_SITES)
+        .map(|n| format!("n{n}.org"))
+        .collect::<Vec<_>>();
+    for bad in [
+        serde_json::json!([]),
+        serde_json::json!(["localhost"]),
+        serde_json::json!(["a.org", 1]),
+        serde_json::json!("a.org"),
+        serde_json::json!(many),
+    ] {
+        assert!(parse(bad, None).is_err());
     }
 }

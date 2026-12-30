@@ -61,12 +61,15 @@ fn saved_group(current: Option<&Value>, mut input: Value, id: &str) -> Value {
         }
     }
     if let Some(selection) = input.get_mut("selection").and_then(Value::as_object_mut) {
-        if !selection.contains_key("allowSystem") {
-            if let Some(allowed) = current
+        for key in ["allowSystem", "switchGainPercent"] {
+            if selection.contains_key(key) {
+                continue;
+            }
+            if let Some(kept) = current
                 .and_then(|group| group.get("selection"))
-                .and_then(|selection| selection.get("allowSystem"))
+                .and_then(|selection| selection.get(key))
             {
-                selection.insert("allowSystem".into(), allowed.clone());
+                selection.insert(key.into(), kept.clone());
             }
         }
     }

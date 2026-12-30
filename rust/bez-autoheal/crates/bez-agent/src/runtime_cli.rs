@@ -108,7 +108,7 @@ pub fn execute(args: &[String]) -> Result<String> {
     // Install/recover already hold this operation lock through their native
     // consumer transaction. Direct GUI commands must use the same exclusion.
     #[cfg(not(windows))]
-    let _gui_lock = if gui_service_mutation(&p) {
+    let gui_lock = if gui_service_mutation(&p) {
         Some(native_cli::desktop_operation_lock()?)
     } else {
         None
@@ -144,6 +144,12 @@ pub fn execute(args: &[String]) -> Result<String> {
             for label in [UPDATE_LABEL,TRAY_LABEL,WEB_LABEL]{stop_service(label)?;}
             Ok("BezVPN: desktop services stopped\n".into())
         }
+        // Nothing stays in memory, and the network is as it was without BezVPN.
+        ["runtime","quit"]=>{
+            native_cli::quit()?;
+            stop_desktop()?;
+            Ok("BezVPN: всё остановлено. Открыть снова: bezvpn web\n".into())
+        }
         #[cfg(windows)]
         ["auto-update","watch"]=>windows::watch_updates(),
         #[cfg(target_os = "macos")]
@@ -160,12 +166,16 @@ pub fn execute(args: &[String]) -> Result<String> {
         #[cfg(windows)]
         ["remove","--settings"]=>windows::remove(true),
         ["setup-privileges"]=>system::authorize_components(),
+        // The icon of the application, the shortcut and the command are one way in.
         ["web"]=>{
             ensure_service(WEB_LABEL,true)?;
             wait_web(None,Duration::from_secs(12))?;
-            #[cfg(windows)] ensure_service(TRAY_LABEL,true)?;
+            // Without its icon the page still works.
+            if system::WITH_TRAY{if let Err(error)=ensure_service(TRAY_LABEL,true){eprintln!("{error}");}}
             #[cfg(windows)] if let Err(error)=windows::keep_registered(){eprintln!("{error}");}
             system::open_dashboard("")?;
+            #[cfg(not(windows))] drop(gui_lock);
+            native_cli::resume_after_quit()?;
             Ok("BezVPN: http://127.0.0.1:28110/\n".into())
         }
         ["tray"]|["tray","start"]=>{
@@ -219,8 +229,21 @@ pub fn execute(args: &[String]) -> Result<String> {
             if result.is_ok()&&request.exists(){fs::remove_file(request)?;}
             result
         }
+        ["runtime"|"web"|"tray"|"upgrade"|"auto-update"|"remove",..]=>Err(native_cli::reference::WRONG_WORDS.into()),
         _=>Err("usage: bezvpn runtime identity|verify [DIR]|install DIR --expected COMMIT|recover; bezvpn tray start|stop|status; bezvpn auto-update on|off|status|check|now".into())
     }
+}
+/// The icon goes last: this command may have been started from it.
+fn stop_desktop() -> Result<()> {
+    #[cfg(not(windows))]
+    let _lock = native_cli::desktop_operation_lock()?;
+    for label in [UPDATE_LABEL, WEB_LABEL] {
+        stop_service(label)?;
+    }
+    if system::WITH_TRAY {
+        stop_service(TRAY_LABEL)?;
+    }
+    Ok(())
 }
 #[cfg(not(windows))]
 fn gui_service_mutation(parts: &[&str]) -> bool {
