@@ -13,6 +13,9 @@ $ProgressPreference='SilentlyContinue'
 if(-not $IsWindows){throw 'This smoke test requires real Windows'}
 $Utf8=[Text.UTF8Encoding]::new($false)
 $Lf=[string][char]10
+# The two places of the machine where the network of this smoke shows.
+$hostsPath=Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+$proxyPath='Software\Microsoft\Windows\CurrentVersion\Internet Settings'
 $PayloadDir=[IO.Path]::GetFullPath($PayloadDir)
 $ReportDir=[IO.Path]::GetFullPath($ReportDir)
 [void][IO.Directory]::CreateDirectory($ReportDir)
@@ -109,8 +112,7 @@ function Get-NetworkFingerprint {
  Write-SmokePhase 'network-dns-begin'
  $dns=@(Get-DnsClientServerAddress -ErrorAction Stop | Select-Object InterfaceIndex,AddressFamily,ServerAddresses | Sort-Object InterfaceIndex,AddressFamily)
  Write-SmokePhase 'network-dns-end'
- $hosts=Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
- $json=[ordered]@{proxy=$proxy;startup=$startup;routes=$routes;dns=$dns;hosts=(Get-FileHash -LiteralPath $hosts -Algorithm SHA256).Hash}|ConvertTo-Json -Depth 15 -Compress
+ $json=[ordered]@{proxy=$proxy;startup=$startup;routes=$routes;dns=$dns;hosts=(Get-FileHash -LiteralPath $hostsPath -Algorithm SHA256).Hash}|ConvertTo-Json -Depth 15 -Compress
  $digest=[Security.Cryptography.SHA256]::HashData($Utf8.GetBytes($json))
  return [ordered]@{sha256=[Convert]::ToHexString($digest).ToLowerInvariant();routeCount=$routes.Count;dnsInterfaceCount=$dns.Count}
 }
@@ -144,11 +146,15 @@ $report=[ordered]@{
  networkAndStartupUnchanged=$false;ownedProcessesStopped=$false;limitations=@();passed=$false
 }
 $initialNetwork=$null
+$networkSnapshot=$null
 try {
  $architecture=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
  Assert-True (($ExpectedPlatform -eq 'windows-x64' -and $architecture -eq 'x64') -or ($ExpectedPlatform -eq 'windows-arm64' -and $architecture -eq 'arm64')) 'Smoke requires the matching native Windows architecture'
  Write-SmokePhase 'smoke-start' @{platform=$ExpectedPlatform;sourceCommit=$ExpectedCommit}
  $initialNetwork=Get-NetworkFingerprint
+ # What the network of this machine looks like now. The smoke gives it back
+ # exactly so, also when a step fails.
+ $networkSnapshot=Get-InstallerNetworkSnapshot $hostsPath $proxyPath
  $identity=(Invoke-Bounded -File $bez -Arguments @('runtime','identity','--json')).Stdout|ConvertFrom-Json
  Assert-True ($identity.sourceCommit -ceq $ExpectedCommit -and $identity.version -ceq $ExpectedVersion -and $identity.platform -ceq $ExpectedPlatform) 'Built executable identity does not match the release'
  $manifest=(Invoke-Bounded -File $bez -Arguments @('runtime','verify',$PayloadDir)).Stdout|ConvertFrom-Json
@@ -266,19 +272,36 @@ try {
  Assert-Settings $before (Get-SettingsHashes $app $preservedNames)
 } catch {$failures.Add($_.Exception.Message)} finally {
  Write-SmokePhase 'cleanup-begin'
+ $left=@()
+ $clientsStopped=$false
  try {
   if(Test-Path -LiteralPath (Join-Path $app 'runtime')){
    [void](Invoke-Bounded -File $bez -Arguments @('runtime','stop') -Seconds 20)
-   $live=@()
    foreach($job in @(Get-ChildItem -LiteralPath (Join-Path $app 'runtime-jobs') -Filter '*.json' -ErrorAction SilentlyContinue)){
     $record=[IO.File]::ReadAllText($job.FullName)|ConvertFrom-Json
     $running=Get-Process -Id $record.pid -ErrorAction SilentlyContinue
-    if($running -and $running.Path -and [IO.Path]::GetFullPath($running.Path) -ieq [IO.Path]::GetFullPath($record.executable)){$live+=$record.pid}
+    if($running -and $running.Path -and [IO.Path]::GetFullPath($running.Path) -ieq [IO.Path]::GetFullPath($record.executable)){$left+=$record.pid}
    }
-   Assert-True ($live.Count -eq 0) 'Owned desktop processes survived runtime stop'
   }
+ } catch {$failures.Add('Managed runtime cleanup: '+$_.Exception.Message)}
+ # A program of the client that the managed stop did not reach is stopped by
+ # its own identity, and its exit is confirmed.
+ try {
+  $ownedProcesses=@(Get-InstallerOwnedProcesses $app)
+  $survivors=@(Stop-InstallerOwnedProcesses $app $ownedProcesses {param($processId) Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue} { @(Get-InstallerOwnedProcesses $app|ForEach-Object {$_.pid}) } {param($owned) Test-InstallerOwnedProcessIdentity -Owned $owned})
+  if($left.Count){$failures.Add('Owned desktop processes survived runtime stop: '+($left -join ', '))}
+  Assert-True ($survivors.Count -eq 0) ('Owned desktop processes survived the cleanup: '+($survivors -join '; '))
+  $report.ownedProcessSurvivors=$survivors
   $report.ownedProcessesStopped=$true
+  # The network is only given back once no program of the client is alive any
+  # more, so a leftover can never wake up on a machine without its isolation.
+  $clientsStopped=$true
  } catch {$failures.Add('Cleanup: '+$_.Exception.Message)}
+ try {
+  # The network of this machine is given back exactly as it was, also when a
+  # step of the smoke failed, but only while no client is running any more.
+  if($networkSnapshot){Restore-InstallerNetworkSnapshot $networkSnapshot $hostsPath {param($saved) Restore-InstallerRegistryValue $saved} $clientsStopped}
+ } catch {$failures.Add('Network restore: '+$_.Exception.Message)}
  try {
   if($initialNetwork){
    $after=Get-NetworkFingerprint
