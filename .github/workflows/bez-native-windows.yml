@@ -1,20 +1,397 @@
 name: Bez native Windows
+
 on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/bez-autoheal/**"
+      - "scripts/desktop/**"
+      - "scripts/build-native-runtime.mjs"
+      - "scripts/build-desktop-installers.mjs"
+      - "scripts/test-windows-*.ps1"
+      - "scripts/fixtures/windows-*"
+      - "scripts/fixtures/installer-site.mjs"
+      - "scripts/fixtures/browser-host.mjs"
+      - "tests/fixtures/windows-native-readiness.ps1"
+      - "tests/fixtures/windows-native-search-identity.ps1"
+      - "tests/windows-native-readiness.test.ts"
+      - "src/bez-version.ts"
+      - "src/windows-*.ts"
+      - "src/bez-native-runtime.ts"
+      - "config/**"
+      - ".github/workflows/bez-native-windows.yml"
   workflow_dispatch:
+    inputs:
+      require_tray_registration:
+        description: Fail when the Windows session cannot demonstrate native tray registration
+        type: boolean
+        default: true
+
 permissions:
   contents: read
+
+concurrency:
+  group: bez-native-windows-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  probe:
-    runs-on: windows-latest
-    timeout-minutes: 15
+  native:
+    if: github.event.repository.private == false
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            node_arch: x64
+          - platform: windows-arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            node_arch: arm64
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CMAKE_BUILD_PARALLEL_LEVEL: "2"
+      BEZ_RUST_TARGET: ${{ matrix.target }}
+      BEZ_PLATFORM: ${{ matrix.platform }}
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v4
-        with: {persist-credentials: false}
-      - shell: pwsh
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare bounded native evidence paths
         run: |
-          python scripts/probe.py . p.rs
-          rustc --edition 2021 --test -C debuginfo=2 p.rs -o p.exe
-          $cdb=(Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue).FullName
-          "cdb: $cdb"
-          foreach($t in 'an_open','the_hint'){ "=== $t"; & $cdb -g -G -lines -y "srv*C:\sym*https://msdl.microsoft.com/download/symbols;." -c 'sxd ibp; .lastevent; r; kP 40; q' .\p.exe $t --nocapture --test-threads=1 2>&1 | Select-Object -Last 40 }
-          .\p.exe --nocapture --test-threads=1; exit $LASTEXITCODE
+          $ErrorActionPreference='Stop'
+          $env:CARGO_TARGET_DIR=Join-Path $env:RUNNER_TEMP 'bez-native-cargo'
+          $env:BEZ_CI_OUT=Join-Path $env:RUNNER_TEMP 'bez-native-artifacts'
+          "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BEZ_CI_OUT=$env:BEZ_CI_OUT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force -Path $env:BEZ_CI_OUT | Out-Null
+      - name: Materialize exact reviewed native ARM readiness helpers
+        if: matrix.platform == 'windows-arm64'
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-StrictMode -Version Latest
+          if($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$'){throw 'Exact source commit is required'}
+          $gitCommand=$ExecutionContext.InvokeCommand.GetCommand('git',[Management.Automation.CommandTypes]::Application)
+          if($gitCommand -isnot [Management.Automation.ApplicationInfo] -or -not [IO.Path]::IsPathFullyQualified($gitCommand.Path)){throw 'One resolved Git application with an absolute path is required'}
+          $gitFile=Get-Item -LiteralPath $gitCommand.Path
+          if($gitFile.PSIsContainer -or ($gitFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $gitFile.Name -inotmatch '^git(?:\.exe)?$'){throw 'Resolved Git must be a regular application executable'}
+          $git=$gitFile.FullName
+          foreach($ownedRoot in @($env:GITHUB_WORKSPACE,$env:RUNNER_TEMP)){
+            $ownedPrefix=[IO.Path]::GetFullPath($ownedRoot).TrimEnd([char[]]'\/')+[IO.Path]::DirectorySeparatorChar
+            if($git.StartsWith($ownedPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Git cannot be supplied by the owned checkout or evidence directory'}
+          }
+          $gitApplication=[ordered]@{path=$git;sha256=(Get-FileHash -LiteralPath $git -Algorithm SHA256).Hash.ToLowerInvariant()}
+          $head=& $git rev-parse HEAD
+          if($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA){throw 'Checkout is not the exact diagnostic commit'}
+          $protected=[ordered]@{
+            'scripts/fixtures/windows-native-desktop.ps1'='cf94a0930e696b8051fad5889e44c0904598504b02b5d0dbe0cfac896e64d93f'
+            'scripts/fixtures/windows-native-notification.ps1'='a10274b50e4661f021284e049fe398fa892b634ba1a7186bd77b5e23efbeb4e1'
+            'scripts/fixtures/windows-shell-diagnostic.ps1'='ed1aa1d4d9d26fa2aa31b44de331727d55c4aa4d7b353917b53b96cf249033d9'
+            'scripts/fixtures/windows-native-privacy-ab.cpp'='0138d23ba80631be0ca7e0809ef8f0a7b8d42f45f6f4b733c7dca9e4bb36c24c'
+            'scripts/fixtures/windows-native-privacy-ab.ps1'='467922632145ab6631dae4e27097424e6e74aec1a372215badd5ece4c9fe1da7'
+            'tests/fixtures/windows-native-search-identity.ps1'='a71b157cd9e709fdc42543a938d6c520a26e3ce510fd65ac4d900a9c4e0fb9ff'
+          }
+          $directory=Join-Path $env:RUNNER_TEMP 'bez-native-materialization'
+          if(Test-Path -LiteralPath $directory){throw 'Preserve the previous materialization evidence'}
+          [void][IO.Directory]::CreateDirectory($directory)
+          $report=[ordered]@{sourceCommit=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;runAttempt=$env:GITHUB_RUN_ATTEMPT;releaseAcceptance=$false;state='starting';method='git-cat-file-blob-binary-stream';gitApplication=$gitApplication;files=@();error=$null}
+          function File-Fact([string]$Path){
+            if(-not (Test-Path -LiteralPath $Path)){return $null}
+            $item=Get-Item -LiteralPath $Path
+            if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Only regular owned fixture files are permitted'}
+            return [ordered]@{bytes=$item.Length;sha256=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
+          }
+          function Save-Materialization {
+            [IO.File]::WriteAllText((Join-Path $directory 'materialization.json'),($report|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+          }
+          try{
+            foreach($path in $protected.Keys){
+              $report.files+=@{path=$path;expectedSha256=$protected[$path];before=(File-Fact (Join-Path $env:GITHUB_WORKSPACE $path));materialized=$null;after=$null}
+            }
+            Save-Materialization
+            foreach($row in $report.files){
+              $spec=$env:GITHUB_SHA+':'+$row.path
+              $size=& $git cat-file -s $spec
+              if($LASTEXITCODE -ne 0 -or $size -cnotmatch '^[0-9]+$' -or [long]$size -gt 131072){throw 'Reviewed blob is missing or exceeds its bound'}
+              $target=Join-Path (Join-Path $directory 'source') $row.path
+              [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+              $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$git;$info.WorkingDirectory=$env:GITHUB_WORKSPACE
+              $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+              foreach($argument in @('cat-file','blob',$spec)){[void]$info.ArgumentList.Add($argument)}
+              $info.Environment['GIT_OPTIONAL_LOCKS']='0'
+              $process=[Diagnostics.Process]::new();$process.StartInfo=$info;$started=$false;$stream=$null
+              try{
+                $stream=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                if(-not $process.Start()){throw 'Owned Git blob reader did not start'}
+                $started=$true;[void]$process.Handle
+                $errors=$process.StandardError.ReadToEndAsync()
+                # Preserve raw Git bytes. No PowerShell string pipeline, text
+                # decoding, newline replacement or checkout conversion occurs.
+                $copy=$process.StandardOutput.BaseStream.CopyToAsync($stream)
+                if(-not $process.WaitForExit(10000) -or -not $copy.Wait(1000) -or -not $errors.Wait(1000)){throw 'Owned Git blob read exceeded its fixed bounds'}
+                $stream.Flush($true)
+                $errorText=$errors.Result
+                if($errorText.Length -gt 4096){$errorText=$errorText.Substring(0,4096)}
+                [IO.File]::WriteAllText((Join-Path $directory ([IO.Path]::GetFileName($row.path)+'.log')),$errorText,[Text.UTF8Encoding]::new($false))
+                if($process.ExitCode -ne 0 -or $stream.Length -ne [long]$size){throw 'Owned Git blob read failed or returned an unexpected length'}
+              }finally{
+                try{
+                  if($started -and -not $process.HasExited){$process.Kill();if(-not $process.WaitForExit(5000)){throw 'Owned Git blob reader did not stop'}}
+                }finally{if($null -ne $stream){$stream.Dispose()};$process.Dispose()}
+              }
+              $row.materialized=File-Fact $target
+              if($row.materialized.sha256 -cne $row.expectedSha256){throw 'Raw Git blob does not match the protected reviewed bytes'}
+              Save-Materialization
+            }
+            # Copy only after all six immutable blob hashes have passed.
+            foreach($row in $report.files){
+              [IO.File]::Copy((Join-Path (Join-Path $directory 'source') $row.path),(Join-Path $env:GITHUB_WORKSPACE $row.path),$true)
+              $row.after=File-Fact (Join-Path $env:GITHUB_WORKSPACE $row.path)
+              if($row.after.sha256 -cne $row.expectedSha256){throw 'Owned fixture copy changed the reviewed bytes'}
+            }
+            $report.state='verified'
+          }catch{
+            $report.state='failed';$report.error=@{exceptionType=$_.Exception.GetType().FullName;hresult=$_.Exception.HResult;reason=$_.Exception.Message};throw
+          }finally{
+            foreach($row in $report.files){
+              try{$row.after=File-Fact (Join-Path $env:GITHUB_WORKSPACE $row.path)}
+              catch{$row.after=@{error=$_.Exception.GetType().FullName}}
+            }
+            Save-Materialization
+          }
+      - name: Verify native ARM readiness decisions without UI effects
+        if: matrix.platform == 'windows-arm64'
+        timeout-minutes: 1
+        run: |
+          $ErrorActionPreference='Stop'
+          $receipt=Join-Path $env:RUNNER_TEMP 'bez-native-readiness-decisions.json'
+          & ./tests/fixtures/windows-native-readiness.ps1 -Root $env:GITHUB_WORKSPACE | Tee-Object -FilePath $receipt
+          $observed=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+          if(-not $observed.passed -or $observed.parseErrors -ne 0 -or $observed.decisionCases -ne 17 -or $observed.nativeExecution -ne $false -or $observed.uiEffects -ne $false -or $observed.releaseAcceptance -ne $false){throw 'Pure native ARM readiness regressions did not pass'}
+          $searchReceipt=Join-Path $env:RUNNER_TEMP 'bez-native-search-identity.json'
+          & ./tests/fixtures/windows-native-search-identity.ps1 -Root $env:GITHUB_WORKSPACE | Tee-Object -FilePath $searchReceipt
+          $searchProof=Get-Content -LiteralPath $searchReceipt -Raw | ConvertFrom-Json
+          if($searchProof.schema -cne 'bez.windows.search-identity.validation.v1' -or -not $searchProof.passed -or $searchProof.parseErrors -ne 0 -or $searchProof.classificationCases -ne 32 -or $searchProof.nativeExecution -ne $false -or $searchProof.uiEffects -ne $false -or $searchProof.releaseAcceptance -ne $false -or $searchProof.driverSha256 -cne '467922632145ab6631dae4e27097424e6e74aec1a372215badd5ece4c9fe1da7'){throw 'Pure Windows Search identity regressions did not pass'}
+      - name: Compile the native ARM readiness helper with the installed Windows SDK
+        if: matrix.platform == 'windows-arm64'
+        timeout-minutes: 2
+        run: ./scripts/fixtures/windows-native-privacy-ab.ps1 -Action Build
+      - name: Prepare the known native ARM first-logon privacy state if required
+        if: matrix.platform == 'windows-arm64'
+        timeout-minutes: 3
+        run: ./scripts/fixtures/windows-native-privacy-ab.ps1 -Action Prepare
+      - name: Prepare real Windows notification area
+        run: |
+          & ./scripts/fixtures/windows-native-desktop.ps1 -Action Start -Receipt (Join-Path $env:BEZ_CI_OUT 'desktop-fixture.json')
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          architecture: ${{ matrix.node_arch }}
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install build tools and compile server sources
+        run: |
+          $ErrorActionPreference='Stop'
+          npm ci
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          npm run build
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          $makensis=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS\makensis.exe'
+          if(-not (Test-Path -LiteralPath $makensis)){
+            choco install nsis --yes --no-progress
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          }
+          if(-not (Test-Path -LiteralPath $makensis)){throw 'Native NSIS compiler is missing'}
+          "MAKENSIS=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          node scripts/test-windows-installer-compiler.mjs $makensis
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          cargo fetch --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+      - name: Test shared updater and egress policy on Windows
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($filter in @('runtime_update','policy::egress','policy::site_rules')){
+            $log=Join-Path $env:BEZ_CI_OUT ($filter.Replace('::','-')+'.log')
+            cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-core -p bez-platform $filter -- --nocapture 2>&1 | Tee-Object -FilePath $log
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            if(-not (Select-String -LiteralPath $log -Pattern 'test result: ok\. [1-9][0-9]* passed' -Quiet)){throw "No Windows tests executed for $filter"}
+          }
+      - name: Verify native subprocess deadlines and tray recovery
+        run: |
+          $ErrorActionPreference='Stop'
+          $registration=& ./tests/fixtures/windows-native-registration.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          $registration | Set-Content -LiteralPath (Join-Path $env:BEZ_CI_OUT 'native-registration.json') -Encoding utf8
+          $registrationProof=$registration | ConvertFrom-Json
+          if(-not $registrationProof.passed -or $registrationProof.decisionCases -ne 12 -or $registrationProof.nativeParserCases -ne 6){throw 'Native Windows launcher registration regressions did not execute'}
+          $captureLog=Join-Path $env:BEZ_CI_OUT 'native-capture.log'
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bezvpn native_cli::process_capture::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $captureLog
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          if(-not (Select-String -LiteralPath $captureLog -Pattern 'test result: ok\. 4 passed' -Quiet)){throw 'Native Windows capture regressions did not execute'}
+          $managedLog=Join-Path $env:BEZ_CI_OUT 'native-managed-capture.log'
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-platform --lib managed_job_outlives_launcher_without_retaining_ -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $managedLog
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          if(-not (Select-String -LiteralPath $managedLog -Pattern 'test result: ok\. 2 passed' -Quiet)){throw 'Managed Windows job capture and pipe-alias regressions did not execute'}
+          $trayLog=Join-Path $env:BEZ_CI_OUT 'native-tray-recovery.log'
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bezvpn-tray registration::tests -- --nocapture 2>&1 | Tee-Object -FilePath $trayLog
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          if(-not (Select-String -LiteralPath $trayLog -Pattern 'test result: ok\. 3 passed' -Quiet)){throw 'Native tray recovery regressions did not execute'}
+          $hintLog=Join-Path $env:BEZ_CI_OUT 'native-tray-hints.log'
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bezvpn-tray hint::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $hintLog
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          if(-not (Select-String -LiteralPath $hintLog -Pattern 'test result: ok\. 3 passed' -Quiet)){throw 'Native tray hint regressions did not execute'}
+      - name: Exercise Windows NRPT apply and restore
+        env:
+          BEZ_WINDOWS_NRPT_ACCEPTANCE: "1"
+        run: |
+          $ErrorActionPreference='Stop'
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-platform --lib windows_nrpt_real_apply_readback_and_restore -- --ignored --nocapture 2>&1 | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'nrpt-acceptance.log')
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          if(-not (Select-String -LiteralPath (Join-Path $env:BEZ_CI_OUT 'nrpt-acceptance.log') -Pattern 'test result: ok\. 1 passed' -Quiet)){throw 'Windows NRPT acceptance did not execute'}
+      - name: Build all four native runtime binaries
+        run: |
+          $ErrorActionPreference='Stop'
+          # ARM readiness deliberately materializes fixtures in the runner
+          # workspace. Build the candidate from its own exact checkout, just as
+          # we do for the genuine upgrade baseline. Keep the clean-source guard.
+          git status --short --untracked-files=normal
+          if($LASTEXITCODE -ne 0){throw 'Could not inspect fixture checkout'}
+          $candidate=Join-Path $env:RUNNER_TEMP ("bez-candidate-"+$env:BEZ_PLATFORM+"-"+$env:GITHUB_RUN_ATTEMPT)
+          if(Test-Path -LiteralPath $candidate){throw 'Candidate checkout already exists'}
+          git worktree add --detach $candidate $env:GITHUB_SHA
+          if($LASTEXITCODE -ne 0){throw 'Could not check out the exact native candidate'}
+          "BEZ_CANDIDATE_ROOT=$candidate" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          node (Join-Path $candidate 'scripts/build-native-runtime.mjs') --root $candidate --out (Join-Path $env:BEZ_CI_OUT 'runtime') --commit $env:GITHUB_SHA --platform $env:BEZ_PLATFORM --cargo-target-dir $env:CARGO_TARGET_DIR | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'runtime-build.json')
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+      - name: Build complete native installer
+        run: |
+          $ErrorActionPreference='Stop'
+          $runtime=Join-Path $env:BEZ_CI_OUT ("runtime/"+$env:BEZ_PLATFORM+"/"+$env:GITHUB_SHA)
+          Push-Location -LiteralPath $env:BEZ_CANDIDATE_ROOT
+          try {
+            npm ci
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            npm run build
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+            node scripts/build-desktop-installers.mjs --root $env:BEZ_CANDIDATE_ROOT --out (Join-Path $env:BEZ_CI_OUT 'installers') --commit $env:GITHUB_SHA --platform $env:BEZ_PLATFORM --native-runtime-dir $runtime --makensis $env:MAKENSIS | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'installer-build.json')
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          } finally {
+            Pop-Location
+          }
+      - name: Remove isolated native candidate checkout
+        if: always() && env.BEZ_CANDIDATE_ROOT != ''
+        run: |
+          git worktree remove $env:BEZ_CANDIDATE_ROOT
+          if($LASTEXITCODE -ne 0){throw 'Could not clean the isolated candidate checkout'}
+      - name: Verify install, settings, updater lifecycle and native tray
+        # Preserve the always() evidence steps if a native provider call stalls.
+        timeout-minutes: 30
+        env:
+          REQUIRE_TRAY: ${{ github.event_name != 'workflow_dispatch' || inputs.require_tray_registration }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $runtime=Join-Path $env:BEZ_CI_OUT ("runtime/"+$env:BEZ_PLATFORM+"/"+$env:GITHUB_SHA)
+          $manifest=Get-Content -LiteralPath (Join-Path $runtime 'runtime-manifest.json') -Raw | ConvertFrom-Json
+          $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
+          $report=Join-Path $env:BEZ_CI_OUT 'smoke'
+          $installers=@(Get-ChildItem -LiteralPath (Join-Path $env:BEZ_CI_OUT ('installers/'+$manifest.version)) -Filter '*.exe' -File)
+          if($installers.Count -ne 1){throw "Expected one installer, found $($installers.Count)"}
+          $installer=$installers[0].FullName
+          & ./scripts/test-windows-native.ps1 -PayloadDir $payload -InstallerPath $installer -ExpectedCommit $env:GITHUB_SHA -ExpectedVersion $manifest.version -ExpectedPlatform $env:BEZ_PLATFORM -ReportDir $report -RequireTrayRegistration:($env:REQUIRE_TRAY -eq 'true')
+      - name: Update an installed client to a signed version
+        timeout-minutes: 35
+        run: |
+          $payload=Join-Path $env:BEZ_CI_OUT ("installers/.build-"+$env:BEZ_PLATFORM+"/native")
+          $version=(Get-Content -LiteralPath (Join-Path $payload 'runtime-manifest.json') -Raw|ConvertFrom-Json).version
+          ./scripts/test-windows-update.ps1 -Engine $payload -SingBox (Join-Path $payload '../for-1.5/sing-box.exe') -Target $env:BEZ_RUST_TARGET -Platform $env:BEZ_PLATFORM -Version $version -Report (Join-Path $env:BEZ_CI_OUT 'update/update-result.json')
+      - name: Restore owned Windows desktop fixture
+        if: always()
+        run: |
+          $receipt=Join-Path $env:RUNNER_TEMP 'bez-native-artifacts/desktop-fixture.json'
+          & ./scripts/fixtures/windows-native-desktop.ps1 -Action Stop -Receipt $receipt
+      - name: Publish CI evidence
+        if: always()
+        run: |
+          $receipt=Join-Path $env:BEZ_CI_OUT 'smoke/smoke-result.json'
+          if(Test-Path -LiteralPath $receipt){
+            $result=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+            @(
+              "### $env:BEZ_PLATFORM native verification"
+              "Commit: $env:GITHUB_SHA"
+              "Smoke passed: $($result.passed)"
+              "Published NSIS bytes executed: $($result.nsis.productionArtifactExecuted)"
+              "Installer HTTPS + native runtime/tray: $($result.nsis.authenticatedHttpsPassed) / $($result.nsis.installedRuntimePassed) / $($result.nsis.installedTrayPassed)"
+              "Installer hosts/proxy/trust restored: $($result.nsis.hostsRestored) / $($result.nsis.proxyRestored) / $($result.nsis.temporaryTrustRemoved)"
+              "Native tray registered: $($result.trayRegistered)"
+              "Visible tray manually inspected: $($result.visibleTrayManuallyVerified)"
+              "Network and startup unchanged: $($result.networkAndStartupUnchanged)"
+              "Limitations: $($result.limitations -join '; ')"
+            ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            "### $env:BEZ_PLATFORM did not reach native smoke" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bez-${{ matrix.platform }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/bez-native-artifacts/runtime/**
+            ${{ runner.temp }}/bez-native-artifacts/installers/*/*.exe
+            ${{ runner.temp }}/bez-native-artifacts/installers/*/*.json
+            ${{ runner.temp }}/bez-native-artifacts/*-build.json
+            ${{ runner.temp }}/bez-native-artifacts/*.log
+            ${{ runner.temp }}/bez-native-artifacts/native-registration.json
+            ${{ runner.temp }}/bez-native-artifacts/desktop-fixture.json*
+            ${{ runner.temp }}/bez-native-artifacts/smoke/**
+            ${{ runner.temp }}/bez-native-artifacts/update/**
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+
+      - name: Lay the files out for a release
+        run: |
+          $ErrorActionPreference='Stop'
+          $release=Join-Path $env:RUNNER_TEMP 'release'
+          foreach($folder in 'parts','installer'){[void][IO.Directory]::CreateDirectory((Join-Path $release $folder))}
+          Copy-Item -Path (Join-Path $env:BEZ_CI_OUT ('installers/.build-'+$env:BEZ_PLATFORM+'/native/*')),(Join-Path $env:BEZ_CI_OUT ('installers/.build-'+$env:BEZ_PLATFORM+'/for-1.5/sing-box.exe')) -Destination (Join-Path $release 'parts')
+          Copy-Item -Path (Join-Path $env:BEZ_CI_OUT 'installers/*/*.exe'),(Join-Path $env:BEZ_CI_OUT 'installers/*/*.exe.json') -Destination (Join-Path $release 'installer')
+      # Taken by `bez-release`: exactly what this check has just installed.
+      - name: Keep the files for a release
+        uses: actions/upload-artifact@v4
+        with:
+          name: bezvpn-release-${{ matrix.platform }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Preserve native ARM readiness evidence separately
+        if: always() && matrix.platform == 'windows-arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bez-readiness-windows-arm64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/bez-native-readiness-decisions.json
+            ${{ runner.temp }}/bez-native-search-identity.json
+            ${{ runner.temp }}/bez-native-materialization/*.json
+            ${{ runner.temp }}/bez-native-materialization/*.log
+            ${{ runner.temp }}/bez-native-privacy-ab/*.json
+            ${{ runner.temp }}/bez-native-privacy-ab/*.jsonl
+            ${{ runner.temp }}/bez-native-privacy-ab/*.log
+            ${{ runner.temp }}/bez-native-privacy-ab/*.stdout
+            ${{ runner.temp }}/bez-native-privacy-ab/*.stderr
+            ${{ runner.temp }}/bez-native-privacy-ab/before/bez-shell-diagnostic/*
+            ${{ runner.temp }}/bez-native-privacy-ab/after/bez-shell-diagnostic/*
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
