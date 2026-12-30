@@ -149,6 +149,14 @@ pub(super) fn changed_group_fields(
     Ok(fields)
 }
 pub(in crate::native_cli) fn write_site_policy(root: &Path, desired: &Value) -> Result<String> {
+    write_site_policy_with(root, desired, loaded, refresh_routes)
+}
+pub(super) fn write_site_policy_with(
+    root: &Path,
+    desired: &Value,
+    running: impl FnOnce(&Path) -> Result<bool>,
+    refresh: impl FnOnce(&Path) -> Result<String>,
+) -> Result<String> {
     let previous = serde_json::to_value(merged_site_policy(root)?)?;
     let desired = preserve_selection_compat(&previous, desired);
     let mut policy: sites::SitePolicy = serde_json::from_value(desired)?;
@@ -156,7 +164,7 @@ pub(in crate::native_cli) fn write_site_policy(root: &Path, desired: &Value) -> 
     // Effective policy reads the persisted group map in ID order. Use the same
     // representation for both no-op imports and committed readback comparisons.
     policy.groups.sort_by(|left, right| left.id.cmp(&right.id));
-    let next = serde_json::to_value(&policy)?;
+    let mut next = serde_json::to_value(&policy)?;
     let mut legacy_country = optional_json(&root.join("exit-country.json"), json!({}))?;
     let migrate_legacy = legacy_country["ai"]
         .as_object()
@@ -185,30 +193,7 @@ pub(in crate::native_cli) fn write_site_policy(root: &Path, desired: &Value) -> 
             .collect::<Result<serde_json::Map<_, _>>>()?;
         json!({"schema":2,"siteOverrides":old["sites"],"groupOverrides":groups})
     };
-    let mut hosts = previous["sites"]
-        .as_object()
-        .ok_or("sites invalid")?
-        .keys()
-        .chain(next["sites"].as_object().ok_or("sites invalid")?.keys())
-        .cloned()
-        .collect::<Vec<_>>();
-    hosts.sort();
-    hosts.dedup();
-    for host in hosts {
-        if previous["sites"].get(&host) == next["sites"].get(&host) {
-            continue;
-        }
-        let after = next["sites"].get(&host);
-        let inherited = base["sites"].get(&host);
-        if after == inherited || inherited.is_none() && after.is_none() {
-            local["siteOverrides"]
-                .as_object_mut()
-                .ok_or("invalid overrides")?
-                .remove(&host);
-        } else {
-            local["siteOverrides"][&host] = after.cloned().unwrap_or(Value::Null);
-        }
-    }
+    let grouped_before = groups::put_into_groups(&base["groups"], &local);
     let map = |v: &Value| -> Result<BTreeMap<String, Value>> {
         v.as_array()
             .ok_or_else(|| "invalid group list".into())
@@ -283,9 +268,50 @@ pub(in crate::native_cli) fn write_site_policy(root: &Path, desired: &Value) -> 
             local["groupOverrides"][&id] = json!({"owned":false,"values":fields});
         }
     }
-    let saved = SavedFiles::take(
+    let grouped = groups::put_into_groups(&base["groups"], &local);
+    let mut hosts = previous["sites"]
+        .as_object()
+        .ok_or("sites invalid")?
+        .keys()
+        .chain(next["sites"].as_object().ok_or("sites invalid")?.keys())
+        .cloned()
+        .collect::<Vec<_>>();
+    hosts.sort();
+    hosts.dedup();
+    let overrides = local["siteOverrides"]
+        .as_object_mut()
+        .ok_or("invalid overrides")?;
+    for host in hosts {
+        let after = next["sites"].get(&host);
+        if previous["sites"].get(&host) == after {
+            continue;
+        }
+        // An own group already hides what others say about the single site.
+        let below = base["sites"]
+            .get(&host)
+            .filter(|_| !grouped.contains(&host));
+        if after == below {
+            overrides.remove(&host);
+        } else {
+            overrides.insert(host, after.cloned().unwrap_or(Value::Null));
+        }
+    }
+    // Somebody else's rule for a site goes out of sight when the site enters an
+    // own group and comes back when it leaves. Neither is a choice to write down.
+    for host in grouped_before.union(&grouped) {
+        if overrides.contains_key(host) {
+            continue;
+        }
+        let sites = next["sites"].as_object_mut().ok_or("sites invalid")?;
+        match base["sites"].get(host).filter(|_| !grouped.contains(host)) {
+            Some(rule) => sites.insert(host.clone(), rule.clone()),
+            None => sites.remove(host),
+        };
+    }
+    let saved = SavedFiles::capture(
         root,
         &["site-routing.json", "exit-country.json", "config.json"],
+        running(root)?,
     )?;
     let action = (|| -> Result<String> {
         if migrate_legacy {
@@ -302,7 +328,7 @@ pub(in crate::native_cli) fn write_site_policy(root: &Path, desired: &Value) -> 
             &root.join("site-routing.json"),
             &serde_json::to_vec(&local)?,
         )?;
-        refresh_routes(root)?;
+        refresh(root)?;
         let observed = serde_json::to_value(merged_site_policy(root)?)?;
         if observed != next {
             return Err("site policy readback mismatch".into());

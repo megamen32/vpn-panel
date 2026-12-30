@@ -419,7 +419,10 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
         check_stop()?;
     }
     let _lock = if mutating {
-        Some(RuntimeLock::acquire(&root)?)
+        // Switching off waits for a slow request to the site to end, because
+        // nobody may be looking at the answer, as with a phone's notification.
+        let patience = Duration::from_secs(if cleanup { 45 } else { 5 });
+        Some(RuntimeLock::acquire_with_timeout(&root, patience)?)
     } else {
         None
     };

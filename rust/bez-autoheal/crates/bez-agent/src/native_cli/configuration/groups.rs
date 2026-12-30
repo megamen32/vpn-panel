@@ -295,6 +295,34 @@ pub(super) fn own(root: &Path) -> Result<sites::SitePolicy> {
 pub(super) fn effective(root: &Path, base: Option<&Value>) -> Result<sites::SitePolicy> {
     over(root, recommended(root, base)?)
 }
+/// Domains that this person put into a group. Nobody else's rule for the
+/// single site takes them out of it; what the group had before stays below.
+pub(super) fn put_into_groups(below: &Value, local: &Value) -> BTreeSet<String> {
+    let domains = |group: &Value| {
+        group["domains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>()
+    };
+    let inherited = |id: &str| {
+        let mut groups = below.as_array().into_iter().flatten();
+        groups.find(|group| group["id"] == id).map(domains)
+    };
+    let entries = local["groupOverrides"].as_object().into_iter().flatten();
+    entries
+        .filter(|(_, entry)| !entry.is_null() && entry["deleted"] != true)
+        .flat_map(
+            |(id, entry)| match (entry["owned"] == true, inherited(id)) {
+                (true, _) => domains(&entry["values"]),
+                (false, Some(before)) => &domains(&entry["values"]) - &before,
+                (false, None) => BTreeSet::new(),
+            },
+        )
+        .collect()
+}
 /// The person's own rules above the given ones.
 fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
     let mut desired = serde_json::to_value(below)?;
@@ -328,6 +356,14 @@ fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
                 .remove(host);
         } else {
             desired["sites"][host] = value.clone();
+        }
+    }
+    for host in put_into_groups(&desired["groups"], &local) {
+        if !own_sites.contains_key(&host) {
+            desired["sites"]
+                .as_object_mut()
+                .ok_or("invalid sites")?
+                .remove(&host);
         }
     }
     let mut groups = desired["groups"]
@@ -380,12 +416,6 @@ fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
             continue;
         }
         let values = entry["values"].as_object().ok_or("invalid group patch")?;
-        // Everything in a group that is theirs was put there by this person.
-        let inherited = groups
-            .get(id)
-            .filter(|_| entry["owned"] != true)
-            .and_then(|group| group["domains"].as_array().cloned())
-            .unwrap_or_default();
         if entry["owned"] == true {
             let mut value = Value::Object(values.clone());
             value["id"] = json!(id);
@@ -400,18 +430,7 @@ fn over(root: &Path, below: sites::SitePolicy) -> Result<sites::SitePolicy> {
         if entry["owned"] == true || values.contains_key("domains") {
             local_ids.push(id.clone());
             if let Some(group) = groups.get(id) {
-                let domains = group["domains"].as_array().into_iter().flatten();
-                claimed.extend(domains.clone().cloned());
-                // A domain that this person put into a group is not taken out
-                // of it by somebody else's rule for the single site.
-                if let Some(sites) = desired["sites"].as_object_mut() {
-                    for host in domains.filter(|host| !inherited.contains(host)) {
-                        let host = host.as_str().unwrap_or("");
-                        if !own_sites.contains_key(host) {
-                            sites.remove(host);
-                        }
-                    }
-                }
+                claimed.extend(group["domains"].as_array().into_iter().flatten().cloned());
             }
         }
     }

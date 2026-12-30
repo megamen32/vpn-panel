@@ -214,6 +214,40 @@ fn a_domain_in_an_own_group_is_not_taken_by_a_site_rule_of_the_author() {
 }
 
 #[test]
+fn a_site_of_the_author_enters_an_own_group_and_comes_back_after_it() {
+    let root = fixture(json!({}));
+    let rules = json!({"work.example":"direct","new.example":"direct"});
+    start_with(&root, author(), says(rules), fine).unwrap();
+    let followed = sites_of(&root);
+    let group = json!({"id":"work","name":"Work","domains":["work.example"],"country":"us","strategy":"leastping"});
+    let put = |sites: &Value, groups: Value| {
+        let wanted = json!({"sites":sites,"groups":groups});
+        super::site_policy::write_site_policy_with(&root, &wanted, |_| Ok(false), fine).unwrap();
+        sites_of(&root)
+    };
+    let own = || optional_json(&root.join("site-routing.json"), json!({})).unwrap();
+
+    // The page sends all the rules it has shown, so the author's one is there.
+    let hidden = put(&followed, json!([group]));
+    assert_eq!(
+        hidden,
+        json!({"new.example":"direct","panel.example":"direct"})
+    );
+    assert_eq!(own()["siteOverrides"], json!({}));
+    assert_eq!(put(&hidden, json!([])), followed);
+    assert_eq!(own()["siteOverrides"], json!({}));
+
+    // A rule of this person for the single site stays above their own group,
+    // also when the author says the same.
+    put(&followed, json!([group]));
+    assert_eq!(put(&followed, json!([group])), followed);
+    assert_eq!(own()["siteOverrides"], json!({"work.example":"direct"}));
+    assert_eq!(put(&hidden, json!([group])), hidden);
+    assert_eq!(own()["siteOverrides"], json!({}));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_wrong_id_and_the_own_one_are_not_followed() {
     let root = fixture(json!({}));
     let unknown = start_with(&root, author(), |_| Answer::Unknown, fine).unwrap_err();
