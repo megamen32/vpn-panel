@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# REMOVE_AFTER(2027-03-30): with its deploy script, timer and test. The timer is
+# switched off; the Smart DNS rules choose the way to GitHub.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
