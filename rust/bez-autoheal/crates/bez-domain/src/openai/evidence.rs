@@ -210,5 +210,5 @@ pub(super) fn stats(rows: &[HistoryObservation], now: f64) -> Stats {
 }
 
 pub(super) fn improved(before: f64, after: f64) -> bool {
-    before - after >= 75.0_f64.max(0.2 * before)
+    crate::gain::time_worth_moving(before, after, 75.0, None)
 }

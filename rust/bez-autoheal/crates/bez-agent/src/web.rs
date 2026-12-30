@@ -27,6 +27,7 @@ mod shared_policy;
 mod sources;
 mod support;
 mod tailscale;
+mod telegram;
 mod tray_status;
 mod tutorial;
 
@@ -93,7 +94,9 @@ fn interactive_page(csrf_token: &str) -> WebResponse {
         StatusCode::Ok,
         ContentType::Html,
         for_this_device(
-            &tutorial::into_page(include_str!("web/assets/advanced.html")),
+            &telegram::into_page(&tutorial::into_page(include_str!(
+                "web/assets/advanced.html"
+            ))),
             cfg!(target_os = "android"),
         )
         .replace("\"__BEZ_CSRF__\"", &token)

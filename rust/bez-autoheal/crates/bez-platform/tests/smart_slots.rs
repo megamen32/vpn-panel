@@ -1,75 +1,33 @@
-use bez_platform::adapters::macos_xray::SmartSlots;
+use bez_platform::adapters::macos_xray::{Answer, SmartSlots};
 use serde_json::json;
-
-#[test]
-fn local_dns_sockets_share_allocations() {
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream, UdpSocket};
-    let slots = SmartSlots::new(&json!({"rules":[["proxy",["chatgpt.com"],[]]]}), "[]").unwrap();
-    // The system picks a free UDP port. Its TCP twin can be taken by a neighbour.
-    let (udp, listener) = std::iter::repeat_with(|| UdpSocket::bind("127.0.0.1:0").unwrap())
-        .take(32)
-        .find_map(|udp| Some((TcpListener::bind(udp.local_addr().ok()?).ok()?, udp)))
-        .map(|(listener, udp)| (udp, listener))
-        .unwrap();
-    let addr = udp.local_addr().unwrap();
-    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let query = b"\x01\x02\x01\0\0\x01\0\0\0\0\0\0\x04site\x07chatgpt\x03com\0\0\x01\0\x01";
-    client.send_to(query, addr).unwrap();
-    let mut active = slots;
-    active
-        .udp_once(&udp, |_, _| Ok(()), |_| unreachable!())
-        .unwrap();
-    let mut reply = [0; 512];
-    let n = client.recv(&mut reply).unwrap();
-    let mut tcp = TcpStream::connect(addr).unwrap();
-    let mut server = listener.accept().unwrap().0;
-    for _ in 0..2 {
-        tcp.write_all(&(query.len() as u16).to_be_bytes()).unwrap();
-        tcp.write_all(query).unwrap();
-        active
-            .tcp_once(&mut server, |_, _| unreachable!(), |_| unreachable!())
-            .unwrap();
-        let mut bytes = vec![0; n + 2];
-        tcp.read_exact(&mut bytes).unwrap();
-        assert_eq!(bytes[2..], reply[..n]);
-    }
-}
 
 #[test]
 fn routes_precede_dns_and_stale_slots_never_rebind() {
     let policy = json!({"rules":[["proxy",["chatgpt.com"],[]]]});
-    let slots = SmartSlots::new(&policy, "[]").unwrap();
+    let mut active = SmartSlots::new(&policy, "[]").unwrap();
     let query = b"\x01\x02\x01\0\0\x01\0\0\0\0\0\0\x04site\x07chatgpt\x03com\0\0\x01\0\x01";
     let ip = [198, 18, 0, 1].into();
-    assert!(slots
-        .answer(
-            query,
-            false,
-            |_, _| Err("disk full".into()),
-            |_| unreachable!()
-        )
+    assert!(active
+        .decide(query, false, |_, _| Err("disk full".into()))
         .is_err());
-    assert!(slots.destination(ip).is_err());
-    let (next, reply) = slots
-        .answer(
-            query,
-            false,
-            |snapshot, route| {
-                assert_eq!(snapshot, r#"["site.chatgpt.com"]"#);
-                assert_eq!(route, "198.18.0.1/32");
-                Ok(())
-            },
-            |_| unreachable!(),
-        )
-        .unwrap();
-    let active = next.unwrap();
+    assert!(active.destination(ip).is_err());
+    let Answer::Ready(reply) = active
+        .decide(query, false, |snapshot, route| {
+            assert_eq!(snapshot, r#"["site.chatgpt.com"]"#);
+            assert_eq!(route, "198.18.0.1/32");
+            Ok(())
+        })
+        .unwrap()
+    else {
+        panic!("a chosen site is answered here");
+    };
     let framed = [&(query.len() as u16).to_be_bytes()[..], query].concat();
-    let (unchanged, cached) = active
-        .answer(&framed, true, |_, _| unreachable!(), |_| unreachable!())
-        .unwrap();
-    assert!(unchanged.is_none());
-    assert_eq!(cached[2..], reply);
+    let cached = active.decide(&framed, true, |_, _| unreachable!()).unwrap();
+    assert!(matches!(cached, Answer::Ready(bytes) if bytes[2..] == reply));
+    let mut other = *query;
+    other[18] = b'b';
+    let asked = active.decide(&other, false, |_, _| unreachable!()).unwrap();
+    assert_eq!(asked, Answer::Ask(other.to_vec()));
     assert!(reply.ends_with(&ip.octets()));
     assert_eq!(active.destination(ip).unwrap(), "site.chatgpt.com");
     let shared = [203, 0, 113, 1].into();

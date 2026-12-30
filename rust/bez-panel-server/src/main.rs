@@ -1,5 +1,7 @@
 use std::{io, net::Ipv4Addr, path::PathBuf};
 use tokio::net::TcpListener;
+#[cfg(feature = "subscription-pg-sqlx")]
+mod follow_author;
 mod front;
 mod packages;
 #[cfg(feature = "subscription-pg-sqlx")]
@@ -66,6 +68,10 @@ async fn main() -> io::Result<()> {
     #[cfg(feature = "subscription-pg-sqlx")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("converge-router-lan")) {
         return sessions::converge::run().await;
+    }
+    #[cfg(feature = "subscription-pg-sqlx")]
+    if std::env::args().nth(1).as_deref() == Some("follow-author") {
+        return follow_author::run(&std::env::args().skip(2).collect::<Vec<_>>());
     }
     let (asset_root, port, public_base_url) = args()?;
     let catalog = packages::catalog(

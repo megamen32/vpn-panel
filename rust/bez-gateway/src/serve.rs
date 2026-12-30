@@ -1,8 +1,10 @@
-use crate::device::{ask, download, lan, read, say, write, Failure, Home, Settings, Stored};
+use crate::device::{ask, download, lan, local, read, say, write, Failure, Home, Settings, Stored};
 use bez_gateway::compose::{compose, sample, Composed, Options};
 use bez_gateway::names::Name;
+use bez_gateway::pick::{groups, healths, pick};
 use bez_gateway::step::{fetched, step, Action, Model, Seen, Timing};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -63,6 +65,8 @@ struct Engine<'a> {
     home: &'a Home,
     memory: String,
     child: Option<Child>,
+    /// The server each group was moved to since this Xray started.
+    picked: BTreeMap<String, String>,
 }
 impl Engine<'_> {
     fn running(&mut self) -> bool {
@@ -78,6 +82,7 @@ impl Engine<'_> {
     }
     fn start(&mut self) -> Result<(), Failure> {
         self.stop();
+        self.picked.clear();
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -95,6 +100,29 @@ impl Engine<'_> {
             });
         }
         self.child = Some(command.spawn().map_err(say("xray"))?);
+        Ok(())
+    }
+    /// Moves the groups whose server loses connections or became much slower.
+    fn steer(&mut self, config: &Value) -> Result<(), Failure> {
+        let listen = |key: &str| config[key]["listen"].as_str().unwrap_or_default();
+        let known = healths(&local(listen("metrics"), "/debug/vars")?);
+        for (group, members) in groups(config) {
+            let now = self.picked.get(&group).map(String::as_str);
+            let Some(server) = pick(now, &members, &known) else {
+                continue;
+            };
+            let address = format!("--server={}", listen("api"));
+            let order = ["api", "bo", &address, "-b", &group, server];
+            let output = xray(self.home, &order, "20MiB")
+                .output()
+                .map_err(say("xray"))?;
+            if !output.status.success() {
+                let text = String::from_utf8_lossy(&output.stderr).into_owned();
+                return Err(format!("{group} did not move: {}", text.trim()));
+            }
+            eprintln!("bez-gateway: {group} goes through {server}");
+            self.picked.insert(group, server.to_owned());
+        }
         Ok(())
     }
     fn answers(&mut self, lan: Ipv4Addr, host: &str, within: Duration) -> bool {
@@ -180,6 +208,7 @@ pub fn run(home: &Home) -> Result<(), Failure> {
         home,
         memory: settings.xray_memory.clone(),
         child: None,
+        picked: BTreeMap::new(),
     };
     let config = || read::<Value>(&home.file("config.json")).unwrap_or_default();
     let served = |c: &Value| c["inbounds"][0]["listen"].as_str()?.parse().ok();
@@ -235,6 +264,11 @@ pub fn run(home: &Home) -> Result<(), Failure> {
             }
             active = config();
         }
+        if local == Some(true) {
+            if let Err(error) = engine.steer(&active) {
+                eprintln!("bez-gateway: {error}");
+            }
+        }
         trim_log();
         sleep(TICK);
     }
@@ -267,7 +301,7 @@ pub fn health(home: &Home) -> Result<String, Failure> {
         return Err("DNS работает, но обычные сайты не находятся: проверьте интернет.".into());
     }
     let count = config["dns"]["hosts"].as_object().map_or(0, |h| h.len());
-    let servers = config["observatory"]["subjectSelector"]
+    let servers = config["burstObservatory"]["subjectSelector"]
         .as_array()
         .map_or(0, Vec::len);
     // Google's check page is tiny; when it is not listed, any listed site will do.

@@ -385,6 +385,73 @@ class TestGatewayRecovery(TestCase):
         return {"version": 1, "candidates": candidates, "scores": scores,
                 "selected": {"US": "damaged"}, "updated": now}
 
+    def test_wait_ready_serves_descriptors_above_the_select_ceiling(self):
+        import os
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard != resource.RLIM_INFINITY and hard < 1200:
+            self.skipTest("descriptor limit is too low")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1200), hard))
+        held = []
+        left = right = None
+        try:
+            while not held or held[-1] < 1024:
+                held.append(os.open(os.devnull, os.O_RDONLY))
+            left, right = socket.socketpair()
+            self.assertGreaterEqual(left.fileno(), 1024)
+            right.sendall(b"x")
+            self.assertEqual(gateway.wait_ready([left], [left], 1), ([left], [left]))
+        finally:
+            for item in (left, right):
+                if item:
+                    item.close()
+            for fd in held:
+                os.close(fd)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    def test_full_gateway_refuses_reports_once_and_recovers(self):
+        import contextlib
+        import io
+        log = io.StringIO()
+        with patch.object(gateway, "MAX_CLIENTS", 2), contextlib.redirect_stderr(log):
+            server = gateway.Gateway(("127.0.0.1", 0), SimpleNamespace())
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            held = []
+            def greet():
+                client = socket.create_connection(server.server_address, timeout=2)
+                client.sendall(b"\x05\x01\x00")
+                try:
+                    return client, client.recv(2)
+                except ConnectionResetError:
+                    return client, b""
+            try:
+                for _ in range(2):
+                    client, answer = greet()
+                    held.append(client)
+                    self.assertEqual(answer, b"\x05\x00")
+                for _ in range(2):
+                    client, answer = greet()
+                    client.close()
+                    self.assertEqual(answer, b"")
+                self.assertEqual(log.getvalue().count("connections busy"), 1)
+                held.pop().close()
+                deadline = time.monotonic() + 2
+                answer = b""
+                while answer != b"\x05\x00" and time.monotonic() < deadline:
+                    client, answer = greet()
+                    held.append(client)
+                self.assertEqual(answer, b"\x05\x00")
+            finally:
+                for client in held:
+                    client.close()
+                server.shutdown()
+                server.server_close()
+
+    def test_unit_allows_descriptors_for_every_connection(self):
+        unit = (FILE.parents[1] / "deploy/server-100/systemd/proxy5-auto-us.service").read_text()
+        limit = int(unit.split("LimitNOFILE=", 1)[1].splitlines()[0])
+        self.assertGreater(limit, gateway.MAX_CLIENTS * 8)
+
     def test_bad_cache_score_is_discarded_without_losing_valid_neighbor(self):
         corruptions = [
             ("last_success", "invalid"), ("last_success", True),

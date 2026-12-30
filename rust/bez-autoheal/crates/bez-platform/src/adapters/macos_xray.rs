@@ -320,6 +320,13 @@ pub fn prepare_native_tun_config(
 
 use bez_core::policy::smart_dns::native::{Action, Resolver};
 
+/// What becomes of one question: bytes to send back, or a question to ask outside.
+#[derive(Debug, PartialEq)]
+pub enum Answer {
+    Ready(Vec<u8>),
+    Ask(Vec<u8>),
+}
+
 pub struct SmartSlots {
     policy: Value,
     snapshot: String,
@@ -327,54 +334,6 @@ pub struct SmartSlots {
 }
 
 impl SmartSlots {
-    pub fn udp_once(
-        &mut self,
-        socket: &std::net::UdpSocket,
-        commit: impl FnOnce(&str, &str) -> Result<(), String>,
-        forward: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
-    ) -> Result<(), String> {
-        let mut packet = vec![0; 65535];
-        let (n, peer) = socket.recv_from(&mut packet).map_err(|e| e.to_string())?;
-        if !peer.ip().is_loopback() {
-            return Err("non-local DNS request".into());
-        }
-        let (next, reply) = self.answer(&packet[..n], false, commit, forward)?;
-        if let Some(state) = next {
-            *self = state;
-        }
-        socket.send_to(&reply, peer).map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    pub fn tcp_once(
-        &mut self,
-        stream: &mut std::net::TcpStream,
-        commit: impl FnOnce(&str, &str) -> Result<(), String>,
-        forward: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
-    ) -> Result<(), String> {
-        use std::io::{Read, Write};
-        if !stream
-            .peer_addr()
-            .map_err(|e| e.to_string())?
-            .ip()
-            .is_loopback()
-        {
-            return Err("non-local DNS request".into());
-        }
-        let mut length = [0; 2];
-        stream.read_exact(&mut length).map_err(|e| e.to_string())?;
-        let mut packet = vec![0; 2 + u16::from_be_bytes(length) as usize];
-        packet[..2].copy_from_slice(&length);
-        stream
-            .read_exact(&mut packet[2..])
-            .map_err(|e| e.to_string())?;
-        let (next, reply) = self.answer(&packet, true, commit, forward)?;
-        if let Some(state) = next {
-            *self = state;
-        }
-        stream.write_all(&reply).map_err(|e| e.to_string())
-    }
-
     pub fn new(policy: &Value, snapshot: &str) -> Result<Self, String> {
         Ok(Self {
             resolver: Resolver::new(policy, snapshot)?,
@@ -422,22 +381,18 @@ impl SmartSlots {
         Ok(mapped.to_owned())
     }
 
-    /// Serialize allocation through publication of the returned state, before sending the reply.
-    pub fn answer(
-        &self,
+    /// Answer from the rules, or hand back the question for the upstream. A new
+    /// address is committed before the reply that names it, so callers keep this
+    /// under one lock; asking the upstream needs no lock.
+    pub fn decide(
+        &mut self,
         query: &[u8],
         tcp: bool,
         commit: impl FnOnce(&str, &str) -> Result<(), String>,
-        forward: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
-    ) -> Result<(Option<Self>, Vec<u8>), String> {
+    ) -> Result<Answer, String> {
         let (snapshot, reply) = match self.resolver.query(query, tcp)? {
-            Action::Reply(reply) => return Ok((None, reply)),
-            Action::Forward(raw) => {
-                let response = forward(&raw)?;
-                let reply =
-                    bez_core::policy::smart_dns::native::upstream_reply(&raw, &response, tcp)?;
-                return Ok((None, reply));
-            }
+            Action::Reply(reply) => return Ok(Answer::Ready(reply)),
+            Action::Forward(raw) => return Ok(Answer::Ask(raw)),
             Action::Persist { snapshot, reply } => (snapshot, reply),
         };
         let next = Self::new(&self.policy, &snapshot)?;
@@ -447,7 +402,8 @@ impl SmartSlots {
             .last()
             .ok_or("no active allocation")?;
         commit(&snapshot, &format!("{ip}/32"))?;
-        Ok((Some(next), reply))
+        *self = next;
+        Ok(Answer::Ready(reply))
     }
 }
 

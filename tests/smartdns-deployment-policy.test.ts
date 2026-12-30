@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -32,6 +33,19 @@ test("deployment script syncs runtime clients from the active VPN Panel listener
   assert.match(script, /\.sync\.url = "http:\/\/127\.0\.0\.1:30139\/api\/internal\/smart-dns\/clients"/);
   assert.doesNotMatch(script, /\.sync\.url = "http:\/\/127\.0\.0\.1:30129\/api\/internal\/smart-dns\/clients"/);
   assert.doesNotMatch(script, /\.sync\.url = "http:\/\/127\.0\.0\.1:3129\/api\/internal\/smart-dns\/clients"/);
+});
+
+test("deployment keeps whose rules the server follows", async () => {
+  const script = await readFile(unifiedDeployment, "utf8");
+  const steps = script.match(/\| \(\(\.sync\.url \/\/ ""\)[^]*?else \. end\n/)?.[0];
+  assert.ok(steps, "deployment script must keep the author");
+  const deployed = (url?: string) =>
+    execFileSync("jq", ["-r", `. ${steps} | .sync.url`], { input: JSON.stringify({ sync: { url } }), encoding: "utf8" }).trim();
+  const bare = "http://127.0.0.1:30139/api/internal/smart-dns/clients";
+  assert.equal(deployed("http://127.0.0.1:1/clients?author=K7QM4TXD9R2H"), `${bare}?author=K7QM4TXD9R2H`);
+  assert.equal(deployed("http://127.0.0.1:1/clients?a=1&author=K7QM4TXD9R2H"), `${bare}?author=K7QM4TXD9R2H`);
+  assert.equal(deployed("http://127.0.0.1:1/clients"), bare);
+  assert.equal(deployed(undefined), bare);
 });
 
 test("protected suffixes are declared in the shared machine-readable policy", async () => {
