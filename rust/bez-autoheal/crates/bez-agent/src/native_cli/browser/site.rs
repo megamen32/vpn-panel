@@ -15,7 +15,7 @@ fn exit_confirmed(root: &Path, group: &str) -> bool {
     })
 }
 /// The files are read once for all the names.
-fn views(root: &Path, hosts: &[SiteHost]) -> Result<Vec<SiteView>> {
+pub(super) fn views(root: &Path, hosts: &[SiteHost]) -> Result<Vec<SiteView>> {
     let config = configuration::running_config(root)?;
     let policy = configuration::merged_site_policy(root)?;
     let recommended = configuration::recommended_site_policy(root)?;

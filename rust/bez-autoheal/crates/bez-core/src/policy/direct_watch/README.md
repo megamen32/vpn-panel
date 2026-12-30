@@ -17,6 +17,11 @@ the kernel shows the first packets of every HTTPS connection through
    only then calls the usual repair: direct 0 of 2, VPN 2 of 2, a rule for 24
    hours, otherwise everything is put back.
 
+`doubt` counts the stalls. The Chrome extension uses the same count for the
+names a page asks: the browser reports a failure, the client asks the name
+directly and through the VPN (`native_cli/browser/offer.rs`), and the window
+offers the VPN only when both agree. There nothing changes without a press.
+
 Reading `/dev/bpf` needs an administrator. `bezvpn-dns smart` runs as one and
 leaves `direct-stalls.json`, readable only by the person at the computer. An
 account that may read the card itself (group `access_bpf`) needs no note.
