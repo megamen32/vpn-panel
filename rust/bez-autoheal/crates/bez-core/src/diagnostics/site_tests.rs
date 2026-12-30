@@ -46,6 +46,41 @@ fn line(facts: &Facts, label: &str) -> Option<String> {
         .map(|line| line.text)
 }
 
+#[test]
+fn a_group_at_the_home_router_is_not_judged_by_the_servers_of_the_computer() {
+    let mut facts = healthy();
+    facts.active = Some("router".into());
+    (facts.rounds, facts.empty_rounds) = (99, 99);
+    facts.router = HomeRouter {
+        leads: true,
+        why: Some("VPN держит роутер".into()),
+    };
+    let told = diagnose(&facts);
+    assert_eq!(told.title, "claude.ai идёт через VPN домашнего роутера");
+    assert_eq!(told.problems, []);
+    assert_eq!(told.servers, []);
+    assert_eq!(line(&facts, "Почему этот сервер"), None);
+    assert_eq!(
+        line(&facts, "Домашний роутер").as_deref(),
+        Some("VPN держит роутер.")
+    );
+    facts.router.why = None;
+    assert!(line(&facts, "Домашний роутер").is_some());
+}
+
+#[test]
+fn a_router_that_does_not_lead_the_group_only_explains_itself() {
+    let mut facts = healthy();
+    assert_eq!(line(&facts, "Домашний роутер"), None);
+    facts.router.why = Some("Роутер не ведёт через VPN: a.example".into());
+    assert_eq!(
+        diagnose(&facts).title,
+        "claude.ai идёт через VPN, сервер «Финляндия»"
+    );
+    assert!(line(&facts, "Домашний роутер").is_some());
+    assert_eq!(diagnose(&facts).servers.len(), 3);
+}
+
 /// The evening of 30.12.2026 on the Mac: nobody could say why Claude was slow.
 #[test]
 fn the_slow_claude_names_its_way_its_author_and_both_faults() {
