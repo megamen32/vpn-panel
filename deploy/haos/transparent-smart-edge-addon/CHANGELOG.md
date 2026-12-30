@@ -4,7 +4,7 @@
 - Guard the AI route by the country that the Internet sees. A lane that leaves from Russia, or whose country is unknown for three minutes, carries no Claude traffic. Without an admitted lane, and until the first measurement after a start, the route is closed instead of open.
 - Apply the guard to the TLS edge's own attempts through the other lanes as well. A lane that a person on the LAN chose by hand stays that lane.
 - Add `claudeusercontent.com` to the default AI domains.
-- Smart DNS no longer pauses an upstream because of one name that the upstream refuses to answer: other names keep working.
+- A name that the upstream refuses to answer no longer pauses direct DNS: other names keep working. Queries that go through the proxy (DoH) still pause that upstream for 30 seconds after three refusals in a row.
 - Keep the new planner state in its own file, so an older version can be started again without cleaning up.
 
 ## 0.1.41
