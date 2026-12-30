@@ -110,7 +110,8 @@ pub(super) fn change_mode(root: &Path, name: &str) -> Result<String> {
     let connected = verification::observed(root);
     let steps = plan(mode, &before, &connected, |way| {
         system::refusal(&["connection", way]).is_none()
-    });
+    })
+    .ok_or("На этом компьютере пока нечем подключить этот режим. Разрешите полный VPN: bezvpn vpn setup")?;
     if let Some(profile) = steps.profile {
         change_profile(root, profile, false).or_else(|error| {
             // The panel is away; the rules it gave last were checked then.

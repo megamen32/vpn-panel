@@ -92,23 +92,23 @@ pub fn limited(profile: &str, connection: &str) -> Option<RouteMode> {
         .filter(|mode| connection == "smart-dns" && !carries(*mode, connection))
 }
 
-/// Nothing to connect when the best way is already on.
+/// Nothing to connect when the best way is already on; no plan at all when
+/// this computer has no way that carries the mode.
 pub fn plan(
     mode: RouteMode,
     profile: &str,
     connected: &str,
     available: impl Fn(&str) -> bool,
-) -> Plan {
+) -> Option<Plan> {
     let ways = ways(mode, available);
-    let there = ways.first().is_some_and(|best| {
-        *best == connected || *best == "global" && matches!(connected, "http" | "socks")
-    });
-    Plan {
+    let best = *ways.first()?;
+    let there = best == connected || best == "global" && matches!(connected, "http" | "socks");
+    Some(Plan {
         profile: mode
             .profile()
             .filter(|_| RouteMode::of_profile(profile) != Some(mode)),
         ways: if there { Vec::new() } else { ways },
-    }
+    })
 }
 
 #[cfg(test)]
@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn a_plan_holds_only_what_has_to_change() {
         let steps = |mode, profile, connected| {
-            let plan = plan(mode, profile, connected, |_| true);
+            let plan = plan(mode, profile, connected, |_| true).unwrap();
             (plan.profile, plan.ways.first().copied())
         };
         assert_eq!(steps(Smart, "smart", "smart-dns"), (None, None));
@@ -171,7 +171,8 @@ mod tests {
             (Some("smart"), Some("smart-dns"))
         );
         let proxied = plan(Full, "full", "socks", |way| way == "global");
-        assert_eq!(proxied, Plan::default());
+        assert_eq!(proxied, Some(Plan::default()));
+        assert_eq!(plan(Full, "smart", "off", |_| false), None);
     }
 
     #[test]
