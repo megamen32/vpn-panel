@@ -40,7 +40,7 @@ pub(crate) mod full_tunnel;
 #[cfg(target_os = "android")]
 #[path = "native_cli/android_tunnel.rs"]
 pub(crate) mod full_tunnel;
-mod group_exits;
+pub(crate) mod group_exits;
 mod healing;
 mod invitation;
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
@@ -1036,9 +1036,10 @@ pub fn effective_site_policy() -> Result<Value> {
         &state_dir()?,
     )?)?)
 }
-/// The way of choosing servers is common; only the main group stops being picked.
+/// The way of choosing servers is common; only the main group stops being
+/// picked. A pick of an earlier version was for everything and ends as a whole.
 fn automatic_main(root: &Path, mode: &str) -> Result<String> {
-    if group_exits::main_pick(root).is_some() {
+    if group_exits::read(root)?.of(group_exit::MAIN).is_some() {
         group_exits::change(root, group_exit::MAIN, "auto")?;
     }
     configuration::change_endpoint(root, mode)

@@ -335,9 +335,10 @@ fn measure(root: &Path, mode: &str) -> Evidence {
         };
     };
     let engine = desktop.socks_listening;
+    let selected = group_exits::main_endpoint(root, &desktop.selected_endpoint);
     let (path, exit) = if engine {
         std::thread::scope(|scope| {
-            let exit = scope.spawn(|| exit_works(root, &desktop.selected_endpoint));
+            let exit = scope.spawn(|| exit_works(root, &selected));
             let path = path_works(&desktop, mode);
             (path, exit.join().unwrap_or(Exit::None))
         })
@@ -391,7 +392,8 @@ fn identity(root: &Path, mode: &str, selected: &str, network: &Value) -> Identit
     }
 }
 fn identity_now(root: &Path, mode: &str) -> Option<Identity> {
-    let selected = DesktopSnapshot::read(root).ok()?.selected_endpoint;
+    let common = DesktopSnapshot::read(root).ok()?.selected_endpoint;
+    let selected = group_exits::main_endpoint(root, &common);
     let network = crate::web::current_network_context();
     Some(identity(root, mode, &selected, &network))
 }
