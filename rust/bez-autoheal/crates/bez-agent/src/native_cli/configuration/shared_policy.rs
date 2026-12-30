@@ -1,7 +1,8 @@
-//! Sends the owner's rules to the panel, which gives them to the other clients
-//! as recommendations. What may leave is decided in `policy::shared_policy`.
+//! Sends this person's rules to the panel, which gives them to those who follow
+//! the ID. What may leave and when is decided in `policy::shared_policy`.
 use super::*;
-use bez_platform::policy::shared_policy::{must_send, outgoing, Sharing};
+use bez_platform::policy::follow::{author_name, AuthorId};
+use bez_platform::policy::shared_policy::{outgoing, step, Sharing, Step};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE: &str = "shared-policy.json";
@@ -19,10 +20,14 @@ fn digest(body: &[u8]) -> String {
     bez_platform::runtime_update::hash_bytes(body)
 }
 
+pub(super) fn own_id(root: &Path) -> Result<Option<AuthorId>> {
+    Ok(load(root)?.id)
+}
+
 /// The whole list for the page: the person sees every rule before it leaves.
 pub(in crate::native_cli) fn sharing_status(root: &Path) -> Result<Value> {
     let sharing = load(root)?;
-    let policy = merged_site_policy(root)?;
+    let policy = groups::own(root)?;
     let everything = outgoing(
         &policy,
         &Sharing {
@@ -47,7 +52,7 @@ pub(in crate::native_cli) fn sharing_status(root: &Path) -> Result<Value> {
         })
         .collect::<Vec<_>>();
     Ok(
-        json!({"allowed":sharing.allowed,"enabled":sharing.enabled,"sites":sites,"groups":groups,
+        json!({"id":sharing.id,"name":sharing.name,"active":sharing.active,"enabled":sharing.enabled,"sites":sites,"groups":groups,
         "sentAtMs":sharing.sent_at_ms,"error":sharing.error}),
     )
 }
@@ -57,13 +62,11 @@ pub(in crate::native_cli) fn set_sharing(root: &Path, choice: &Value) -> Result<
     let names = |field: &str| -> Result<_> { Ok(serde_json::from_value(choice[field].clone())?) };
     let saved = load(root)?;
     let enabled = choice["enabled"].as_bool().ok_or("enabled is required")?;
-    if enabled && !saved.allowed {
-        return Err("настройки для друзей отправляет только владелец панели".into());
-    }
     save(
         root,
         &Sharing {
             enabled,
+            name: choice["name"].as_str().and_then(author_name),
             private_sites: names("privateSites")?,
             private_groups: names("privateGroups")?,
             error: None,
@@ -74,59 +77,91 @@ pub(in crate::native_cli) fn set_sharing(root: &Path, choice: &Value) -> Result<
 }
 
 /// Runs after every synchronisation with the panel. A failure is kept for the
-/// page and tried again next time; the received settings stay in force.
+/// page and tried again next time. `send` takes the rules, or nothing to take
+/// the earlier ones back.
 pub(super) fn share_after_sync(
     root: &Path,
     response: &Value,
-    send: impl FnOnce(&[u8]) -> Result<()>,
-) -> Result<bool> {
+    send: impl FnOnce(Option<&[u8]>) -> Result<()>,
+) -> Result<Step> {
     let saved = load(root)?;
-    let offer = &response["sharedPolicy"];
+    let known = &response["sharedPolicy"];
+    let id: Option<AuthorId> = serde_json::from_value(known["id"].clone()).unwrap_or(None);
+    // What another account received says nothing about this one.
+    let same = saved.id.is_none() || saved.id == id;
     let sharing = Sharing {
-        allowed: offer["allowed"] == true,
+        id,
+        sent: saved.sent.clone().filter(|_| same),
+        sent_at_ms: saved.sent_at_ms.filter(|_| same),
+        active: known["active"] == true,
         ..saved.clone()
     };
-    let body = serde_json::to_vec(&outgoing(&merged_site_policy(root)?, &sharing))?;
+    let policy = outgoing(&groups::own(root)?, &sharing);
+    let body = serde_json::to_vec(
+        &json!({"name":sharing.name,"sites":policy.sites,"groups":policy.groups}),
+    )?;
     // Without the current recommendations the rules here lack the inherited
-    // groups, and sending them would take those groups away from everybody.
+    // groups, and sending them would take those groups away from followers.
     let complete = response["bezRecommendations"].is_object();
-    let mut sent = false;
-    let next = if complete && must_send(&sharing, &digest(&body), offer["active"] == true) {
-        match send(&body) {
-            Ok(()) => {
-                sent = true;
-                Sharing {
-                    sent: Some(digest(&body)),
-                    sent_at_ms: Some(
-                        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64
-                    ),
-                    error: None,
-                    ..sharing
-                }
-            }
-            Err(error) => Sharing {
+    let due = match step(&sharing, &digest(&body)) {
+        Step::Send if !complete => Step::Nothing,
+        due => due,
+    };
+    let result = match due {
+        Step::Nothing => None,
+        Step::Send => Some(send(Some(&body))),
+        Step::Withdraw => Some(send(None)),
+    };
+    let (done, next) = match result {
+        None => (Step::Nothing, sharing),
+        Some(Err(error)) => (
+            Step::Nothing,
+            Sharing {
                 error: Some(error.to_string()),
                 ..sharing
             },
-        }
-    } else {
-        sharing
+        ),
+        Some(Ok(())) if due == Step::Withdraw => (
+            due,
+            Sharing {
+                active: false,
+                sent: None,
+                sent_at_ms: None,
+                error: None,
+                ..sharing
+            },
+        ),
+        Some(Ok(())) => (
+            due,
+            Sharing {
+                active: true,
+                sent: Some(digest(&body)),
+                sent_at_ms: Some(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64),
+                error: None,
+                ..sharing
+            },
+        ),
     };
-    // Every other computer never gets this file at all.
     if next != saved {
         save(root, &next)?;
     }
-    Ok(sent)
+    Ok(done)
 }
 
-pub(super) fn send_to_panel(conf: &ClientConfiguration, body: &[u8]) -> Result<()> {
+pub(super) fn send_to_panel(conf: &ClientConfiguration, body: Option<&[u8]>) -> Result<()> {
     // The rules are the body, so the key goes in through the same private pipe.
     let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
-    let input = format!(
-        "header = \"Authorization: Bearer {}\"\nheader = \"Content-Type: application/json\"\ndata-raw = \"{}\"\n",
-        quoted(&conf.config_token),
-        quoted(std::str::from_utf8(body)?)
+    let key = format!(
+        "header = \"Authorization: Bearer {}\"\n",
+        quoted(&conf.config_token)
     );
+    let input = match body {
+        Some(body) => format!(
+            "{key}header = \"Content-Type: application/json\"\ndata-raw = \"{}\"\n",
+            quoted(std::str::from_utf8(body)?)
+        ),
+        None => format!("{key}request = \"DELETE\"\n"),
+    };
     let url = format!(
         "{}/api/user/shared-policy",
         conf.base_url.trim_end_matches('/')

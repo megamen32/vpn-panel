@@ -15,6 +15,7 @@ pub(crate) use protocol::*;
 mod details;
 #[cfg(any(target_os = "macos", test))]
 mod discovery;
+mod following;
 mod legacy;
 mod native;
 mod operations;
@@ -413,6 +414,7 @@ async fn handle_native_legacy(
             "/api/policy" => operations::read_state_json("custom-policy.json"),
             "/api/site-rules" | "/api/site-groups" => policy::read().await,
             "/api/shared-policy" => shared_policy::read().await,
+            "/api/following" => following::read().await,
             "/api/sources" => sources::read().await,
             "/api/tailscale-smart" => tailscale::read().await,
             "/api/egress" => tailscale::egress().await,
@@ -485,6 +487,9 @@ async fn handle_native_legacy(
     }
     if path == "/api/shared-policy" {
         return Some(shared_policy::apply(&payload).await);
+    }
+    if path == "/api/following" {
+        return Some(following::apply(&payload).await);
     }
     if path == "/api/sources" {
         return Some(sources::apply(&payload).await);

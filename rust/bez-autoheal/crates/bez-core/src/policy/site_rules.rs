@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 const MAX_HOST_LENGTH: usize = 253;
-const MAX_SITE_RULES: usize = 1_000;
-const MAX_GROUPS: usize = 26;
+pub(super) const MAX_SITE_RULES: usize = 1_000;
+pub(super) const MAX_GROUPS: usize = 26;
 const MAX_GROUP_DOMAINS: usize = 128;
 const MAX_GROUP_NAME_LENGTH: usize = 80;
 

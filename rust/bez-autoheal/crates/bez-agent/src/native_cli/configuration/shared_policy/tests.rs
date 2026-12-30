@@ -18,100 +18,106 @@ fn fixture() -> PathBuf {
 fn write(root: &Path, name: &str, value: &Value) {
     fs::write(root.join(name), serde_json::to_vec(value).unwrap()).unwrap();
 }
-fn owner(active: bool) -> Value {
-    json!({"bezRecommendations":{},"sharedPolicy":{"allowed":true,"active":active}})
+const ID: &str = "K7QM-4TXD-9R2H";
+fn panel(active: bool) -> Value {
+    json!({"bezRecommendations":{},"sharedPolicy":{"id":ID,"active":active}})
 }
 fn choice(enabled: bool) -> Value {
-    json!({"enabled":enabled,"privateSites":["bank.example"],"privateGroups":[]})
+    json!({"enabled":enabled,"name":" Аня ","privateSites":["bank.example"],"privateGroups":[]})
 }
-fn never(_: &[u8]) -> Result<()> {
+fn never(_: Option<&[u8]>) -> Result<()> {
     panic!("nothing to send")
 }
 
 #[test]
-fn a_friend_neither_sends_nor_can_switch_sending_on() {
+fn nothing_leaves_until_the_person_switches_sharing_on() {
     let root = fixture();
-    assert!(!share_after_sync(&root, &json!({}), never).unwrap());
+    let sync = |answer: &Value| share_after_sync(&root, answer, never).unwrap();
+    assert_eq!(sync(&json!({})), Step::Nothing);
     assert!(!root.join(FILE).exists());
-    assert!(set_sharing(&root, &choice(true)).is_err());
+    assert_eq!(sync(&panel(false)), Step::Nothing);
+    let status = sharing_status(&root).unwrap();
+    assert_eq!(status["id"], ID);
+    assert_eq!(status["enabled"], false);
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn the_owner_sends_changes_once_and_without_private_sites() {
+fn changes_are_sent_once_without_private_sites_and_taken_back() {
     let root = fixture();
-    assert!(!share_after_sync(&root, &owner(false), never).unwrap());
+    share_after_sync(&root, &panel(false), never).unwrap();
     let status = set_sharing(&root, &choice(true)).unwrap();
     assert_eq!(
         status["sites"],
         json!([{"host":"bank.example","route":"direct","shared":false},{"host":"example.org","route":"direct","shared":true}])
     );
-    let incomplete =
-        json!({"bezRecommendations":null,"sharedPolicy":{"allowed":true,"active":false}});
-    assert!(!share_after_sync(&root, &incomplete, never).unwrap());
+    let incomplete = json!({"bezRecommendations":null,"sharedPolicy":{"id":ID,"active":false}});
+    assert_eq!(
+        share_after_sync(&root, &incomplete, never).unwrap(),
+        Step::Nothing
+    );
     let mut body = Vec::new();
-    assert!(share_after_sync(&root, &owner(false), |sent| {
-        body = sent.to_vec();
+    let sent = share_after_sync(&root, &panel(false), |sent| {
+        body = sent.unwrap().to_vec();
         Ok(())
-    })
-    .unwrap());
+    });
+    assert_eq!(sent.unwrap(), Step::Send);
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap(),
-        json!({"sites":{"example.org":"direct"},"groups":[]})
+        json!({"name":"Аня","sites":{"example.org":"direct"},"groups":[]})
     );
-    assert!(!share_after_sync(&root, &owner(true), never).unwrap());
+    let quiet = |active| share_after_sync(&root, &panel(active), never).unwrap();
+    assert_eq!(quiet(true), Step::Nothing);
     write(
         &root,
         "site-routing.json",
         &json!({"schema":2,"siteOverrides":{"new.example":"proxy"},"groupOverrides":{}}),
     );
-    assert!(share_after_sync(&root, &owner(true), |_| Ok(())).unwrap());
+    assert_eq!(
+        share_after_sync(&root, &panel(true), |_| Ok(())).unwrap(),
+        Step::Send
+    );
     set_sharing(&root, &choice(false)).unwrap();
-    assert!(!share_after_sync(&root, &owner(false), never).unwrap());
+    let taken = share_after_sync(&root, &panel(true), |sent| {
+        assert!(sent.is_none());
+        Ok(())
+    });
+    assert_eq!(taken.unwrap(), Step::Withdraw);
+    assert_eq!(quiet(false), Step::Nothing);
+    // Another computer of this person shares: it is not disturbed.
+    assert_eq!(quiet(true), Step::Nothing);
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn a_failed_sending_is_shown_and_repeated() {
     let root = fixture();
-    share_after_sync(&root, &owner(false), never).unwrap();
     set_sharing(&root, &choice(true)).unwrap();
-    assert!(!share_after_sync(&root, &owner(true), |_| Err("offline".into())).unwrap());
+    let failed = share_after_sync(&root, &panel(true), |_| Err("offline".into()));
+    assert_eq!(failed.unwrap(), Step::Nothing);
     assert_eq!(sharing_status(&root).unwrap()["error"], "offline");
-    assert!(share_after_sync(&root, &owner(true), |_| Ok(())).unwrap());
+    share_after_sync(&root, &panel(true), |_| Ok(())).unwrap();
     assert!(sharing_status(&root).unwrap()["error"].is_null());
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn what_the_owner_sends_reaches_a_friend_below_their_own_rules() {
-    let (mac, friend) = (fixture(), fixture());
-    write(
-        &friend,
-        "site-routing.json",
-        &json!({"schema":2,"siteOverrides":{"example.org":"proxy"},"groupOverrides":{}}),
-    );
-    write(
-        &mac,
-        "site-routing.json",
-        &json!({"schema":2,"siteOverrides":{"example.org":"direct","new.example":"direct"},"groupOverrides":{}}),
-    );
-    share_after_sync(&mac, &owner(false), never).unwrap();
-    set_sharing(&mac, &choice(true)).unwrap();
-    let mut body = json!({});
-    share_after_sync(&mac, &owner(false), |sent| {
-        body = serde_json::from_slice(sent)?;
+fn a_new_account_starts_without_the_receipt_of_the_old_one() {
+    let root = fixture();
+    let other = |active: bool| json!({"bezRecommendations":{},"sharedPolicy":{"id":"0000-0000-0001","active":active}});
+    set_sharing(&root, &choice(true)).unwrap();
+    share_after_sync(&root, &panel(false), |_| Ok(())).unwrap();
+    // The same rules are owed to the new account too.
+    let sent = share_after_sync(&root, &other(true), |sent| {
+        assert!(sent.is_some());
         Ok(())
-    })
-    .unwrap();
-    body["schema"] = json!(2);
-    body["revision"] = json!("2099-01-01.1");
-    // What a synchronisation stores; how it is applied has its own tests.
-    write(&friend, "recommended-policy.json", &body);
+    });
+    assert_eq!(sent.unwrap(), Step::Send);
+    set_sharing(&root, &choice(false)).unwrap();
+    // What the first account gives out was not sent by it from here.
     assert_eq!(
-        serde_json::to_value(merged_site_policy(&friend).unwrap()).unwrap()["sites"],
-        json!({"example.org":"proxy","new.example":"direct"})
+        share_after_sync(&root, &panel(true), never).unwrap(),
+        Step::Nothing
     );
-    fs::remove_dir_all(mac).unwrap();
-    fs::remove_dir_all(friend).unwrap();
+    fs::remove_dir_all(root).unwrap();
 }

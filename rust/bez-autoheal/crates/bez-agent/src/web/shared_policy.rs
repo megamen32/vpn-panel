@@ -1,4 +1,4 @@
-//! The owner's page block that hands site rules to friends.
+//! The page block that shares this person's site rules with followers.
 use super::*;
 use serde_json::{json, Value};
 
@@ -15,6 +15,7 @@ fn command(payload: &Value) -> Option<Vec<String>> {
     };
     let choice = json!({
         "enabled":payload["enabled"].as_bool()?,
+        "name":payload["name"].as_str()?,
         "privateSites":names("privateSites")?,
         "privateGroups":names("privateGroups")?,
     });
@@ -39,11 +40,10 @@ pub(super) async fn apply(payload: &Value) -> WebResponse {
     if let Err(response) = native_command(arguments).await {
         return response;
     }
-    // The choice is saved. A failed sending is shown on the page and repeated.
-    if payload["enabled"] == true {
-        if let Err(response) = native_command(vec!["policy-sync".into()]).await {
-            return response;
-        }
+    // The choice is saved. A failed sending or taking back is shown on the page
+    // and repeated.
+    if let Err(response) = native_command(vec!["policy-sync".into()]).await {
+        return response;
     }
     read().await
 }
@@ -54,7 +54,8 @@ mod tests {
 
     #[test]
     fn only_complete_choices_become_commands() {
-        let choice = json!({"enabled":true,"privateSites":["a.example"],"privateGroups":[]});
+        let choice =
+            json!({"enabled":true,"name":"Аня","privateSites":["a.example"],"privateGroups":[]});
         let command_line = command(&choice).unwrap();
         assert_eq!(command_line[..2], ["policy-share", "set"]);
         assert_eq!(
@@ -64,8 +65,9 @@ mod tests {
         for bad in [
             json!({}),
             json!({"enabled":true}),
-            json!({"enabled":"yes","privateSites":[],"privateGroups":[]}),
-            json!({"enabled":true,"privateSites":[1],"privateGroups":[]}),
+            json!({"enabled":true,"privateSites":[],"privateGroups":[]}),
+            json!({"enabled":"yes","name":"","privateSites":[],"privateGroups":[]}),
+            json!({"enabled":true,"name":"","privateSites":[1],"privateGroups":[]}),
         ] {
             assert!(command(&bad).is_none(), "{bad}");
         }

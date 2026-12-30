@@ -58,6 +58,8 @@ mod probe;
 pub(crate) mod reconcile_vps;
 #[path = "router_desync.rs"]
 pub(crate) mod router_desync;
+#[path = "shared_policies.rs"]
+mod shared_policies;
 #[path = "subscriptions.rs"]
 mod subscriptions;
 #[path = "telemetry.rs"]

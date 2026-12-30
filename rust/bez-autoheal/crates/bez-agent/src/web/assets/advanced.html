@@ -618,10 +618,20 @@
 <textarea id="site-portable-json" rows="5" aria-label="Переносимые правила BezVPN" placeholder="JSON правил сайтов и групп"></textarea>
 <div class="controls"><button type="button" class="secondary" id="site-portable-export">Экспорт</button><button type="button" class="secondary" id="site-portable-import">Импорт</button><button type="button" class="secondary" id="site-portable-reset">Вернуть рекомендации</button><button type="button" class="secondary" id="site-portable-sync">Обновить рекомендации</button></div>
 <p id="site-portable-status" class="notice" role="status"></p></details></section>
-    <section class="panel" id="friends" hidden><h2>Настройки для друзей</h2>
-<p class="hint">Ваши правила сайтов сами приходят всем, кому вы дали VPN. Что человек настроил у себя, остаётся главнее. Ключи, пароли и адреса домашней сети не отправляются.</p>
-<label class="friend-rule" for="friends-enabled"><input type="checkbox" id="friends-enabled"><span>Отправлять мои правила друзьям</span></label>
-<details id="friends-list"><summary>Что увидят друзья</summary><p class="hint">Снимите отметку, чтобы оставить правило только у себя.</p><div id="friends-rules"></div></details>
+    <section class="panel" id="following"><h2>Настройки другого человека</h2>
+<p class="hint">Подпишитесь на того, кто уже всё настроил: его правила сайтов будут приходить сами. Ваши собственные правила остаются главнее, отписаться можно в любой момент.</p>
+<form id="following-form"><label for="following-id">ID этого человека</label>
+<div class="controls"><input type="text" id="following-id" required spellcheck="false" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-XXXX"><button class="secondary" type="submit">Подписаться</button></div></form>
+<div id="following-now" hidden><p id="following-who"></p>
+<details id="following-list"><summary>Какие правила пришли</summary><div id="following-rules"></div></details>
+<div class="controls"><button class="secondary" type="button" id="following-stop">Отписаться</button></div></div>
+<p id="following-notice" class="notice" role="status" aria-live="polite"></p></section>
+    <section class="panel" id="friends" hidden><h2>Поделиться моими настройками</h2>
+<p class="hint">Дайте свой ID тем, кому хотите помочь. Они подпишутся на вас, и ваши правила сайтов будут приходить к ним сами. Ключи, пароли и адреса домашней сети не отправляются.</p>
+<div class="controls"><span>Ваш ID: <strong id="friends-id"></strong></span><button class="secondary" type="button" id="friends-copy">Скопировать</button></div>
+<label class="friend-rule" for="friends-enabled"><input type="checkbox" id="friends-enabled"><span>Отдавать мои правила тем, кто подписан на мой ID</span></label>
+<div class="controls"><label for="friends-name">Как вас назвать подписчикам</label><input type="text" id="friends-name" maxlength="40" autocomplete="off" placeholder="Можно не заполнять"></div>
+<details id="friends-list"><summary>Что увидят подписчики</summary><p class="hint">Снимите отметку, чтобы оставить правило только у себя.</p><div id="friends-rules"></div></details>
 <p id="friends-notice" class="notice" role="status" aria-live="polite"></p></section>
     <section class="panel" id="sources"><h2>Подписки</h2>
 <p class="hint">Сюда можно вставить ссылку для подключения с сайта BezVPN или подписку другого VPN: её серверы встанут рядом с вашими, и BezVPN сам выберет лучший.</p>
@@ -3097,7 +3107,7 @@ function showPage(scroll) {
     else window.scrollTo(0,0);
   }
   if (switched) { dashboardHistory.request++; dashboardHistory.trendKey = ""; }
-  if (switched && next === "settings") { loadGroups(); loadTailscaleSmart(); loadSources(); loadFriends(); }
+  if (switched && next === "settings") { loadGroups(); loadTailscaleSmart(); loadSources(); loadFollowing(); loadFriends(); }
   if (switched && next === "dashboard" && current) renderDashboardQuality(current);
   if (switched && advanced) {
     if (current) renderRouteHistory(current);
@@ -3281,18 +3291,24 @@ function friendRule(kind,key,title,shared){
   row.append(box,text);
   return row;
 }
+const routeWord=route=>route==="direct"?"Напрямую":"Через VPN";
+const groupLine=group=>"Группа «"+group.name+"»: "+group.domains.join(", ");
+const shortTime=ms=>new Date(ms).toLocaleString("ru-RU",{day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"});
 function friendsNotice(data){
-  if(data.error)return "Отправить не получилось, BezVPN повторит сам: "+data.error;
-  if(!data.enabled)return data.sentAtMs?"Новые изменения не отправляются. У друзей остались правила, которые пришли раньше.":"Пока ничего не отправляется.";
+  if(data.error)return "Не получилось связаться с сайтом, BezVPN повторит сам: "+data.error;
+  if(!data.enabled&&data.active&&data.sentAtMs)return "Сайт перестанет отдавать ваши правила при следующей проверке.";
+  if(!data.enabled)return data.active?"Сайт ещё отдаёт ваши правила. Возможно, их отправило другое ваше устройство.":"Сейчас ваши правила никому не отдаются.";
   if(!data.sentAtMs)return "Правила отправятся при следующей проверке.";
-  return "Отправлено "+new Date(data.sentAtMs).toLocaleString("ru-RU",{day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"})+". Новые изменения уходят сами, обычно в течение 15 минут.";
+  return "Отправлено "+shortTime(data.sentAtMs)+". Новые изменения уходят сами, обычно в течение 15 минут.";
 }
 function renderFriends(data){
-  document.getElementById("friends").hidden=!data.allowed;
+  document.getElementById("friends").hidden=!data.id;
+  document.getElementById("friends-id").textContent=data.id||"";
   document.getElementById("friends-enabled").checked=data.enabled;
+  document.getElementById("friends-name").value=data.name||"";
   const rows=[
-    ...data.groups.map(group=>friendRule("group",group.id,"Группа «"+group.name+"»: "+group.domains.join(", "),group.shared)),
-    ...data.sites.map(site=>friendRule("site",site.host,site.host+" · "+(site.route==="direct"?"Напрямую":"Через VPN"),site.shared)),
+    ...data.groups.map(group=>friendRule("group",group.id,groupLine(group),group.shared)),
+    ...data.sites.map(site=>friendRule("site",site.host,site.host+" · "+routeWord(site.route),site.shared)),
   ];
   document.getElementById("friends-rules").replaceChildren(...rows);
   if(!rows.length)document.getElementById("friends-rules").textContent="Своих правил пока нет.";
@@ -3305,7 +3321,7 @@ async function loadFriends(){
 async function changeFriends(){
   const section=document.getElementById("friends"),output=document.getElementById("friends-notice");
   const kept=kind=>[...section.querySelectorAll("[data-"+kind+"]")].filter(box=>!box.checked).map(box=>box.dataset[kind]);
-  const choice={enabled:document.getElementById("friends-enabled").checked,privateSites:kept("site"),privateGroups:kept("group")};
+  const choice={enabled:document.getElementById("friends-enabled").checked,name:document.getElementById("friends-name").value,privateSites:kept("site"),privateGroups:kept("group")};
   output.textContent=choice.enabled?"Отправляю…":"Сохраняю…";
   section.querySelectorAll("input").forEach(control=>control.disabled=true);
   try{renderFriends(await request("/api/shared-policy",choice))}
@@ -3313,6 +3329,40 @@ async function changeFriends(){
   finally{section.querySelectorAll("input").forEach(control=>control.disabled=false)}
 }
 document.getElementById("friends").addEventListener("change",changeFriends);
+document.getElementById("friends-copy").addEventListener("click",async()=>{
+  try{await navigator.clipboard.writeText(document.getElementById("friends-id").textContent);sectionNotice("friends-notice","ID скопирован.",false)}
+  catch{sectionNotice("friends-notice","Скопируйте ID вручную.",true)}
+});
+function followingNotice(data){
+  if(!data.author)return "";
+  if(data.error)return "Обновить правила не получилось, BezVPN повторит сам: "+data.error;
+  if(!data.active)return data.sites.length+data.groups.length?"Этот человек больше не делится настройками. Правила, которые пришли раньше, действуют, пока вы не отпишетесь.":"Этот человек пока не делится настройками. Как только начнёт, правила придут сами.";
+  return "Проверено "+shortTime(data.receivedAtMs)+".";
+}
+function renderFollowing(data){
+  document.getElementById("following-form").hidden=!!data.author;
+  document.getElementById("following-now").hidden=!data.author;
+  if(data.author){
+    document.getElementById("following-who").textContent="Вы подписаны на "+(data.name?"«"+data.name+"», ID ":"")+data.author+" ("+data.site+")";
+    const rows=[...data.groups.map(groupLine),...data.sites.map(site=>site.host+" · "+routeWord(site.route))].map(text=>{const row=document.createElement("p");row.className="friend-rule";row.textContent=text;return row});
+    document.getElementById("following-rules").replaceChildren(...rows);
+    document.getElementById("following-list").hidden=!rows.length;
+  }
+  document.getElementById("following-notice").textContent=followingNotice(data);
+}
+async function loadFollowing(){
+  try{renderFollowing(await request("/api/following"))}
+  catch(error){document.getElementById("following-notice").textContent=error.message}
+}
+async function changeFollowing(choice,progress){
+  const section=document.getElementById("following"),output=document.getElementById("following-notice"),controls=[...section.querySelectorAll("input,button")];
+  output.textContent=progress;controls.forEach(control=>control.disabled=true);
+  try{renderFollowing(await request("/api/following",choice));document.getElementById("following-id").value="";loadGroups()}
+  catch(error){output.textContent=error.message}
+  finally{controls.forEach(control=>control.disabled=false)}
+}
+document.getElementById("following-form").addEventListener("submit",event=>{event.preventDefault();changeFollowing({action:"follow",author:document.getElementById("following-id").value},"Получаю настройки…")});
+document.getElementById("following-stop").addEventListener("click",()=>{if(window.confirm("Отписаться? Правила этого человека перестанут действовать, ваши собственные останутся."))changeFollowing({action:"unfollow"},"Отписываюсь…")});
 let portableBusy=false;
 async function portablePolicy(action) {
   if(portableBusy)return;

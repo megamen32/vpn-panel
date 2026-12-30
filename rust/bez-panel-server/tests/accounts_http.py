@@ -67,7 +67,6 @@ assert sys.argv[2:]==['_acme-challenge.qa','test_1']
 print(json.dumps({'ok':True,'verb':sys.argv[1]}))
 ''')
 recommendations=secure.with_name('recommendations.json')
-shared=secure.with_name('shared-policy.json')
 policy_file=secure.with_name('policy.json')
 policy_alias=secure.with_name('smart-dns-policy.json')
 policy_alias.symlink_to(policy_file)
@@ -132,7 +131,6 @@ pending.write_text('{}')
 with subprocess.Popen([sys.argv[1],'.','0','https://example.org'],stdout=subprocess.PIPE,text=True,
                       env={**env,'BEZ_PANEL_DATABASE_URL':url,'VPN_PANEL_FULL_ACCESS_LOGINS':'other, owner','VPN_PANEL_HEALTH_API_KEY':'synthetic','MACOS_CONFIG_TOKEN':'test-mac',
                            'VPN_PANEL_BEZ_RECOMMENDATIONS_PATH':str(recommendations),
-                           'VPN_PANEL_SHARED_POLICY_PATH':str(shared),'BEZ_SHARED_POLICY_LOGIN':'guest',
                            'VPN_PANEL_SMART_DNS_POLICY':str(policy_alias),
                            'VPN_PANEL_TEST_PLAN':str(plan_link),
                            'VPN_PANEL_SERVICE_CATALOG':str(draft),
@@ -553,32 +551,46 @@ exit 7
         assert desktop('client-policy',token)[0]['bezRecommendations'] is None
         assert publish(dict(fresh,groups=[]))['groups']==[]
         assert desktop('client-xray-config?mode=smart',token)[0]['bezPolicy']['groups']==[]
-        def share(doc,key,status=200):
+        def ask(method,key='',doc=None,author='',status=200):
             c=http.client.HTTPConnection(address,timeout=10)
-            c.request('POST','/api/user/shared-policy',json.dumps(doc),{'Authorization':'Bearer '+key,'Content-Type':'application/json'})
+            c.request(method,'/api/user/shared-policy'+author,doc and json.dumps(doc),{'Authorization':'Bearer '+key})
             r=c.getresponse()
-            assert r.status==status,(r.status,r.read())
-            return json.loads(r.read())
-        mine=dict(sites={'shared.example':'direct'},groups=fresh['groups'])
-        share(mine,'missing',401)
-        owner=desktop('client-policy?schema=2',token)[0].get('sharedPolicy')
-        assert owner=={'allowed':True,'active':False},owner
-        share(dict(mine,sites={'router.lan':'direct'}),token,400)
-        assert not shared.exists()
-        first=share(mine,token)
-        assert first['changed'] and not share(mine,token)['changed']
-        served=desktop('client-policy?schema=2',token)[0]
-        assert served['sharedPolicy']['active'] and served['bezRecommendations']['revision']==first['revision']
-        assert served['bezRecommendations']['sites']==mine['sites']
-        assert share(dict(mine,sites={}),token)['revision']!=first['revision']
+            assert r.status==status,(method,author,r.status)
+            assert r.getheader('Cache-Control')=='no-store'
+            value=json.loads(r.read())
+            c.close()
+            return value
+        def own(key): return desktop('client-policy?schema=2',key)[0]['sharedPolicy']
+        # Every account shares and has an ID of its own, also before sharing.
         sql("insert into accounts(login,display_name,password_hash,role) values('friend','Friend','none','user')")
         sql("insert into vpn_clients(account_id,enabled,xray_uuid) select id,true,gen_random_uuid() from accounts where login='friend'")
         sql("insert into subscription_tokens(client_id,token) select v.id,'friend-token' from vpn_clients v join accounts a on a.id=v.account_id where a.login='friend'")
-        share(mine,'friend-token',403)
-        friend=desktop('client-policy?schema=2','friend-token')[0]
-        assert 'sharedPolicy' not in friend and friend['bezRecommendations']['sites']=={}
+        me,friend=own(token),own('friend-token')
+        assert me==own(token) and not me['active'] and me['id']!=friend['id']
+        address_of=lambda who: '/'+who['id'].replace('-','')
+        empty=ask('GET',author=address_of(me))
+        assert empty==dict(id=me['id'],name=None,revision=0,policy=None),empty
+        mine=dict(name=' Аня ',sites={'shared.example':'direct'},groups=fresh['groups'])
+        ask('POST','missing',mine,status=401)
+        ask('DELETE','missing',status=401)
+        ask('POST',token,dict(mine,sites={'router.lan':'direct'}),status=400)
+        assert ask('POST',token,mine)==dict(id=me['id'],active=True)
+        ask('POST',token,mine)
+        got=ask('GET',author='/'+me['id'].lower())
+        assert (got['name'],got['revision'],got['policy']['sites'])==('Аня',1,mine['sites']),got
+        assert own(token)['active'] and not own('friend-token')['active']
+        # Nobody receives the rules without asking for them.
+        assert 'shared.example' not in desktop('client-policy?schema=2','friend-token')[0]['bezRecommendations']['sites']
+        ask('POST','friend-token',dict(sites={'other.example':'proxy'},groups=[]))
+        assert ask('GET',author=address_of(friend))['policy']['sites']=={'other.example':'proxy'}
+        assert ask('GET',author=address_of(me))==got
+        assert ask('DELETE',token)==dict(id=me['id'],active=False)
+        gone=ask('GET',author=address_of(me))
+        assert gone['policy'] is None and gone['name'] is None and gone['revision']==2
+        sql("update accounts set enabled=false where login='friend'")
+        ask('GET',author=address_of(friend),status=404)
         sql("delete from accounts where login='friend'")
-        shared.unlink()
+        for unknown in [address_of(friend),'/ZZZZZZZZZZZZ','/short']: ask('GET',author=unknown,status=404)
         recommendations.unlink()
         assert desktop('client-policy?schema=2',token)[0]['bezRecommendations']==embedded
         call(path,method='DELETE')
