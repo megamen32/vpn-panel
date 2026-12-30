@@ -5,6 +5,7 @@
 //! gain; a group that keeps its address moves only when the present server has
 //! become several times worse. The person may set the gain for either.
 
+use crate::control::Outcome;
 use crate::route_choice::{
     balanced_cost, egress_admitted, fresh_egress_ip, quality, sample_country, GroupPolicy, Quality,
     Sample,
@@ -113,15 +114,24 @@ impl Why {
     }
 }
 
-/// A planned move that did not happen must not be described as one.
-pub fn after_switch(plan: Why, moved: bool) -> Why {
-    if moved {
-        return plan;
+/// A planned move that did not happen must not be described as one, and the
+/// former server is named only when it is certainly the one in use.
+pub fn after_switch(plan: Why, outcome: Outcome) -> Why {
+    match outcome {
+        Outcome::Confirmed => plan,
+        Outcome::PreflightFailed | Outcome::RolledBack => Why::new(
+            "not-moved",
+            "Хотели перейти на другой сервер, но последняя проверка не прошла. Остались на прежнем.",
+        ),
+        Outcome::Superseded => Why::new(
+            "superseded",
+            "Хотели перейти на другой сервер, но за это время выбор или сеть изменились.",
+        ),
+        Outcome::RollbackFailed => Why::new(
+            "not-restored",
+            "Перейти на другой сервер не удалось, и возврат на прежний не подтверждён.",
+        ),
     }
-    Why::new(
-        "not-moved",
-        "Хотели перейти на другой сервер, но последняя проверка не прошла. Остались на прежнем.",
-    )
 }
 
 fn number(value: f64) -> String {

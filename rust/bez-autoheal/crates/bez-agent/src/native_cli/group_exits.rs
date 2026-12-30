@@ -34,6 +34,9 @@ pub(super) fn in_force(
     config: &Value,
     groups: &SitePolicy,
 ) -> Result<BTreeMap<String, String>> {
+    Ok(force(&read(root)?, config, groups))
+}
+fn force(exits: &GroupExits, config: &Value, groups: &SitePolicy) -> BTreeMap<String, String> {
     let servers = candidates(config);
     let tags = config["routing"]["balancers"]
         .as_array()
@@ -42,14 +45,25 @@ pub(super) fn in_force(
         .filter_map(|row| row["tag"].as_str())
         .filter(|tag| !tag.starts_with(egress::GUARD_PREFIX))
         .collect::<Vec<_>>();
-    Ok(read(root)?.in_force(groups, tags, |server| servers.iter().any(|s| s == server)))
+    exits.in_force(groups, tags, |server| servers.iter().any(|s| s == server))
 }
-/// The server of the main group, if a person picked it.
+/// The server of the main group, if a person picked it. While that server is
+/// missing from the subscription, the group is automatic.
 pub(super) fn main_pick(root: &Path) -> Option<String> {
-    read(root).ok()?.of(MAIN).map(str::to_owned)
+    let exits = read(root).ok()?;
+    let server = exits.of(MAIN)?;
+    let known = installed(root).map(|config| candidates(&config));
+    known
+        .is_ok_and(|known| known.iter().any(|tag| tag == server))
+        .then(|| server.to_owned())
+}
+/// The main server in force: a pick, or the common setting.
+pub(super) fn main_endpoint(root: &Path, common: &str) -> String {
+    main_pick(root).unwrap_or_else(|| common.to_owned())
 }
 /// A start without choices sends a group to its fallback for a moment: let it
-/// be the picked server too.
+/// be the picked server too. A server from outside of the group is only told to
+/// the running engine: in the configuration it would outlive the pick.
 pub(super) fn into_fallbacks(root: &Path, config: &mut Value, groups: &SitePolicy) -> Result<()> {
     let picked = in_force(root, config, groups)?;
     for row in config["routing"]["balancers"]
@@ -57,11 +71,21 @@ pub(super) fn into_fallbacks(root: &Path, config: &mut Value, groups: &SitePolic
         .into_iter()
         .flatten()
     {
-        if let Some(server) = row["tag"].as_str().and_then(|tag| picked.get(tag)) {
+        let server = row["tag"].as_str().and_then(|tag| picked.get(tag));
+        if let Some(server) = server.filter(|server| selects(row, server)) {
             row["fallbackTag"] = json!(server);
         }
     }
     Ok(())
+}
+/// The engine takes the names of a selector for beginnings.
+fn selects(balancer: &Value, server: &str) -> bool {
+    balancer["selector"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|name| server.starts_with(name))
 }
 fn installed(root: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&read_file(
@@ -80,6 +104,32 @@ fn tell(root: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+/// Groups that have lost their pick. The automatic choice starts from where they
+/// are, but it refuses to work from a server outside of the group.
+fn release(root: &Path, former: &GroupExits) -> Result<()> {
+    let config = installed(root)?;
+    let groups = configuration::merged_site_policy(root)?;
+    let now = in_force(root, &config, &groups)?;
+    for tag in force(former, &config, &groups).into_keys() {
+        if now.contains_key(&tag) {
+            continue;
+        }
+        let active = autoheal::selected_route(root, &tag)?;
+        if let Some(server) = way_back(&config, &tag, active.as_deref()) {
+            autoheal::select(root, &tag, &server)?;
+        }
+    }
+    Ok(())
+}
+/// The server that takes over a group left on one that is not its own.
+fn way_back(config: &Value, tag: &str, active: Option<&str>) -> Option<String> {
+    let servers = candidates(config);
+    let own = autoheal::configured_groups(config).remove(tag)?;
+    if active.is_some_and(|active| own.iter().any(|server| server == active)) {
+        return None;
+    }
+    own.into_iter().find(|server| servers.contains(server))
 }
 /// What the last call saw: an engine that has not changed keeps its choices.
 static SEEN: Mutex<Option<(String, GroupExits)>> = Mutex::new(None);
@@ -165,18 +215,24 @@ pub(super) fn change(root: &Path, id: &str, choice: &str) -> Result<String> {
             return Err(error);
         }
     }
-    if let Err(error) = put_in_force(root, group, server) {
+    if let Err(error) = put_in_force(root, group, server, &former) {
         write(root, &former)?;
-        let _ = put_in_force(root, group, former.of(id));
+        let _ = put_in_force(root, group, former.of(id), &after);
         return Err(error);
     }
     Ok(format!("BezVPN: endpoint of group {id} is {choice}\n"))
 }
-fn put_in_force(root: &Path, group: Option<&sites::SiteGroup>, server: Option<&str>) -> Result<()> {
+fn put_in_force(
+    root: &Path,
+    group: Option<&sites::SiteGroup>,
+    server: Option<&str>,
+    former: &GroupExits,
+) -> Result<()> {
     if !DesktopSnapshot::read(root)?.socks_listening {
         return Ok(());
     }
     tell(root)?;
+    release(root, former)?;
     let Some(group) = group.filter(|group| group.egress_guard.is_some()) else {
         return Ok(());
     };
@@ -231,7 +287,9 @@ pub(super) fn view(root: &Path, config: &Value, endpoint: &str, routes: &[Value]
             Some(_) => manual_why(),
             None => route
                 .and_then(|route| route["group"].as_str())
-                .map(|tag| decisions[tag]["why"].clone())
+                .map(|tag| &decisions[tag])
+                .filter(|decision| decision["status"] != "manual")
+                .map(|decision| decision["why"].clone())
                 .unwrap_or_default(),
         };
         json!({"id":id,"name":name,"selected":picked.unwrap_or("auto"),
@@ -255,6 +313,35 @@ fn manual_why() -> Value {
 /// The place of a picked group among the decisions of a round.
 pub(super) fn decision(server: &str) -> Value {
     json!({"status":"manual","active":server,"candidate":server,"reason":PICKED,"why":manual_why()})
+}
+/// The decisions of the last round, as the picks of this moment leave them.
+pub(crate) fn current(decisions: &mut Value) {
+    let picked = state_dir().and_then(|root| {
+        let groups = configuration::merged_site_policy(&root)?;
+        in_force(&root, &installed(&root)?, &groups)
+    });
+    if let (Ok(picked), Some(decisions)) = (picked, decisions.as_object_mut()) {
+        replace(decisions, &picked);
+    }
+}
+fn replace(decisions: &mut serde_json::Map<String, Value>, picked: &BTreeMap<String, String>) {
+    decisions.retain(|_, row| row["status"] != "manual");
+    decisions.extend(
+        picked
+            .iter()
+            .map(|(tag, server)| (tag.clone(), decision(server))),
+    );
+}
+/// The choices alone, for a status that asks the engine nothing.
+pub(super) fn listed(root: &Path, endpoint: &str) -> Value {
+    let config = installed(root).unwrap_or_default();
+    let mut rows = view(root, &config, endpoint, &[]);
+    for row in rows.as_array_mut().into_iter().flatten() {
+        if let Some(row) = row.as_object_mut() {
+            row.retain(|key, _| !matches!(key.as_str(), "active" | "verified" | "why"));
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
