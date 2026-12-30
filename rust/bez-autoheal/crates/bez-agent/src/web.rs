@@ -28,6 +28,7 @@ mod sources;
 mod support;
 mod tailscale;
 mod tray_status;
+mod tutorial;
 
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
@@ -92,7 +93,7 @@ fn interactive_page(csrf_token: &str) -> WebResponse {
         StatusCode::Ok,
         ContentType::Html,
         for_this_device(
-            include_str!("web/assets/advanced.html"),
+            &tutorial::into_page(include_str!("web/assets/advanced.html")),
             cfg!(target_os = "android"),
         )
         .replace("\"__BEZ_CSRF__\"", &token)
@@ -419,6 +420,7 @@ async fn handle_native_legacy(
             "/api/following" => following::read().await,
             "/api/sources" => sources::read().await,
             "/api/tailscale-smart" => tailscale::read().await,
+            "/api/tutorial" => tutorial::read(),
             "/api/egress" => tailscale::egress().await,
             "/api/auto-heal" => WebResponse::new(
                 StatusCode::Ok,
@@ -495,6 +497,9 @@ async fn handle_native_legacy(
     }
     if path == "/api/sources" {
         return Some(sources::apply(&payload).await);
+    }
+    if path == "/api/tutorial" {
+        return Some(tutorial::apply(&payload));
     }
     if path == "/api/tailscale-smart" {
         return Some(tailscale::apply(&payload).await);
