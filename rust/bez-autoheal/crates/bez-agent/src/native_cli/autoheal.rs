@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod decisions;
 mod engine;
+pub(super) mod failover;
 mod first_pick;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) mod home_gateway;

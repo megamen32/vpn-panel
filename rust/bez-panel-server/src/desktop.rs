@@ -208,7 +208,23 @@ fn config(
     let mut ips = Vec::new();
     let mut balancers = Vec::new();
     if smart {
-        balancers.push(balancer("bez-de", &de, Some("de-httpupgrade")));
+        // The name is historical. Keep the DE/FI cold-start order, but let
+        // the client's automatic selection leave that region.
+        let main = pairs
+            .iter()
+            .filter(|(e, _)| e.config["public_catalog"] != false && !de.contains(&e.id.as_str()))
+            .map(|(e, _)| e.id.as_str())
+            .collect::<Vec<_>>();
+        let mut selector = de
+            .iter()
+            .copied()
+            .filter(|tag| *tag != "block")
+            .collect::<Vec<_>>();
+        selector.extend(main);
+        if selector.is_empty() {
+            selector.push("block");
+        }
+        balancers.push(balancer("bez-de", &selector, Some("de-httpupgrade")));
     }
     for g in &groups {
         let id = g["id"].as_str()?;

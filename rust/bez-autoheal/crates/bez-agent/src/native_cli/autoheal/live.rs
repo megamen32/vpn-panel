@@ -100,11 +100,11 @@ pub(in crate::native_cli) fn block_on<F: std::future::Future>(future: F) -> Resu
         .build()?
         .block_on(future))
 }
-struct Effects<'a> {
-    root: &'a Path,
-    ctx: &'a Context,
-    manual: bool,
-    guard: &'a dyn Fn() -> bool,
+pub(super) struct Effects<'a> {
+    pub(super) root: &'a Path,
+    pub(super) ctx: &'a Context,
+    pub(super) manual: bool,
+    pub(super) guard: &'a dyn Fn() -> bool,
 }
 impl SelectionEffects for Effects<'_> {
     fn admitted(&mut self) -> bool {
@@ -564,6 +564,17 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     if !groups.is_empty() {
         let measured = groups
             .iter()
+            .filter(|group| {
+                if manual || !super::failover::owns(&ctx, &group.group, &group.policy) {
+                    return true;
+                }
+                // Report measurements, but only the fast loop chooses for this group.
+                decisions.insert(
+                    group.group.clone(),
+                    json!({"active":group.active,"status":"hold"}),
+                );
+                false
+            })
             .map(|group| Measured {
                 round: group.clone(),
                 samples: grouped[&group.group].clone(),

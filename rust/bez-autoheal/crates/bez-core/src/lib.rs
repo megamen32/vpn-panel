@@ -7,6 +7,7 @@
 pub mod control;
 pub mod diagnostics;
 pub mod digest;
+pub mod failover;
 pub mod journal;
 pub mod model;
 pub mod network_memory;
