@@ -29,6 +29,13 @@ test('blockers, certificates, unknown names and lost Wi-Fi are not silence', () 
   }
 });
 
+test('another port says nothing about the name on 443', () => {
+  const at = (type: string, port: string, requestId: string, error?: string) => ({ type, url: `https://b.org:${port}/x`, requestId, error });
+  assert.deepEqual(silentNames(see([[at('failed', '8443', '1', RESET), 1], [at('sent', '8443', '2'), 1]]), 9_000), {});
+  // Neither does an answer there clear a name that is silent on 443; 443 spelled out is the usual port.
+  assert.deepEqual(silentNames(see([[at('failed', '443', '1', RESET), 1_000], [at('answered', '8443', '2'), 2_000]]), 9_000), { 'b.org': [8_000] });
+});
+
 test('the client is asked once, and a refusal is final', () => {
   const names = { 'a.org': [1], 'b.org': [2], 'c.org': [3] };
   const asked = [{ host: 'a.org' }, { host: 'b.org' }];
