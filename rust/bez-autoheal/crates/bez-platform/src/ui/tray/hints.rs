@@ -58,7 +58,8 @@ pub fn place(mouse: (i32, i32), size: (i32, i32), area: Area) -> (i32, i32) {
     } else {
         mouse.1 - size.1 - 12
     };
-    (x, y.max(top))
+    // Chosen with the keys, a row leaves the mouse where it was, even on the taskbar.
+    (x, y.min(bottom - size.1).max(top))
 }
 
 #[cfg(test)]
@@ -71,6 +72,7 @@ mod tests {
         assert_eq!(place((100, 100), (300, 60), area), (116, 124));
         assert_eq!(place((990, 690), (300, 60), area), (700, 618));
         assert_eq!(place((-900, 5), (300, 60), (-1000, 0, 0, 700)), (-884, 29));
+        assert_eq!(place((900, 699), (300, 60), (0, 0, 1000, 660)), (700, 600));
         for mouse in [(0, 0), (999, 0), (0, 699), (999, 699), (500, 640)] {
             let (x, y) = place(mouse, (300, 60), area);
             assert!(x >= 0 && x + 300 <= 1000 && y >= 0 && y + 60 <= 700);

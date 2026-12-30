@@ -487,14 +487,21 @@ pub(super) fn dismiss(root: &Path, mode: &str) {
         let _ = write(root, &policy::confirmed(Check { mode, ..check }));
     }
 }
+/// Quick setup switched the connection and measures it by itself. The record
+/// still has to name the new one, or its loss later goes unnoticed.
+pub(super) fn taken(root: &Path, mode: &str) {
+    let check = policy::begin(canonical(mode), "local", read(root), now_ms());
+    let _ = write(root, &policy::confirmed(check));
+}
 /// After a start the system may already use our proxy, DNS or tunnel.
 pub(super) fn started(root: &Path) -> Result<()> {
+    // Read under the lock: a choice made while this waited for it counts.
+    let _lock = RuntimeLock::acquire(root)?;
     let state = snapshot_base(root)?;
     let mode = state["connection"].as_str().unwrap_or("unknown");
     if mode == "off" || state["configuration"]["available"] != true {
         return Ok(());
     }
-    let _lock = RuntimeLock::acquire(root)?;
     if gone(root, mode) {
         // Smart DNS went away while nobody watched: the watcher goes on from here.
         return Ok(());
@@ -647,6 +654,10 @@ mod tests {
         assert!(lost());
         dismiss(&root, "local");
         assert!(!lost());
+        assert_eq!(read(&root).unwrap().status, Status::Confirmed);
+        // Quick setup turned Smart DNS on again: its loss has to be seen.
+        taken(&root, "smart-dns");
+        assert!(lost());
         assert_eq!(read(&root).unwrap().status, Status::Confirmed);
         fs::remove_dir_all(root).unwrap();
     }

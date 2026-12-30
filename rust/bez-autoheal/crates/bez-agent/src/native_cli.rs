@@ -593,7 +593,11 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["connection" | "tray-connection", mode] => connection(&root, mode),
         // Quick setup measures and rolls back by itself.
-        ["connection", mode, "--unverified"] => apply_connection(&root, mode),
+        ["connection", mode, "--unverified"] => {
+            let answer = apply_connection(&root, mode)?;
+            verification::taken(&root, mode);
+            Ok(answer)
+        }
         ["service-smart-dns", service] => {
             smart_dns_on(&root, Some(service))?;
             Ok("BezVPN: Smart DNS applied to network service\n".into())
