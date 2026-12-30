@@ -1,32 +1,63 @@
 /** Pure words of the window: what is shown, when, and what the person can do about it. */
-const REPAIR = {
-  failed: 'Страница не открылась. Можно проверить, поможет ли VPN.',
-  probing: 'Страница не открылась. Проверяем, поможет ли VPN…',
-  checking: 'VPN помог. Сейчас обновим страницу…',
-  retrying: 'VPN помог. Обновляем страницу…',
+/** The page stands open; the words are only news about it. */
+const NEWS = {
   recovered: 'Сайт не открывался, поэтому сутки он будет идти через VPN.',
-  ready_to_retry: 'VPN помог. Осталось обновить страницу.',
-  direct_available: 'Сайт отвечает и без VPN. Попробуйте обновить страницу.',
-  proxy_failed: 'Через VPN сайт тоже не отвечает. Маршрут не изменён.',
-  disabled: 'Страница не открылась. BezVPN не стал пробовать VPN: автоматический подбор выключен или у сайта есть ваше правило.',
-  disconnected: 'Страница не открылась. Chrome сейчас идёт не через BezVPN, поэтому проверить сайт не удалось.',
-  browser_proxy_unavailable: 'Страница не открылась, а связь Chrome с BezVPN не подтверждена.',
-  browser_proxy_changed: 'Подключение Chrome изменилось во время проверки. Обновите страницу.',
-  busy: 'BezVPN занят другой проверкой. Попробуйте чуть позже.',
-  unsupported: 'Страница не открылась, но VPN с такой ошибкой не поможет.',
-  native_unavailable: 'Страница не открылась, а BezVPN не отвечает.',
-  interrupted: 'Проверка прервалась. Обновите страницу, чтобы попробовать снова.',
-  background_pending: 'Проверка затянулась и ещё идёт. Обновите страницу чуть позже.',
-  finished_no_retry: 'Проверка закончилась. Обновите страницу сами.',
-  cooldown: 'Этот сайт недавно проверяли. Следующая проверка через несколько минут.',
-  rate_limited: 'Слишком много проверок подряд. Подождите минуту.',
-  page_changed: 'Вкладка изменилась, поэтому страница не обновлена.',
-  retry_failed: 'Страница не открылась и после обновления.',
-  route_expired: 'Проверка устарела. Обновите страницу, чтобы попробовать снова.',
   storage_unavailable: 'Chrome не даёт расширению сохранить настройки. Перезапустите Chrome.',
 };
-const QUIET = new Set(['unobserved', 'loading', 'loaded']);
-export const repairMessage = status => QUIET.has(status) ? '' : REPAIR[status] ?? 'Проверка не закончилась. Обновите страницу, чтобы попробовать снова.';
+export const pageNews = status => NEWS[status] ?? '';
+
+const QUIET = new Set(['unobserved', 'loading', 'loaded', ...Object.keys(NEWS)]);
+/** Now being tried: the answer comes by itself. */
+const TRYING = {
+  probing: 'Проверяем, поможет ли VPN. Это может занять до минуты.',
+  checking: 'VPN помог. Сейчас обновим страницу…',
+  retrying: 'VPN помог. Обновляем страницу…',
+};
+/** The test ended with something to say, whatever rule the site has. */
+const RESULT = {
+  ready_to_retry: 'VPN помог. Осталось обновить страницу.',
+  direct_available: 'Но напрямую сайт уже отвечает. Обновите страницу.',
+  proxy_failed: 'Через VPN сайт тоже не отвечает. Возможно, дело в самом сайте.',
+  retry_failed: 'После проверки обновили страницу, но она не открылась снова.',
+  unsupported: 'Судя по ошибке, смена пути не поможет.',
+};
+/** Why the VPN was not tried by itself. */
+const NOT_TRIED = {
+  disabled: 'Автоматическая проба VPN выключена в BezVPN.',
+  disconnected: 'BezVPN в этот момент был отключён, поэтому VPN не пробовали.',
+  browser_proxy_unavailable: 'Отдельное подключение Chrome к BezVPN не отвечало, поэтому VPN не пробовали.',
+  browser_proxy_changed: 'Подключение Chrome менялось во время проверки, поэтому она прервалась.',
+  native_unavailable: 'BezVPN в этот момент не ответил, поэтому VPN не пробовали.',
+  busy: 'BezVPN был занят, поэтому VPN не пробовали.',
+  interrupted: 'Проверка прервалась.',
+  background_pending: 'Проверка затянулась и ещё идёт.',
+  finished_no_retry: 'Проверка закончилась. Обновите страницу.',
+  cooldown: 'Этот сайт недавно проверяли. Сам BezVPN попробует снова через несколько минут.',
+  rate_limited: 'Слишком много проверок подряд. Сам BezVPN попробует снова через минуту.',
+  page_changed: 'Вкладка изменилась, поэтому страница не обновлена.',
+  route_expired: 'Проверка устарела.',
+};
+const TRIED = { proxy: 'Пробовали через VPN.', direct: 'Пробовали напрямую.', block: 'Сайт закрыт правилом.', conditional: '' };
+
+function whyNotTried(status, site, automatic, connection) {
+  if (site?.route === 'direct' && site.chosen) return 'Для сайта стоит ваше правило «напрямую», поэтому VPN сам не включился.';
+  if (site?.route === 'proxy') return '';
+  if (status === 'failed') return automatic ? '' : 'Проба VPN при сбое выключена ниже.';
+  if (status === 'disabled' && connection?.status === 'ready') return 'В профиле BezVPN сайту назначено открываться напрямую, поэтому VPN сам не включился.';
+  return NOT_TRIED[status] ?? 'Проверка не закончилась.';
+}
+
+/**
+ * The page did not open. That is the main news of the window: what was tried,
+ * why nothing better happened by itself. Null while the page is in order.
+ */
+export function failure(status, { site = null, bypass = false, automatic = true, connection = null } = {}) {
+  if (QUIET.has(status) || typeof status !== 'string') return null;
+  const trying = Object.hasOwn(TRYING, status);
+  const tried = bypass ? 'Chrome шёл мимо BezVPN.' : site && !site.running ? 'BezVPN выключен.' : TRIED[site?.route] ?? '';
+  const why = status === 'proxy_failed' && site?.route === 'proxy' ? 'Возможно, дело в самом сайте.' : TRYING[status] ?? RESULT[status] ?? (bypass || (site && !site.running) ? '' : whyNotTried(status, site, automatic, connection));
+  return { trying, text: [status === 'ready_to_retry' || trying ? '' : tried, why].filter(Boolean).join(' ') };
+}
 
 const OWN_PROXY = {
   enabling: 'Подключаем Chrome…',

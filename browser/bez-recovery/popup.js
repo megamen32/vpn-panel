@@ -1,4 +1,4 @@
-import { automaticNote, browserCard, linkProblem, repairMessage } from './popup-core.js';
+import { automaticNote, browserCard, failure, linkProblem, pageNews } from './popup-core.js';
 import { createHostsPanel } from './page-hosts-panel.js';
 import { siteMessage, siteModel } from './site-core.js';
 
@@ -31,6 +31,7 @@ const connectionRow = document.querySelector('#connection-row');
 const siteLabel = document.querySelector('#site-label');
 const siteWay = document.querySelector('#site-way');
 const siteDetail = document.querySelector('#site-detail');
+const siteRetry = document.querySelector('#site-retry');
 const siteChoice = document.querySelector('#site-choice');
 const siteConfirm = document.querySelector('#site-confirm');
 const siteWarning = document.querySelector('#site-warning');
@@ -48,6 +49,8 @@ let enableProxy = false;
 let bypass = false;
 let hosts = null;
 let confirming = false;
+let errorPage = false;
+let page = { status: 'unobserved', automatic: true, connection: null };
 
 function say(element, text) {
   element.textContent = text;
@@ -55,30 +58,34 @@ function say(element, text) {
 }
 
 function renderSite() {
-  const { site, status: result, host: name } = siteAnswer;
+  const { site, status: result, host: name } = siteAnswer ?? { site: null, status: '', host: null };
   const model = siteModel(site, bypass);
   const usable = result !== 'no_site';
   if (name) host.textContent = name;
-  siteLabel.hidden = !usable || !model.way || site?.running === false || siteBusy;
-  say(siteWay, siteBusy ? 'Меняем путь…' : model.way);
-  siteWay.dataset.way = siteBusy || bypass || !site?.running ? '' : site.route;
-  say(siteDetail, siteBusy ? '' : usable ? model.detail : 'Для этой страницы путь не выбирается.');
+  const broken = siteBusy ? null : failure(page.status, { site, bypass, automatic: page.automatic, connection: page.connection });
+  siteLabel.hidden = Boolean(broken) || !usable || !model.way || site?.running === false || siteBusy;
+  if (siteBusy || broken || siteAnswer) say(siteWay, siteBusy ? 'Меняем путь…' : broken ? 'Сайт не открылся' : model.way);
+  siteWay.dataset.way = broken ? 'failed' : siteBusy || bypass || !site?.running ? '' : site.route;
+  say(siteDetail, siteBusy ? '' : broken ? broken.text : usable ? model.detail : 'Для этой страницы путь не выбирается.');
+  // Loading again after a passing trouble; the button above changes the way.
+  siteRetry.hidden = !broken || broken.trying || page.status === 'ready_to_retry';
   confirming = confirming && !siteBusy && Boolean(model.button?.warning);
   siteConfirm.hidden = !confirming;
   siteWarning.textContent = model.button?.warning ?? '';
   siteLeave.dataset.choice = model.button?.choice ?? '';
-  siteChoice.hidden = !model.button || confirming;
-  siteChoice.disabled = siteBusy;
+  siteChoice.hidden = !model.button || confirming || page.status === 'ready_to_retry';
+  siteChoice.disabled = siteBusy || broken?.trying === true;
   siteChoice.textContent = model.button?.label ?? '';
   siteChoice.dataset.choice = model.button?.choice ?? '';
-  hosts.site(name, site?.route);
+  // A page that did not open has no other names to show.
+  hosts.site(name, broken ? undefined : site?.route);
   siteCountryRow.hidden = model.countries.length === 0;
   siteCountry.disabled = siteBusy;
   siteCountry.replaceChildren(new Option(site?.route === 'direct' ? 'Своя, без VPN' : 'Любая', ''), ...model.countries.map(row => new Option(`Только ${row.label}`, row.code)));
   siteCountry.value = model.country;
   siteReset.hidden = !model.canReset;
   siteReset.disabled = siteBusy;
-  say(siteNote, siteBusy || !usable || confirming ? '' : siteMessage(result, site, siteAnswer.choice));
+  say(siteNote, siteBusy || !siteAnswer || !usable || confirming || (broken && result === 'ready' && siteAnswer.choice === undefined && !site?.held && site?.exitConfirmed !== false) ? '' : siteMessage(result, site, siteAnswer.choice));
 }
 
 async function loadSite() {
@@ -101,7 +108,12 @@ async function chooseSite(choice) {
   // A refusal without a view leaves the last known route on the screen.
   siteAnswer = { ...answer, site: answer.site ?? siteAnswer.site, choice: answer.status === 'ready' ? choice : undefined };
   siteBusy = false;
-  if (answer.status === 'ready') hosts.forget();
+  if (answer.status === 'ready') {
+    hosts.forget();
+    errorPage = false;
+    // The page loads anew: its former failure says nothing about the new way.
+    page = { ...page, status: 'loading' };
+  }
   renderSite();
 }
 
@@ -110,17 +122,14 @@ function render(view) {
   automatic.checked = view.automatic === true;
   automatic.disabled = busy;
   if (!siteAnswer?.host) host.textContent = view.host || 'Текущая вкладка';
-  say(status, repairMessage(view.status));
+  say(status, pageNews(view.status));
   repair.disabled = busy || !view.canRepair;
   // A chosen route does the same and for good, so one button is enough.
   repair.hidden = !view.canRepair || (Boolean(siteAnswer?.site) && view.status !== 'ready_to_retry');
+  repair.textContent = view.status === 'ready_to_retry' ? 'Обновить страницу' : 'Попробовать через VPN';
   const running = siteAnswer?.site?.running;
   const card = browserCard(view.browserProxy, view.connection, running);
   browserSection.hidden = !card;
-  if (bypass !== (card?.bypass === true)) {
-    bypass = !bypass;
-    if (siteAnswer && !siteBusy) renderSite();
-  }
   browserTitle.textContent = card?.title ?? '';
   browserProxyStatus.textContent = card?.text ?? '';
   browserProxy.hidden = !card?.button;
@@ -130,6 +139,22 @@ function render(view) {
   say(automaticHint, automaticNote(view.connection));
   say(connection, linkProblem(view.connection));
   connectionRow.hidden = connection.hidden;
+  const before = page;
+  // Chrome may show its error page although nobody told us of the failure.
+  const now = view.status === 'unobserved' && errorPage ? 'failed' : view.status;
+  page = { status: now, automatic: view.automatic === true, connection: view.connection };
+  const passed = card?.bypass === true;
+  const changed = bypass !== passed || before.status !== page.status || before.automatic !== page.automatic || before.connection?.status !== page.connection?.status;
+  bypass = passed;
+  if (changed && !siteBusy) renderSite();
+  // The test may have given the site another way.
+  if (before.status !== page.status && siteAnswer) void loadSite().catch(() => {});
+}
+
+/** Chrome refuses scripts on its own error page and says so. */
+async function showsErrorPage() {
+  try { await chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, func: () => true }); return false; }
+  catch (error) { return /error page/iu.test(error?.message ?? ''); }
 }
 
 const send = message => chrome.runtime.sendMessage({ ...message, tabId });
@@ -161,12 +186,14 @@ siteChoice.addEventListener('click', () => {
 siteStay.addEventListener('click', () => { confirming = false; renderSite(); siteChoice.focus(); });
 siteLeave.addEventListener('click', () => { void chooseSite(siteLeave.dataset.choice); });
 siteCountry.addEventListener('change', () => { void chooseSite(siteCountry.value ? `only-${siteCountry.value}` : 'proxy'); });
+siteRetry.addEventListener('click', () => { errorPage = false; void chrome.tabs.reload(tabId); });
 siteReset.addEventListener('click', () => { void chooseSite('default'); });
 
 async function start() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tabs[0]?.id ?? -1;
   hosts = createHostsPanel(tabId, send);
+  errorPage = await showsErrorPage();
   render(await send({ type: 'get_view' }));
   void loadSite().catch(() => { say(siteWay, ''); say(siteDetail, 'Не удалось узнать маршрут сайта.'); });
   const siteTimer = setInterval(() => {
