@@ -1,5 +1,6 @@
 import { automaticNote, browserCard, failure, linkProblem, pageNews } from './popup-core.js';
 import { createHostsPanel } from './page-hosts-panel.js';
+import { createOfferCard } from './offer-card.js';
 import { siteMessage, siteModel } from './site-core.js';
 
 const automatic = document.querySelector('#automatic');
@@ -193,6 +194,8 @@ async function start() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tabs[0]?.id ?? -1;
   hosts = createHostsPanel(tabId, send);
+  const offer = createOfferCard(send, () => hosts.forget());
+  void offer();
   errorPage = await showsErrorPage();
   render(await send({ type: 'get_view' }));
   void loadSite().catch(() => { say(siteWay, ''); say(siteDetail, 'Не удалось узнать маршрут сайта.'); });
@@ -204,6 +207,7 @@ async function start() {
   await action({ type: 'connection' });
   const timer = setInterval(() => {
     if (!busy) void send({ type: 'get_view' }).then(render).catch(() => {});
+    void offer();
   }, 1000);
   window.addEventListener('pagehide', () => clearInterval(timer), { once: true });
 }

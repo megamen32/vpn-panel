@@ -1,4 +1,7 @@
 //! Native lifecycle for the retained Go sing-box fallback backend.
+//! REMOVE_AFTER(2027-06-30): a Mac migrating from 1.5.x can still have
+//! a running legacy full VPN or an unfinished recovery journal. Keep the
+//! restart path for rollback if switching that Mac to native Xray fails.
 use super::{
     daemon, exists, loaded, read_json, read_plist, read_text, remove, run, save, save_plist,
     service, support, trusted, try_run, Context, Result, ENGINE, MAX_BYTES,

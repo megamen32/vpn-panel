@@ -21,6 +21,7 @@ const FILES: &[(&str, &[u8])] = files![
     "identity.json",
     "manifest.json",
     "native-transport.js",
+    "offer-card.js",
     "page-hosts-core.js",
     "page-hosts-panel.js",
     "page-hosts.js",
@@ -33,6 +34,8 @@ const FILES: &[(&str, &[u8])] = files![
     "proxy-core.js",
     "site-controller.js",
     "site-core.js",
+    "stall-core.js",
+    "stall-watch.js",
     "voice-content.js",
     "voice.js",
 ];

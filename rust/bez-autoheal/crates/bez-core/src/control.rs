@@ -21,8 +21,9 @@ pub type State = ReducerState;
 const PINNED: &str = "Закрепляем проверенный текущий маршрут для сохранения IP";
 
 /// How long a route is distrusted after a failure and how long a vote lasts,
-/// until the first event sets the values of the real context.
-const INITIAL_MS: u64 = 600_000;
+/// until the first event sets the values of the real context. A vote lives as
+/// long as the planners on the gateway keep theirs.
+const INITIAL_MS: u64 = bez_domain::gain::VOTE_TTL_MS;
 
 pub fn initial() -> State {
     State::new(Generation(0), INITIAL_MS, INITIAL_MS)
@@ -319,7 +320,8 @@ fn settled(state: &State) -> State {
     next
 }
 
-/// A fixed route leaves only after it failed or lagged far behind in rounds that follow each other.
+/// A route leaves only after it failed or lagged far behind in rounds that
+/// follow each other, for every group: a round without the gain forgets the vote.
 fn without_stale_vote(state: State, group: &GroupRound, samples: &[Sample], now: u64) -> State {
     let failed = group
         .active
@@ -332,7 +334,7 @@ fn without_stale_vote(state: State, group: &GroupRound, samples: &[Sample], now:
         .is_some_and(|active| proposed_target(active, samples, &group.policy, now).is_some());
     // A round in which nobody answered compared nothing: the row is broken.
     let compared = samples.iter().any(|row| row.reachable);
-    if !group.policy.sticky || compared && (failed || wanted) {
+    if compared && (failed || wanted) {
         return state;
     }
     with_group(&state, &group.group, |entry| entry.vote = None)

@@ -199,8 +199,8 @@ export async function buildInstaller(options){
   for(const name of ["xray","geoip.dat","geosite.dat"])await copyFile(path.join(xr,name),path.join(runtime,name));
   await chmod(path.join(runtime,"xray"),0o755);
   await copyFile(path.join(xr,"LICENSE"),path.join(runtime,"LICENSE.Xray.txt"));
-  // REMOVE_AFTER(2027-12-31): clients of 1.5.0 to 1.5.2 refuse a version without this file, and the
-  // system part would otherwise fetch it from GitHub during the installation.
+  // REMOVE_AFTER(2027-06-30): the signed list still needs this part for 1.5.x;
+  // the Mac privilege setup also stages it for rollback from native Xray.
   const sb=await download(pins.singbox,work,"singbox.tar.gz");
   const sbRoot=path.join(work,"singbox");await mkdir(sbRoot,{recursive:true});await run("tar",["-xzf",sb,"-C",sbRoot]);
   const sbDir=(await readdir(sbRoot)).find(x=>x.startsWith("sing-box-"));

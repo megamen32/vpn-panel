@@ -1,3 +1,6 @@
+// REMOVE_AFTER(2027-03-30): the Mac client of 1.4 in shell and Python, with the
+// macos-*.ts files it is made of. The client in Rust replaces it. First move
+// macosPackagePostinstall out: scripts/build-desktop-installers.mjs still calls it.
 import { getInfrastructureConfig } from "./infrastructure-config.js";
 import { macosConnectionControlPython, macosConnectionControlShell } from "./macos-connection-control.js";
 import { macosCanaryLatchShell, macosCanaryActivationCheck } from "./macos-canary-latch.js";
@@ -6466,50 +6469,4 @@ export function macosInstallerCommand(publicBaseUrl: string, token: string): str
   const installerUrl = new URL("/install/macos.sh", requireHttpsBaseUrl(publicBaseUrl));
   installerUrl.searchParams.set("token", token);
   return `curl -fsSL '${installerUrl.toString()}' | zsh`;
-}
-
-/** @deprecated Kept for existing Masha links while /install/bez is the supported Xray bootstrap. */
-export function macosInstallerScript(publicBaseUrl: string, token: string): string {
-  const installerUrl = new URL("/api/user/macos-config", requireHttpsBaseUrl(publicBaseUrl));
-  installerUrl.searchParams.set("token", token);
-  const configUrl = JSON.stringify(installerUrl.toString());
-  return `#!/usr/bin/env sh
-set -eu
-umask 077
-
-if [ "$(uname -s)" != "Darwin" ]; then
-  echo "This installer is for macOS only." >&2
-  exit 1
-fi
-if ! command -v sing-box >/dev/null 2>&1; then
-  echo "Install sing-box first (for example: brew install sing-box)." >&2
-  exit 1
-fi
-
-CONFIG_DIR="$HOME/.config/sing-box"
-CONFIG_PATH="$CONFIG_DIR/config.json"
-PLIST_PATH="$HOME/Library/LaunchAgents/com.bezrabotnyi.macos-sing-box.plist"
-LABEL="com.bezrabotnyi.macos-sing-box"
-TMP_CONFIG="$(mktemp "\${TMPDIR:-/tmp}/bezvpn-macos.XXXXXX.json")"
-trap 'rm -f "$TMP_CONFIG"' EXIT
-curl -fsSL --retry 3 ${configUrl} -o "$TMP_CONFIG"
-sing-box check -c "$TMP_CONFIG"
-mkdir -p "$CONFIG_DIR" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-install -m 600 "$TMP_CONFIG" "$CONFIG_PATH"
-cat > "$PLIST_PATH" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key><array><string>$(command -v sing-box)</string><string>run</string><string>-c</string><string>$CONFIG_PATH</string></array>
-  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>$HOME/Library/Logs/bezvpn-macos-sing-box.log</string>
-  <key>StandardErrorPath</key><string>$HOME/Library/Logs/bezvpn-macos-sing-box.log</string>
-</dict></plist>
-PLIST
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
-launchctl kickstart -k "gui/$(id -u)/$LABEL"
-echo "Legacy sing-box profile installed; use /install/bez for the rootless Xray client."
-`;
 }

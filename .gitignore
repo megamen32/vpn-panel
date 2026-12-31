@@ -20,7 +20,6 @@ infra/smart-edge/__pycache__/
 data/smart-edge-state.json
 data/smart-edge-targets.json
 data/restricted-services-status.json
-data/github-route-autoheal.*
 data/router-desync-state.json
 data/router-desync-job.json
 
