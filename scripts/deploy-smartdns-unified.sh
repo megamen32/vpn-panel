@@ -15,6 +15,10 @@ lan_smart_edge_ip="${LAN_SMART_EDGE_IP:-10.77.0.10}"
 policy_file="${VPN_PANEL_SMART_DNS_POLICY:-/etc/vpn-panel/smart-dns-policy.json}"
 dry_run=false
 
+if [[ "${1:-}" == "--dry-run" ]]; then
+  dry_run=true
+fi
+
 if [[ "${VPN_PANEL_INFRA_CONFIG+x}" ]]; then
   infrastructure_config="$VPN_PANEL_INFRA_CONFIG"
 elif [[ -f "$panel_dir/private/infrastructure.json" ]]; then
@@ -27,8 +31,20 @@ if [[ ! -r "$infrastructure_config" || ! -f "$infrastructure_config" ]]; then
   exit 1
 fi
 
-if [[ "${1:-}" == "--dry-run" ]]; then
-  dry_run=true
+# The renderer lays operator-only files over this relative path.
+if [[ "${VPN_PANEL_SMARTDNS_STATIC_A+x}" ]]; then
+  static_a_config="$VPN_PANEL_SMARTDNS_STATIC_A"
+elif [[ -f "$panel_dir/private/smartdns-static-a.json" ]]; then
+  static_a_config="$panel_dir/private/smartdns-static-a.json"
+elif $dry_run; then
+  static_a_config="$panel_dir/config/smartdns-static-a.example.json"
+else
+  echo "ERROR: set VPN_PANEL_SMARTDNS_STATIC_A or provide private/smartdns-static-a.json" >&2
+  exit 1
+fi
+if [[ ! -f "$static_a_config" || ! -r "$static_a_config" ]]; then
+  echo "ERROR: SmartDNS static A configuration must be a readable JSON file" >&2
+  exit 1
 fi
 
 mkdir -p "$panel_dir/.tmp"
@@ -57,7 +73,7 @@ if [[ ! -r "$policy_file" ]]; then
   exit 1
 fi
 
-jq --slurpfile policy "$policy_file" --slurpfile infrastructure "$infrastructure_config" --arg lan_smart_edge_ip "$lan_smart_edge_ip" '
+jq --slurpfile policy "$policy_file" --slurpfile infrastructure "$infrastructure_config" --slurpfile static_a "$static_a_config" --arg lan_smart_edge_ip "$lan_smart_edge_ip" '
   def valid_private_suffix:
     . as $name
     | ($name | length) > 0 and ($name | length) <= 253
@@ -77,7 +93,16 @@ jq --slurpfile policy "$policy_file" --slurpfile infrastructure "$infrastructure
           elif index($name) == null then . + [$name] else . end
       end)
     end;
-  $infrastructure[0] as $infra
+  $static_a[0] as $static
+  | if ($static_a | length) != 1 or ($static | type) != "object"
+      or ($static.staticA | type) != "object"
+      or (any($static.staticA[]; type != "array" or length == 0 or any(.[]; type != "string")))
+      or ($static.staticAExclude | type) != "array"
+      or (any($static.staticAExclude[]; type != "string"))
+    then error("invalid SmartDNS static A configuration") else . end
+  | .staticA = $static.staticA
+  | .staticAExclude = $static.staticAExclude
+  | $infrastructure[0] as $infra
   | if ($infrastructure | length) != 1 or ($infra | type) != "object" or $infra.version != 1
     then error("infrastructure version must be 1") else . end
   | (if ($infra | has("routing")) then $infra.routing else {} end) as $routing
@@ -97,12 +122,6 @@ jq --slurpfile policy "$policy_file" --slurpfile infrastructure "$infrastructure
   | .directDns = {host:"10.77.0.10", port:53, timeoutMs:1500}
   | .fallbackEnabled = true
   | .fallbackDns = {host:"1.1.1.1", port:853, timeoutMs:3000}
-  | del(.staticA["bezrabotny.com"])
-  | .staticA["example.com"] = ["192.0.2.17"]
-  | .staticA["vpn2.example.com"] = ["192.0.2.15"]
-  | .staticA["vusa.example.com"] = ["192.0.2.10"]
-  | .staticASuffix["example.com"] = ["192.0.2.17"]
-  | .staticAExclude = ["vpn2.example.com", "vusa.example.com"]
   | .tls = {certFile:"/opt/smart-dns/certs/fullchain.pem", keyFile:"/opt/smart-dns/certs/privkey.pem"}
   # The DNS proxy must not pin a single geography: port 3128 is the Germany
   # lane, and when the provider withdrew the German address (28.10.2026) every
@@ -127,7 +146,7 @@ jq --slurpfile policy "$policy_file" --slurpfile infrastructure "$infrastructure
   | del(.smartEdge)
 ' "$work_dir/source-config.json" > "$work_dir/config.json"
 
-jq -e --arg lan_smart_edge_ip "$lan_smart_edge_ip" '
+jq -e --slurpfile static_a "$static_a_config" --arg lan_smart_edge_ip "$lan_smart_edge_ip" '
   .dohListen.profile == "public"
   and .dotListen.profile == "public"
   and .udpListen.profile == "local"
@@ -143,12 +162,8 @@ jq -e --arg lan_smart_edge_ip "$lan_smart_edge_ip" '
   and .publicDnsListen.profile == "public"
   and .publicDnsListen.host == "10.77.0.11"
   and .publicDnsListen.port == 5354
-  and (.staticA["bezrabotny.com"] == null)
-  and .staticA["example.com"] == ["192.0.2.17"]
-  and .staticA["vpn2.example.com"] == ["192.0.2.15"]
-  and .staticA["vusa.example.com"] == ["192.0.2.10"]
-  and .staticASuffix["example.com"] == ["192.0.2.17"]
-  and .staticAExclude == ["vpn2.example.com", "vusa.example.com"]
+  and .staticA == $static_a[0].staticA
+  and .staticAExclude == $static_a[0].staticAExclude
   and .httpProxy.host == $lan_smart_edge_ip
   and .httpProxy.port == 3125
   and .edgeProfiles.local.ipv4 == $lan_smart_edge_ip
@@ -205,10 +220,14 @@ if dig @10.77.0.11 ya.ru A +short +time=3 +tries=1 | grep -Fx "$lan_smart_edge_i
   echo "ERROR: direct domain ya.ru was synthesized to the LAN edge" >&2
   exit 1
 fi
-dig @10.77.0.11 -p 5354 example.com A +short +time=3 +tries=1 | grep -Fx '192.0.2.17' >/dev/null
-dig @10.77.0.11 -p 5354 wildcard-canary.example.com A +tcp +short +time=3 +tries=1 | grep -Fx '192.0.2.17' >/dev/null
-dig @10.77.0.11 -p 5354 vpn2.example.com A +short +time=3 +tries=1 | grep -Fx '192.0.2.15' >/dev/null
-dig @10.77.0.11 -p 5354 vusa.example.com A +short +time=3 +tries=1 | grep -Fx '192.0.2.10' >/dev/null
+# Check the configured exact answers over UDP and preserved suffix answers over TCP.
+while IFS=$'\\t' read -r name ip transport; do
+  dig @10.77.0.11 -p 5354 "$name" A "$transport" +short +time=3 +tries=1 | grep -Fx -- "$ip" >/dev/null
+done < <(jq -r '
+  (.staticA // {} | to_entries[] | .key as $name | .value[] | [$name, ., "+notcp"]),
+  (.staticASuffix // {} | to_entries[] | .key as $suffix | .value[] | ["wildcard-canary." + $suffix, ., "+tcp"])
+  | @tsv
+' "$work_dir/config.json")
 
 echo "Unified SmartDNS is active on server-100."
 echo "Rollback assets use suffix: $timestamp"

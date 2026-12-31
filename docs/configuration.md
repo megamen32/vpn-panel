@@ -35,6 +35,15 @@ scripts/render-operator.py --values /your/private/location/operator-values.json 
 
 One entry covers the plain value, its escaped forms in regular expressions and its form with dashes. `--overlay` is optional and lays installation-only files, such as the list of servers, over the tree with their permissions. Files under `private/` are never copied from the checkout. Keep both private. In these folders use `example.org` when a script really means the public example site, because `example.com` stands for the operator's domain.
 
+## Legacy server-100 SmartDNS rollback
+
+`deploy-smartdns-unified.sh` reads `private/smartdns-static-a.json` from the
+rendered tree. Put the file at `private/smartdns-static-a.json` **relative to
+the directory passed to `--overlay`**, or set `VPN_PANEL_SMARTDNS_STATIC_A`
+to an explicit path. The file replaces both `staticA` and `staticAExclude`
+in full; the source configuration's `staticASuffix` is preserved. Only
+`--dry-run` can fall back to `config/smartdns-static-a.example.json`.
+
 ## Fields
 
 | Field | Purpose |
