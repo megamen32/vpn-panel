@@ -28,11 +28,30 @@ printf '%s\n' "$platform" > "$out/platform"
 # only from the actual old package in this migration test. New native packages
 # do not contain it.
 extract_legacy_component() {
-  local package=$1 expanded component
+  local package=$1 expanded component archive unpack url sha
   expanded=$(mktemp -d "$out/old-package.XXXXXX")
   pkgutil --expand-full "$package" "$expanded"
   component=$(find "$expanded" -type f -path '*/BezVPN/runtime/sing-box' -print -quit)
-  [[ -n "$component" ]] || { echo "old package has no signed sing-box component" >&2; exit 1; }
+  if [[ -z "$component" ]]; then
+    # Some 1.5.x packages did not carry the compatibility binary even though
+    # the signed release list did. Use that signed, pinned source as the
+    # migration fixture; never make the current package or repair fetch it.
+    read -r url sha < <(node - "$source/scripts/desktop/dependencies.json" "$platform" <<'NODE'
+const fs = require("fs");
+const [file, platform] = process.argv.slice(2);
+const pin = JSON.parse(fs.readFileSync(file, "utf8")).macos[platform.slice("macos-".length)].singbox;
+process.stdout.write(pin.url + " " + pin.sha256 + "\\n");
+NODE
+    )
+    archive=$(mktemp "$out/sing-box-legacy.XXXXXX.tar.gz")
+    curl -q --silent --show-error --fail --location --retry 3 --connect-timeout 10 --max-time 180 \
+      "$url" --output "$archive"
+    printf '%s  %s\\n' "$sha" "$archive" | shasum -a 256 -c - >/dev/null
+    unpack=$(mktemp -d "$out/legacy-sing-box.XXXXXX")
+    tar -xzf "$archive" -C "$unpack"
+    component=$(find "$unpack" -type f -path '*/sing-box' -print -quit)
+  fi
+  [[ -n "$component" ]] || { echo "signed 1.5.x sing-box component is unavailable" >&2; exit 1; }
   printf '%s\n' "$component"
 }
 
