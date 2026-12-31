@@ -145,7 +145,9 @@ fn get_with_command(
         .args(["-q", "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        // curl diagnostics can contain the subscription URL or its token.
+        // Keep only the process exit classification, never any raw stderr.
+        .stderr(Stdio::null())
         .spawn()
         .map_err(say("curl"))?;
     let resolve = address.map_or(String::new(), |a| {
@@ -162,7 +164,22 @@ fn get_with_command(
     if output.status.success() {
         Ok(output.stdout)
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        Err(match output.status.code() {
+            Some(code) => {
+                let reason = match code {
+                    5 | 6 => "name resolution failed",
+                    7 => "connection failed",
+                    22 => "HTTP error",
+                    23 | 26 => "local I/O failed",
+                    28 => "timeout",
+                    35 | 51 | 58 | 60 => "TLS verification or connection failed",
+                    63 => "response too large",
+                    _ => "transfer failed",
+                };
+                format!("curl subscription download failed (exit {code}: {reason})")
+            }
+            None => "curl subscription download failed (terminated)".to_owned(),
+        })
     }
 }
 

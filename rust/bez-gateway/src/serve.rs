@@ -35,18 +35,20 @@ pub fn build(
 }
 
 pub fn check(home: &Home, config: &str) -> Result<(), Failure> {
-    let output = xray(home, &["run", "-test", "-c", config], "60MiB")
-        .output()
+    // A configuration parser may echo malformed credential-bearing fields.
+    // Neither stdout nor stderr from this process is diagnostic-safe.
+    let status = xray(home, &["run", "-test", "-c", config], "60MiB")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
         .map_err(say("xray"))?;
-    if output.status.success() {
+    if status.success() {
         return Ok(());
     }
-    // Xray names the broken part on the last lines; it does not print keys.
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    Err(format!(
-        "Xray refused the configuration: {}",
-        text.trim().lines().last().unwrap_or("")
-    ))
+    Err(match status.code() {
+        Some(code) => format!("Xray refused the configuration (exit {code})"),
+        None => "Xray refused the configuration (terminated)".to_owned(),
+    })
 }
 
 fn xray(home: &Home, arguments: &[&str], memory: &str) -> Command {
