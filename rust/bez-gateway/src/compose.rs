@@ -6,7 +6,10 @@ use std::net::Ipv4Addr;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
+    /// The local listener and the address advertised in DNS can differ
+    /// when a router sends the advertised address here via DNAT.
     pub lan: Ipv4Addr,
+    pub dns_answer: Ipv4Addr,
     pub resolver: Ipv4Addr,
     pub dns_port: u16,
     pub https_port: u16,
@@ -24,6 +27,7 @@ impl Options {
     pub fn new(lan: Ipv4Addr, resolver: Ipv4Addr) -> Self {
         Self {
             lan,
+            dns_answer: lan,
             resolver,
             dns_port: 53,
             https_port: 443,
@@ -177,7 +181,7 @@ pub fn compose(
     ]);
     let hosts: serde_json::Map<String, Value> = through
         .iter()
-        .map(|name| (name.clone(), json!(o.lan)))
+        .map(|name| (name.clone(), json!(o.dns_answer)))
         .collect();
 
     let mut rules = vec![json!({"inboundTag":["dns"],"outboundTag":"resolve"})];
@@ -235,6 +239,17 @@ pub fn compose(
     });
     let chosen = tags.into_iter().map(str::to_owned).collect();
     Ok(Composed { config, chosen })
+}
+
+/// Every steered name uses the same answer; the listener may be elsewhere.
+pub fn dns_answer(config: &Value) -> Option<Ipv4Addr> {
+    config["dns"]["hosts"]
+        .as_object()?
+        .values()
+        .next()?
+        .as_str()?
+        .parse()
+        .ok()
 }
 
 /// A listed site to ask about: Xray answers it without any outside resolver.

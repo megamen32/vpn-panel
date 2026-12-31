@@ -1,0 +1,20 @@
+[Unit]
+Description=BezVPN home DNS and HTTPS gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/opt/bezvpn/bez-gateway run
+WorkingDirectory=/opt/bezvpn
+Restart=always
+RestartSec=3s
+TimeoutStopSec=10s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/bezvpn
+
+[Install]
+WantedBy=multi-user.target

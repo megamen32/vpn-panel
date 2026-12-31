@@ -1,0 +1,40 @@
+name: Bez home gateway packages
+
+on:
+  push:
+    paths:
+      - '.github/workflows/bez-gateway-packages.yml'
+      - 'deploy/nanokvm/**'
+      - 'rust/bez-gateway/**'
+      - 'rust/bez-autoheal/crates/bez-domain/src/gain.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - board: nanokvm
+            target: riscv64gc-unknown-linux-musl
+          - board: raspberry-pi
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup target add "$RUST_TARGET"
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+      - if: matrix.board == 'raspberry-pi'
+        run: cargo test --locked --manifest-path rust/bez-gateway/Cargo.toml
+      - run: deploy/nanokvm/build.sh --board "$BOARD" "$RUNNER_TEMP/bez-gateway"
+        env:
+          BOARD: ${{ matrix.board }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bezvpn-${{ matrix.board }}-${{ github.sha }}
+          path: ${{ runner.temp }}/bez-gateway/*
+          if-no-files-found: error

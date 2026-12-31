@@ -1,4 +1,4 @@
-use bez_gateway::compose::{compose, sample, Options};
+use bez_gateway::compose::{compose, dns_answer, sample, Options};
 use bez_gateway::dns;
 use bez_gateway::names::Name;
 use bez_gateway::pick::{groups, healths, pick, Health};
@@ -45,6 +45,28 @@ fn policy() -> Value {
 }
 fn made(before: &[String]) -> bez_gateway::compose::Composed {
     compose(&servers(), &policy(), before, &Options::new(LAN, DNS)).unwrap()
+}
+
+#[test]
+fn can_advertise_a_synthetic_address_without_binding_it() {
+    let dns_answer_ip = Ipv4Addr::new(203, 0, 113, 1);
+    let options = Options {
+        dns_answer: dns_answer_ip,
+        ..Options::new(LAN, DNS)
+    };
+    let config = compose(&servers(), &policy(), &[], &options)
+        .unwrap()
+        .config;
+    assert_eq!(dns_answer(&config), Some(dns_answer_ip));
+    assert_eq!(
+        config["dns"]["hosts"]["domain:chat.test"],
+        json!(dns_answer_ip)
+    );
+    for listener in ["dns", "edge"] {
+        let inbounds = config["inbounds"].as_array().unwrap();
+        let inbound = inbounds.iter().find(|i| i["tag"] == listener).unwrap();
+        assert_eq!(inbound["listen"], json!(LAN));
+    }
 }
 
 #[test]
@@ -373,6 +395,12 @@ fn a_server_that_loses_connections_is_left_and_a_good_one_is_kept() {
             "a bit slower",
             Some("far"),
             vec![("home", 10, 0, 150), ("far", 10, 0, 300)],
+            None,
+        ),
+        (
+            "three times faster but below the shared noise floor",
+            Some("far"),
+            vec![("home", 10, 0, 15), ("far", 10, 0, 45)],
             None,
         ),
         (

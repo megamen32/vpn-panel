@@ -6,7 +6,7 @@ mod serve;
 use device::{Failure, Home};
 use std::path::PathBuf;
 
-const HELP: &str = "bez-gateway: home DNS gateway for NanoKVM
+const HELP: &str = "bez-gateway: home DNS gateway for Linux devices
 
   install        read the subscription link from standard input and set everything up
   uninstall      remove the gateway and bring back what was there before
