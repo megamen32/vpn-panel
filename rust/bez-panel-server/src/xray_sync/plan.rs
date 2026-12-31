@@ -61,10 +61,27 @@ pub(super) fn desired(
 
 // Xray normalizes UUIDs and also accepts short custom IDs. Only canonical
 // UUIDs from PostgreSQL (including deleted accounts) grant ownership.
+// Xray reads a UUID with or without hyphens: both spellings name one client.
+fn canonical(id: &str) -> String {
+    let hex = id.replace('-', "").to_ascii_lowercase();
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return id.to_ascii_lowercase();
+    }
+    let part = |range: std::ops::Range<usize>| &hex[range];
+    [
+        part(0..8),
+        part(8..12),
+        part(12..16),
+        part(16..20),
+        part(20..32),
+    ]
+    .join("-")
+}
+
 pub(super) fn owned(set: &BTreeSet<String>, user: &Value) -> bool {
     user["id"]
         .as_str()
-        .is_some_and(|id| set.contains(&id.to_ascii_lowercase()))
+        .is_some_and(|id| set.contains(&canonical(id)))
 }
 
 pub(super) fn email(user: &Value) -> &str {
@@ -75,7 +92,7 @@ fn same(a: &Value, b: &Value) -> bool {
     a["id"]
         .as_str()
         .zip(b["id"].as_str())
-        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        .is_some_and(|(a, b)| canonical(a) == canonical(b))
         && email(a) == email(b)
         && a["flow"].as_str().unwrap_or_default() == b["flow"].as_str().unwrap_or_default()
         && a["level"].as_u64().unwrap_or_default() == b["level"].as_u64().unwrap_or_default()
@@ -229,5 +246,28 @@ mod tests {
             &snapshot.owned
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod spelling_tests {
+    use super::*;
+
+    #[test]
+    fn a_uuid_written_without_hyphens_is_still_ours() {
+        let set = BTreeSet::from(["0a1b2c3d-0000-4000-8000-0123456789ab".to_owned()]);
+        assert!(owned(
+            &set,
+            &json!({"id":"0A1B2C3D0000400080000123456789AB"})
+        ));
+        assert!(owned(
+            &set,
+            &json!({"id":"0a1b2c3d-0000-4000-8000-0123456789ab"})
+        ));
+        assert!(!owned(&set, &json!({"id":"short-custom-id"})));
+        assert!(!owned(
+            &set,
+            &json!({"id":"0a1b2c3d000040008000-0123456789ac"})
+        ));
     }
 }
