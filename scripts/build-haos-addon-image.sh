@@ -76,6 +76,12 @@ docker buildx build \
     --platform "$platform" \
     --provenance=false \
     --build-arg "BEZ_SOURCE_REVISION=$source_commit" \
+    --label "io.hass.type=app" \
+    --label "io.hass.arch=aarch64" \
+    --label "io.hass.version=$version" \
+    --label "io.hass.name=Bezrabotnyi Transparent Smart Edge" \
+    --label "org.opencontainers.image.source=https://github.com/megamen32/vpn-panel" \
+    --label "org.opencontainers.image.version=$version" \
     --label "org.opencontainers.image.revision=$source_commit" \
     --load \
     -t "$image" \

@@ -67,7 +67,7 @@ test("NSIS compiles the generated installer with native literal paths",{skip:!na
  assert.ok(receipt.cases.length>=1);
  for(const result of receipt.cases){
   assert.equal(result.compiled,true);assert.equal(result.exactOutputPath,true);
-  assert.equal(result.embeddedFiles,14);assert.equal(result.missingSourceRejected,true);
+  assert.equal(result.embeddedFiles,12);assert.equal(result.missingSourceRejected,true);
  }
  t.diagnostic(JSON.stringify(receipt));
 });

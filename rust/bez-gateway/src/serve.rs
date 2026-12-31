@@ -1,6 +1,6 @@
 use crate::device::{ask, download, lan, local, read, say, write, Failure, Home, Settings, Stored};
-use bez_gateway::compose::{compose, sample, Composed, Options};
-use bez_gateway::names::Name;
+use crate::kvm;
+use bez_gateway::compose::{compose, country, sample, Composed, Options};
 use bez_gateway::pick::{groups, healths, pick};
 use bez_gateway::step::{fetched, step, Action, Model, Seen, Timing};
 use serde_json::Value;
@@ -29,8 +29,13 @@ pub fn build(
     stored: &Stored,
     lan: Ipv4Addr,
     resolver: Ipv4Addr,
+    panel: bool,
 ) -> Result<Composed, Failure> {
-    let o = options(settings, lan, resolver);
+    let o = Options {
+        site_rules: stored.site_rules.clone(),
+        telegram_source: panel.then(|| kvm::lan_prefix(lan)).flatten(),
+        ..options(settings, lan, resolver)
+    };
     compose(&stored.servers, &stored.policy, &stored.chosen, &o)
 }
 
@@ -147,8 +152,7 @@ impl Engine<'_> {
         write(&next, fresh)?;
         check(self.home, "config.next.json")?;
         std::fs::rename(&next, &active).map_err(say("config.json"))?;
-        self.start()?;
-        if self.answers(lan, &host, Duration::from_secs(40)) {
+        if self.start().is_ok() && self.answers(lan, &host, Duration::from_secs(40)) {
             return Ok(());
         }
         if let Some(before) = before {
@@ -182,7 +186,7 @@ fn apply(
     lan: Ipv4Addr,
     resolver: Ipv4Addr,
 ) -> Result<Stored, Failure> {
-    let made = build(settings, stored, lan, resolver)?;
+    let made = build(settings, stored, lan, resolver, kvm::enabled(engine.home))?;
     engine.adopt(&made.config, lan)?;
     let kept = Stored {
         chosen: made.chosen,
@@ -193,15 +197,100 @@ fn apply(
     Ok(kept)
 }
 
+fn has_telegram(config: &Value) -> bool {
+    config["inbounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|inbound| inbound["tag"] == "telegram")
+}
+
+fn self_metrics(listen: &str) -> Option<BTreeMap<String, bez_gateway::pick::Health>> {
+    local(listen, "/debug/vars")
+        .ok()
+        .map(|report| healths(&report))
+}
+
 fn trim_log() {
     if std::fs::metadata(LOG).is_ok_and(|m| m.len() > LOG_LIMIT) {
         let _ = std::fs::File::create(LOG);
     }
 }
 
+fn bootstrap(home: &Home) -> Result<(Settings, kvm::Outcomes), Failure> {
+    // The image can start its keeper with the two binaries but no user
+    // credentials. Do not disturb a damaged or incomplete existing setup.
+    if !kvm::enabled(home) || home.file("settings.json").exists() || !home.file("xray").is_file() {
+        return Err("Не удалось прочитать настройки BezVPN.".into());
+    }
+    let seed = Settings {
+        subscription: String::new(),
+        resolvers: crate::device::resolvers(),
+        servers: 10,
+        xray_memory: "28MiB".into(),
+    };
+    let resolver = seed.resolver()?;
+    let mut outcomes = kvm::Outcomes::new();
+    loop {
+        let _ = kvm::restore(home);
+        let address = lan();
+        kvm::consume(home, &mut outcomes, |change| {
+            let address = address.ok_or("Нет домашней сети.")?;
+            let fresh = kvm::changed(change, &Stored::default(), &seed)?;
+            let settings = seed.for_stored(&fresh);
+            if settings.subscription.is_empty() {
+                return Err("Сначала вставьте подписку.".into());
+            }
+            let made = build(&settings, &fresh, address, resolver, true)?;
+            let mut engine = Engine {
+                home,
+                memory: settings.xray_memory.clone(),
+                child: None,
+                picked: BTreeMap::new(),
+            };
+            let result = engine.adopt(&made.config, address).and_then(|_| {
+                health(home)?;
+                write(
+                    &home.file("stored.json"),
+                    &Stored {
+                        chosen: made.chosen,
+                        resolver: Some(resolver),
+                        replacement: None,
+                        ..fresh
+                    },
+                )?;
+                write(&home.file("settings.json"), &settings)
+            });
+            engine.stop();
+            if result.is_err() {
+                let _ = std::fs::remove_file(home.file("config.json"));
+            }
+            result
+        });
+        kvm::report(
+            home,
+            address,
+            false,
+            &Default::default(),
+            false,
+            &outcomes,
+            &Default::default(),
+        );
+        if let Ok(settings) = read(&home.file("settings.json")) {
+            return Ok((settings, outcomes));
+        }
+        sleep(TICK);
+    }
+}
+
 pub fn run(home: &Home) -> Result<(), Failure> {
-    let settings: Settings = read(&home.file("settings.json"))?;
+    let (initial, mut outcomes) = match read::<Settings>(&home.file("settings.json")) {
+        Ok(settings) => (settings, kvm::Outcomes::new()),
+        Err(_) => bootstrap(home)?,
+    };
     let mut stored: Stored = read(&home.file("stored.json"))?;
+    let mut settings = initial.for_stored(&stored);
+    let mut web_due = 0;
     let timing = Timing::default();
     let clock = Instant::now();
     let mut engine = Engine {
@@ -213,10 +302,21 @@ pub fn run(home: &Home) -> Result<(), Failure> {
     let config = || read::<Value>(&home.file("config.json")).unwrap_or_default();
     let served = |c: &Value| c["inbounds"][0]["listen"].as_str()?.parse().ok();
     let first = settings.resolver()?;
+    let resolver = stored.resolver.unwrap_or(first);
+    // Browser edits trial config.json first. Always rebuild from the last
+    // committed metadata after a keeper interruption during that trial.
+    let panel = kvm::enabled(home);
+    if panel || has_telegram(&config()) {
+        if let Some(address) = lan() {
+            let committed = build(&settings, &stored, address, resolver, panel)?;
+            write(&home.file("config.json"), &committed.config)?;
+        }
+    }
     let mut active = config();
-    let mut model = Model::new(served(&active), stored.resolver.unwrap_or(first));
+    let mut model = Model::new(served(&active), resolver);
     // Let Xray come up on what is stored before asking for news.
     model.fetch_at = 20;
+    model.lan = None;
     loop {
         let address = lan();
         let running = engine.running();
@@ -269,6 +369,72 @@ pub fn run(home: &Home) -> Result<(), Failure> {
                 eprintln!("bez-gateway: {error}");
             }
         }
+        let now = clock.elapsed().as_secs();
+        if now >= web_due {
+            let _ = kvm::restore(home);
+            web_due = now + 30;
+        }
+        if let Some(address) = address {
+            kvm::consume(home, &mut outcomes, |change| {
+                let expected = match &change {
+                    kvm::Change::Site { host, proxy } => {
+                        kvm::domain(host).map(|name| (name, *proxy))
+                    }
+                    _ => None,
+                };
+                let fresh = kvm::changed(change, &stored, &settings)?;
+                let made = build(&settings, &fresh, address, model.resolver, true)?;
+                let old = active.clone();
+                engine.adopt(&made.config, address)?;
+                let accepted = || {
+                    if let Some((host, proxy)) = expected {
+                        let response = (0..3).find_map(|_| ask(address, &host));
+                        if !response.is_some_and(|resolved| (resolved == address) == proxy) {
+                            return Err("DNS did not confirm the requested site rule".into());
+                        }
+                    }
+                    health(home)?;
+                    let committed = Stored {
+                        chosen: made.chosen,
+                        resolver: Some(model.resolver),
+                        ..fresh
+                    };
+                    write(&home.file("stored.json"), &committed)?;
+                    Ok(committed)
+                };
+                stored = match accepted() {
+                    Ok(committed) => committed,
+                    Err(error) => {
+                        write(&home.file("config.json"), &old)?;
+                        engine.start()?;
+                        return Err(error);
+                    }
+                };
+                settings = initial.for_stored(&stored);
+                active = config();
+                model.lan = Some(address);
+                Ok(())
+            });
+        }
+        if kvm::enabled(home) {
+            let running = engine.running();
+            let observatory = active["metrics"]["listen"]
+                .as_str()
+                .filter(|_| running && local == Some(true) && upstream == Some(true))
+                .and_then(|listen| self_metrics(listen));
+            let countries = kvm::countries(&active, &engine.picked, observatory.as_ref(), country);
+            kvm::report(
+                home,
+                address,
+                observatory
+                    .as_ref()
+                    .is_some_and(|checks| checks.values().any(|h| h.probes > h.lost)),
+                &countries,
+                has_telegram(&active) && running,
+                &outcomes,
+                &stored.site_rules,
+            );
+        }
         trim_log();
         sleep(TICK);
     }
@@ -279,7 +445,10 @@ pub fn render(home: &Home) -> Result<(), Failure> {
     let stored: Stored = read(&home.file("stored.json"))?;
     let lan = lan().ok_or("no home network")?;
     let resolver = stored.resolver.unwrap_or(settings.resolver()?);
-    println!("{:#}", build(&settings, &stored, lan, resolver)?.config);
+    println!(
+        "{:#}",
+        build(&settings, &stored, lan, resolver, kvm::enabled(home))?.config
+    );
     Ok(())
 }
 
@@ -305,12 +474,7 @@ pub fn health(home: &Home) -> Result<String, Failure> {
         .as_array()
         .map_or(0, Vec::len);
     // Google's check page is tiny; when it is not listed, any listed site will do.
-    let listed = config["dns"]["hosts"].as_object().is_some_and(|hosts| {
-        hosts
-            .keys()
-            .filter_map(|k| Name::parse(k))
-            .any(|n| n.covers(CHECK))
-    });
+    let listed = ask(CHECK) == Some(lan);
     let host = if listed { CHECK } else { &site };
     let output = Command::new("curl")
         .args(["-q", "-sS", "-o", "/dev/null", "-m", "20"])

@@ -27,7 +27,7 @@ test("the add-on keeps the panel sync block and points it at the reachable contr
   assert.match(source, /project-smartdns-config\.py/);
   const projector = await readFile(path.join(root, "deploy/haos/transparent-smart-edge-addon/rootfs/usr/bin/project-smartdns-config.py"), "utf8");
   assert.match(projector, /smartdns_sync_url/);
-  assert.match(projector, /10\.77\.0\.11:30130\/api\/internal\/smart-dns\/clients/);
+  assert.doesNotMatch(projector, /10\.77\.0\.11:30130\/api\/internal\/smart-dns\/clients/);
 });
 
 test("the policy stream rewrites the copied sync URL to the reachable LAN address", async () => {
