@@ -69,12 +69,12 @@ fn state(v: &Value, now: i64) -> (&'static str, &'static str) {
     });
     let foreign = &v["foreign"];
     let remote_stamp = foreign["foreign_stamp"].as_i64();
-    let foreign_ok = (stamp.is_some()
-        && stamp == foreign["home_stamp"].as_i64()
-        && fresh(remote_stamp, now)
+    // The five-minute home run replaces `stamp` long before the next foreign
+    // run, so pair by closeness in time, in either direction.
+    let foreign_ok = (fresh(remote_stamp, now)
         && remote_stamp
             .zip(stamp)
-            .is_some_and(|(remote, home)| (0..=1800).contains(&remote.saturating_sub(home))))
+            .is_some_and(|(remote, home)| remote.saturating_sub(home).saturating_abs() <= 1800))
     .then(|| foreign["ok"].as_bool())
     .flatten();
     match route_verdict(home, foreign_ok) {

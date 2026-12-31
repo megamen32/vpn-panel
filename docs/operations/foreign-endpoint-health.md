@@ -26,8 +26,8 @@ both the exploration job and Rust panel. Otherwise both use
 That directory must already exist and be readable by the panel and writable
 by its scheduler (normally the same runtime account). The cache contains
 only endpoint IDs, timestamps and booleans. A cache entry is accepted only
-for its original home observation, with at most 30 minutes between results
-and both observations no more than 75 minutes old. An unavailable foreign
+while the latest home result is at most 30 minutes before or after it, and
+both observations are no more than 75 minutes old. An unavailable foreign
 host, client startup failure or missing result leaves `нет данных` for a
 failed home check, rather than reporting a confirmed outage. Sunset or
 rollback: remove the operator drop-in or stop supplying the cache.

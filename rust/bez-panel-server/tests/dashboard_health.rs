@@ -8,10 +8,9 @@ fn dashboard_shows_health_states_and_cards_do_not_repeat_them() {
         json!({"id": id, "label": id, "enabled": enabled, "pass_count": pass,
                "fail_count": fail, "last_ok": latest, "stamp": stamp})
     };
-    let paired = |id, home_stamp, foreign_stamp, ok| {
+    let paired = |id, foreign_stamp, ok| {
         let mut row = route(id, true, 0, 5, false, now - 60);
-        row["foreign"] =
-            json!({"home_stamp": home_stamp, "foreign_stamp": foreign_stamp, "ok": ok});
+        row["foreign"] = json!({"foreign_stamp": foreign_stamp, "ok": ok});
         row
     };
     let routes = [
@@ -19,10 +18,11 @@ fn dashboard_shows_health_states_and_cards_do_not_repeat_them() {
         route("recovering", true, 1, 3, true, now),
         route("one-pass", true, 1, 0, true, now),
         route("one-fail", true, 0, 1, false, now),
-        paired("down", now - 60, now, false),
-        paired("home-only-fail", now - 60, now, true),
-        paired("old-pair", now - 61, now, true),
-        paired("future-pair", now - 60, now + 1, true),
+        paired("down", now, false),
+        paired("home-only-fail", now, true),
+        paired("newer-home-run", now - 600, true),
+        paired("far-pair", now - 1900, true),
+        paired("future-pair", now + 1, true),
         route("stale", true, 3, 0, true, now - 4501),
         route("disabled", false, 3, 0, true, now),
     ];
@@ -32,7 +32,7 @@ fn dashboard_shows_health_states_and_cards_do_not_repeat_them() {
         activity: Default::default(),
     };
     let html = render("", &[user], &routes, &Value::Null, &Value::Null, now);
-    assert!(html.contains("2 of 9 ready"));
+    assert!(html.contains("2 of 10 ready"));
     for (id, state) in [
         ("ready", "ready"),
         ("recovering", "ready"),
@@ -40,7 +40,8 @@ fn dashboard_shows_health_states_and_cards_do_not_repeat_them() {
         ("one-fail", "insufficient"),
         ("down", "fail"),
         ("home-only-fail", "home-unreachable"),
-        ("old-pair", "unknown"),
+        ("newer-home-run", "home-unreachable"),
+        ("far-pair", "unknown"),
         ("future-pair", "unknown"),
         ("stale", "unknown"),
         ("disabled", "disabled"),

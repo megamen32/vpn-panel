@@ -45,7 +45,6 @@ async fn routes(store: &Store) -> Result<Vec<Value>, StatusCode> {
                 .and_then(|id| foreign["results"][id].as_bool())
             {
                 row["foreign"] = serde_json::json!({
-                    "home_stamp": foreign["home_stamp"],
                     "foreign_stamp": foreign["foreign_stamp"],
                     "ok": ok
                 });

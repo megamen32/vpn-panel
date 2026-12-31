@@ -5,6 +5,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -72,7 +73,9 @@ def collect(plan, home, groups):
                 ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                  "-o", "ConnectTimeout=8", host, "umask 077; python3 -"],
                 input=f"files = {files!r}\nendpoints = {','.join(sorted(selected))!r}\n" + REMOTE,
-                text=True, capture_output=True, timeout=360, check=True,
+                # Three endpoints run at once; one can spend about 170 s in retries.
+                text=True, capture_output=True, check=True,
+                timeout=min(900, 120 + 180 * math.ceil(len(selected) / 3)),
             )
             for endpoint, ok in json.loads(result.stdout).items():
                 if endpoint in selected and isinstance(ok, bool):
@@ -102,7 +105,7 @@ def main():
     with tempfile.NamedTemporaryFile(mode="w", dir=args.output.parent, delete=False) as out:
         path = Path(out.name)
         try:
-            json.dump({"home_stamp": stamp, "foreign_stamp": int(time.time()), "results": verdicts}, out)
+            json.dump({"foreign_stamp": int(time.time()), "results": verdicts}, out)
             out.flush()
             path.replace(args.output)
         finally:
