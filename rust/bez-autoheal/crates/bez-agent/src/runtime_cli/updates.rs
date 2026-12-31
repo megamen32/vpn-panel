@@ -285,7 +285,11 @@ pub(super) fn upgrade() -> Result<String> {
         {
             let _ = remember_package_refusal(release, refusal);
         }
-        let _ = save_update("error", latest.as_ref(), Some(error.to_string()));
+        if error.is::<native_cli::RuntimeBusy>() {
+            let _ = save_update("queued", latest.as_ref(), None);
+        } else {
+            let _ = save_update("error", latest.as_ref(), Some(error.to_string()));
+        }
     }
     result
 }

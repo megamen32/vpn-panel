@@ -26,12 +26,18 @@ fn save(root: &Path, next: Option<&Choice>) -> Result<()> {
         None => remove_if_exists(&root.join(FILE)),
     }
 }
+/// Both an existing subscription and an explicit opt-out are the person's choice.
+pub(in crate::native_cli) fn has_follow_choice(root: &Path) -> Result<bool> {
+    Ok(choice(root)?.is_some())
+}
+
 fn home() -> Option<String> {
     client_configuration().ok().map(|account| account.base_url)
 }
 
 /// Whom this computer follows.
-pub(in crate::native_cli) fn following(root: &Path) -> Result<Option<AuthorId>> {
+#[cfg(test)]
+fn following(root: &Path) -> Result<Option<AuthorId>> {
     Ok(load(root)?.map(|now| now.author.id))
 }
 /// Only writes the choice down: the next synchronisation brings the rules.
@@ -186,7 +192,7 @@ fn offer_with(
 
 /// Runs with every synchronisation. Whatever goes wrong is kept for the page,
 /// and the rules that came before stay in force.
-pub(super) fn sync_following(root: &Path) -> Result<()> {
+pub(in crate::native_cli) fn sync_following(root: &Path) -> Result<()> {
     sync_with(root, ask, refresh_routes)
 }
 fn sync_with(
