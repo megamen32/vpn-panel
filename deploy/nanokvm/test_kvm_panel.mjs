@@ -6,7 +6,8 @@ import vm from "node:vm";
 const root = new URL("../../rust/bez-gateway/src/kvm-panel/", import.meta.url);
 const script = new URL("page.js", root);
 const html = new URL("index.html", root);
-const good = {working:true,address:"192.168.10.2",countries:["DE"],telegram:false};
+const good = {working:true,address:"192.168.10.2",countries:["DE"],telegram:null};
+const proxy = {address:"192.168.10.2",port:21917,lanOnly:true};
 const envelope = data => ({ok:true,status:200,json:async()=>({code:0,data})});
 const guest = {ok:false,status:401};
 const unexpectedGuest = envelope({files:[]});
@@ -67,9 +68,9 @@ test("malformed reports fail closed, never display secrets or attacker links", a
   }
 });
 
-test("Telegram link is fixed to a typed private address and LAN-only port", async()=>{
-  const {element}=await view([guest,envelope({files:["bezvpn-status.sh"]}),envelope({log:JSON.stringify({...good,telegram:true})})]);
-  assert.equal(element("telegram").href,"tg://socks?server=192.168.10.2&port=21908");
+test("Telegram link is fixed to a typed private address and the reported LAN-only port", async()=>{
+  const {element}=await view([guest,envelope({files:["bezvpn-status.sh"]}),envelope({log:JSON.stringify({...good,telegram:proxy})})]);
+  assert.equal(element("telegram").href,"tg://socks?server=192.168.10.2&port=21917");
   assert.equal(element("telegram").hidden,false);
 });
 
@@ -84,7 +85,7 @@ test("no active write forms or uploaded executable request", async()=>{
 
 test("session loss on refresh clears previously displayed status and offers retry", async()=>{
   const listing=envelope({files:["bezvpn-status.sh"]});
-  const responses=[guest,listing,envelope({log:JSON.stringify({...good,telegram:true})})];
+  const responses=[guest,listing,envelope({log:JSON.stringify({...good,telegram:proxy})})];
   const {element}=await view(responses);
   assert.equal(element("controls").hidden,false);
   assert.ok(element("router").textContent.includes("192.168.10.2"));
@@ -103,4 +104,22 @@ test("session loss on refresh clears previously displayed status and offers retr
 test("retry remains outside the hidden authenticated controls", async()=>{
   const contents=await readFile(html,"utf8");
   assert.match(contents, /id="refresh"[^>]*>[^<]+<\/button>[\s\S]*<section id="controls" hidden>/);
+});
+
+test("Telegram refuses unavailable, malformed or non-LAN endpoint reports",async()=>{
+  for (const telegram of [true,{...proxy,lanOnly:false},
+    {...proxy,address:"8.8.8.8"},{...proxy,address:"192.168.10.3"},
+    {...proxy,port:0},{...proxy,port:65536},{...proxy,port:"21917"},
+    {...proxy,token:"fixture-secret"}]) {
+    const {element}=await view([guest,envelope({files:["bezvpn-status.sh"]}),
+      envelope({log:JSON.stringify({...good,telegram})})]);
+    assert.equal(element("controls").hidden,true);
+    assert.equal(element("telegram").hidden,true);
+    assert.equal(element("telegram").href,undefined);
+    assert.ok(!element("access").textContent.includes("fixture-secret"));
+  }
+  const {element}=await view([guest,envelope({files:["bezvpn-status.sh"]}),
+    envelope({log:JSON.stringify({...good,working:false,countries:[],telegram:proxy})})]);
+  assert.equal(element("telegram").hidden,true);
+  assert.equal(element("controls").hidden,true);
 });

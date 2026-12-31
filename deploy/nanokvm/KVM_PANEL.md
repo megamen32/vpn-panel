@@ -38,7 +38,10 @@ Sipeed NanoKVM v1.4.3, commit
   keys and account details are not printed. Country and SOCKS availability
   remain explicitly unconfirmed, never inferred from configured server tags.
   Add them only when live selected-route evidence and LAN-restricted SOCKS
-  readback exist.
+  readback exist. The Telegram endpoint is null until such proof exists.
+  The browser accepts an endpoint only as an object containing the reported
+  private IPv4 address, an integer port from 1 to 65535 and lanOnly=true. It
+  does not invent a default port or offer a link based on a boolean flag.
 
 ## Why subscription and site writes are intentionally not activated
 

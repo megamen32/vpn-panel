@@ -27,7 +27,16 @@ struct Report {
     working: bool,
     address: Option<Ipv4Addr>,
     countries: Vec<String>,
-    telegram: bool,
+    telegram: Option<TelegramEndpoint>,
+}
+
+/// Only a separately verified LAN-restricted SOCKS readback may populate this field.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TelegramEndpoint {
+    address: Ipv4Addr,
+    port: std::num::NonZeroU16,
+    lan_only: bool,
 }
 
 fn report(address: Option<Ipv4Addr>, healthy: bool) -> Report {
@@ -39,7 +48,7 @@ fn report(address: Option<Ipv4Addr>, healthy: bool) -> Report {
         working: healthy && address.is_some(),
         address,
         countries: Vec::new(),
-        telegram: false,
+        telegram: None,
     }
 }
 
@@ -225,11 +234,11 @@ mod tests {
         let body = serde_json::to_value(report(address, true)).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"working":true,"address":"192.168.10.2","countries":[],"telegram":false})
+            serde_json::json!({"working":true,"address":"192.168.10.2","countries":[],"telegram":null})
         );
         assert_eq!(
             serde_json::to_value(report(Some(Ipv4Addr::new(8, 8, 8, 8)), true)).unwrap(),
-            serde_json::json!({"working":false,"address":null,"countries":[],"telegram":false})
+            serde_json::json!({"working":false,"address":null,"countries":[],"telegram":null})
         );
         assert!(!report(address, false).working);
         assert!(!report(None, true).working);

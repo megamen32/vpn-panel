@@ -34,16 +34,24 @@ function privateIp(value) {
     (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168));
 }
 
+function telegramEndpoint(endpoint, address) {
+  return endpoint !== null && typeof endpoint === "object"
+    && Object.keys(endpoint).sort().join(",") === "address,lanOnly,port"
+    && privateIp(endpoint.address) && endpoint.address === address
+    && endpoint.lanOnly === true
+    && Number.isInteger(endpoint.port) && endpoint.port >= 1 && endpoint.port <= 65535;
+}
+
 function typedReport(log) {
   if (typeof log !== "string" || log.length > 1024) throw new Error("api");
   const data = JSON.parse(log);
   if (!data || typeof data !== "object" || Object.keys(data).sort().join(",") !== "address,countries,telegram,working"
-      || typeof data.working !== "boolean" || typeof data.telegram !== "boolean"
+      || typeof data.working !== "boolean"
       || !(data.address === null || privateIp(data.address))
       || !Array.isArray(data.countries) || data.countries.length > 10
       || !data.countries.every(code => typeof code === "string" && /^[A-Z]{2}$/.test(code))
       || (data.working && data.address === null)
-      || (data.telegram && (!data.working || data.address === null))
+      || (data.telegram !== null && (!data.working || !telegramEndpoint(data.telegram, data.address)))
       || (!data.working && data.countries.length)) throw new Error("api");
   return data;
 }
@@ -65,10 +73,10 @@ function show(data) {
   byId("router").textContent = data.address
     ? "В настройках DHCP укажите DNS-сервер " + data.address + "."
     : "Адрес платы ещё не определён.";
-  byId("telegram").hidden = !data.telegram;
-  byId("telegram-unavailable").hidden = data.telegram;
+  byId("telegram").hidden = data.telegram === null;
+  byId("telegram-unavailable").hidden = data.telegram !== null;
   if (data.telegram) {
-    const params = new URLSearchParams({server:data.address,port:"21908"});
+    const params = new URLSearchParams({server:data.telegram.address,port:String(data.telegram.port)});
     byId("telegram").href = "tg://socks?" + params;
   } else {
     byId("telegram").removeAttribute("href");
