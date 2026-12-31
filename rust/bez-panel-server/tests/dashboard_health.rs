@@ -2,7 +2,7 @@ use bez_panel_server::presentation_dashboard::{render, User};
 use serde_json::{json, Value};
 
 #[test]
-fn dashboard_and_user_cards_share_health_states() {
+fn dashboard_shows_health_states_and_cards_do_not_repeat_them() {
     let now = 10_000;
     let route = |id, enabled, pass, fail, latest, stamp| {
         json!({"id": id, "label": id, "enabled": enabled, "pass_count": pass,
@@ -20,6 +20,7 @@ fn dashboard_and_user_cards_share_health_states() {
     let user = User {
         data: json!({"profiles": ["ready", "one-pass", "down", "disabled"]}),
         grants: None,
+        activity: Default::default(),
     };
     let html = render("", &[user], &routes, &Value::Null, &Value::Null, now);
     assert!(html.contains("2 of 6 ready"));
@@ -38,16 +39,9 @@ fn dashboard_and_user_cards_share_health_states() {
     }
     assert!(html.contains(r#"class="route-node unknown" data-route-id="one-pass""#));
     assert!(html.contains("<span>1/1 checks</span><strong>100%</strong>"));
-    for (tone, label) in [
-        ("success", "ready · Ready"),
-        ("neutral", "one-pass · Not enough data"),
-        ("error", "down · Not working"),
-        ("neutral", "disabled · Disabled"),
-    ] {
-        assert!(html.contains(&format!(
-            r#"class="tag tag-{tone}" title="">{label}</span>"#
-        )));
-    }
+    // The user card shows measured activity, not a second list of routes.
+    assert!(!html.contains("user-endpoints"));
+    assert!(html.contains("No recorded client activity"));
 }
 
 #[test]
