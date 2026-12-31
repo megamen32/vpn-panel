@@ -81,13 +81,13 @@ if [[ "${HEALTH_APPLY_PROFILES:-1}" == 0 ]]; then
   fi
   publish_health "$result_file"
   if [[ -n "${VPN_PANEL_FOREIGN_HEALTH_GROUPS:-}" ]]; then
-    DIAGNOSTIC_SUBSCRIPTION="${DIAGNOSTIC_SUBSCRIPTION:-1}" \\
-      BASE_URL="${BASE_URL:-${VPN_PANEL_PUBLIC_BASE_URL:-https://vpn.example.com}}" \\
-      python3 "$REPO_DIR/vpn-testing/foreign-health.py" \\
-        "${VPN_TEST_PLAN:-$REPO_DIR/vpn-testing/test-plan.json}" "$result_file" \\
-        "$VPN_PANEL_FOREIGN_HEALTH_GROUPS" \\
-        "${VPN_PANEL_FOREIGN_HEALTH_CACHE:-$PWD/data/foreign-endpoint-health.json}" \\ ||
-      echo "Foreign probe did not produce observations for this home run" >&2
+    DIAGNOSTIC_SUBSCRIPTION="${DIAGNOSTIC_SUBSCRIPTION:-1}" \
+      BASE_URL="${BASE_URL:-${VPN_PANEL_PUBLIC_BASE_URL:-https://vpn.example.com}}" \
+      python3 "$REPO_DIR/vpn-testing/foreign-health.py" \
+        "${VPN_TEST_PLAN:-$REPO_DIR/vpn-testing/test-plan.json}" "$result_file" \
+        "$VPN_PANEL_FOREIGN_HEALTH_GROUPS" \
+        "${VPN_PANEL_FOREIGN_HEALTH_CACHE:-$PWD/data/foreign-endpoint-health.json}" \
+      || echo "Foreign probe did not produce observations for this home run" >&2
   fi
   exit 0
 fi
