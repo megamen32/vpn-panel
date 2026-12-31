@@ -33,6 +33,7 @@ FILES = {
     "README.md": Member(0o644, "README.md"),
     "acceptance.sh": Member(0o755, "acceptance.sh"),
     "bez-gateway": Member(0o755),
+    "protected-metadata.sha256": Member(0o644),
     "xray": Member(0o755),
 }
 
@@ -144,6 +145,8 @@ def verify(archive, mtime):
         binary.seek(0)
         stream = SingleGzip(binary)
         expanded = 0
+        gateway_digest = None
+        metadata_pin = None
         expected = [(root, None)] + [(root + "/" + key, FILES[key]) for key in sorted(FILES)]
         for name, spec in expected:
             block = read_exact(stream, 512)
@@ -154,17 +157,30 @@ def verify(archive, mtime):
             verify_member(info, name, spec, mtime)
             expanded += 512 + info.size + (-info.size % 512)
             require(expanded <= MAX_EXPANDED, "archive exceeds expanded size limit")
-            h = hashlib.sha256() if spec and spec.source else None
-            remaining = info.size
+            gateway = name == root + "/bez-gateway"
+            pin = name == root + "/protected-metadata.sha256"
+            h = hashlib.sha256() if gateway or (spec and spec.source) else None
+            if pin:
+                require(info.size == 65, "invalid metadata pin size")
+                metadata_pin = read_exact(stream, info.size)
+                require(re.fullmatch(rb"[0-9a-f]{64}\n", metadata_pin) is not None,
+                        "invalid metadata pin")
+                remaining = 0
+            else:
+                remaining = info.size
             while remaining:
                 data = read_exact(stream, min(remaining, CHUNK))
                 if h is not None:
                     h.update(data)
                 remaining -= len(data)
-            if h is not None:
+            if gateway:
+                gateway_digest = h.hexdigest().encode("ascii") + b"\n"
+            elif h is not None:
                 require(h.hexdigest() == digest(HERE / spec.source), "public source member mismatch")
             padding = read_exact(stream, -info.size % 512)
             require(not any(padding), "nonzero member padding")
+        require(gateway_digest is not None and metadata_pin == gateway_digest,
+                "metadata pin does not match gateway member")
         # Tar requires two zero blocks. GNU tar may pad to its record
         # size; never ignore an extra member or hidden nonzero suffix.
         require(read_exact(stream, 1024) == b"\0" * 1024, "extra archive member or missing terminator")

@@ -54,6 +54,12 @@ class PackageCommand(unittest.TestCase):
         packages = list(self.output.glob("*.tar.gz"))
         self.assertEqual(len(packages), 1)
         self.assertIn("package=PASS", result.stdout)
+        import hashlib,tarfile
+        with tarfile.open(packages[0], "r:gz") as archive:
+            root = archive.getmembers()[0].name
+            pin = archive.extractfile(root + "/protected-metadata.sha256").read()
+            gateway = archive.extractfile(root + "/bez-gateway").read()
+            self.assertEqual(pin, hashlib.sha256(gateway).hexdigest().encode() + b"\n")
         check = subprocess.run(["python3", str(self.deploy/"verify_package.py"),
                                 str(packages[0]), "--mtime", "123"],
                                capture_output=True, text=True)

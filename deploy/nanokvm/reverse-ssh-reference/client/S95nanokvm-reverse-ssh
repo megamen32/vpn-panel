@@ -7,18 +7,64 @@ RUN=/run/nanokvm-reverse-ssh
 WORKER=/usr/libexec/nanokvm-reverse-ssh/nanokvm-reverse-ssh-worker
 caller_uid=$(id -u 2>/dev/null) && root_uid=$(id -u root 2>/dev/null) &&
     [ "$caller_uid" = 0 ] && [ "$root_uid" = 0 ] || { echo 'root required' >&2; exit 1; }
-# Fixed root-only predicate. An unsupported find operator refuses rather
-# than allowing a stale PID file to control an unrelated process.
-root_path() (
-    path=$1; shift
-    [ ! -L "$path" ] || exit 1
-    matched=$(find "$path" -prune -user root "$@" -print 2>/dev/null) || exit 1
-    [ "$matched" = "$path" ]
+# BEGIN PINNED METADATA BOOTSTRAP
+bootstrap_metadata() (
+    set +x
+    [ "$#" -eq 2 ] || exit 1
+    package=$1 owner=$2
+    case "$package" in /*) ;; *) exit 1;; esac
+    case "$owner" in ''|*[!0-9]*|0[0-9]*) exit 1;; esac
+    caller=$(id -u 2>/dev/null) || exit 1
+    # Production owner is the known fixed root account; ordinary fixture
+    # callers use their own verified nonnumeric login name.
+    if [ "$owner" = 0 ]; then
+        name=root
+    else
+        name=$(id -un 2>/dev/null) || exit 1
+    fi
+    case "$name" in [A-Za-z_]*) ;; *) exit 1;; esac
+    case "$name" in *[!A-Za-z0-9_-]*) exit 1;; esac
+    named=$(id -u "$name" 2>/dev/null) || exit 1
+    [ "$caller" = "$owner" ] && [ "$named" = "$owner" ] || exit 1
+    # Stock find cannot check hardlink counts. Only use its proven predicates
+    # to trust root-owned non-writable package custody before hashing the
+    # fixed binary. Never source any protected script before native checks.
+    bootstrap_path() (
+        path=$1; shift
+        [ ! -L "$path" ] || exit 1
+        matched=$(find "$path" -prune -user "$name" "$@" -print 2>/dev/null) || exit 1
+        [ "$matched" = "$path" ]
+    )
+    for d in "${package%/*}" "$package"; do
+        bootstrap_path "$d" -type d -perm 700 ||
+            bootstrap_path "$d" -type d -perm 755 || exit 1
+    done
+    binary=$package/bez-gateway
+    pin_file=$package/protected-metadata.sha256
+    bootstrap_path "$binary" -type f -perm 755 && [ -x "$binary" ] || exit 1
+    bootstrap_path "$pin_file" -type f -perm 644 || exit 1
+    [ "$(wc -c < "$pin_file")" = 65 ] || exit 1
+    IFS= read -r expected < "$pin_file" || exit 1
+    [ "${#expected}" = 64 ] || exit 1
+    case "$expected" in *[!0-9a-f]*) exit 1;; esac
+    actual=$(sha256sum "$binary" 2>/dev/null) || exit 1
+    [ "${actual%% *}" = "$expected" ] || exit 1
+    # Pin verified first. The exact native binary now checks its own path
+    # and single-link pin before any protected input/config/script is used.
+    "$binary" verify-protected-metadata "$binary" "$owner" f 755 >/dev/null 2>&1 &&
+        "$binary" verify-protected-metadata "$pin_file" "$owner" f 644 >/dev/null 2>&1
 )
+# END PINNED METADATA BOOTSTRAP
+bootstrap_metadata /opt/bezvpn-package 0 || exit 1
+metadata_tool=/opt/bezvpn-package/bez-gateway
+meta=/opt/bezvpn-package/protected-metadata.sh
+"$metadata_tool" verify-protected-metadata "$meta" 0 f 600 ||
+    "$metadata_tool" verify-protected-metadata "$meta" 0 f 644 || exit 1
+. "$meta"
 starttime() { value=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; value=${value##*) }; set -- $value; [ "$#" -ge 20 ] || return 1; shift 19; printf '%s\n' "$1"; }
 current() {
-    root_path "$RUN" -type d -perm 700 || return 1
-    root_path "$RUN/pid" -type f -perm 600 -links 1 || return 1
+    protected_metadata "$RUN" 0 d 700 || return 1
+    protected_metadata "$RUN/pid" 0 f 600 || return 1
     IFS=' ' read -r pid started extra < "$RUN/pid" || return 1
     case $pid in ''|0|1|*[!0-9]*) return 1;; esac
     case $started in ''|*[!0-9]*) return 1;; esac
@@ -27,9 +73,9 @@ current() {
 case ${1:-} in
     start)
         current && { echo 'already running'; exit 0; }
-        root_path /usr/libexec -type d -perm 755 || exit 1
-        root_path /usr/libexec/nanokvm-reverse-ssh -type d -perm 755 || exit 1
-        root_path "$WORKER" -type f -perm 755 -links 1 && [ -x "$WORKER" ] || exit 1
+        protected_metadata /usr/libexec 0 d 755 || exit 1
+        protected_metadata /usr/libexec/nanokvm-reverse-ssh 0 d 755 || exit 1
+        protected_metadata "$WORKER" 0 f 755 && [ -x "$WORKER" ] || exit 1
         mkdir -m 700 "$RUN" || { echo 'stale or active run directory; inspect first' >&2; exit 1; }
         "$WORKER" </dev/null >/dev/null 2>&1 & worker=$!
         n=0

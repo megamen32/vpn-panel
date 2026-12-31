@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from native_metadata_fixture import compile_metadata_fixture
 
 ROOT = Path(__file__).resolve().parent
 LIB = ROOT / "protected-metadata.sh"
@@ -11,6 +12,12 @@ UID = os.getuid()
 
 
 class ProtectedMetadata(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.metadata_tool = compile_metadata_fixture(temp.name)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -41,8 +48,8 @@ class ProtectedMetadata(unittest.TestCase):
 
     def check(self, path, kind, mode, owner=UID):
         result = subprocess.run(
-            [*self.shell, "-c", '. "$1" || exit 1; shift; protected_metadata "$@"',
-             "fixture", str(LIB), str(path), str(owner), kind, mode],
+            [*self.shell, "-c", '. "$1" || exit 1; metadata_tool=$2; shift 2; protected_metadata "$@"',
+             "fixture", str(LIB), str(self.metadata_tool), str(path), str(owner), kind, mode],
             capture_output=True, env=self.env)
         self.assertFalse(self.stat_marker.exists())
         return result
@@ -87,17 +94,19 @@ class ProtectedMetadata(unittest.TestCase):
         (self.root / "child").mkdir(mode=0o700)
         self.assert_refused(self.check(self.root, "d", "700"))
 
-    def test_unavailable_find_predicate_refuses_not_permissive_fallback(self):
-        # Host ash may resolve compiled-in applets ahead of PATH. Use a
-        # normal shell here so the fake missing-predicate tool is authoritative.
+    def test_no_find_predicates_needed_after_pinned_native_bootstrap(self):
+        # The shared checker uses only the already verified native tool;
+        # unavailable stat/find must not silently skip a hardlink check.
         self.shell = ["sh"]
         find = self.bin / "find"
         if find.is_symlink():
             find.unlink()
-        find.write_text('#!/bin/sh\n: > "$FIND_MARKER"\nprintf "%s\\n" "$1"\nexit 1\n')
+        find.write_text('#!/bin/sh\n: > "$FIND_MARKER"\nexit 2\n')
         find.chmod(0o700)
+        self.assertEqual(self.check(self.file, "f", "600").returncode, 0)
+        os.link(self.file, self.root / "hardlink")
         self.assert_refused(self.check(self.file, "f", "600"))
-        self.assertTrue(self.find_marker.exists())
+        self.assertFalse(self.find_marker.exists())
 
     def test_fixed_permission_input_not_option_injection(self):
         for kind, mode in [("l", "600"), ("f", "-600"), ("f", "+600"),

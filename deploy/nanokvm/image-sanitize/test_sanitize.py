@@ -146,9 +146,30 @@ class Stage(unittest.TestCase):
             self.put(folder/"acceptance.sh",b"#!/bin/sh\nexit 0\n")
             (folder/"acceptance.sh").chmod(0o755)
             (folder/"LICENSE.xray").chmod(0o644)
+        # Exact new public pin is accepted only if it matches each staged
+        # executable. The protected source helpers are package-local.
+        import hashlib
+        self.put(archive/"bez-gateway",ELF)
+        (archive/"bez-gateway").chmod(0o755)
+        for folder in (package,archive):
+            pin=hashlib.sha256((folder/"bez-gateway").read_bytes()).hexdigest().encode()+b"\n"
+            self.put(folder/"protected-metadata.sha256",pin)
+            (folder/"protected-metadata.sha256").chmod(0o644)
+        self.put(package/"protected-metadata.sh",b"# reviewed fixture helper\n")
+        (package/"protected-metadata.sh").chmod(0o644)
+        self.put(package/"stock-firstboot-guard-lib.sh",b"# reviewed fixture guard\n")
+        (package/"stock-firstboot-guard-lib.sh").chmod(0o600)
         result=self.run_tool("--check")
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn("package-only-not-enrolled",result.stdout)
+        original=(package/"protected-metadata.sha256").read_bytes()
+        (package/"protected-metadata.sha256").write_bytes(b"0"*64+b"\n")
+        self.assertNotEqual(self.run_tool("--check").returncode,0)
+        (package/"protected-metadata.sha256").write_bytes(original)
+        (package/"protected-metadata.sha256").unlink()
+        self.assertNotEqual(self.run_tool("--check").returncode,0)
+        self.put(package/"protected-metadata.sha256",original)
+        (package/"protected-metadata.sha256").chmod(0o644)
         self.put(package/"subscription",b"synthetic-personal-file")
         result=self.run_tool("--check")
         self.assertNotEqual(result.returncode,0)

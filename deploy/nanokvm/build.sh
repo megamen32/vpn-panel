@@ -27,6 +27,12 @@ cp "${CARGO_TARGET_DIR:-$crate/target}/$target/release/bez-gateway" \
   "$root/deploy/nanokvm/README.md" "$root/deploy/nanokvm/acceptance.sh" "$work/$name/"
 chmod 755 "$work/$name" "$work/$name/bez-gateway" "$work/$name/xray" "$work/$name/acceptance.sh"
 chmod 644 "$work/$name/LICENSE.xray" "$work/$name/README.md"
+# Public fixed-binary pin for stock firstboot's trusted metadata bootstrap.
+# The package verifier independently relates this exact line to the archived
+# executable before publication.
+gateway_hash=$(sha256sum "$work/$name/bez-gateway")
+printf '%s\n' "${gateway_hash%% *}" > "$work/$name/protected-metadata.sha256"
+chmod 644 "$work/$name/protected-metadata.sha256"
 # Verify a private staging pair before replacing any existing release output.
 package_work=$(mktemp -d "$out/.package.XXXXXX")
 tar -C "$work" --owner=0 --group=0 --numeric-owner --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" \

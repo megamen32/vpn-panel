@@ -19,6 +19,7 @@ FILES = {
     "acceptance.sh": ((HERE / "acceptance.sh").read_bytes(), 0o755),
     "bez-gateway": (b"synthetic binary placeholder", 0o755),
     "xray": (b"synthetic binary placeholder", 0o755),
+    "protected-metadata.sha256": (hashlib.sha256(b"synthetic binary placeholder").hexdigest().encode()+b"\n", 0o644),
 }
 
 class Package(unittest.TestCase):
@@ -81,6 +82,16 @@ class Package(unittest.TestCase):
         self.archive(files={**FILES,"acceptance.sh":(b"private-sentinel",0o755)})
         self.rejected()
 
+    def test_metadata_pin_exactly_matches_gateway_member(self):
+        self.archive(files={k:v for k,v in FILES.items() if k!="protected-metadata.sha256"})
+        self.rejected()
+        self.archive(files={**FILES,"protected-metadata.sha256":(b"0"*64+b"\n",0o644)})
+        self.rejected()
+        self.archive(files={**FILES,"protected-metadata.sha256":(FILES["protected-metadata.sha256"][0]+b"extra",0o644)})
+        self.rejected()
+        self.archive(files={**FILES,"bez-gateway":(b"other binary",0o755)})
+        self.rejected()
+
     def test_private_extra_nested_traversal_and_duplicate_refuse(self):
         for name in ("settings.json","private/private-sentinel","../private-sentinel","xray.key"):
             with self.subTest(name=name):
@@ -136,6 +147,7 @@ class Package(unittest.TestCase):
     def test_actual_gnu_tar_gzip_layout(self):
         directory=Path(self.temp.name)/ROOT
         directory.mkdir(mode=0o755)
+        directory.chmod(0o755)
         for name,(data,mode) in FILES.items():
             f=directory/name
             f.write_bytes(data)

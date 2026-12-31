@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from native_metadata_fixture import compile_metadata_fixture
 
 LIB = Path(__file__).with_name("stock-firstboot-guard-lib.sh")
 META = LIB.with_name("protected-metadata.sh")
@@ -20,6 +21,12 @@ gssapiauthentication no
 
 
 class StockGuard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.metadata_tool = compile_metadata_fixture(temp.name)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -71,8 +78,8 @@ esac
 
     def run_guard(self, function, paths):
         return subprocess.run(
-            [*self.shell, "-c", '. "$1" || exit 1; . "$2" || exit 1; shift 2; "$@"', "fixture",
-             str(META), str(LIB), function, *map(str, paths)],
+            [*self.shell, "-c", '. "$1" || exit 1; . "$2" || exit 1; metadata_tool=$3; shift 3; "$@"', "fixture",
+             str(META), str(LIB), str(self.metadata_tool), function, *map(str, paths)],
             capture_output=True, env=self.env, check=False)
 
     def ssh(self):

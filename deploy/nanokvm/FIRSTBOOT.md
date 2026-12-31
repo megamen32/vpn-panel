@@ -10,8 +10,9 @@ not a real NanoKVM, network, subscription, or production secret.
 ## Image and device boundaries
 
 * Start from the verified official image and an independently verified immutable
-  gateway package. The current candidate pins the two ELF SHA256 values of the
-  independently verified repack of the working 0.1.1 binaries. No account data,
+  gateway package. The common package now has six exact members, including
+  the public protected-metadata.sha256 pin of the built gateway; the existing
+  Xray binary hash remains pinned. No account data,
   device key, subscription, password, or SSH key belongs in the image.
 * Stage the immutable package plus these scripts separately in
   `/opt/bezvpn-package`, root-owned and non-writable by other users. Stage both
@@ -71,13 +72,26 @@ nonsecret init while that prerequisite remains open.
 
 `python3 deploy/nanokvm/test_firstboot_enroll.py -v` on a development host.
 Optional host BusyBox fixture: `FIRSTBOOT_TEST_BUSYBOX=1 python3 deploy/nanokvm/test_firstboot_enroll.py -v`. The device uses POSIX shell and standard BusyBox-compatible utilities; Python
-is a test dependency only. The actual Sipeed 1.4.3 BusyBox lacks stat -c. The shared checker uses
-non-recursing exact find predicates: -prune, -type, -user (verified against
-the caller), exact -perm, -links 1 for files, and -print. A successful tool
-exit and exactly the requested path must both match; an unavailable predicate
-refuses. Host BusyBox fixtures do not establish stock applet availability.
-Verify these predicates and device permissions on the stock image before
-staging the wrapper; no unverified fallback or enrollment activation.
+is a test dependency only. Actual Sipeed 1.4.3 BusyBox 1.36.1 lacks both stat -c and find -links.
+Stage the newly verified six-member package under the fixed root-owned
+/opt/bezvpn-package, including its 0644 public protected-metadata.sha256
+(65 bytes: lowercase SHA-256 plus newline) and 0755 bez-gateway.
+Before any protected source is loaded, the trusted entrypoint confirms
+root identity and protected non-symlink package custody with the stock
+supported find predicates (type, user, perm, prune). It checks the fixed
+binary and public pin paths, compares the actual binary SHA-256 to the
+archive-verified pin, then runs the binary's exact native metadata check on
+itself and the pin (including a single link for each). Only then does it
+verify and source protected-metadata.sh and the other libraries. No
+request-selected executable, unverified fallback, ls parsing, or data
+contents are used. The native check rejects symlinks in every literal
+absolute path component and checks uid, exact mode, type, and single link
+for regular files. This is a point-in-time check under root-protected
+directory custody, not an atomic open of a later caller's file. Missing
+sha256sum or required find predicates refuses. Availability and exact
+rebuilt binary execution still require actual device acceptance.
+The new helper does not enable enrollment.
+
 
 
 ## Vendor stock identity and SSH preflight (candidate only)

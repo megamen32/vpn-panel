@@ -132,3 +132,13 @@ factory mismatch, symlink/hardlink/activation refusal, synthetic mountinfo,
 donor-data/lock refusal, wrong architecture, confined Buildroot /var/run alias.
 No physical card, boot, network, external service, actual secret or live
 root filesystem was tested.
+
+
+New six-member common releases also include the public
+`protected-metadata.sha256` file, mode 0644. The staging checker verifies its
+exact digest against the staged regular single-link gateway executable,
+without executing it; protected-metadata.sh and stock-firstboot-guard-lib.sh
+are fixed protected source files accepted only within a package stage that
+also contains the verified pin. Legacy already staged five-member packages
+may still be inspected, but they have no native metadata helper/pin and
+cannot satisfy the new firstboot bootstrap.

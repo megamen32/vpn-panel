@@ -181,7 +181,32 @@ def require_elf(root, rel):
 
 # Current common package metadata. Additional first-boot source may be
 # staged separately, but enrollment inputs never belong to either package.
-COMMON_PACKAGE_FILES = {"bez-gateway", "xray", "README.md", "LICENSE.xray", "acceptance.sh"}
+COMMON_PACKAGE_FILES = {"bez-gateway", "xray", "README.md", "LICENSE.xray", "acceptance.sh",
+                        "protected-metadata.sha256"}
+PACKAGE_SOURCE_FILES = {"firstboot-enroll-lib.sh", "firstboot-enroll.sh",
+                        "protected-metadata.sh", "stock-firstboot-guard-lib.sh"}
+
+def digest_regular(root, rel, limit=128*1024*1024):
+    import hashlib
+    expected = regular(root, rel, True)
+    require(0 < expected.st_size <= limit, "invalid staged executable size")
+    parent, leaf = split(rel)
+    signature = lambda st: (st.st_dev,st.st_ino,st.st_mode,st.st_nlink,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    digest = hashlib.sha256()
+    remaining = expected.st_size
+    with directory(root, parent) as fd:
+        child = os.open(leaf, FILE, dir_fd=fd)
+        with os.fdopen(child, "rb") as stream:
+            require(signature(os.fstat(stream.fileno())) == signature(expected), "stage file changed")
+            while remaining:
+                chunk = stream.read(min(remaining, 64*1024))
+                require(bool(chunk), "staged executable truncated")
+                digest.update(chunk)
+                remaining -= len(chunk)
+            require(not stream.read(1) and signature(os.fstat(stream.fileno())) == signature(expected)
+                    and signature(regular(root, rel, True)) == signature(expected), "stage file changed")
+    return digest.hexdigest().encode("ascii") + b"\n"
+
 
 def verify_package_members(root, rel, names):
     for name in names:
@@ -190,6 +215,12 @@ def verify_package_members(root, rel, names):
             require(stat.S_IMODE(st.st_mode) == 0o755, "invalid acceptance executable mode")
         elif name == "LICENSE.xray":
             require(stat.S_IMODE(st.st_mode) == 0o644, "invalid package license mode")
+        elif name == "protected-metadata.sha256":
+            require(stat.S_IMODE(st.st_mode) == 0o644, "invalid metadata pin mode")
+            pin = read_regular(root, rel + "/" + name, 65)
+            require(pin == digest_regular(root, rel + "/bez-gateway"), "invalid staged metadata pin")
+        elif name in {"protected-metadata.sh", "stock-firstboot-guard-lib.sh"}:
+            require(stat.S_IMODE(st.st_mode) in {0o600,0o644}, "invalid protected source mode")
 
 def verify_target(stage, root, boot, factory):
     require(json.loads(read_regular(stage,"stage.json",4096))==MANIFEST,"unknown staging manifest")
@@ -210,7 +241,9 @@ def verify_target(stage, root, boot, factory):
     home_names=list_dir(root,home)
     require(package_names is not None or home_names is not None, "verified gateway package or installed home required")
     if package_names is not None:
-        require(not(package_names-(COMMON_PACKAGE_FILES|{"firstboot-enroll-lib.sh","firstboot-enroll.sh"})),"unknown package content")
+        require(not(package_names-(COMMON_PACKAGE_FILES|PACKAGE_SOURCE_FILES)),"unknown package content")
+        if package_names & {"protected-metadata.sh", "stock-firstboot-guard-lib.sh"}:
+            require("protected-metadata.sha256" in package_names, "protected helper requires staged native pin")
         verify_package_members(root,package,package_names)
         require_elf(root,package+"/bez-gateway")
         require_elf(root,package+"/xray")

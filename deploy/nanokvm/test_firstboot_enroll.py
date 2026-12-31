@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from native_metadata_fixture import compile_metadata_fixture
 
 LIB = Path(__file__).with_name("firstboot-enroll-lib.sh")
 META = LIB.with_name("protected-metadata.sh")
@@ -15,6 +16,12 @@ UID = os.getuid()
 
 
 class Firstboot(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.metadata_tool = compile_metadata_fixture(temp.name)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -75,8 +82,8 @@ ln -s '{self.home}/service' '{self.service}'
 
     def run_op(self, op, gateway_sha=None):
         return subprocess.run(
-            [*self.shell, "-c", '. "$1"; . "$2"; shift 2; enroll_main "$@"', "fixture",
-             str(META), str(LIB), op, str(self.state), str(self.home), str(self.service),
+            [*self.shell, "-c", '. "$1"; . "$2"; metadata_tool=$3; shift 3; enroll_main "$@"', "fixture",
+             str(META), str(LIB), str(self.metadata_tool), op, str(self.state), str(self.home), str(self.service),
              str(self.package), str(UID), str(self.uuid),
              gateway_sha or hashlib.sha256((self.package / 'bez-gateway').read_bytes()).hexdigest(),
              hashlib.sha256((self.package / 'xray').read_bytes()).hexdigest()],
