@@ -1,0 +1,57 @@
+name: NanoKVM gateway 0.1.1 artifact
+on:
+  push:
+    branches: [maha-dot/nanokvm-gateway-build-0.1.1-20261231]
+    paths: [.github/workflows/nanokvm-gateway-build.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm exact release source
+        run: |
+          test "$(git rev-parse HEAD^)" = 5dcd954bb54b923fef14847efb8863f6a4208357
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/nanokvm-gateway-build.yml
+          rustup toolchain install 1.82.0 --profile minimal
+          rustup target add --toolchain 1.82.0 riscv64gc-unknown-linux-musl
+      - name: Run existing network-free gateway fixtures
+        run: rustup run 1.82.0 cargo test --locked --manifest-path rust/bez-gateway/Cargo.toml --test gateway
+      - name: Build exact published source with maintained packaging script
+        env:
+          RUSTUP_TOOLCHAIN: 1.82.0
+        run: sh deploy/nanokvm/build.sh
+      - name: Verify artifact and static RISC-V executables
+        run: |
+          set -eu
+          cd release/nanokvm
+          sha256sum -c bezvpn-nanokvm-0.1.1.tar.gz.sha256
+          tar -tzf bezvpn-nanokvm-0.1.1.tar.gz
+          tar -xzf bezvpn-nanokvm-0.1.1.tar.gz
+          for bin in bez-gateway xray; do
+            path="bezvpn-nanokvm-0.1.1/$bin"
+            file "$path"
+            readelf -h "$path" | grep -E 'Class:.*ELF64'
+            readelf -h "$path" | grep -E 'Data:.*little endian'
+            readelf -h "$path" | grep -E 'Machine:.*RISC-V'
+            if readelf -l "$path" | grep -q INTERP; then exit 1; fi
+            if readelf -d "$path" | grep -q NEEDED; then exit 1; fi
+            sha256sum "$path"
+          done
+          sha256sum bezvpn-nanokvm-0.1.1/bez-gateway bezvpn-nanokvm-0.1.1/xray > binary-sha256.txt
+          printf 'source=5dcd954bb54b923fef14847efb8863f6a4208357\nrust=1.82.0\ntarget=riscv64gc-unknown-linux-musl\nxray=26.12.22\n' > provenance.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bezvpn-nanokvm-0.1.1
+          path: |
+            release/nanokvm/bezvpn-nanokvm-0.1.1.tar.gz
+            release/nanokvm/bezvpn-nanokvm-0.1.1.tar.gz.sha256
+            release/nanokvm/binary-sha256.txt
+            release/nanokvm/provenance.txt
+          if-no-files-found: error
+          retention-days: 7
