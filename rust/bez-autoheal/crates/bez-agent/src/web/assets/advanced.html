@@ -472,6 +472,20 @@
     #site-diagnosis .site-problem { margin-top:12px; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
     #site-diagnosis .site-problem strong { display:block; font-size:14px; color:#e8c07a; }
     #site-diagnosis dl { display:grid; grid-template-columns:minmax(0,160px) minmax(0,1fr); gap:6px 14px; margin:14px 0; font-size:13px; line-height:1.5; }
+    .site-way { margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--field); }
+    .site-way-line { display:grid; grid-template-columns:auto minmax(0,1fr) minmax(0,28%); align-items:center; gap:5px; font-size:13px; }
+    .site-way-vpn { grid-template-columns:auto minmax(0,var(--site-first)) minmax(0,33%) minmax(0,var(--site-last)) minmax(0,28%); }
+    .site-way-end { overflow-wrap:anywhere; }
+    .site-way-server { padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:var(--panel); text-align:center; overflow-wrap:anywhere; }
+    .site-way-leg { display:flex; align-items:center; justify-content:center; gap:4px; color:var(--muted); text-align:center; font-variant-numeric:tabular-nums; }
+    .site-way-leg::before,.site-way-leg::after { content:""; flex:1 0 0; height:1px; background:var(--muted); opacity:.65; }
+    .site-way-leg:empty::after { display:none; }
+    .site-way-total { margin:8px 0 0; color:var(--muted); font-size:13px; }
+    @media (max-width:560px) {
+      .site-way-line { font-size:12px; gap:3px; }
+      .site-way-vpn { grid-template-columns:auto minmax(0,var(--site-first)) minmax(0,28%) minmax(0,var(--site-last)) minmax(0,23%); }
+      .site-way-server { padding:4px; }
+    }
     #site-diagnosis dt { color:var(--muted); }
     #site-diagnosis dd { margin:0; overflow-wrap:anywhere; }
     @media (max-width:560px) { #site-diagnosis dl { grid-template-columns:minmax(0,1fr); gap:0; } #site-diagnosis dd { margin-bottom:8px; } }
@@ -3327,9 +3341,47 @@ const siteDiagnosis=document.getElementById("site-diagnosis"), siteWhy=document.
 function hideDiagnosis(){siteDiagnosis.hidden=true;siteDiagnosis.replaceChildren();siteWhy.disabled=false;}
 function siteNode(tag,text,className){const node=document.createElement(tag);node.textContent=text;if(className)node.className=className;return node;}
 function siteSpeed(value){return value==null?"—":value.toFixed(value<10?1:0).replace(".",",")+" Мбит/с";}
-// All sentences come from the client, so every device tells the same story.
+function routeSplit(first,last) {
+  return Number.isFinite(first)&&Number.isFinite(last)&&first+last>0
+    ? Math.max(35,Math.min(65,100*first/(first+last))) : 50;
+}
+function routeDiagram(host,timing) {
+  const {server,toServerMs,afterServerMs,wholeMs,speedMbps}=timing;
+  const diagram=siteNode("figure","","site-way");
+  const line=siteNode("div","",server?"site-way-line site-way-vpn":"site-way-line");
+  const ms=value=>Number.isFinite(value)?value+" мс":"";
+  const leg=(text,title)=>{
+    const node=siteNode("span",text,"site-way-leg");
+    if(text)node.title=title;
+    return node;
+  };
+  line.append(siteNode("strong","Вы","site-way-end"));
+  if(server){
+    const first=routeSplit(toServerMs,afterServerMs);
+    line.style.setProperty("--site-first",first+"fr");
+    line.style.setProperty("--site-last",(100-first)+"fr");
+    line.append(
+      leg(ms(toServerMs),"Отдельное TCP-подключение к входу VPN"),
+      siteNode("strong",server,"site-way-server"),
+      leg(Number.isFinite(afterServerMs)?"около "+ms(afterServerMs):"","Время всего запроса минус время отдельного подключения к VPN")
+    );
+  }else{
+    line.append(leg(ms(wholeMs),"Полное время HTTPS-запроса"));
+  }
+  line.append(siteNode("strong",host,"site-way-end"));
+  diagram.append(line);
+  const speed=Number.isFinite(speedMbps)?(speedMbps<0.1?"< 0,1":speedMbps.toFixed(1).replace(".",","))+" Мбит/с":"";
+  const totals=[ms(wholeMs),speed].filter(Boolean);
+  if(totals.length){
+    const caption=siteNode("figcaption","Весь путь: "+totals.join(" · "),"site-way-total");
+    caption.title="Полное время и средняя скорость загрузки в этом HTTPS-запросе, не тест пропускной способности";
+    diagram.append(caption);
+  }
+  return diagram;
+}
 function diagnosisNodes(found){
   const nodes=[siteNode("h3",found.title)];
+  if(found.routeTiming)nodes.push(routeDiagram(found.host,found.routeTiming));
   if(!found.problems.length)nodes.push(siteNode("p","Проблем не видно.","site-fine"));
   for(const problem of found.problems){
     const box=siteNode("div","","site-problem");
