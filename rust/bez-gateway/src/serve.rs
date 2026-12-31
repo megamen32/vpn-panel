@@ -206,6 +206,7 @@ pub fn run(home: &Home) -> Result<(), Failure> {
     let mut stored: Stored = read(&home.file("stored.json"))?;
     let timing = Timing::default();
     let clock = Instant::now();
+    let mut panel_check = None;
     let mut engine = Engine {
         home,
         memory: settings.xray_memory.clone(),
@@ -220,6 +221,10 @@ pub fn run(home: &Home) -> Result<(), Failure> {
     // Let Xray come up on what is stored before asking for news.
     model.fetch_at = 20;
     loop {
+        if panel_check.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(60)) {
+            crate::kvm_panel::maintain(home);
+            panel_check = Some(Instant::now());
+        }
         let address = lan();
         let running = engine.running();
         let probe = address.filter(|a| running && model.lan == Some(*a));

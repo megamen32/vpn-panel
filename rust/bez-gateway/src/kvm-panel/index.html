@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="/bezvpn/logo.svg">
+  <link rel="stylesheet" href="/bezvpn/style.css">
+  <script defer src="/bezvpn/page.js"></script>
+  <title>BezVPN</title>
+</head>
+<body>
+  <main>
+    <header><img src="/bezvpn/logo.svg" width="44" height="44" alt=""><h1>BezVPN</h1><a href="/">Пульт KVM</a></header>
+    <p id="access" role="status">Проверяем вход в Sipeed…</p>
+    <section id="controls" hidden>
+      <section>
+        <h2 id="status">Проверяем VPN…</h2>
+        <p id="region"></p>
+        <button id="refresh" type="button">Обновить статус</button>
+      </section>
+      <section>
+        <h2>Подписка и маршруты для сайтов</h2>
+        <p>Смена подписки и маршрутов пока недоступна: требуется безопасный штатный способ передачи запроса.</p>
+        <p>Подписка и ключи не отображаются и не принимаются этой страницей.</p>
+      </section>
+      <section>
+        <h2>Что указать в роутере</h2>
+        <p id="router">Адрес платы ещё не определён.</p>
+        <p>Закрепите этот адрес за платой. После смены DNS переподключите устройства к Wi‑Fi. Если шлюз выключен, верните прежний DNS.</p>
+      </section>
+      <section>
+        <h2>Telegram</h2>
+        <a id="telegram" class="button" hidden>Подключить Telegram</a>
+        <p id="telegram-unavailable">Прокси пока недоступен.</p>
+        <p>Прокси доступен только в домашней сети. Вне дома его нужно выключить в настройках Telegram.</p>
+      </section>
+      <p id="feedback" role="status" aria-live="polite"></p>
+    </section>
+    <footer>на основе Sipeed NanoKVM · <a href="/bezvpn/LICENSE-Sipeed.txt">GPLv3</a> · <a href="https://github.com/sipeed/NanoKVM/tree/v1.4.3">Исходный код Sipeed 1.4.3</a></footer>
+  </main>
+</body>
+</html>
