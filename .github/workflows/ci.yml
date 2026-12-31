@@ -5,19 +5,24 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, closed]
+    paths-ignore:
+      - 'AGENTS.md'
+      - 'README.md'
+      - 'docs/**/*.md'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   node:
     name: Node 22 tests and build
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && github.event.action != 'closed' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
