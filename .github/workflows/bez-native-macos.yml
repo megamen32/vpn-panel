@@ -13,6 +13,7 @@ on:
       - "scripts/test-macos-*.sh"
       - "scripts/test-macos-dns-wire.py"
       - "scripts/build-macos-test-update.sh"
+      - "scripts/export-macos-installer-runtime.sh"
       - "scripts/fixtures/installer-site.mjs"
       - "scripts/fixtures/mac-computer.sh"
       - "scripts/desktop/dependencies.json"
@@ -91,8 +92,8 @@ jobs:
 
       - name: Lay the files out for a release
         run: |
-          mkdir -p "$RUNNER_TEMP"/release/{parts,installer}
-          cp "$RUNNER_TEMP/installers/.build-${{ matrix.platform }}/payload/Library/Application Support/BezVPN/runtime"/* "$RUNNER_TEMP/release/parts/"
+          mkdir -p "$RUNNER_TEMP/release/installer"
+          bash scripts/export-macos-installer-runtime.sh "$RUNNER_TEMP"/installers/*/*.pkg "$RUNNER_TEMP/release/parts"
           cp "$RUNNER_TEMP"/installers/*/*.pkg "$RUNNER_TEMP"/installers/*/*.pkg.json "$RUNNER_TEMP/release/installer/"
 
       # Taken by `bez-release`: exactly what this check has just installed.

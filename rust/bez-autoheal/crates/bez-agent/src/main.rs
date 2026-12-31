@@ -82,6 +82,18 @@ async fn execute() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(code);
     }
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments
+        .first()
+        .is_some_and(|arg| arg == "windows-native-worker")
+    {
+        let diagnostic = match arguments.as_slice() {
+            [_, mode] if matches!(mode.as_str(), "smart-dns" | "full-tun") => {
+                "Windows Rust/Xray worker is a staging-only candidate; network settings unchanged"
+            }
+            _ => "Usage: bezvpn windows-native-worker <smart-dns|full-tun>; network settings unchanged",
+        };
+        return Err(diagnostic.into());
+    }
     #[cfg(target_os = "macos")]
     if let Some(code) = native_cli::change_network(&arguments) {
         std::process::exit(code);

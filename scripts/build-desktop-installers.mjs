@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {readFile,writeFile,mkdir,chmod,copyFile,readdir,stat,rm,lstat} from "node:fs/promises";
+import {readFile,writeFile,mkdir,chmod,copyFile,readdir,stat,rm,lstat,mkdtemp} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
@@ -7,6 +7,7 @@ import {buildRuntime,verifyRuntimeFiles,artifactFilename,components} from "./bui
 import {verifyRelease} from "./bez-release-lib.mjs";
 import {packageName} from "./desktop-installer-artifacts.mjs";
 import path from "node:path";
+import {tmpdir} from "node:os";
 import {fileURLToPath,pathToFileURL} from "node:url";
 const run=promisify(execFile);
 // AppleDouble files carry resource forks into the package. The payload is a
@@ -149,7 +150,7 @@ export function windowsInstallerSource({artifact,payload,icon,site,includeLicens
  ].join("\n");
 }
 export async function buildInstaller(options){
- const {root,platform,commit,baseUrl}=options;
+ const {root,platform,commit}=options;
  let sourceReceipt;
  try{sourceReceipt=JSON.parse(await readFile(path.join(root,"bez-release.json"),"utf8"))}catch(error){if(error.code!=="ENOENT")throw error}
  if(sourceReceipt){await verifyRelease(root,{expectedCommit:commit,importModules:false})}
@@ -158,9 +159,25 @@ export async function buildInstaller(options){
   const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();
   if(head!==commit||dirty)throw Error("Build installers only from a verified release or clean exact source commit");
  }
- const out=path.resolve(options.out),work=path.join(out,".build-"+platform);
+ const out=path.resolve(options.out);
  const {BEZ_CLIENT_VERSION:version}=await import(pathToFileURL(path.join(root,"dist/bez-version.js")).href);
- await mkdir(work,{recursive:true});await mkdir(path.join(out,version),{recursive:true});
+ await mkdir(path.join(out,version),{recursive:true});
+ if(platform.startsWith("windows")){
+  const work=path.join(out,".build-"+platform);
+  await mkdir(work,{recursive:true});
+  return await buildInstallerInWorkspace(options,{out,version,work});
+ }
+ // Keep Apple packaging scratch out of retained release directories. A unique
+ // system temp path also avoids reusing or deleting another invocation's files.
+ const work=await mkdtemp(path.join(tmpdir(),"bez-installer-"));
+ try{
+  return await buildInstallerInWorkspace(options,{out,version,work});
+ }finally{
+  await rm(work,{recursive:true,force:true});
+ }
+}
+async function buildInstallerInWorkspace(options,{out,version,work}){
+ const {root,platform,commit,baseUrl}=options;
  let artifact,signing="unsigned";
  if(platform.startsWith("windows")){
   artifact=path.join(out,version,packageName(version,platform));

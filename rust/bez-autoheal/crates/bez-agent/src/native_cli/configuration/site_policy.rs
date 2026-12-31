@@ -495,6 +495,7 @@ fn panel_sync(root: &Path) -> Result<String> {
             "--silent",
             "--show-error",
             "--include",
+            "--suppress-connect-headers",
             "--connect-timeout",
             "8",
             "--max-time",
@@ -506,11 +507,7 @@ fn panel_sync(root: &Path) -> Result<String> {
         Some(auth.as_bytes()),
         18,
     )?;
-    let (value, revision) = super::route_catalog::decode_response(&response)?;
-    super::route_catalog::sync_from_policy(root, &value, revision.as_deref())?;
-    super::route_catalog::sync_endpoint_labels(root, &value);
-    super::tailscale::sync_gateway_policy(root, &value)?;
-    take_offer(root, &value)?;
+    let value = import_client_policy_response(root, &response)?;
     let message = apply_recommendations(root, &value, refresh_routes)?;
     let shared = share_after_sync(root, &value, |body| send_to_panel(&conf, body))?;
     Ok(match shared {
@@ -518,6 +515,23 @@ fn panel_sync(root: &Path) -> Result<String> {
         Step::Send => format!("{message}BezVPN: ваши правила сайтов отправлены подписчикам\n"),
         Step::Withdraw => format!("{message}BezVPN: ваши правила сайтов больше не раздаются\n"),
     })
+}
+
+// Only call this with curl output from the credentialed HTTPS fetch above.
+// A successful HTTP status is necessary but does not authenticate arbitrary input.
+fn import_client_policy_response(root: &Path, response: &str) -> Result<Value> {
+    let (body, revision, status) = super::route_catalog::split_response(response)?;
+    if status.is_none() {
+        return Err("client policy response missing HTTP status".into());
+    }
+    use super::tailscale::gateway_policy;
+    let policy = gateway_policy::parse_client_policy(body)?;
+    let value = serde_json::from_str(body)?;
+    super::route_catalog::sync_from_policy(root, &value, revision.as_deref())?;
+    super::route_catalog::sync_endpoint_labels(root, &value);
+    gateway_policy::save(root, &policy)?;
+    take_offer(root, &value)?;
+    Ok(value)
 }
 
 pub(super) fn apply_recommendations(
@@ -768,5 +782,46 @@ mod consent_tests {
             consented(&BTreeSet::new(), &direct, &kept, asked(true)),
             old
         );
+    }
+}
+
+#[cfg(test)]
+mod client_policy_import_tests {
+    use super::*;
+
+    #[test]
+    fn gateway_policy_rejects_unauthorized_and_malformed_responses_without_replacing_cache() {
+        let root =
+            std::env::temp_dir().join(format!("bez-client-policy-{}", secure_token().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let body = include_str!("../tailscale/fixtures/gateway-policy.json");
+        import_client_policy_response(&root, &format!("HTTP/2 200\r\n\r\n{body}")).unwrap();
+        let file = root.join("smart-gateway-policy.json");
+        let original = fs::read(&file).unwrap();
+
+        // A distinct, otherwise valid snapshot would replace the existing one
+        // if the status/provenance boundary were ignored.
+        let mut candidate: Value = serde_json::from_str(body).unwrap();
+        candidate["rules"][0]["text"] = json!("changed.test");
+        let rules: Vec<bez_core::policy::smart_dns::SmartDnsRule> =
+            serde_json::from_value(candidate["rules"].clone()).unwrap();
+        candidate["revision"] = json!(bez_platform::runtime_update::hash_bytes(
+            &serde_json::to_vec(&rules).unwrap()
+        ));
+        let malformed = format!(
+            "HTTP/2 200\r\n\r\n{}",
+            candidate.to_string().replace("internalDns", "futureScope")
+        );
+        for response in [
+            candidate.to_string(),
+            format!("HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 401\r\n\r\n{candidate}"),
+            malformed,
+        ] {
+            assert!(import_client_policy_response(&root, &response).is_err());
+            assert_eq!(fs::read(&file).unwrap(), original);
+        }
+        import_client_policy_response(&root, &format!("HTTP/2 200\r\n\r\n{candidate}")).unwrap();
+        assert_ne!(fs::read(&file).unwrap(), original);
+        fs::remove_dir_all(root).unwrap();
     }
 }

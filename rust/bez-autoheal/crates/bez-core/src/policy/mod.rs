@@ -46,3 +46,4 @@ pub use smart_dns::{
     DefaultRoute, DnsScope, ResolvedRoute, RuleMatch, SmartDnsMode, SmartDnsPolicy,
     SmartDnsRoutePlan,
 };
+pub mod windows_native_worker;

@@ -119,6 +119,11 @@ fn fingerprints(config: &Value) -> Result<BTreeMap<String, String>> {
 /// Curl's --include output can contain a proxy CONNECT response and the final
 /// origin response. Only the final origin's revision binds the JSON body.
 pub(super) fn decode_response(response: &str) -> Result<(Value, Option<String>)> {
+    let (body, revision, _) = split_response(response)?;
+    Ok((serde_json::from_str(body)?, revision))
+}
+
+pub(super) fn split_response(response: &str) -> Result<(&str, Option<String>, Option<u16>)> {
     if response.len() > MAX_FILE as usize + 65_536 {
         return Err("HTTP JSON response exceeds the size limit".into());
     }
@@ -167,7 +172,7 @@ pub(super) fn decode_response(response: &str) -> Result<(Value, Option<String>)>
     if status.is_some_and(|code| !(200..300).contains(&code)) {
         return Err("HTTP JSON response was not successful".into());
     }
-    Ok((serde_json::from_str(remaining)?, revision))
+    Ok((remaining, revision, status))
 }
 
 /// Policy publication and topology have independent revisions. Keep the

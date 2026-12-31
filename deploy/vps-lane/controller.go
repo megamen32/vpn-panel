@@ -77,8 +77,19 @@ func (s selectorSnapshot) current() *string {
 	return &value
 }
 
-// Parse both documented sections strictly; the strategy is not the override.
-func parseBalancerInfo(raw []byte) (selectorSnapshot, error) {
+const legacyInstallerSourceRevision = "legacy-install"
+
+// The matched release never falls back to the legacy parser on readback errors.
+// Only the legacy installer explicitly stamps the compatibility identifier.
+func readBalancerInfo(revision, planner string, raw []byte) (selectorSnapshot, error) {
+	if revision == legacyInstallerSourceRevision {
+		return parseLegacyBalancerInfo(raw)
+	}
+	return parseBalancerInfo(planner, raw)
+}
+
+// Only the old installer, which does not ship a planner, uses this parser.
+func parseLegacyBalancerInfo(raw []byte) (selectorSnapshot, error) {
 	var result selectorSnapshot
 	section := -1
 	seen, rows := [2]bool{}, [2]bool{}
@@ -119,6 +130,26 @@ func parseBalancerInfo(raw []byte) (selectorSnapshot, error) {
 		return result, errors.New("incomplete Xray readback")
 	}
 	return selectorSnapshot{Override: values[0], Strategy: values[1]}, nil
+}
+
+// The shared Rust parser owns the text-to-observation boundary. A missing
+// parser or invalid reply is a readback failure, never an empty selector.
+func parseBalancerInfo(planner string, raw []byte) (selectorSnapshot, error) {
+	if len(raw) > ipcLimit {
+		return selectorSnapshot{}, errors.New("Xray readback exceeds limit")
+	}
+	output, err := child(planner, []string{"xray-readback", "--json"}, raw)
+	if err != nil {
+		return selectorSnapshot{}, err
+	}
+	var reply struct {
+		Override *string `json:"override"`
+		Strategy *string `json:"strategy"`
+	}
+	if err = decodeJSON(output, &reply); err != nil || reply.Override == nil || reply.Strategy == nil {
+		return selectorSnapshot{}, errors.New("invalid Xray readback response")
+	}
+	return selectorSnapshot{Override: *reply.Override, Strategy: *reply.Strategy}, nil
 }
 
 type boundedBuffer struct {
@@ -452,7 +483,7 @@ func watch(t Target, planner string, store *stateStore, contextID string, guard 
 		if err != nil {
 			return selectorSnapshot{}, err
 		}
-		return parseBalancerInfo(output)
+		return readBalancerInfo(sourceRevision, planner, output)
 	}
 	measure := func() []candidate {
 		result := make([]candidate, len(t.Tags))

@@ -23,9 +23,78 @@ pub fn compile_smart_dns_config(
             "invalid Smart DNS SOCKS port".into(),
         ));
     }
-    let rules = payload
-        .get("rules")
-        .and_then(Value::as_array)
+    let (dns_rules, sites) = compile_rules(&payload["rules"])?;
+
+    let mut inbounds = vec![
+        json!({"type": "direct", "tag": "dns", "listen": SMART_DNS_LOCAL, "listen_port": resolver_port}),
+        json!({"type": "tun", "tag": "sites", "address": ["172.31.255.249/30"], "auto_route": true, "route_address": [format!("{SMART_DNS_SITE_IP}/32"), SMART_DNS_VIRTUAL_NET], "stack": "system"}),
+    ];
+    let listeners = if platform == "windows" {
+        json!(["dns", "dns6"])
+    } else {
+        json!(["dns"])
+    };
+    let mut route_rules = vec![
+        // sing-box now and then loses a question that comes while it still opens
+        // the conversation. Reading the question first closes that gap.
+        json!({"inbound": listeners, "network": "udp", "action": "sniff", "sniffer": ["dns"]}),
+        json!({"inbound": listeners, "action": "hijack-dns"}),
+        json!({"inbound": ["sites"], "ip_cidr": [format!("{SMART_DNS_SITE_IP}/32")], "action": "sniff", "sniffer": ["tls", "http"]}),
+    ];
+    if platform == "macos" {
+        if let Some(input) = payload.get("claudeVoice") {
+            capture_voice(input, &mut inbounds[1], &mut route_rules)?;
+        }
+    }
+    route_rules.extend(sites);
+    route_rules.extend([
+        json!({"inbound": ["sites"], "action": "resolve", "server": "upstream", "strategy": "ipv4_only"}),
+        json!({"inbound": ["sites"], "ip_cidr": ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"], "action": "reject"}),
+        json!({"inbound": ["sites"], "network": "tcp", "port": [80, 443], "ip_cidr": ["0.0.0.0/0"], "action": "route", "outbound": "xray"}),
+        json!({"inbound": ["sites"], "action": "reject"}),
+    ]);
+    if platform == "windows" {
+        inbounds.insert(
+            1,
+            json!({"type": "direct", "tag": "dns6", "listen": "::1", "listen_port": 53}),
+        );
+        inbounds.last_mut().unwrap()["interface_name"] = json!("BezVPN Smart DNS");
+        route_rules.insert(
+            2,
+            json!({"inbound": ["sites"], "port": [53], "action": "hijack-dns"}),
+        );
+    }
+    let mut outbounds = vec![
+        json!({"type":"direct","tag":"direct"}),
+        json!({"type":"socks","tag":"xray","server":SMART_DNS_LOCAL,"server_port":socks_port}),
+    ];
+    if platform == "macos" && !payload["voicePort"].is_null() {
+        let port = payload["voicePort"]
+            .as_u64()
+            .filter(|p| (1024..=65535).contains(p))
+            .ok_or_else(|| SmartDnsCompilerError::InvalidInput("invalid media port".into()))?;
+        inbounds.push(json!({"type":"tun","tag":"voice","address":["172.31.255.245/30"],"auto_route":false,"stack":"system"}));
+        outbounds.push(
+            json!({"type":"socks","tag":"voice","server":SMART_DNS_LOCAL,"server_port":port}),
+        );
+        route_rules.extend([("udp",3478),("tcp",443)].map(|(network,port)|json!({"inbound":["voice"],"network":network,"port":[port],"action":"route","outbound":"voice"})));
+    }
+    Ok(json!({
+        "log": {"level": "warn"},
+        "experimental": {"cache_file": {"enabled": true, "path": cache_path.to_string_lossy(), "store_fakeip": true}},
+        "dns": {"servers": [{"type": "https", "tag": "upstream", "server": SMART_DNS_UPSTREAM_IP, "tls": {"server_name": SMART_DNS_UPSTREAM_HOST}}, {"type": "fakeip", "tag": "virtual", "inet4_range": SMART_DNS_VIRTUAL_NET}], "rules": dns_rules, "final": "upstream", "independent_cache": true},
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": {"final": "direct", "auto_detect_interface": true, "default_domain_resolver": "upstream", "rules": route_rules}
+    }))
+}
+
+/// DNS rule lowering shared by the Rust resolver and the legacy config renderer.
+pub(super) fn compile_rules(
+    rules: &Value,
+) -> Result<(Vec<Value>, Vec<Value>), SmartDnsCompilerError> {
+    let rules = rules
+        .as_array()
         .ok_or_else(|| SmartDnsCompilerError::InvalidInput("invalid Smart DNS rules".into()))?;
     if rules.len() > 4096 {
         return Err(SmartDnsCompilerError::InvalidInput(
@@ -150,69 +219,7 @@ pub fn compile_smart_dns_config(
             }));
         }
     }
-
-    let mut inbounds = vec![
-        json!({"type": "direct", "tag": "dns", "listen": SMART_DNS_LOCAL, "listen_port": resolver_port}),
-        json!({"type": "tun", "tag": "sites", "address": ["172.31.255.249/30"], "auto_route": true, "route_address": [format!("{SMART_DNS_SITE_IP}/32"), SMART_DNS_VIRTUAL_NET], "stack": "system"}),
-    ];
-    let listeners = if platform == "windows" {
-        json!(["dns", "dns6"])
-    } else {
-        json!(["dns"])
-    };
-    let mut route_rules = vec![
-        // sing-box now and then loses a question that comes while it still opens
-        // the conversation. Reading the question first closes that gap.
-        json!({"inbound": listeners, "network": "udp", "action": "sniff", "sniffer": ["dns"]}),
-        json!({"inbound": listeners, "action": "hijack-dns"}),
-        json!({"inbound": ["sites"], "ip_cidr": [format!("{SMART_DNS_SITE_IP}/32")], "action": "sniff", "sniffer": ["tls", "http"]}),
-    ];
-    if platform == "macos" {
-        if let Some(input) = payload.get("claudeVoice") {
-            capture_voice(input, &mut inbounds[1], &mut route_rules)?;
-        }
-    }
-    route_rules.extend(sites);
-    route_rules.extend([
-        json!({"inbound": ["sites"], "action": "resolve", "server": "upstream", "strategy": "ipv4_only"}),
-        json!({"inbound": ["sites"], "ip_cidr": ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"], "action": "reject"}),
-        json!({"inbound": ["sites"], "network": "tcp", "port": [80, 443], "ip_cidr": ["0.0.0.0/0"], "action": "route", "outbound": "xray"}),
-        json!({"inbound": ["sites"], "action": "reject"}),
-    ]);
-    if platform == "windows" {
-        inbounds.insert(
-            1,
-            json!({"type": "direct", "tag": "dns6", "listen": "::1", "listen_port": 53}),
-        );
-        inbounds.last_mut().unwrap()["interface_name"] = json!("BezVPN Smart DNS");
-        route_rules.insert(
-            2,
-            json!({"inbound": ["sites"], "port": [53], "action": "hijack-dns"}),
-        );
-    }
-    let mut outbounds = vec![
-        json!({"type":"direct","tag":"direct"}),
-        json!({"type":"socks","tag":"xray","server":SMART_DNS_LOCAL,"server_port":socks_port}),
-    ];
-    if platform == "macos" && !payload["voicePort"].is_null() {
-        let port = payload["voicePort"]
-            .as_u64()
-            .filter(|p| (1024..=65535).contains(p))
-            .ok_or_else(|| SmartDnsCompilerError::InvalidInput("invalid media port".into()))?;
-        inbounds.push(json!({"type":"tun","tag":"voice","address":["172.31.255.245/30"],"auto_route":false,"stack":"system"}));
-        outbounds.push(
-            json!({"type":"socks","tag":"voice","server":SMART_DNS_LOCAL,"server_port":port}),
-        );
-        route_rules.extend([("udp",3478),("tcp",443)].map(|(network,port)|json!({"inbound":["voice"],"network":network,"port":[port],"action":"route","outbound":"voice"})));
-    }
-    Ok(json!({
-        "log": {"level": "warn"},
-        "experimental": {"cache_file": {"enabled": true, "path": cache_path.to_string_lossy(), "store_fakeip": true}},
-        "dns": {"servers": [{"type": "https", "tag": "upstream", "server": SMART_DNS_UPSTREAM_IP, "tls": {"server_name": SMART_DNS_UPSTREAM_HOST}}, {"type": "fakeip", "tag": "virtual", "inet4_range": SMART_DNS_VIRTUAL_NET}], "rules": dns_rules, "final": "upstream", "independent_cache": true},
-        "inbounds": inbounds,
-        "outbounds": outbounds,
-        "route": {"final": "direct", "auto_detect_interface": true, "default_domain_resolver": "upstream", "rules": route_rules}
-    }))
+    Ok((dns_rules, sites))
 }
 
 pub(super) fn string_list(value: &Value) -> Result<Vec<String>, SmartDnsCompilerError> {

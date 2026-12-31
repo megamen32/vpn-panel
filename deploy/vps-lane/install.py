@@ -116,7 +116,10 @@ def install(host):
     cfg,targets=config(host)
     with tempfile.TemporaryDirectory() as tmp:
         binary=Path(tmp)/'controller'
-        sp.run(['go','build','-o',binary,'controller.go','tail.go'],cwd=base,check=True,
+        # This compatibility installer doesn't package bez-plan. The managed
+        # controller release packages and admits exact matched binaries instead.
+        sp.run(['go','build','-ldflags','-X main.sourceRevision=legacy-install',
+                '-o',binary,'controller.go','tail.go'],cwd=base,check=True,
                env=dict(os.environ,GOARCH=arch,CGO_ENABLED='0',GOOS='linux'))
         blob=io.BytesIO()
         with tarfile.open(fileobj=blob,mode='w:gz') as tar:

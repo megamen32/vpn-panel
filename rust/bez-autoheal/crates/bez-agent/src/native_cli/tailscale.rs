@@ -4,16 +4,13 @@ use bez_platform::adapters::tailscale_smart::{
     client_plan_with_infrastructure, ClientConfig, ClientPlatform, Observation,
 };
 
-mod gateway_policy;
+pub(super) mod gateway_policy;
 
 const CONFIG: &str = "tailscale-smart-config.json";
 const MARKER: &str = "tailscale-smart.json";
 const DEFAULT_GATEWAY: &str = "100.64.0.10";
 type Invoke<'a> = dyn FnMut(&str, Option<&ClientConfig>) -> Result<Value> + 'a;
 
-pub(super) fn sync_gateway_policy(root: &Path, value: &Value) -> Result<bool> {
-    gateway_policy::sync(root, value)
-}
 fn configured_default_gateway() -> Result<String> {
     let infrastructure = bez_platform::adapters::infrastructure::load_infrastructure()?;
     Ok(infrastructure
@@ -386,13 +383,12 @@ mod tests {
     #[test]
     fn tailscale_defaults_use_canonical_server_smart_and_ignore_disabled_local_groups() {
         let root = root();
-        let value: Value =
-            serde_json::from_str(include_str!("tailscale/fixtures/gateway-policy.json")).unwrap();
+        let body = include_str!("tailscale/fixtures/gateway-policy.json");
         assert!(
             default_config(&root).is_err(),
             "missing canonical cache must not silently use two local groups"
         );
-        sync_gateway_policy(&root, &value).unwrap();
+        gateway_policy::save(&root, &gateway_policy::parse_client_policy(body).unwrap()).unwrap();
         let before = default_config(&root).unwrap();
         fs::write(root.join("recommended-policy.json"),br#"{"schema":2,"revision":"same","sites":{"youtube.com":"direct"},"groups":[{"id":"ai","enabled":false}]}"#).unwrap();
         let after = default_config(&root).unwrap();

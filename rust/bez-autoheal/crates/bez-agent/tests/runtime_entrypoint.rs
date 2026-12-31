@@ -294,3 +294,72 @@ fn installed_native_commands_have_no_shell_dependency() {
     assert!(run(&["smart-dns-health", "get"]).contains("\"timeout\":12"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn configured_connection_preview_uses_explicit_role_and_never_mutates_state() {
+    use std::{fs, time::SystemTime};
+
+    let id = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "bez-configured-preview-{}-{id}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("state"), "mode=smart\n").unwrap();
+    let preview = || {
+        bez()
+            .env("BEZ_DESKTOP_STATE_DIR", &dir)
+            .args(["connection", "configured", "--plan"])
+            .output()
+            .unwrap()
+    };
+    fs::write(
+        dir.join("routing-profile.json"),
+        br#"{"profile":"gateway","dns_integration":"dns_only"}"#,
+    )
+    .unwrap();
+    let gateway = preview();
+    assert!(
+        gateway.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gateway.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&gateway.stdout).unwrap();
+    assert_eq!(plan["host"], "unchanged");
+    assert_eq!(plan["lan"], "smart");
+
+    let rejected = bez()
+        .env("BEZ_DESKTOP_STATE_DIR", &dir)
+        .args(["connection", "configured"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("serve_lan_dns"));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+
+    fs::remove_file(dir.join("routing-profile.json")).unwrap();
+    let local = preview();
+    assert!(
+        local.status.success(),
+        "{}",
+        String::from_utf8_lossy(&local.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&local.stdout).unwrap();
+    assert_eq!(plan["profile"], "standalone");
+    assert_eq!(plan["host"], "smart_dns");
+
+    fs::write(
+        dir.join("routing-profile.json"),
+        br#"{"profile":"standalone","policy":"full","dns_integration":"dns_only"}"#,
+    )
+    .unwrap();
+    let invalid = preview();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("full routing requires dns_tun"));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
