@@ -24,12 +24,35 @@ pub(super) async fn tests(State(s): State<Store>) -> Result<Response, StatusCode
 }
 
 async fn routes(store: &Store) -> Result<Vec<Value>, StatusCode> {
-    sqlx::query_scalar::<_,String>("SELECT row_to_json(r)::text FROM (
+    let rows = sqlx::query_scalar::<_,String>("SELECT row_to_json(r)::text FROM (
         SELECT e.id,e.label,e.enabled,e.kind,e.address,e.port,h.pass_count,h.fail_count,h.last_ok,h.latency_ms,h.speed_mbps,h.exit_ip,h.sites,
         to_char(h.checked_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI UTC') checked,
-        extract(epoch from h.checked_at)::bigint stamp
+        floor(extract(epoch from h.checked_at))::bigint stamp
         FROM endpoints e LEFT JOIN endpoint_health h ON h.endpoint_id=e.id ORDER BY e.sort_order,e.id) r")
-        .fetch_all(&store.db).await.map_err(|_|UNAVAILABLE)?.iter().map(|r|serde_json::from_str(r).map_err(|_|UNAVAILABLE)).collect()
+        .fetch_all(&store.db).await.map_err(|_|UNAVAILABLE)?;
+    let path = std::env::var_os("VPN_PANEL_FOREIGN_HEALTH_CACHE")
+        .unwrap_or_else(|| "data/foreign-endpoint-health.json".into());
+    let foreign: Value = tokio::fs::read(path)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    rows.iter()
+        .map(|r| {
+            let mut row: Value = serde_json::from_str(r).map_err(|_| UNAVAILABLE)?;
+            if let Some(ok) = row["id"]
+                .as_str()
+                .and_then(|id| foreign["results"][id].as_bool())
+            {
+                row["foreign"] = serde_json::json!({
+                    "home_stamp": foreign["home_stamp"],
+                    "foreign_stamp": foreign["foreign_stamp"],
+                    "ok": ok
+                });
+            }
+            Ok(row)
+        })
+        .collect()
 }
 async fn router_status() -> Value {
     let path = std::env::var_os("VPN_PANEL_DESYNC_STATUS_CACHE")
