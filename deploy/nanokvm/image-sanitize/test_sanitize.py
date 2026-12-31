@@ -131,6 +131,32 @@ class Stage(unittest.TestCase):
         r=self.run_tool("--check")
         self.assertEqual(r.returncode,0)
         self.assertIn("package-only-not-enrolled",r.stdout)
+    def test_common_package_acceptance_and_license_only_no_personal_files(self):
+        self.assertEqual(self.run_tool("--apply").returncode,0)
+        home=self.root/"opt/bezvpn"
+        package=self.root/"opt/bezvpn-package"
+        package.mkdir()
+        for name in ("bez-gateway","xray"):(home/name).rename(package/name)
+        (home/"service").unlink()
+        (home/"bez-keeper").unlink()
+        home.rmdir()
+        archive=self.root/"root/bezvpn-nanokvm-0.1.1"
+        for folder in (package,archive):
+            self.put(folder/"LICENSE.xray",b"fictional public license")
+            self.put(folder/"acceptance.sh",b"#!/bin/sh\nexit 0\n")
+            (folder/"acceptance.sh").chmod(0o755)
+            (folder/"LICENSE.xray").chmod(0o644)
+        result=self.run_tool("--check")
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn("package-only-not-enrolled",result.stdout)
+        self.put(package/"subscription",b"synthetic-personal-file")
+        result=self.run_tool("--check")
+        self.assertNotEqual(result.returncode,0)
+        self.assertNotIn("synthetic-personal-file",result.stdout+result.stderr)
+        (package/"subscription").unlink()
+        (archive/"acceptance.sh").chmod(0o666)
+        self.assertNotEqual(self.run_tool("--check").returncode,0)
+
     def test_bad_arch_and_symlink_parent_refused(self):
         app=self.root/"opt/bezvpn/bez-gateway"
         self.put(app,b"wrong architecture")

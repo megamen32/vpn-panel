@@ -82,6 +82,13 @@ Never distribute an old raw donor card image with unallocated data.
 
 ## Firstboot boundary
 
+The common archive may also contain its fixed public LICENSE.xray and
+executable acceptance.sh (0644 and 0755 respectively). They are preserved
+as immutable package members only; an unexpected subscription or other
+personal file inside either package directory is still a refusal. The
+separate package verifier checks the complete archive and exact public
+source bytes before staging.
+
 The cleanup report distinguishes installed-home-not-firstboot-ready from
 package-only-not-enrolled. The source-only enrollment wrapper at e67b6b3 requires
 no /opt/bezvpn, .new, .last, .before, S99bezvpn or enrollment directory and trusted

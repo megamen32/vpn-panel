@@ -179,6 +179,18 @@ def require_elf(root, rel):
     require(len(header)==20 and header[:6]==b"\x7fELF\x02\x01" and header[18:20]==b"\xf3\x00",
             "expected riscv64 ELF package: " + rel)
 
+# Current common package metadata. Additional first-boot source may be
+# staged separately, but enrollment inputs never belong to either package.
+COMMON_PACKAGE_FILES = {"bez-gateway", "xray", "README.md", "LICENSE.xray", "acceptance.sh"}
+
+def verify_package_members(root, rel, names):
+    for name in names:
+        st = regular(root, rel + "/" + name, True)
+        if name == "acceptance.sh":
+            require(stat.S_IMODE(st.st_mode) == 0o755, "invalid acceptance executable mode")
+        elif name == "LICENSE.xray":
+            require(stat.S_IMODE(st.st_mode) == 0o644, "invalid package license mode")
+
 def verify_target(stage, root, boot, factory):
     require(json.loads(read_regular(stage,"stage.json",4096))==MANIFEST,"unknown staging manifest")
     for name, marker in (("S01fs",b"/dev/mmcblk0p1 /boot"),
@@ -198,17 +210,15 @@ def verify_target(stage, root, boot, factory):
     home_names=list_dir(root,home)
     require(package_names is not None or home_names is not None, "verified gateway package or installed home required")
     if package_names is not None:
-        require(not(package_names-{"bez-gateway","xray","README.md","firstboot-enroll-lib.sh","firstboot-enroll.sh"}),"unknown package content")
-        for name in package_names:
-            regular(root,package+"/"+name,True)
+        require(not(package_names-(COMMON_PACKAGE_FILES|{"firstboot-enroll-lib.sh","firstboot-enroll.sh"})),"unknown package content")
+        verify_package_members(root,package,package_names)
         require_elf(root,package+"/bez-gateway")
         require_elf(root,package+"/xray")
     archive="root/bezvpn-nanokvm-0.1.1"
     archived=list_dir(root,archive)
     if archived is not None:
-        require(not(archived-{"bez-gateway","xray","README.md"}),"unknown original package content")
-        for name in archived:
-            regular(root,archive+"/"+name,True)
+        require(not(archived-COMMON_PACKAGE_FILES),"unknown original package content")
+        verify_package_members(root,archive,archived)
     if home_names is not None:
         require_elf(root,home+"/bez-gateway")
         require_elf(root,home+"/xray")
