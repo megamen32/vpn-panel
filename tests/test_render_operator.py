@@ -41,7 +41,8 @@ class Renderer(unittest.TestCase):
             source, output, overlay = (Path(folder) / name for name in ("source", "out", "overlay"))
             files = {"deploy/edge.cfg": "server 10.0.0.1", "deploy/run.sh": "#!/bin/sh\n",
                      "scripts/tool/main.go": "// 10.0.0.1", "rust/app.rs": "10.0.0.1",
-                     "private/values.json": "{}"}
+                     "private/values.json": "{}",
+                     "deploy/haos/transparent-smart-edge-addon/rootfs/run.sh": "10.0.0.1"}
             for name, text in files.items():
                 (source / name).parent.mkdir(parents=True, exist_ok=True)
                 (source / name).write_text(text)
@@ -56,6 +57,9 @@ class Renderer(unittest.TestCase):
                        "--values", str(values), "--overlay", str(overlay), "--output", str(output)]
             subprocess.run(command, check=True, capture_output=True)
             self.assertEqual((output / "deploy/edge.cfg").read_text(), "server 172.20.0.9")
+            self.assertEqual(
+                (output / "deploy/haos/transparent-smart-edge-addon/rootfs/run.sh").read_text(), "10.0.0.1"
+            )
             self.assertEqual((output / "scripts/tool/main.go").read_text(), "// 10.0.0.1")
             self.assertEqual((output / "rust/app.rs").read_text(), "10.0.0.1")
             self.assertTrue((output / "deploy/run.sh").stat().st_mode & 0o100)

@@ -17,8 +17,8 @@
   },
   "edgeProfiles": {
     "local": {
-      "enabled": true,
-      "ipv4": "10.77.0.10",
+      "enabled": false,
+      "ipv4": "",
       "ttl": 60
     }
   },

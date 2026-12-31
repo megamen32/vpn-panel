@@ -38,7 +38,7 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 value = json.load(sys.stdin)
 print(json.dumps(module.project(value["config"], value["options"])[1]))
-`], { input: JSON.stringify({ config, options }), encoding: "utf8" }));
+`], { input: JSON.stringify({ config, options: { edge_ipv4: "203.0.113.1", lan_dns_peers: [], smartdns_sync_url: "http://panel.example.test/sync", ...options } }), encoding: "utf8" }));
   }
   const enabled = project({ rules: [{ suffix: "example.com" }], sync: { url: "old", token: "fixture" } }, {
     public_dns_enabled: true, dns_port: 53, public_tls_cert_file: "/test/cert", public_tls_key_file: "/test/key",
