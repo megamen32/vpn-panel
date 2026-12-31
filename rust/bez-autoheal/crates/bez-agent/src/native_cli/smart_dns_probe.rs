@@ -1,7 +1,9 @@
 //! Evidence for the actual macOS Smart DNS path, not the explicit proxy check.
+use bez_domain::routing_profile::{AnswerScope, SyntheticAnswer, SyntheticPath};
 use bez_platform::adapters::macos_xray::DNS_SERVICE;
 use std::net::Ipv4Addr;
 
+#[cfg(test)]
 const MANAGED: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 1);
 const HOSTS: [&str; 2] = ["www.youtube.com", "web.telegram.org"];
 
@@ -24,21 +26,22 @@ struct ModeProof {
     managed_interface: Option<String>,
 }
 
-fn synthetic(peer: Ipv4Addr) -> bool {
-    let [a, b, _, _] = peer.octets();
-    a == 198 && matches!(b, 18 | 19)
-}
-
 fn site_verified(site: &SiteProof, mode: &ModeProof) -> bool {
-    let Some(interface) = mode.synthetic_interface.as_deref() else {
+    let Some(answer) = SyntheticAnswer::classify(site.peer) else {
         return false;
     };
+    let interface = match answer {
+        SyntheticAnswer::LocalSlot => mode.synthetic_interface.as_deref(),
+        SyntheticAnswer::ManagedEdge => mode.managed_interface.as_deref(),
+    };
+    // A LAN/default route or another tunnel cannot prove our Xray path.
+    let owned_tun = interface == Some(site.peer_interface.as_str())
+        && interface == mode.synthetic_interface.as_deref();
     (200..300).contains(&site.status)
         && site.body_bytes > 0
-        && (synthetic(site.peer)
-            || (site.peer == MANAGED && mode.managed_interface.as_deref() == Some(interface)))
         && site.local_answers.contains(&site.peer)
-        && site.peer_interface == interface
+        && owned_tun
+        && AnswerScope::TunReachable.accepts_synthetic(answer, SyntheticPath::OwnedTun)
 }
 
 fn verified(mode: &ModeProof, sites: &[SiteProof]) -> bool {
@@ -99,9 +102,11 @@ fn smart_peer_interface(output: &str, peer: Ipv4Addr) -> Option<String> {
     // proof still requires the /15 route and exactly the same tunnel interface.
     let cached_host = destination.parse::<Ipv4Addr>().ok() == Some(peer)
         && matches!(field(output, "mask:"), None | Some("255.255.255.255"));
-    (utun(&interface)
-        && ((synthetic(peer) && (prefix || cached_host)) || (peer == MANAGED && cached_host)))
-        .then_some(interface)
+    let matches_peer = match SyntheticAnswer::classify(peer)? {
+        SyntheticAnswer::LocalSlot => prefix || cached_host,
+        SyntheticAnswer::ManagedEdge => cached_host,
+    };
+    (utun(&interface) && matches_peer).then_some(interface)
 }
 
 fn output(due: std::time::Instant, command: &str, args: &[&str]) -> super::Result<String> {
@@ -218,7 +223,7 @@ fn observe_site(due: std::time::Instant, host: &'static str) -> super::Result<Si
         "/sbin/route",
         &["-n", "get", "-inet", &peer.to_string()],
     )?;
-    if !synthetic(peer) && peer != MANAGED {
+    if SyntheticAnswer::classify(peer).is_none() {
         return Err(format!("{host}: HTTPS bypassed the Smart DNS synthetic path").into());
     }
     Ok(SiteProof {
@@ -396,6 +401,11 @@ mod tests {
         let mut youtube = site(HOSTS[0], 20);
         youtube.peer_interface = "utun6".into();
         assert!(verified(&proof, &[youtube, telegram.clone()]));
+        let lan_peer = SiteProof {
+            peer_interface: "en0".into(),
+            ..telegram.clone()
+        };
+        assert!(!verified(&proof, &[lan_peer]));
         let only = std::slice::from_ref(&telegram);
         assert!(verified(&proof, only));
         proof.managed_interface = Some("utun7".into());
