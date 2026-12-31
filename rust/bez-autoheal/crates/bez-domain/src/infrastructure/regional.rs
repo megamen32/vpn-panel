@@ -5,7 +5,9 @@
 //! several rounds in a row. A group that keeps its address asks for more.
 
 use super::*;
-use crate::gain::{time_worth_moving, ANSWER_NOISE_MS, KEPT_ADDRESS_GAIN};
+use crate::gain::{
+    seen_better, time_worth_moving, wanted_gain, Better, ANSWER_NOISE_MS, ROUNDS_IN_A_ROW,
+};
 
 const DEFAULT_LATENCY_MS: u32 = 10_000;
 const MAX_GAIN: u16 = 1_000;
@@ -70,7 +72,7 @@ impl Default for RegionalPolicy {
             switch_gain_percent: None,
             min_success_streak: 1,
             failure_streak_to_switch: 1,
-            improvement_success_streak: 2,
+            improvement_success_streak: ROUNDS_IN_A_ROW,
             max_observation_age_ms: 180_000,
             guard: None,
         }
@@ -102,15 +104,6 @@ pub struct SelectionReservation {
     pub checked_at_ms: u64,
 }
 
-/// An exit that was better than the present one for `rounds` rounds in a row.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct BetterExit {
-    pub target: String,
-    pub rounds: u16,
-    pub checked_at_ms: u64,
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegionalState {
@@ -120,7 +113,7 @@ pub struct RegionalState {
     pub all_fail_rounds: u32,
     pub last_round_ms: Option<u64>,
     pub last_selection: Option<SelectionReservation>,
-    pub better: Option<BetterExit>,
+    pub better: Option<Better>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -154,7 +147,7 @@ struct Answer<'a> {
 struct Verdict {
     target: Option<(String, u64)>,
     reason: &'static str,
-    better: Option<BetterExit>,
+    better: Option<Better>,
 }
 
 fn country_code(value: &str) -> bool {
@@ -294,26 +287,6 @@ fn admitted(lane: Option<&RegionalLaneState>, policy: &RegionalPolicy, now: u64)
         })
 }
 
-/// How often in a row `best` was worth moving to, this round included.
-fn seen_better(before: Option<&BetterExit>, best: Answer) -> BetterExit {
-    let again = before.filter(|before| before.target == best.id);
-    BetterExit {
-        target: best.id.to_owned(),
-        rounds: match again {
-            Some(before) if best.at_ms <= before.checked_at_ms => before.rounds,
-            Some(before) => before.rounds.saturating_add(1),
-            None => 1,
-        },
-        checked_at_ms: best.at_ms,
-    }
-}
-
-fn wanted_gain(policy: &RegionalPolicy) -> Option<u16> {
-    policy
-        .switch_gain_percent
-        .or_else(|| policy.sticky.then_some(KEPT_ADDRESS_GAIN))
-}
-
 fn decide(
     request: &RegionalRequest,
     state: &RegionalState,
@@ -384,12 +357,12 @@ fn decide(
         f64::from(active.latency_ms),
         f64::from(best.latency_ms),
         ANSWER_NOISE_MS,
-        wanted_gain(policy),
+        wanted_gain(policy.switch_gain_percent, policy.sticky),
     );
     if current == best.id || active.tier < best.tier || !worth {
         return hold("healthy_active_kept");
     }
-    let better = seen_better(state.better.as_ref(), *best);
+    let better = seen_better(state.better.as_ref(), best.id, best.at_ms);
     if better.rounds >= policy.improvement_success_streak {
         select(best.id, best.at_ms, "confirmed_material_improvement")
     } else {

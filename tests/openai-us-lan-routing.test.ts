@@ -278,7 +278,7 @@ test('a slower US exit keeps a faster Finnish route selected',()=>{
     '19083':{country:'FI',status:200,time:0.02},'19084':{country:'DE',status:200,time:0.03}},'fi-one');
   assert.equal(r.api.now,'fi-one');
   assert.equal(r.health.country,'FI');
-  assert.equal(r.health.preference,'stability');
+  assert.equal(r.health.preference,'kept-address');
   assert.equal(r.health.selection_verified,true);
 });
 test('unhealthy US falls back immediately to the fastest healthy non-US tunnel',()=>{
