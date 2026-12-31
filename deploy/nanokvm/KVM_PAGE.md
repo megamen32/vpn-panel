@@ -1,4 +1,4 @@
-# Панель BezVPN в Sipeed NanoKVM 1.4.3
+# Панель BezVPN в Sipeed NanoKVM 1.4.3 и 2.5.4
 
 **Кандидат к приёмке, не образ для установки на рабочую плату.**
 После обычного входа в Sipeed нажмите значок BezVPN в верхней панели.
@@ -26,7 +26,7 @@ NanoKVM; сборка Raspberry Pi и её интерфейс не меняют�
   скрипты Sipeed также временные; не перемонтируйте каталог при живом
   Sipeed. Образ сам отвечает за этот mount и его порядок старта.
 - Включите панель командой `/opt/bezvpn/bez-gateway kvm-install-web`.
-  Панель привязана к `/kvmapp/version` версии 1.4.3. Для первичной
+  Панель принимает только версии 1.4.3 и 2.5.4 из `/kvmapp/version`. Для первичной
   настройки без подписки keeper должен быть запущен с установленным
   Xray и включённой панелью. На обычной установке сначала используйте
   `bez-gateway install`; обновления через него сохраняют флаг панели.
@@ -41,10 +41,10 @@ NanoKVM; сборка Raspberry Pi и её интерфейс не меняют�
 
 ## Что делает мост
 
-В исходниках тега Sipeed `v1.4.3` (`3b2ba7c0`), `server/router/vm.go`,
-`server/service/vm/script.go` и `server/proto/vm.go`, три штатных маршрута
-защищены входом. `run` принимает лишь `name` и `type`; foreground возвращает
-stdout + stderr в `data.log`. На плате это ещё не подтверждено повторно.
+Сверены исходники тегов Sipeed [`v1.4.3`](https://github.com/sipeed/NanoKVM/tree/3b2ba7c0c1214f44da9d328f90bbdd025fac0413)
+и [`2.5.4`](https://github.com/sipeed/NanoKVM/tree/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec).
+Форматы обоих тегов совпадают; ветвление в браузере или мосте не требуется.
+
 Страница отправляет через `upload` один комментарий с Base64(JSON), с
 отдельным идентификатором в имени, затем вызывает фиксированный `bezvpn.sh`.
 Имя скрипта для `run`, его команда и аргументы никогда не берутся из формы.
@@ -69,6 +69,40 @@ Sipeed NanoKVM распространяется по GPLv3. Страница о�
 требования GPL к распространению соответствующих исходников Sipeed.
 Интерфейс статуса, правил и SOCKS основан на работе `2d4d3151`, без
 NanoKVM-слушателя на отдельном порту.
+
+## Сверка 2.5.4 для `bez-kvm-page-accept`
+
+- [Сборка](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/scripts/package.sh#L96-L100)
+  записывает номер в `/kvmapp/version` и
+  [кладёт собранный сайт в `server/web`](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/scripts/package.sh#L143-L146).
+  [HTTP-сервер](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/server/router/router.go#L25-L35)
+  раздаёт `web` рядом с бинарником. В
+  [шаблоне входной страницы](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/web/index.html#L3-L11)
+  остались `</head>` и `id="root"`.
+- [Сервис Scripts](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/server/service/vm/script.go#L17-L39)
+  читает `/etc/kvm/scripts`; [upload](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/server/service/vm/script.go#L46-L76)
+  принимает `multipart/form-data` с полем `file`, сохраняет туда и возвращает
+  `data.file`. [Веб-клиент](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/web/src/api/script.ts#L3-L16)
+  вызывает `POST /api/vm/script/run` с JSON `{"name":"bezvpn.sh","type":"foreground"}`
+  для фиксированного скрипта BezVPN. [Обработчик](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/server/service/vm/script.go#L81-L123)
+  возвращает stdout + stderr строкой `data.log` в оболочке
+  [`code`, `msg`, `data`](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/server/proto/response.go#L9-L23).
+- Те же три [маршрута](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/server/router/vm.go#L43-L48)
+  в 2.5.4 требуют [штатный вход и разрешение `terminal`](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/server/router/vm.go#L11-L25).
+  [Вход](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/server/service/auth/login.go#L107-L120)
+  устанавливает same-origin cookie; [middleware](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/server/middleware/jwt.go#L197-L230)
+  возвращает 401 без сессии, 403 без нужного разрешения. Проверка 401 не
+  заменяет проверку успешной сессии с `terminal`.
+- В [верхнем меню](https://github.com/sipeed/NanoKVM/blob/d8553cf40b476c7d1b3398dbd2a9ccc21cc07cec/web/src/pages/desktop/menu/index.tsx#L95-L128)
+  по-прежнему есть `GripVerticalIcon` внутри `div` с классом `h-[36px]`.
+  Это тот же крючок `overlay.js` под `#root`; имя или язык пункта Scripts
+  не используются. Скрытие/открытие меню и итоговый DOM проверить на плате.
+
+**На плате:** по сообщению `bez-kvm-page-accept` все три маршрута уже дают
+401 без входа; этот патч не устанавливался и прошивка не менялась.
+Остаётся проверить в штатном браузере с разрешением `terminal`: раздачу
+страницы из фактического web-каталога, меню и значок после входа, list,
+upload и foreground run с `data.log`, затем сценарии и очистку ниже.
 
 ## Приёмка на плате и откат
 
