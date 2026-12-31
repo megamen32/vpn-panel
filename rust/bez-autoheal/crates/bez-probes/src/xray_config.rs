@@ -32,15 +32,26 @@ fn shadows_tcp_canary(rule: &Value, candidate: &str) -> bool {
         return false;
     };
     if keys.keys().any(|key| {
-        !matches!(key.as_str(), "ruleTag" | "type" | "network" | "outboundTag" | "balancerTag")
-    }) || rule["type"] != "field" || rule["outboundTag"].as_str() == Some(candidate) {
+        !matches!(
+            key.as_str(),
+            "ruleTag" | "type" | "network" | "outboundTag" | "balancerTag"
+        )
+    }) || rule["type"] != "field"
+        || rule["outboundTag"].as_str() == Some(candidate)
+    {
         return false;
     }
     let network = &rule["network"];
     network.as_str().is_some_and(|value| {
-        value.split(',').any(|name| name.eq_ignore_ascii_case("tcp"))
+        value
+            .split(',')
+            .any(|name| name.eq_ignore_ascii_case("tcp"))
     }) || network.as_array().is_some_and(|values| {
-        values.iter().any(|value| value.as_str().is_some_and(|name| name.eq_ignore_ascii_case("tcp")))
+        values.iter().any(|value| {
+            value
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("tcp"))
+        })
     })
 }
 
@@ -196,8 +207,14 @@ mod tests {
         for network in [json!("tcp"), json!("tcp,udp"), json!(["udp", "TCP"])] {
             let rule = json!({"type":"field","network":network,"outboundTag":"us-hysteria2"});
             let mut shadowed = config();
-            shadowed["routing"]["rules"].as_array_mut().unwrap().insert(0, rule.clone());
-            assert!(probe_map(&shadowed).is_err(), "earlier TCP route changes the actual first match");
+            shadowed["routing"]["rules"]
+                .as_array_mut()
+                .unwrap()
+                .insert(0, rule.clone());
+            assert!(
+                probe_map(&shadowed).is_err(),
+                "earlier TCP route changes the actual first match"
+            );
             let mut later = config();
             later["routing"]["rules"].as_array_mut().unwrap().push(rule);
             assert_eq!(probe_map(&later).unwrap(), baseline);
@@ -210,7 +227,10 @@ mod tests {
             json!({"type":"field","ip":["10.0.0.0/8"],"outboundTag":"direct"}),
         ] {
             let mut ordinary = config();
-            ordinary["routing"]["rules"].as_array_mut().unwrap().insert(0, rule);
+            ordinary["routing"]["rules"]
+                .as_array_mut()
+                .unwrap()
+                .insert(0, rule);
             assert_eq!(probe_map(&ordinary).unwrap(), baseline);
         }
     }
