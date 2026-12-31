@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 LIB = Path(__file__).with_name("stock-firstboot-guard-lib.sh")
+META = LIB.with_name("protected-metadata.sh")
 UID = os.getuid()
 EXPECTED = """permitrootlogin prohibit-password
 passwordauthentication no
@@ -60,7 +61,7 @@ esac
             self.assertTrue(bb.is_file())
             bindir = self.root / "busybox-bin"
             bindir.mkdir()
-            for applet in ("stat", "wc", "grep", "awk", "cat", "dirname"):
+            for applet in ("find", "id", "wc", "grep", "awk", "cat", "dirname"):
                 (bindir / applet).symlink_to(bb)
             self.shell = [str(bb), "sh"]
             self.env["PATH"] = str(bindir) + ":" + self.env["PATH"]
@@ -70,8 +71,8 @@ esac
 
     def run_guard(self, function, paths):
         return subprocess.run(
-            [*self.shell, "-c", '. "$1" || exit 1; shift; "$@"', "fixture",
-             str(LIB), function, *map(str, paths)],
+            [*self.shell, "-c", '. "$1" || exit 1; . "$2" || exit 1; shift 2; "$@"', "fixture",
+             str(META), str(LIB), function, *map(str, paths)],
             capture_output=True, env=self.env, check=False)
 
     def ssh(self):

@@ -1,18 +1,14 @@
 # Read-only candidate. Fixed paths are supplied by firstboot-enroll.sh;
 # functions accept isolated fixture paths for tests. Never print file content.
-stock_regular() {
-    [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c '%u:%h' "$1")" = "$2:1" ]
-}
-
 stock_protected_parent() {
     parent=$(dirname "$1") || return 1
-    [ ! -L "$parent" ] && [ -d "$parent" ] || return 1
-    case "$(stat -c '%u:%a' "$parent")" in "$2:700"|"$2:755") ;; *) return 1;; esac
+    protected_metadata "$parent" "$2" d 700 ||
+        protected_metadata "$parent" "$2" d 755
 }
 
 stock_protected_config() {
-    stock_protected_parent "$1" "$2" && stock_regular "$1" "$2" || return 1
-    case "$(stat -c '%a' "$1")" in 600|644) ;; *) return 1;; esac
+    stock_protected_parent "$1" "$2" &&
+        { protected_metadata "$1" "$2" f 600 || protected_metadata "$1" "$2" f 644; } || return 1
     [ "$(wc -c < "$1")" -le 65536 ]
 }
 
@@ -23,9 +19,8 @@ verify_stock_ssh_policy() (
     [ "$#" -eq 3 ] || exit 1
     config=$1 sshd=$2 uid=$3
     stock_protected_config "$config" "$uid" || exit 1
-    stock_protected_parent "$sshd" "$uid" &&
-        stock_regular "$sshd" "$uid" && [ -x "$sshd" ] || exit 1
-    case "$(stat -c '%a' "$sshd")" in 700|755) ;; *) exit 1;; esac
+    stock_protected_parent "$sshd" "$uid" && [ -x "$sshd" ] &&
+        { protected_metadata "$sshd" "$uid" f 700 || protected_metadata "$sshd" "$uid" f 755; } || exit 1
     # A single effective check is insufficient for arbitrary Match/Include
     # rules. This conservative candidate admits one closed global file only.
     awk '
@@ -81,8 +76,7 @@ verify_stock_hostname() (
     [ "$#" -eq 6 ] || exit 1
     expected_file=$1 boot=$2 etc=$3 hosts=$4 hostname_bin=$5 uid=$6
     stock_protected_parent "$expected_file" "$uid" &&
-        stock_regular "$expected_file" "$uid" || exit 1
-    [ "$(stat -c '%a' "$expected_file")" = 600 ] || exit 1
+        protected_metadata "$expected_file" "$uid" f 600 || exit 1
     [ "$(wc -c < "$expected_file")" -le 64 ] || exit 1
     [ "$(wc -l < "$expected_file")" -eq 1 ] || exit 1
     IFS= read -r expected < "$expected_file" || exit 1

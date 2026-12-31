@@ -3,16 +3,28 @@
 set +x
 set -eu
 umask 077
-[ "$(id -u)" -eq 0 ] || exit 1
+PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+export PATH LC_ALL
+caller_uid=$(id -u 2>/dev/null) && root_uid=$(id -u root 2>/dev/null) &&
+    [ "$caller_uid" = 0 ] && [ "$root_uid" = 0 ] || exit 1
 package=/opt/bezvpn-package
 lib=$package/firstboot-enroll-lib.sh
-# Fixed, protected deployment paths; do not source an untrusted library.
+# Bootstrap the shared checker without sourcing unchecked code. All arguments
+# are fixed predicates; missing find support refuses without reading secrets.
+root_path() (
+    path=$1; shift
+    [ ! -L "$path" ] || exit 1
+    matched=$(find "$path" -prune -user root "$@" -print 2>/dev/null) || exit 1
+    [ "$matched" = "$path" ]
+)
 for d in /opt "$package"; do
-    [ ! -L "$d" ] && [ -d "$d" ] || exit 1
-    case "$(stat -c '%u:%a' "$d")" in 0:700|0:755) ;; *) exit 1;; esac
+    root_path "$d" -type d -perm 700 || root_path "$d" -type d -perm 755 || exit 1
 done
-[ ! -L "$lib" ] && [ -f "$lib" ] || exit 1
-case "$(stat -c '%u:%a:%h' "$lib")" in 0:600:1|0:644:1) ;; *) exit 1;; esac
+meta=$package/protected-metadata.sh
+root_path "$meta" -type f -perm 600 -links 1 ||
+    root_path "$meta" -type f -perm 644 -links 1 || exit 1
+. "$meta"
+protected_metadata "$lib" 0 f 600 || protected_metadata "$lib" 0 f 644 || exit 1
 . "$lib"
 [ "$#" -eq 1 ] || exit 1
 # Explicit candidate checks only; these do not run vendor auth/password
@@ -21,8 +33,7 @@ case "$(stat -c '%u:%a:%h' "$lib")" in 0:600:1|0:644:1) ;; *) exit 1;; esac
 case "$1" in
     verify-stock-ssh|verify-stock-hostname)
         guard=$package/stock-firstboot-guard-lib.sh
-        [ ! -L "$guard" ] && [ -f "$guard" ] || exit 1
-        case "$(stat -c '%u:%a:%h' "$guard")" in 0:600:1|0:644:1) ;; *) exit 1;; esac
+        protected_metadata "$guard" 0 f 600 || protected_metadata "$guard" 0 f 644 || exit 1
         . "$guard"
         case "$1" in
             verify-stock-ssh) verify_stock_ssh_policy /etc/ssh/sshd_config /usr/sbin/sshd 0;;

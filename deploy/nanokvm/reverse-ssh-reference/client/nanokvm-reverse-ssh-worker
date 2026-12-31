@@ -1,18 +1,36 @@
 #!/bin/sh
 set -u
 umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+export PATH LC_ALL
 CONF=/etc/nanokvm-reverse-ssh
 RUN=/run/nanokvm-reverse-ssh
-. /usr/libexec/nanokvm-reverse-ssh/supervisor.sh
-# Require the applets and exact owner/modes before reading any config.
-[ "$(id -u)" = 0 ] || exit 1
-[ -x /usr/bin/ssh ] && [ -d "$CONF" ] && [ ! -L "$CONF" ] || exit 1
-[ "$(stat -c '%u:%a' "$CONF")" = 0:700 ] || exit 1
-for f in tunnel.conf device_key known_hosts; do
-    [ -f "$CONF/$f" ] && [ ! -L "$CONF/$f" ] && [ -s "$CONF/$f" ] || exit 1
-    [ "$(stat -c '%u:%a:%h' "$CONF/$f")" = 0:600:1 ] || exit 1
+BASE=/usr/libexec/nanokvm-reverse-ssh
+caller_uid=$(id -u 2>/dev/null) && root_uid=$(id -u root 2>/dev/null) &&
+    [ "$caller_uid" = 0 ] && [ "$root_uid" = 0 ] || exit 1
+# Bootstrap only from fixed root-owned package paths. No stat -c required.
+root_path() (
+    path=$1; shift
+    [ ! -L "$path" ] || exit 1
+    matched=$(find "$path" -prune -user root "$@" -print 2>/dev/null) || exit 1
+    [ "$matched" = "$path" ]
+)
+for d in /usr/libexec "$BASE"; do
+    root_path "$d" -type d -perm 700 || root_path "$d" -type d -perm 755 || exit 1
 done
-[ -d "$RUN" ] && [ ! -L "$RUN" ] && [ "$(stat -c '%u:%a' "$RUN")" = 0:700 ] || exit 1
+meta=$BASE/protected-metadata.sh
+root_path "$meta" -type f -perm 600 -links 1 ||
+    root_path "$meta" -type f -perm 644 -links 1 || exit 1
+. "$meta"
+lib=$BASE/supervisor.sh
+protected_metadata "$lib" 0 f 600 || protected_metadata "$lib" 0 f 644 || exit 1
+. "$lib"
+# Require exact owner/modes and single file inode before reading config.
+[ -x /usr/bin/ssh ] && protected_metadata "$CONF" 0 d 700 || exit 1
+for f in tunnel.conf device_key known_hosts; do
+    protected_metadata "$CONF/$f" 0 f 600 && [ -s "$CONF/$f" ] || exit 1
+done
+protected_metadata "$RUN" 0 d 700 || exit 1
 read_config "$CONF/tunnel.conf" || exit 1
 # Linux /proc stat after the final ')' starts at field 3. Field22 is #20.
 starttime() { value=$(cat "/proc/$1/stat") || return 1; value=${value##*) }; set -- $value; [ "$#" -ge 20 ] || return 1; shift 19; printf '%s\n' "$1"; }

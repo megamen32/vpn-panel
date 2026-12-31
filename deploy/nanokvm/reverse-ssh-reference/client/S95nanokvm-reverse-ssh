@@ -1,22 +1,35 @@
 #!/bin/sh
 set -u
 umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+export PATH LC_ALL
 RUN=/run/nanokvm-reverse-ssh
 WORKER=/usr/libexec/nanokvm-reverse-ssh/nanokvm-reverse-ssh-worker
+caller_uid=$(id -u 2>/dev/null) && root_uid=$(id -u root 2>/dev/null) &&
+    [ "$caller_uid" = 0 ] && [ "$root_uid" = 0 ] || { echo 'root required' >&2; exit 1; }
+# Fixed root-only predicate. An unsupported find operator refuses rather
+# than allowing a stale PID file to control an unrelated process.
+root_path() (
+    path=$1; shift
+    [ ! -L "$path" ] || exit 1
+    matched=$(find "$path" -prune -user root "$@" -print 2>/dev/null) || exit 1
+    [ "$matched" = "$path" ]
+)
 starttime() { value=$(cat "/proc/$1/stat" 2>/dev/null) || return 1; value=${value##*) }; set -- $value; [ "$#" -ge 20 ] || return 1; shift 19; printf '%s\n' "$1"; }
 current() {
-    [ -d "$RUN" ] && [ ! -L "$RUN" ] && [ "$(stat -c '%u:%a' "$RUN")" = 0:700 ] || return 1
-    [ -f "$RUN/pid" ] && [ ! -L "$RUN/pid" ] || return 1
+    root_path "$RUN" -type d -perm 700 || return 1
+    root_path "$RUN/pid" -type f -perm 600 -links 1 || return 1
     IFS=' ' read -r pid started extra < "$RUN/pid" || return 1
     case $pid in ''|0|1|*[!0-9]*) return 1;; esac
     case $started in ''|*[!0-9]*) return 1;; esac
     [ -z "$extra" ] && [ "$(starttime "$pid")" = "$started" ] && kill -0 "$pid" 2>/dev/null
 }
-[ "$(id -u)" = 0 ] || { echo 'root required' >&2; exit 1; }
 case ${1:-} in
     start)
         current && { echo 'already running'; exit 0; }
-        [ -x "$WORKER" ] || exit 1
+        root_path /usr/libexec -type d -perm 755 || exit 1
+        root_path /usr/libexec/nanokvm-reverse-ssh -type d -perm 755 || exit 1
+        root_path "$WORKER" -type f -perm 755 -links 1 && [ -x "$WORKER" ] || exit 1
         mkdir -m 700 "$RUN" || { echo 'stale or active run directory; inspect first' >&2; exit 1; }
         "$WORKER" </dev/null >/dev/null 2>&1 & worker=$!
         n=0

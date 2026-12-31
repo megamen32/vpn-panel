@@ -14,7 +14,8 @@ not a real NanoKVM, network, subscription, or production secret.
   independently verified repack of the working 0.1.1 binaries. No account data,
   device key, subscription, password, or SSH key belongs in the image.
 * Stage the immutable package plus these scripts separately in
-  `/opt/bezvpn-package`, root-owned and non-writable by other users. The
+  `/opt/bezvpn-package`, root-owned and non-writable by other users. Stage both
+  firstboot-enroll-lib.sh and the shared protected-metadata.sh checker. Each
   protected library must be root-owned 0600 or 0644 and a single regular inode.
   The two executable files are verified by SHA256 before any installer call.
 * The clone sanitizer must leave **no** `/etc/bezvpn-enroll`, `/opt/bezvpn`,
@@ -70,8 +71,13 @@ nonsecret init while that prerequisite remains open.
 
 `python3 deploy/nanokvm/test_firstboot_enroll.py -v` on a development host.
 Optional host BusyBox fixture: `FIRSTBOOT_TEST_BUSYBOX=1 python3 deploy/nanokvm/test_firstboot_enroll.py -v`. The device uses POSIX shell and standard BusyBox-compatible utilities; Python
-is a test dependency only. Actual applet availability and device permissions
-must be checked on the stock image before staging the wrapper.
+is a test dependency only. The actual Sipeed 1.4.3 BusyBox lacks stat -c. The shared checker uses
+non-recursing exact find predicates: -prune, -type, -user (verified against
+the caller), exact -perm, -links 1 for files, and -print. A successful tool
+exit and exactly the requested path must both match; an unavailable predicate
+refuses. Host BusyBox fixtures do not establish stock applet availability.
+Verify these predicates and device permissions on the stock image before
+staging the wrapper; no unverified fallback or enrollment activation.
 
 
 ## Vendor stock identity and SSH preflight (candidate only)

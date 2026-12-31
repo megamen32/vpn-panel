@@ -5,27 +5,22 @@ exists() { [ -e "$1" ] || [ -L "$1" ]; }
 refuse() { printf '%s\n' "Enrollment refused: $1" >&2; exit 1; }
 
 protected_dir() {
-    [ ! -L "$1" ] && [ -d "$1" ] || return 1
-    [ "$(stat -c '%u:%a' "$1")" = "$uid:700" ]
+    protected_metadata "$1" "$uid" d 700
 }
 
 parent_dir() {
-    [ ! -L "$1" ] && [ -d "$1" ] || return 1
-    case "$(stat -c '%u:%a' "$1")" in "$uid:700"|"$uid:755") return 0;; esac
-    return 1
+    protected_metadata "$1" "$uid" d 700 ||
+        protected_metadata "$1" "$uid" d 755
 }
 
 private_file() {
-    [ ! -L "$1" ] && [ -f "$1" ] || return 1
-    [ "$(stat -c '%u:%a:%h' "$1")" = "$uid:600:1" ]
+    protected_metadata "$1" "$uid" f 600
 }
 
 binary_file() {
-    [ ! -L "$1" ] && [ -f "$1" ] && [ -x "$1" ] || return 1
-    case "$(stat -c '%u:%a:%h' "$1")" in
-        "$uid:700:1"|"$uid:755:1") ;;
-        *) return 1;;
-    esac
+    [ -x "$1" ] &&
+        { protected_metadata "$1" "$uid" f 700 || protected_metadata "$1" "$uid" f 755; } ||
+        return 1
     hash=$(sha256sum "$1") || return 1
     [ "${hash%% *}" = "$2" ]
 }
@@ -64,8 +59,7 @@ clean_home() {
 confirmed_home() {
     protected_dir "$home" && private_file "$home/settings.json" &&
         private_file "$home/config.json" && private_file "$home/stored.json" &&
-        [ ! -L "$home/service" ] && [ -f "$home/service" ] &&
-        [ "$(stat -c '%u:%a:%h' "$home/service")" = "$uid:700:1" ] &&
+        protected_metadata "$home/service" "$uid" f 700 &&
         [ -L "$service" ] && [ "$(readlink "$service")" = "$home/service" ]
 }
 

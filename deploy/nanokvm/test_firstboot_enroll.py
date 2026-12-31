@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 LIB = Path(__file__).with_name("firstboot-enroll-lib.sh")
+META = LIB.with_name("protected-metadata.sh")
 ID = "11111111-2222-4333-8444-555555555555"
 OTHER = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 FAKE_SUB = "https://vpn.bezrabotnyi.com/sub/fictional-only"
@@ -32,7 +33,7 @@ class Firstboot(unittest.TestCase):
             self.assertTrue(bb.is_file())
             bindir = self.root / "busybox-bin"
             bindir.mkdir()
-            for applet in ("stat", "wc", "grep", "sha256sum", "dirname", "mkdir",
+            for applet in ("find", "id", "wc", "grep", "sha256sum", "dirname", "mkdir",
                            "rmdir", "readlink", "rm", "env"):
                 (bindir / applet).symlink_to(bb)
             self.shell = [str(bb), "sh"]
@@ -74,8 +75,8 @@ ln -s '{self.home}/service' '{self.service}'
 
     def run_op(self, op, gateway_sha=None):
         return subprocess.run(
-            [*self.shell, "-c", '. "$1"; shift; enroll_main "$@"', "fixture",
-             str(LIB), op, str(self.state), str(self.home), str(self.service),
+            [*self.shell, "-c", '. "$1"; . "$2"; shift 2; enroll_main "$@"', "fixture",
+             str(META), str(LIB), op, str(self.state), str(self.home), str(self.service),
              str(self.package), str(UID), str(self.uuid),
              gateway_sha or hashlib.sha256((self.package / 'bez-gateway').read_bytes()).hexdigest(),
              hashlib.sha256((self.package / 'xray').read_bytes()).hexdigest()],

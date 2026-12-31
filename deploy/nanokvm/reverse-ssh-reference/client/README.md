@@ -4,7 +4,7 @@ Source-only reference for Sipeed 1.4.3 / Buildroot riscv64, observed OpenSSH 9.6
 
 ## Preconditions after the owner chooses a server
 
-* On NanoKVM, verify root-owned persistent overlay for `/etc` and `/usr/libexec`, SysV `/etc/init.d/S*` execution, `/run`, `/proc/uptime`, `/proc/PID/stat`, `sh`, `stat -c`, `id`, `cat`, `mkdir -m`, `rmdir`, `sleep`, `kill`, and local SSH TCP/22. Abort if any unavailable. This source reference has not been run on the NanoKVM itself.
+* On NanoKVM, verify root-owned persistent overlay for `/etc` and `/usr/libexec`, SysV `/etc/init.d/S*` execution, `/run`, `/proc/uptime`, `/proc/PID/stat`, `sh`, `find` with `-prune -type -user -perm -links -print`, `id`, `cat`, `mkdir -m`, `rmdir`, `sleep`, `kill`, and local SSH TCP/22. Abort if any unavailable. Sipeed 1.4.3 was reported to lack stat -c; this candidate instead requires the exact, non-recursing find predicates above (no ls parsing, no looser ownership/mode/link checks). Host BusyBox compatibility is not proof of the particular stock applet build. This source reference has not been run on the NanoKVM itself.
 * The selected server must have a dedicated restricted tunnel account and a unique non-privileged remote loopback port per device. The device's own outbound key pair is distinct per device. Provision only its public key on that account; do not copy/export the private key. The common administrator public key belongs in the device SSH server's authorized keys, separately from the outbound device key. Retain normal device login controls.
 * Build the device `known_hosts` file from the selected server's independently verified host key, with the exact host and port syntax OpenSSH expects. Never use an accept-new/TOFU or blind keyscan policy. The template refuses placeholder values; no default server or port is inferred.
 * Server-side restriction is essential. For the selected dedicated account, review an exact sshd Match stanza with `AllowTcpForwarding remote`, `GatewayPorts no`, `PermitListen 127.0.0.1:<REMOTE_PORT>`, `PermitTTY no`, `AllowAgentForwarding no`, `X11Forwarding no`, and disabled session shell (e.g. `ForceCommand /bin/false`). Test via normal `sshd -t` and authorized staging before activation. In that account's authorized_keys use only its unique device public key, with `restrict,port-forwarding,permitlisten="127.0.0.1:<REMOTE_PORT>"`. Never enable a wildcard public bind or reuse admin credentials for the tunnel. This is a review template only, not a server change.
@@ -17,6 +17,7 @@ Install these exact files as root, keeping the init script outside `/etc/init.d`
 mkdir -p /usr/libexec/nanokvm-reverse-ssh
 chmod 0755 /usr/libexec/nanokvm-reverse-ssh
 install -m 0644 supervisor.sh /usr/libexec/nanokvm-reverse-ssh/supervisor.sh
+install -m 0644 ../../protected-metadata.sh /usr/libexec/nanokvm-reverse-ssh/protected-metadata.sh
 install -m 0755 nanokvm-reverse-ssh-worker /usr/libexec/nanokvm-reverse-ssh/nanokvm-reverse-ssh-worker
 install -m 0755 S95nanokvm-reverse-ssh /usr/libexec/nanokvm-reverse-ssh/S95nanokvm-reverse-ssh
 mkdir -p /etc/nanokvm-reverse-ssh
@@ -29,4 +30,4 @@ Keepalive interval 20 seconds, count 3, initial reconnect delay 2 seconds, doubl
 
 ## Synthetic verification
 
-`python3 -B test_reference.py` uses only a temporary fake `ssh`, never real network. Checks exact argv/no session/loopback/host pin/keepalive, invalid/duplicate placeholders, reconnect delay, TERM child stop. `sh -n` verifies all scripts parse on the test host. This is NOT physical NanoKVM, BusyBox/SysV boot, server sshd configuration, actual connectivity or key acceptance verification.
+`python3 -B test_reference.py` and `python3 -B ../../test_protected_metadata.py -q` use only a temporary fake `ssh`, never real network. Checks exact argv/no session/loopback/host pin/keepalive, invalid/duplicate placeholders, reconnect delay, TERM child stop. `sh -n` verifies all scripts parse on the test host. This is NOT physical NanoKVM, BusyBox/SysV boot, server sshd configuration, actual connectivity or key acceptance verification.
