@@ -23,18 +23,28 @@ fn items(v: &Value) -> &[Value] {
 fn active(v: &Value) -> bool {
     v["enabled"] == true && v["client_enabled"] == true
 }
+// The last actual tunnel verdict answers "working now"; the window tells
+// us whether we have enough observations to make that claim.
 fn state(v: &Value, now: i64) -> (&'static str, &'static str) {
     let pass = count(v, "pass_count");
     let total = pass + count(v, "fail_count");
-    if !v["stamp"]
+    if v["enabled"] != true {
+        ("disabled", "Disabled")
+    } else if !v["stamp"]
         .as_i64()
         .is_some_and(|t| (0..=4500).contains(&now.saturating_sub(t)))
     {
         ("unknown", "Not checked or stale")
-    } else if total >= 3 && pass >= 2 && pass * 10 >= total * 7 {
+    } else if total < 3 {
+        ("insufficient", "Not enough data")
+    } else if v["last_ok"].as_bool().unwrap_or_else(|| {
+        // Older producers only send the aggregate. Keep the existing
+        // threshold for those records; don't invent a last verdict.
+        pass >= 2 && pass * 10 >= total * 7
+    }) {
         ("ready", "Ready")
     } else {
-        ("fail", "Needs attention")
+        ("fail", "Not working")
     }
 }
 fn buttons(base: &str, user: &User) -> String {
@@ -101,6 +111,10 @@ fn row(base: &str, user: &User, endpoints: &[Value], now: i64) -> String {
 }
 fn route(e: &Value, now: i64) -> String {
     let (s, status) = state(e, now);
+    let css = match s {
+        "ready" | "fail" => s,
+        _ => "unknown",
+    };
     let id = text(e, "id");
     let label = text(e, "label");
     let kind = text(e, "kind");
@@ -110,7 +124,7 @@ fn route(e: &Value, now: i64) -> String {
         .checked_div(total)
         .unwrap_or_default();
     format!(
-        r#"<article class="route-node {s}" data-route-id="{id}" data-route-state="{s}"><div class="route-node-head"><span class="route-dot"></span><strong>{label}</strong></div><div class="route-kind">{kind} · {status}</div><div class="route-meter" role="img" aria-label="{pass} of {total} checks passed"><span style="width:{ratio}%"></span></div><div class="route-foot"><span>{pass}/{total} checks</span><strong>{ratio}%</strong></div></article>"#
+        r#"<article class="route-node {css}" data-route-id="{id}" data-route-state="{s}"><div class="route-node-head"><span class="route-dot"></span><strong>{label}</strong></div><div class="route-kind">{kind} · {status}</div><div class="route-meter" role="img" aria-label="{pass} of {total} checks passed"><span style="width:{ratio}%"></span></div><div class="route-foot"><span>{pass}/{total} checks</span><strong>{ratio}%</strong></div></article>"#
     )
 }
 fn choice(e: &Value) -> String {
@@ -141,26 +155,26 @@ pub fn render(
     router_status: &Value,
     now: i64,
 ) -> String {
-    let total = endpoints.len();
-    let enabled = endpoints.iter().filter(|e| e["enabled"] == true).count();
-    let checked = endpoints.iter().filter(|e| !e["stamp"].is_null()).count();
-    let healthy = endpoints
-        .iter()
+    let enabled_routes = || endpoints.iter().filter(|e| e["enabled"] == true);
+    let enabled = enabled_routes().count();
+    let checked = enabled_routes().filter(|e| !e["stamp"].is_null()).count();
+    let healthy = enabled_routes()
         .filter(|e| state(e, now).0 == "ready")
         .count();
-    let percent = (healthy * 100 + total / 2)
-        .checked_div(total)
+    let percent = (healthy * 100 + enabled / 2)
+        .checked_div(enabled)
         .unwrap_or_default();
-    let (tone, signal) = if checked == 0 {
+    let (tone, signal) = if enabled == 0 {
+        ("muted", "No enabled routes".into())
+    } else if checked == 0 {
         ("muted", "No checks yet".into())
-    } else if healthy == total {
+    } else if healthy == enabled {
         ("", "All lanes clear".into())
     } else {
-        ("warn", format!("{healthy} of {total} ready"))
+        ("warn", format!("{healthy} of {enabled} ready"))
     };
-    let caption = format!("{healthy} healthy of {total} catalog lanes");
-    let last = endpoints
-        .iter()
+    let caption = format!("{healthy} ready of {enabled} enabled routes");
+    let last = enabled_routes()
         .max_by_key(|e| count(e, "stamp"))
         .and_then(|e| e["checked"].as_str())
         .map(escape)
@@ -218,9 +232,7 @@ pub fn render(
         percent = percent,
         caption = caption,
         enabled = enabled,
-        total = total,
         healthy = healthy,
-        checked = checked,
         devices = devices,
         linked = linked,
         router = router,

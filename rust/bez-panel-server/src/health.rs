@@ -73,6 +73,8 @@ struct Observation {
     #[serde(default)]
     sites: Vec<Site>,
     error: Option<String>,
+    last_ok: Option<bool>,
+    observed_at: Option<String>,
 }
 pub(super) fn valid_key(headers: &HeaderMap, expected: Option<&str>) -> bool {
     crate::runtime::bearer(headers)
@@ -121,11 +123,13 @@ async fn save(db: &PgPool, batch: &Batch) -> Result<(), StatusCode> {
         .filter(|r| r.error.as_deref().unwrap_or("").is_empty())
     {
         let sites = serde_json::to_string(&row.sites).map_err(|_| StatusCode::BAD_REQUEST)?;
-        sqlx::query("INSERT INTO endpoint_health(endpoint_id,latency_ms,speed_mbps,exit_ip,pass_count,fail_count,sites,checked_at)
-            VALUES ($1,$2,$3::float8,$4,$5,$6,$7::text::jsonb,now()) ON CONFLICT(endpoint_id) DO UPDATE SET
+        sqlx::query("INSERT INTO endpoint_health(endpoint_id,latency_ms,speed_mbps,exit_ip,pass_count,fail_count,sites,last_ok,checked_at)
+            VALUES ($1,$2,$3::float8,$4,$5,$6,$7::text::jsonb,$8,coalesce($9::text::timestamptz, now()))
+            ON CONFLICT(endpoint_id) DO UPDATE SET
             latency_ms=excluded.latency_ms,speed_mbps=excluded.speed_mbps,exit_ip=excluded.exit_ip,
-            pass_count=excluded.pass_count,fail_count=excluded.fail_count,sites=excluded.sites,checked_at=now()")
+            pass_count=excluded.pass_count,fail_count=excluded.fail_count,sites=excluded.sites,last_ok=excluded.last_ok,checked_at=excluded.checked_at")
             .bind(&row.endpoint).bind(row.latency_ms).bind(row.speed_mbps).bind(&row.exit_ip).bind(row.pass).bind(row.fail).bind(sites)
+            .bind(row.last_ok).bind(&row.observed_at)
             .execute(&mut *tx).await.map_err(|_|UNAVAILABLE)?;
     }
     tx.commit().await.map_err(|_| UNAVAILABLE)?;
