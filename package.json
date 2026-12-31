@@ -4,13 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "tsc -p tsconfig.json",
     "start": "\"${BEZ_PANEL_BIN:-/usr/local/lib/vpn-panel/bez-panel-server}\" \"${BEZ_PANEL_ASSET_DIR:-/etc/vpn-panel/xray-geo-ru}\" \"${PORT:-30139}\" \"${VPN_PANEL_PUBLIC_BASE_URL:-https://vpn.example.com}\"",
     "migrate": "\"${BEZ_DATA_BIN:-/usr/local/lib/vpn-panel/bp-data}\" migrate",
     "import:xray": "\"${BEZ_DATA_BIN:-/usr/local/lib/vpn-panel/bp-data}\" import:xray",
     "test": "tsx --test --test-concurrency=4 tests/*.test.ts",
     "write:xray-relay-config": "\"${BEZ_RELAYS_BIN:-/usr/local/lib/vpn-panel/bp-relays}\" write:xray-relay-config",
-    "validate:xray": "tsx src/cli/validate-xray-routing.ts",
     "validate:compact-geo": "bash scripts/deploy-compact-xray-geo.sh --dry-run",
     "check:subscription": "\"${BEZ_POLICY_BIN:-/usr/local/lib/vpn-panel/bp-policy}\" check:subscription",
     "probe:restricted-services": "\"${BEZ_PROBE_BIN:-/usr/local/lib/vpn-panel/probe-restricted-services}\"",
@@ -29,10 +28,6 @@
     "render:telegram-lane-candidate": "\"${BEZ_PANEL_BIN:-/usr/local/lib/vpn-panel/bez-panel-server}\" render-deploy telegram-candidate",
     "migrate:regional-relays": "\"${BEZ_RELAYS_BIN:-/usr/local/lib/vpn-panel/bp-relays}\" migrate:regional-relays",
     "reconcile:vps-fleet": "\"${BEZ_PANEL_BIN:-/usr/local/lib/vpn-panel/bez-panel-server}\" reconcile-vps-registry",
-    "stage:bez-release": "node scripts/stage-bez-release.mjs",
-    "verify:bez-release": "node scripts/verify-bez-release.mjs",
-    "render:bez-distribution": "node scripts/render-bez-distribution.mjs",
-    "bind:bez-runtime": "node scripts/bind-bez-runtime.mjs",
     "build:desktop-installers": "node scripts/build-desktop-installers.mjs"
   },
   "dependencies": {

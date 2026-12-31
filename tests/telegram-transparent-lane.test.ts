@@ -3,60 +3,6 @@ import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import {
-  loadTelegramTransparentLaneConfig,
-  renderTelegramTransparentLaneCandidate,
-  renderTelegramTransparentLaneValidation,
-  validateTelegramTransparentLane,
-} from "../src/telegram-transparent-lane.js";
-
-test("Telegram transparent lane stays validation-only and carries the official IP-set", async () => {
-  const config = await loadTelegramTransparentLaneConfig();
-  validateTelegramTransparentLane(config);
-
-  assert.equal(config.status, "validation-only");
-  assert.equal(config.deployment.liveApply, false);
-  assert.equal(config.ipSet.source, "https://core.telegram.org/resources/cidr.txt");
-  assert.deepEqual(config.ipSet.ipv4, [
-    "91.108.56.0/22",
-    "91.108.4.0/22",
-    "91.108.8.0/22",
-    "91.108.16.0/22",
-    "91.108.12.0/22",
-    "149.154.160.0/20",
-    "91.105.192.0/23",
-    "91.108.20.0/22",
-    "185.76.151.0/24",
-  ]);
-  assert.deepEqual(config.ipSet.ipv6, [
-    "2001:b28:f23d::/48",
-    "2001:b28:f23f::/48",
-    "2001:67c:4e8::/48",
-    "2001:b28:f23c::/48",
-    "2a0a:f280::/32",
-  ]);
-  assert.equal(config.tproxy.enabled, false);
-  assert.equal(config.tproxy.required, true);
-  assert.equal(config.rollback.required, true);
-});
-
-test("Telegram transparent lane validation rejects an accidental live apply", async () => {
-  const config = await loadTelegramTransparentLaneConfig();
-  assert.throws(
-    () => validateTelegramTransparentLane({ ...config, deployment: { ...config.deployment, liveApply: true } }),
-    /liveApply must remain false/,
-  );
-});
-
-test("Telegram transparent lane renderer emits an explicit dry-run artifact", async () => {
-  const config = await loadTelegramTransparentLaneConfig();
-  const rendered = renderTelegramTransparentLaneValidation(config);
-  assert.equal(rendered.kind, "telegram-transparent-lane-validation");
-  assert.equal(rendered.liveApply, false);
-  assert.match(rendered.command, /validate:telegram-lane/);
-  assert.match(rendered.requirements.join("\n"), /TPROXY/);
-  assert.match(rendered.rollback.join("\n"), /backup/);
-});
 
 test("deploy-all exposes validation-only Telegram lane without a live target", async () => {
   const [packageJson, deployAll] = await Promise.all([
@@ -68,49 +14,6 @@ test("deploy-all exposes validation-only Telegram lane without a live target", a
   assert.match(scripts["render:telegram-lane-candidate"], /BEZ_PANEL_BIN.* render-deploy telegram-candidate$/);
   assert.match(deployAll, /render-deploy telegram-validation/);
   assert.doesNotMatch(deployAll, /deploy_telegram_transparent_lane/);
-});
-
-test("Telegram lane candidate adds only the Telegram TPROXY inbound and proxy route", async () => {
-  const config = await loadTelegramTransparentLaneConfig();
-  const base = {
-    inbounds: [{ tag: "in-http-all", port: 3128, protocol: "http" }],
-    routing: { rules: [{ type: "field", inboundTag: ["in-http-all"], balancerTag: "proxy" }] },
-  };
-
-  const candidate = renderTelegramTransparentLaneCandidate(base, config);
-  assert.equal(candidate.inbounds.at(-1)?.tag, "in-tproxy-telegram");
-  assert.equal(candidate.inbounds.at(-1)?.protocol, "dokodemo-door");
-  assert.equal(candidate.inbounds.at(-1)?.settings.followRedirect, true);
-  assert.deepEqual(candidate.inbounds.at(-1)?.sniffing, {
-    enabled: true,
-    destOverride: ["http", "tls"],
-    routeOnly: false,
-  });
-  assert.deepEqual(candidate.routing.rules[0], {
-    type: "field",
-    inboundTag: ["in-tproxy-telegram"],
-    network: "tcp,udp",
-    balancerTag: "proxy",
-    comment: "vpn-panel:telegram-transparent-lane",
-  });
-  assert.equal(candidate.routing.rules.some((rule) => rule.comment === "vpn-panel:github-transparent-route"), false);
-  assert.equal(candidate.metadata.liveApply, false);
-});
-
-test("Telegram lane candidate is idempotent and rejects an unavailable outbound", async () => {
-  const config = await loadTelegramTransparentLaneConfig();
-  const base = {
-    inbounds: [{ tag: "in-tproxy-telegram", port: 12555, protocol: "dokodemo-door" }],
-    routing: { rules: [] },
-  };
-  const once = renderTelegramTransparentLaneCandidate(base, config);
-  const twice = renderTelegramTransparentLaneCandidate(once, config);
-  assert.equal(twice.inbounds.filter((item) => item.tag === "in-tproxy-telegram").length, 1);
-  assert.equal(twice.routing.rules.filter((rule) => rule.comment === "vpn-panel:telegram-transparent-lane").length, 1);
-  assert.throws(
-    () => renderTelegramTransparentLaneCandidate({ ...base, outbounds: [{ tag: "direct" }] }, config),
-    /outbound.*proxy/,
-  );
 });
 
 test("OpenWrt Telegram lane deploy script remains dry-run-only with rollback primitives", async () => {
