@@ -1,0 +1,5 @@
+# Endpoint explicitly approved by owner; do not install placeholders.
+SERVER_HOST=CHANGE_ME
+SERVER_PORT=22
+SERVER_USER=CHANGE_ME
+REMOTE_PORT=CHANGE_ME

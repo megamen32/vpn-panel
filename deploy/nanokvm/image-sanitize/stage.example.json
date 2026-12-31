@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "target": "sipeed-nanokvm",
+  "firmware": "1.4.3",
+  "firmware_commit": "3b2ba7c0c1214f44da9d328f90bbdd025fac0413",
+  "gateway": "0.1.1",
+  "layout": "unmounted-extracted-rootfs-and-bootfs"
+}

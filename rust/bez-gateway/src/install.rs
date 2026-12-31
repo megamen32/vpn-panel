@@ -102,6 +102,7 @@ fn prepare(home: &Home, fresh: &Home, lan: Ipv4Addr) -> Result<(), Failure> {
     write(&fresh.file("settings.json"), &settings)?;
     write(&fresh.file("stored.json"), &stored)?;
     write(&fresh.file("config.json"), &made.config)?;
+    crate::kvm_panel::preserve_enablement(home, fresh)?;
     serve::check(fresh, "config.json")
 }
 
@@ -157,6 +158,7 @@ fn ready(home: &Home) -> Result<String, Failure> {
 pub fn uninstall(home: &Home) -> Result<(), Failure> {
     service("stop")?;
     let _ = std::fs::remove_file(LINK);
+    crate::kvm_panel::remove(home);
     for folder in [home, &beside(home, ".last"), &beside(home, ".new")] {
         let _ = std::fs::remove_dir_all(&folder.0);
     }

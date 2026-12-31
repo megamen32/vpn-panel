@@ -35,18 +35,20 @@ pub fn build(
 }
 
 pub fn check(home: &Home, config: &str) -> Result<(), Failure> {
-    let output = xray(home, &["run", "-test", "-c", config], "60MiB")
-        .output()
+    // A configuration parser may echo malformed credential-bearing fields.
+    // Neither stdout nor stderr from this process is diagnostic-safe.
+    let status = xray(home, &["run", "-test", "-c", config], "60MiB")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
         .map_err(say("xray"))?;
-    if output.status.success() {
+    if status.success() {
         return Ok(());
     }
-    // Xray names the broken part on the last lines; it does not print keys.
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    Err(format!(
-        "Xray refused the configuration: {}",
-        text.trim().lines().last().unwrap_or("")
-    ))
+    Err(match status.code() {
+        Some(code) => format!("Xray refused the configuration (exit {code})"),
+        None => "Xray refused the configuration (terminated)".to_owned(),
+    })
 }
 
 fn xray(home: &Home, arguments: &[&str], memory: &str) -> Command {
@@ -204,6 +206,7 @@ pub fn run(home: &Home) -> Result<(), Failure> {
     let mut stored: Stored = read(&home.file("stored.json"))?;
     let timing = Timing::default();
     let clock = Instant::now();
+    let mut panel_check = None;
     let mut engine = Engine {
         home,
         memory: settings.xray_memory.clone(),
@@ -218,6 +221,10 @@ pub fn run(home: &Home) -> Result<(), Failure> {
     // Let Xray come up on what is stored before asking for news.
     model.fetch_at = 20;
     loop {
+        if panel_check.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(60)) {
+            crate::kvm_panel::maintain(home);
+            panel_check = Some(Instant::now());
+        }
         let address = lan();
         let running = engine.running();
         let probe = address.filter(|a| running && model.lan == Some(*a));
@@ -324,4 +331,51 @@ pub fn health(home: &Home) -> Result<String, Failure> {
     Ok(format!(
         "Работает. Сайтов в списке: {count}, серверов: {servers}.\nВ роутере укажите DNS-сервер {lan}."
     ))
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FakeHome(Home);
+    impl FakeHome {
+        fn new(script: &str) -> Self {
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "bez-xray-diagnostic-fixture-{}-{}",
+                std::process::id(),
+                COUNT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            let home = Self(Home(dir));
+            let xray = home.0.file("xray");
+            std::fs::write(&xray, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&xray, std::fs::Permissions::from_mode(0o700)).unwrap();
+            home
+        }
+    }
+    impl Drop for FakeHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0 .0);
+        }
+    }
+
+    #[test]
+    fn diagnostics_xray_config_failure_is_status_only() {
+        let home = FakeHome::new("printf '%s\n' 'https://fixture.invalid/sub/fictional-token' >&2; printf '%s\n' 'invalid UUID 00000000-0000-4000-8000-000000000001'; exit 23");
+        let error = check(&home.0, "config.json").unwrap_err();
+        assert_eq!(error, "Xray refused the configuration (exit 23)");
+        assert!(!error.contains("fictional-token"));
+        assert!(!error.contains("00000000-0000-4000-8000-000000000001"));
+    }
+
+    #[test]
+    fn diagnostics_xray_config_success_still_succeeds() {
+        let home = FakeHome::new(
+            "printf '%s\n' 'fictional-token'; printf '%s\n' 'fictional-uuid' >&2; exit 0",
+        );
+        assert!(check(&home.0, "config.json").is_ok());
+    }
 }
