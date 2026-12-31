@@ -29,7 +29,7 @@ pub fn pin_exits(config: V, pins: &V) -> Result<V, String> {
     use std::net::IpAddr;
     let pins = pins
         .as_object()
-        .ok_or("relay exit pins must be an object")?;
+        .ok_or("stage relay_exit_pins as an object in protected server_configs before deploying")?;
     if config["inbounds"]
         .as_array()
         .into_iter()

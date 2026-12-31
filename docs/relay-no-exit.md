@@ -66,6 +66,14 @@ domains; the private-IP deny runs before the lane allow rule.
    AIVPN helpers; prove a reviewed replacement before retiring a live
    path. Reality camouflage must use a fixed local listener which cannot
    proxy arbitrary traffic.
+   Before enabling the new binary or using the panel's Deploy action, run
+   `VPN_PANEL_SECURE_CONFIG=STAGED_SECURE_FILE bp-relays check:xray-relay-config regional-relays`.
+   Use the same private inventory and options intended for deployment.
+   Preflight does not contact PostgreSQL or write files; it reports only the
+   relay role and number of approved transports. Missing or incompatible
+   pins are a hard stop, not an instruction to restart or fall back to the
+   old writer. Stage the reviewed secure config with the binary and keep the
+   previous deployment path in place until both the check and the canary pass.
 6. Generate with `bp-relays write:xray-relay-config` in staging. Validate
    the final primary and standby projections with the deployed Xray and
    geo assets; read back both revisions independently. Keep network egress

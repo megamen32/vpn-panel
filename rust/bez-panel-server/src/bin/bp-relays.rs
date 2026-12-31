@@ -419,13 +419,7 @@ mod ops {
         report["backupPath"] = json!(backup.to_string_lossy());
         Ok(report)
     }
-    async fn write(cfg: &V, path: &Path, out: &Path, id: &str) -> Res<V> {
-        if out == path
-            || out.is_symlink()
-            || out.exists() && fs::canonicalize(path)? == fs::canonicalize(out)?
-        {
-            return Err("invalid output path".into());
-        }
+    async fn relay_defaults(cfg: &V) -> Res<V> {
         let mut cfg = cfg.clone();
         cfg["defaults"] = overlay(
             json!({"fingerprint":"firefox","flow":"xtls-rprx-vision","sni":"ya.ru","domain_strategy":"IPIfNonMatch"}),
@@ -439,19 +433,42 @@ mod ops {
                 cfg["defaults"][key] = value;
             }
         }
+        Ok(cfg)
+    }
+
+    fn pinned(cfg: &V, id: &str, plan: V) -> Res<V> {
+        let pin_id = if id == "ru" { "ru-smart" } else { id };
+        let merged = merged(&cfg["server_configs"], pin_id);
+        Ok(bez_panel_server::relay_policy::pin_exits(
+            plan,
+            &merged["relay_exit_pins"],
+        )?)
+    }
+
+    async fn preflight(cfg: &V, id: &str) -> Res<V> {
+        let cfg = relay_defaults(cfg).await?;
+        let plan = pinned(&cfg, id, render(&cfg, id, &json!({}))?)?;
+        Ok(
+            json!({"serverId":id,"approvedTransports":plan["outbounds"].as_array().unwrap().len()-1}),
+        )
+    }
+
+    async fn write(cfg: &V, path: &Path, out: &Path, id: &str) -> Res<V> {
+        if out == path
+            || out.is_symlink()
+            || out.exists() && fs::canonicalize(path)? == fs::canonicalize(out)?
+        {
+            return Err("invalid output path".into());
+        }
+        let cfg = relay_defaults(cfg).await?;
         let mut rows = json!({});
-        let plan = render(&cfg, id, &rows)?;
+        let plan = pinned(&cfg, id, render(&cfg, id, &rows)?)?;
         let mut db = connect().await?;
         for ib in plan["inbounds"].as_array().unwrap() {
             let tag = field(ib, "tag")?;
             rows[tag]=V::Array(sqlx::query_scalar("select json_build_object('id',vc.xray_uuid::text,'email',a.login) from client_profiles cp join vpn_clients vc on vc.id=cp.client_id join accounts a on a.id=vc.account_id where cp.endpoint_id=$1 and vc.enabled and a.enabled order by a.login").bind(tag).fetch_all(&mut db).await?);
         }
-        let pin_id = if id == "ru" { "ru-smart" } else { id };
-        let merged = merged(&cfg["server_configs"], pin_id);
-        let config = bez_panel_server::relay_policy::pin_exits(
-            render(&cfg, id, &rows)?,
-            &merged["relay_exit_pins"],
-        )?;
+        let config = pinned(&cfg, id, render(&cfg, id, &rows)?)?;
         let bytes = encode(&config)?;
         fs::create_dir_all(out.parent().ok_or("invalid output")?)?;
         let tmp = stage(out, &bytes, None)?;
@@ -506,9 +523,10 @@ mod ops {
         let cfg: V = serde_json::from_slice(&bytes)?;
         validate(&cfg)?;
         let report=match args.as_slice(){
+ [cmd,rest @ ..] if cmd=="check:xray-relay-config"&&rest.len()<=1=>preflight(&cfg,rest.first().map(String::as_str).unwrap_or("regional-relays")).await?,
  [cmd,rest @ ..] if cmd=="write:xray-relay-config"&&rest.len()<=2=>write(&cfg,path,Path::new(rest.first().map(String::as_str).unwrap_or("/etc/vpn-panel/xray-relay/config.json")),rest.get(1).map(String::as_str).unwrap_or("ru-combined")).await?,
  [cmd,rest @ ..] if cmd=="migrate:regional-relays"&&(rest.is_empty()||rest==["--dry-run"])=>migrate(path,&cfg,&bytes,&meta,!rest.is_empty()).await?,
- _=>return Err("usage: bp-relays write:xray-relay-config [output [serverId]] | migrate:regional-relays [--dry-run] | render:vps-lane INPUT NEW_OUTPUT".into())};
+ _=>return Err("usage: bp-relays write:xray-relay-config [output [serverId]] | check:xray-relay-config [serverId] | migrate:regional-relays [--dry-run] | render:vps-lane INPUT NEW_OUTPUT".into())};
         println!("{}", serde_json::to_string_pretty(&report)?);
         Ok(())
     }

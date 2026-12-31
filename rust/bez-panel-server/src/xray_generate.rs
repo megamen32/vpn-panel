@@ -364,10 +364,14 @@ fn an_exit_without_a_name_is_an_error() {
         "macosIpByHost":{"vpn2.example.com":"192.0.2.15"}
     }));
     let doc = relay(names.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()).unwrap();
-    assert_eq!(
-        doc["outbounds"][0]["settings"]["vnext"][0]["address"],
-        "192.0.2.15"
-    );
+    assert_eq!(doc["outbounds"][0]["protocol"], "blackhole");
+    let exit = doc["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|outbound| outbound["tag"] == "to-de-httpupgrade")
+        .unwrap();
+    assert_eq!(exit["settings"]["vnext"][0]["address"], "192.0.2.15");
 }
 
 #[test]

@@ -72,6 +72,19 @@ def check(root, pg):
     out.write_text('previous')
     run(write, out, 'invalid', fails=True)
     assert out.read_text() == 'previous'
+    preflight = 'check:xray-relay-config'
+    run(preflight, fails=True)
+    run(write, out, 'regional-relays', fails=True)
+    assert secure.read_bytes() == after and out.read_text() == 'previous'
+    staged = json.loads(after)
+    staged['server_configs']['regional-relays'].update(
+        de_connect_address='192.0.2.15', us_cdn2_address='exit.example.test',
+        relay_exit_pins={**dict.fromkeys(('to-de-httpupgrade', 'to-de-ws',
+                                         'to-de-reality-firefox'), '192.0.2.15'),
+                         'to-us-cdn2': '192.0.2.16'})
+    secure.write_text(json.dumps(staged))
+    assert run(preflight) == dict(serverId='regional-relays', approvedTransports=4)
+    assert out.read_text() == 'previous'
     report = run(write, out, 'regional-relays')
     assert all(i['clients'] == 1 for i in report['inbounds'])
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in (secure, backup, out))
