@@ -83,7 +83,7 @@ impl HostsInput {
             })?;
         if is_documentation_ipv4(address) {
             return Err(HostsPlanError::PlaceholderIpv4Address {
-                value: address.to_owned(),
+                value: address.to_string(),
             });
         }
         Ok(Self {
