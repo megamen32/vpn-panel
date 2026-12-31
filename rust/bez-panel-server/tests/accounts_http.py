@@ -1,6 +1,5 @@
 """pg_virtualenv python3 tests/accounts_http.py target/release/bez-panel-server"""
 import http.client
-import base64
 import json
 import os
 from pathlib import Path
@@ -12,8 +11,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from threading import Thread
 from urllib.parse import quote
 from runtime_matrix import check_routes, internal_address
-
-
+from gift_http import check_subscription_gift
 def sql(query):
     return subprocess.check_output(['psql','-XAtq','-v','ON_ERROR_STOP=1','-c',query],text=True).strip()
 
@@ -29,7 +27,6 @@ def call(path, data=None, method=None, cookie='root', expected=200,key=''):
     c.close()
     assert r.status==expected, (path,r.status,expected)
     return json.loads(result) if result and expected==200 else r.getheader('Location')
-
 
 env=os.environ
 assert 'pg_virtualenv.' in env['PGSYSCONFDIR'] and 'regress' in sql('show cluster_name')
@@ -425,35 +422,7 @@ exit 7
         subscription('missing','plain',expected=404)
         plain,route=subscription(token,'plain')
         assert plain.startswith(b'hy2://') and b'\nvless://' in plain and plain.endswith(b'\n')
-        assert route.startswith('happ://routing/onadd/')
-        assert base64.b64decode(subscription(token,'v2ray','second')[0])==plain
-        assert subscription(token,'happ')[0]==route.encode()+b'\n'+plain
-        # Private fixture data only; the Rust runtime reads updates without a restart.
-        sql("""update accounts set subscription_gift =
-            '{"name":"Тест","signature":"Тестовая подпись","hints":["Проверьте Wi-Fi."],
-              "festive_through":"9998-12-31"}' where role='user'""")
-        plain_with_gift, gift_headers = subscription(token,'plain',gift=True)
-        assert plain_with_gift == plain and gift_headers['routing'] == route
-        assert gift_headers['cache-control'] == 'no-store'
-        def decode_gift(header):
-            assert header.startswith('base64:')
-            return base64.b64decode(header[7:]).decode()
-        assert decode_gift(gift_headers['profile-title']) == '🎄 BezVPN'
-        shared = json.loads(decode_gift(gift_headers['bez-gift-v1']))
-        assert shared['greeting'] == 'С Новым годом, Тест!'
-        happ_with_gift, happ_headers = subscription(token,'happ',gift=True)
-        assert happ_with_gift == route.encode()+b'\\n'+plain
-        assert 'bez-gift-v1' not in happ_headers
-        assert decode_gift(happ_headers['announce']) == '\\n'.join(
-            [shared['greeting'], shared['hint'], '— '+shared['signature']])
-        _, missing_headers = subscription('missing','plain',expected=404,gift=True)
-        assert 'bez-gift-v1' not in missing_headers
-        sql("""update accounts set subscription_gift = jsonb_set(
-            subscription_gift,'{festive_through}','"2020-01-01"') where role='user'""")
-        _, expired_headers = subscription(token,'plain',gift=True)
-        assert expired_headers['profile-title'] == 'BezVPN'
-        assert 'festive_until_ms' not in json.loads(decode_gift(expired_headers['bez-gift-v1']))
-        sql("update accounts set subscription_gift=null where role='user'")
+        check_subscription_gift(sql, subscription, token, plain, route)
         assert sql('select hwid from happ_hwids')=='first'
         sql("""update endpoints set config='{"public_catalog":true}' where id='active'""")
         call('user/links',expected=401)
