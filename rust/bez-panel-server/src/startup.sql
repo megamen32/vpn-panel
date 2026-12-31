@@ -166,6 +166,8 @@ create table if not exists endpoint_health (
   checked_at timestamptz not null default now()
 );
 
+alter table endpoint_health add column if not exists last_ok boolean;
+
 create table if not exists happ_installs (
   account_id bigint primary key references accounts(id) on delete cascade,
   install_code text not null unique,

@@ -44,7 +44,7 @@ function runHealthAssertion(eligible: boolean) {
   return result;
 }
 
-test("health window uses recent observations so recovered routes can return", () => {
+test("the default window spans multiple completed exploration runs", () => {
   const code = [
     "import importlib.util, sys",
     "spec = importlib.util.spec_from_file_location('health', sys.argv[1])",
@@ -56,7 +56,7 @@ test("health window uses recent observations so recovered routes can return", ()
   delete env.HEALTH_WINDOW_HOURS;
   const result = spawnSync("python3", ["-c", code, scriptPath], { encoding: "utf8", env });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), "1");
+  assert.equal(result.stdout.trim(), "2");
 });
 
 test("health policy fails loudly instead of treating 0/4 canonical relays as healthy", () => {

@@ -4,7 +4,7 @@
       "connected": false,
       "error": "VPS not configured. Add a VPS server below."
     },
-    "sha256": "bf598e551078ab4acfd1f7f4793999fac446d703bed66636e894d6338abcb3fa"
+    "sha256": "6dcbfea9e7681192def6f1c06e24ab98ef0c2a7be9505b2ad3d867e41bd1b389"
   },
   {
     "input": {
@@ -44,7 +44,7 @@
       "connected": false,
       "error": "Error: <offline>"
     },
-    "sha256": "8189479b8af7fe85b4bc887eb5a5a25386493f63a680f300dc69c3f2d34654f0"
+    "sha256": "831408e7a8041d5bc0718638e683593230cafebf0c049bdcd56c5530e80acae1"
   },
   {
     "input": {
@@ -149,7 +149,7 @@
         }
       ]
     },
-    "sha256": "9085a393770ce52d982e665e45b5b6220fd1dabac33f2f9e42c70c271c496eea"
+    "sha256": "de35b738d44236af132edb24d04a843e3d6fae61e6f2d11bb8f0ed7468b759cd"
   },
   {
     "input": {
@@ -178,6 +178,6 @@
         "version": "v<1>"
       }
     },
-    "sha256": "d4626f44d594d581c64cf831e314dce40e0f9d75f9e7f74dd36d46fd5c9978d8"
+    "sha256": "2c56932f552309729ce635ff27287546e88668bd89aed0c16bf8325a8aa8281b"
   }
 ]
