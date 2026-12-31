@@ -40,7 +40,7 @@ test("US TCP SOCKS stays dormant without an address and preserves legacy regiona
   assert.deepEqual(await regionalRelayServerConfig(pool, fixture({ us_tcp_socks_port: 1086 })), baseline);
   assert.ok(!baseline.outbounds.some((outbound: Json) => outbound.protocol === "socks"));
   for (const tag of ["full-us-relay", "smart-us-relay"]) {
-    assert.deepEqual(baseline.routing.rules.filter((rule: Json) => rule.inboundTag.includes(tag) && rule.network && !rule.domain), [
+    assert.deepEqual(baseline.routing.rules.filter((rule: Json) => rule.inboundTag?.includes(tag) && rule.network && !rule.domain), [
       { type: "field", inboundTag: [tag], network: "tcp,udp", outboundTag: "to-us-hysteria2" },
     ]);
   }
@@ -48,10 +48,10 @@ test("US TCP SOCKS stays dormant without an address and preserves legacy regiona
   const legacy = await regionalRelayServerConfig(pool, fixture({ fi_transport: "reality", us_transport: "reality" })) as Json;
   assert.ok(legacy.routing.balancers.some((balancer: Json) => balancer.tag === "us-auto"));
   assert.ok(!legacy.outbounds.some((outbound: Json) => outbound.protocol === "socks"));
-  assert.equal(legacy.routing.rules.find((rule: Json) => rule.inboundTag.includes("full-us-relay"))?.balancerTag, "us-auto");
+  assert.equal(legacy.routing.rules.find((rule: Json) => rule.inboundTag?.includes("full-us-relay"))?.balancerTag, "us-auto");
 });
 
-test("US TCP SOCKS chains through FIN and leaves US UDP, Smart direct rules and other regions unchanged", async () => {
+test("US TCP SOCKS chains through FIN and leaves US UDP, the private deny and other regions unchanged", async () => {
   const baseline = await regionalRelayServerConfig(pool, fixture()) as Json;
   const config = await regionalRelayServerConfig(pool, fixture({ us_tcp_socks_address: socksAddress })) as Json;
   const outbound = config.outbounds.find((item: Json) => item.tag === socksTag);
@@ -66,13 +66,13 @@ test("US TCP SOCKS chains through FIN and leaves US UDP, Smart direct rules and 
   assert.deepEqual(config.observatory, baseline.observatory);
   assert.deepEqual(config.routing.balancers, baseline.routing.balancers);
   assert.equal(config.routing.domainStrategy, baseline.routing.domainStrategy);
-  assert.deepEqual(config.routing.rules.filter((rule: Json) => !rule.inboundTag.some((tag: string) => tag.endsWith("-us-relay"))),
-    baseline.routing.rules.filter((rule: Json) => !rule.inboundTag.some((tag: string) => tag.endsWith("-us-relay"))));
+  assert.deepEqual(config.routing.rules.filter((rule: Json) => !rule.inboundTag?.some((tag: string) => tag.endsWith("-us-relay"))),
+    baseline.routing.rules.filter((rule: Json) => !rule.inboundTag?.some((tag: string) => tag.endsWith("-us-relay"))));
 
   for (const tag of ["full-us-relay", "smart-us-relay"]) {
-    const rules = config.routing.rules.filter((rule: Json) => rule.inboundTag.includes(tag));
+    const rules = config.routing.rules.filter((rule: Json) => rule.inboundTag?.includes(tag));
     assert.deepEqual(rules.filter((rule: Json) => !rule.network),
-      baseline.routing.rules.filter((rule: Json) => rule.inboundTag.includes(tag) && !rule.network));
+      baseline.routing.rules.filter((rule: Json) => rule.inboundTag?.includes(tag) && !rule.network));
     assert.deepEqual(rules.slice(-2), [
       { type: "field", inboundTag: [tag], network: "tcp", outboundTag: socksTag },
       { type: "field", inboundTag: [tag], network: "udp", outboundTag: "to-us-hysteria2" },
@@ -134,16 +134,16 @@ test("Proxy5 US AUTO is opt-in, never uses RU or changes other regions", async (
     settings: { servers: [{ address: "127.0.0.1", port: 21180 }] },
   });
   for (const tag of ["full-de-relay", "smart-de-relay", "full-us-relay", "fi-helsinki-relay"]) {
-    assert.deepEqual(config.routing.rules.filter((r: Json) => r.inboundTag.includes(tag)),
-      baseline.routing.rules.filter((r: Json) => r.inboundTag.includes(tag)));
+    assert.deepEqual(config.routing.rules.filter((r: Json) => r.inboundTag?.includes(tag)),
+      baseline.routing.rules.filter((r: Json) => r.inboundTag?.includes(tag)));
   }
-  const smart = config.routing.rules.filter((r: Json) => r.inboundTag.includes("smart-us-relay"));
-  const previous = baseline.routing.rules.filter((r: Json) => r.inboundTag.includes("smart-us-relay"));
+  const smart = config.routing.rules.filter((r: Json) => r.inboundTag?.includes("smart-us-relay"));
   assert.deepEqual(smart[0], {
     type: "field", inboundTag: ["smart-us-relay"], network: "tcp", port: "443",
     domain: ["full:speed.cloudflare.com"], outboundTag: "to-us-proxy5-auto",
   });
-  assert.deepEqual(smart.slice(1, 4), previous.slice(1, 4), "RU/private must stay direct");
+  assert.deepEqual(config.routing.rules[0], baseline.routing.rules[0]);
+  assert.equal(config.routing.rules[0].outboundTag, "block");
   assert.deepEqual(smart.slice(-2), [
     { type: "field", inboundTag: ["smart-us-relay"], network: "tcp", outboundTag: "to-us-proxy5-auto" },
     { type: "field", inboundTag: ["smart-us-relay"], network: "udp", outboundTag: "to-us-hysteria2" },
@@ -155,10 +155,10 @@ test("Proxy5 AUTO takes precedence over broken AIVPN only for Smart US TCP", asy
     us_tcp_socks_address: socksAddress, smart_aivpn_enabled: true,
     proxy5_us_auto_enabled: true, smart_aivpn_us_udp: true,
   })) as Json;
-  const smart = cfg.routing.rules.filter((r: Json) => r.inboundTag.includes("smart-us-relay"));
+  const smart = cfg.routing.rules.filter((r: Json) => r.inboundTag?.includes("smart-us-relay"));
   assert.equal(smart.find((r: Json) => r.network === "tcp").outboundTag, "to-us-proxy5-auto");
   assert.equal(smart.find((r: Json) => r.network === "udp").outboundTag, "smart-us-cdn2-via-aivpn");
-  const de = cfg.routing.rules.filter((r: Json) => r.inboundTag.includes("smart-de-relay"));
+  const de = cfg.routing.rules.filter((r: Json) => r.inboundTag?.includes("smart-de-relay"));
   assert.equal(de.find((r: Json) => r.network === "tcp,udp").outboundTag,
     "smart-de-httpupgrade-via-aivpn");
 });
@@ -168,7 +168,7 @@ test("Proxy5 AUTO works with no legacy FI SOCKS and rejects malformed flags", as
     proxy5_us_auto_enabled: true, fi_transport: "reality", us_transport: "reality",
   })) as Json;
   const tcp = cfg.routing.rules.find((r: Json) =>
-    r.inboundTag.includes("smart-us-relay") && r.network === "tcp");
+    r.inboundTag?.includes("smart-us-relay") && r.network === "tcp");
   assert.equal(tcp.outboundTag, "to-us-proxy5-auto");
   assert.equal("balancerTag" in tcp, false);
   for (const value of ["true", 0, 1, null, [], {}]) {

@@ -41,13 +41,15 @@ for (const options of [
     assert.ok(after.inbounds.every((i: Json) => i.settings.clients.some((client: Json) => client.id === "11111111-1111-4111-8111-111111111111")));
     assert.deepEqual(after.outbounds.filter((o: Json) => !/^to-(de|us|fi)-geo-auto$/.test(o.tag)), before.outbounds);
     assert.deepEqual(after.routing.balancers, before.routing.balancers);
+    assert.deepEqual(after.routing.rules[0], before.routing.rules[0]);
+    assert.equal(after.routing.rules[0].outboundTag, "block");
     for (const [inbound, region, port] of routes) {
       assert.deepEqual(after.outbounds.find((o: Json) => o.tag === "to-" + region + "-geo-auto"), {
         tag: "to-" + region + "-geo-auto", protocol: "socks",
         settings: { servers: [{ address: "127.0.0.1", port }] },
       });
-      const original = before.routing.rules.filter((r: Json) => r.inboundTag.includes(inbound));
-      const modified = after.routing.rules.filter((r: Json) => r.inboundTag.includes(inbound));
+      const original = before.routing.rules.filter((r: Json) => r.inboundTag?.includes(inbound));
+      const modified = after.routing.rules.filter((r: Json) => r.inboundTag?.includes(inbound));
       if (inbound.startsWith("smart")) {
         const beforeProbe = original.shift();
         const afterProbe = modified.shift();
@@ -67,7 +69,6 @@ for (const options of [
       const target = { ...original[tcpIndex], network: "tcp", outboundTag: "to-" + region + "-geo-auto" };
       delete target.balancerTag;
       assert.deepEqual(modified, [...original.slice(0, tcpIndex), target, ...original.slice(tcpIndex)]);
-      if (inbound.startsWith("smart")) assert.deepEqual(modified.slice(0, 3), original.slice(0, 3));
     }
   });
 }

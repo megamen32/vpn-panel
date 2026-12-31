@@ -205,3 +205,5 @@ pub fn old_pages(public_base_url: &str) -> Result<Router, InvalidInstallBaseUrl>
 pub fn router(asset_root: PathBuf, public_base_url: &str) -> Result<Router, InvalidInstallBaseUrl> {
     Ok(geo_router(asset_root).merge(old_pages(public_base_url)?))
 }
+
+pub mod relay_policy;

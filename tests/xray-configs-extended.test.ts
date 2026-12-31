@@ -93,7 +93,7 @@ test("regional HY2 keeps client inbounds and country policy while replacing only
     assert.equal(routing.rules.find((r) => r.inboundTag?.includes(inbound) && r.network === "tcp,udp")?.outboundTag,
       inbound === "fi-helsinki-relay" ? "to-fi-hysteria2" : "to-us-hysteria2");
   }
-  assert.ok(routing.rules.some((r) => r.inboundTag?.includes("smart-us-relay") && r.outboundTag === "direct-ru"));
+  assert.ok(!routing.rules.some((r) => r.outboundTag === "direct-ru"));
   assert.deepEqual(routing.rules.filter((r) => r.inboundTag?.some((t: string) => t.endsWith("de-relay"))),
     (baseline.routing as typeof routing).rules.filter((r) => r.inboundTag?.some((t: string) => t.endsWith("de-relay"))));
 });
@@ -277,16 +277,7 @@ test("regionalRelayServerConfig exposes country-pinned DE/US profiles and the He
     "a single Helsinki exit must not depend on leastPing selection",
   );
 
-  for (const smartTag of ["smart-de-relay", "smart-us-relay"]) {
-    assert.ok(routing.rules.some(
-      (rule) => rule.inboundTag?.includes(smartTag) && rule.outboundTag === "direct-ru",
-    ));
-  }
-  for (const fullTag of ["full-de-relay", "full-us-relay", "fi-helsinki-relay"]) {
-    assert.ok(!routing.rules.some(
-      (rule) => rule.inboundTag?.includes(fullTag) && rule.outboundTag === "direct-ru",
-    ));
-  }
+  assert.ok(!routing.rules.some((rule) => rule.outboundTag === "direct-ru"));
 });
 
 test("regional relay keeps DE Reality and the stable US CDN2 route on public 443", async () => {
@@ -342,4 +333,15 @@ test("serverConfig throws on unknown serverId", async () => {
     async () => serverConfig(mockPool, secureWithNodes, "unknown"),
     /unknown server config: unknown/
   );
+});
+
+test("relay role fails closed and never dials a client destination directly", async () => {
+  const config = await regionalRelayServerConfig(mockPool, secureWithNodes);
+  const outbounds = config.outbounds as Array<Record<string, any>>;
+  const routing = config.routing as { domainStrategy: string; rules: Array<Record<string, any>> };
+  assert.equal(outbounds[0]?.protocol, "blackhole");
+  assert.ok(outbounds.every((outbound) => outbound.protocol !== "freedom"));
+  assert.equal(routing.domainStrategy, "AsIs");
+  assert.deepEqual(routing.rules[0]?.ip, ["geoip:private"]);
+  assert.equal(routing.rules[0]?.outboundTag, "block");
 });

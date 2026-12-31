@@ -1,0 +1,96 @@
+# Relay-only cutover — coordinator handoff
+
+Do not change live services from this PR. Coordinate exclusive access with
+`bez-frankfurt-relay-lane`; do not book the rollout until that work has
+released the host and the HAOS update at **04:30 MSK on 1 January** is
+complete and verified. Keep addresses, credentials and configs out of Git.
+
+## What moves at Home Assistant
+
+`deploy/vps-lane/install.py`, `capture.sh` and `controller.go` describe the
+HAOS/server-44 ordered recovery lane: captured TCP to configured VPS
+transport destinations uses the first viable candidate (direct, tailnet
+relay, other VPS peers, then tailnet fallback). This lane helps clients
+reach the VPN transport when its direct path fails. The relay candidate
+also sees the controller's probes. It is not the normal HAOS Internet
+exit; do not move SmartDNS, Telegram TPROXY, or general home traffic.
+
+This is source evidence, not attribution of the ~190 reported connections.
+Before installing, privately compare accepted destination/port counters,
+the effective capture sets and selected paths from HAOS and server-44;
+separate real flows from probes and identify any other consumers. Record
+counts by role, not raw logs. Stop if destinations do not match reviewed
+VPS transports; don't widen the new lane to cover unknown traffic.
+
+Move only the **onward leg of that relay candidate** to an authenticated
+VLESS transport on a verified DE or FI exit, never another public entry
+nor a path that loops back into this lane. Choose DE or FI by the HAOS
+canary. The allowed lane destinations are exact reviewed IPs, not arbitrary
+domains; the private-IP deny runs before the lane allow rule.
+
+## Installation order
+
+1. Re-read the owners' infrastructure runbooks and reconcile current
+   runtime. Privately save timestamped backups of both relay configs,
+   images/container arguments, geo assets, and the HAOS/server-44 client
+   configs and selector state. Check the baseline probes and home traffic.
+2. On the true exit, create a separate lane credential and restrict it to
+   the reviewed destination IPs and ports. For regional traffic the true
+   exit must enforce its deny of private/loopback/link-local/metadata and
+   overlay destinations **after DNS resolution**, including aliases; use
+   the exit's egress controls. The relay uses `AsIs` and blocks private
+   literal IPs without resolving client names itself. Exit-side filtering
+   is a rollout prerequisite, not a live change made by this PR.
+3. Stage a parallel tailnet-only lane listener. Run
+   `bp-relays render:vps-lane INPUT NEW_OUTPUT` in a protected directory.
+   `INPUT` is owner-only JSON: `inbound` is the saved VLESS inbound with
+   the canary port, `exit` is a single reviewed DE/FI VLESS outbound,
+   `pins` maps its tag to an approved literal transport IP, and `targets`
+   lists reviewed destination IPs. `NEW_OUTPUT` must not exist. Validate
+   with `xray run -test -config NEW_OUTPUT` and matching geo assets; limit
+   ingress to intended tailnet identities and new connections from the
+   relay process to the approved exit socket.
+4. Force the new candidate in a HAOS canary without changing the existing
+   capture. Verify each needed VPS transport, real home flows, failure of
+   off-list/private probes, and traffic emitted only by the true exit.
+   Check controller probes and userspace tailnet dialing if applicable.
+   Switch consumers one by one, including server-44 if used, and drain old
+   sessions. **Only then** retire the freedom-backed listener. If returning
+   to its original port, render and validate again before switching clients.
+5. For public relays, put `relay_exit_pins` under the relevant relay
+   `server_configs` entry in protected secure config. It is an exact map
+   from generated outbound tags to approved literal exit transport IPs.
+   Reviewed tailnet peers are allowed as transport sockets only, not as
+   arbitrary client destinations. Keep ports, SNI, Host headers and
+   country paths. The strict writer refuses unverified local SOCKS/SSH/
+   AIVPN helpers; prove a reviewed replacement before retiring a live
+   path. Reality camouflage must use a fixed local listener which cannot
+   proxy arbitrary traffic.
+6. Generate with `bp-relays write:xray-relay-config` in staging. Validate
+   the final primary and standby projections with the deployed Xray and
+   geo assets; read back both revisions independently. Keep network egress
+   restricted to approved exit sockets and the fixed local camouflage.
+   Check Smart/Full source IP, private denial and exit-down failure. Check
+   that Smart clients or the home gateway send a Russian hostname and a
+   Russian IP directly before switching; a bare link without client
+   routing is not a Smart profile. Keep DNS and Telegram recovery intact.
+
+## Rollback
+
+Before switch, remove only the parallel canary. After switch, restore the
+saved client config and selector state and verify real traffic and probes.
+If retired, the old listener can only be restored with explicit coordinator
+approval: restoring it temporarily reopens direct egress. Prefer reverting
+to a verified exit-backed path. For a regional failure restore the exact
+saved per-host config/image/network policy set, rather than regenerating
+with the new code; validate, restart only the affected relay and recheck
+Smart/Full and the unchanged recovery lanes.
+
+## Isolated acceptance
+
+`unshare -Urn python3 tests/relay-no-exit-lab.py PATH_TO_BP_RELAYS` runs
+real Xray client, relay and TLS exit against local test origins. It checks
+the source address seen by the origin, off-list/private rejection, and no
+direct fallback when the exit stops. CI tests the generated relay role and
+fail-closed pinning. This does not replace the live consumer inventory,
+exit enforcement review, or HAOS canary.

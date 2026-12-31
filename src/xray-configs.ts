@@ -857,7 +857,7 @@ async function ruRelayInbound(
     defaultFlow: secure.defaults.flow,
     dest: String(serverConfig.dest || "127.0.0.1:8443"),
     xver: Number(serverConfig.xver || 0),
-    sniffing: true,
+    sniffing: false,
   });
 }
 
@@ -865,20 +865,13 @@ function ruRelayRules(input: RelayConfigInput): Array<Record<string, unknown>> {
   const finalTarget = input.outboundTag
     ? { outboundTag: input.outboundTag }
     : { balancerTag: input.balancerTag };
-  if (input.mode === "full") {
-    return [{ type: "field", inboundTag: [input.tag], network: "tcp,udp", ...finalTarget }];
-  }
-  return [
-    { type: "field", inboundTag: [input.tag], ip: ["geoip:private"], outboundTag: "direct-ru" },
-    { type: "field", inboundTag: [input.tag], domain: ["geosite:ru-inside"], outboundTag: "direct-ru" },
-    { type: "field", inboundTag: [input.tag], ip: ["geoip:ru"], outboundTag: "direct-ru" },
-    { type: "field", inboundTag: [input.tag], network: "tcp,udp", ...finalTarget },
-  ];
+  return [{ type: "field", inboundTag: [input.tag], network: "tcp,udp", ...finalTarget }];
 }
 
-// Higher priority than Smart geo/IP direct exceptions, but only for the
-// HTTPS throughput origin. Reuse the effective TCP VPN egress (including
-// configured regional overrides), never the direct fallback.
+const relayBlackhole = { tag: "block", protocol: "blackhole" };
+const relayPrivateBlock = { type: "field", ip: ["geoip:private"], outboundTag: "block" };
+
+// Reuse the effective TCP VPN egress for the HTTPS throughput origin.
 function withRelayThroughputRoute(
   relay: RelayConfigInput,
   rules: Array<Record<string, unknown>>,
@@ -1117,9 +1110,9 @@ export async function regionalRelayServerConfig(pool: DbPool, secure: SecureConf
   return {
     log: { loglevel: "warning" },
     inbounds,
-    outbounds: [...de.outbounds, ...us.outbounds, ...(fiOutbound ? [fiOutbound] : []), ...(fiTcpDialer ? [fiTcpDialer] : []), ...(usTcpSocks ? [usTcpSocks] : []), ...tailnetOutbounds, { tag: "direct-ru", protocol: "freedom" }, { tag: "block", protocol: "blackhole" }, ...smartOutbounds],
+    outbounds: [relayBlackhole, ...de.outbounds, ...us.outbounds, ...(fiOutbound ? [fiOutbound] : []), ...(fiTcpDialer ? [fiTcpDialer] : []), ...(usTcpSocks ? [usTcpSocks] : []), ...tailnetOutbounds, ...smartOutbounds],
     routing: {
-      domainStrategy: secure.defaults.domain_strategy,
+      domainStrategy: "AsIs",
       balancers: [
         { tag: "de-auto", selector: de.balancerTags, fallbackTag: deTailnetTag || "to-de-httpupgrade", strategy: { type: "leastPing" } },
         ...(fiTailnetTag ? [{ tag: "fi-auto", selector: [fiOutbound?.tag, fiTailnetTag],
@@ -1128,9 +1121,9 @@ export async function regionalRelayServerConfig(pool: DbPool, secure: SecureConf
           fallbackTag: usTailnetTag || (usHysteria ? usHysteria.tag : (us.balancerTags.includes("to-us-xhttp-h2") ? "to-us-xhttp-h2" : "to-us-cdn2")),
           strategy: { type: "leastPing" } }] : []),
       ],
-      rules: relays.flatMap((relay) => {
+      rules: [relayPrivateBlock, ...relays.flatMap((relay) => {
         const rules = ruRelayRules(relay);
-        // Preserve Smart direct exceptions and the existing US-only UDP hop.
+        // Preserve the existing US-only UDP hop.
         const needsTcpSplit = ["full-us-relay", "smart-us-relay"].includes(relay.endpointId)
           && (Boolean(usTcpSocks) || (proxy5UsAutoEnabled && relay.endpointId === "smart-us-relay"));
         const countryRules = !needsTcpSplit ? rules : rules.flatMap((rule) => rule.network === "tcp,udp" ? [
@@ -1165,7 +1158,7 @@ export async function regionalRelayServerConfig(pool: DbPool, secure: SecureConf
         const tcpRule: Record<string, unknown> = { ...policyRules[index], network: "tcp", outboundTag: "to-" + region + "-geo-auto" };
         delete tcpRule.balancerTag;
         return withRelayThroughputRoute(relay, [...policyRules.slice(0, index), tcpRule, ...policyRules.slice(index)]);
-      }),
+      })],
     },
     observatory: {
       subjectSelector: [...new Set([...de.balancerTags.filter((tag) => !tag.endsWith("-tailnet")), ...us.balancerTags.filter((tag) => !tag.endsWith("-tailnet")), ...tailnetProbeTags])],
@@ -1188,11 +1181,11 @@ export async function ruServerConfig(pool: DbPool, secure: SecureConfig): Promis
   return {
     log: { loglevel: "warning" },
     inbounds: [await ruRelayInbound(pool, secure, serverConfig, smart)],
-    outbounds: [...de.outbounds, { tag: "direct-ru", protocol: "freedom" }, { tag: "block", protocol: "blackhole" }],
+    outbounds: [relayBlackhole, ...de.outbounds],
     routing: {
-      domainStrategy: secure.defaults.domain_strategy,
+      domainStrategy: "AsIs",
       balancers: [{ tag: "de-auto", selector: de.balancerTags, strategy: { type: "leastPing" } }],
-      rules: withRelayThroughputRoute(smart, ruRelayRules(smart)),
+      rules: [relayPrivateBlock, ...withRelayThroughputRoute(smart, ruRelayRules(smart))],
     },
     observatory: {
       subjectSelector: de.balancerTags,
@@ -1227,11 +1220,11 @@ export async function ruCombinedServerConfig(pool: DbPool, secure: SecureConfig)
   return {
     log: { loglevel: "warning" },
     inbounds: [fullInbound, smartInbound],
-    outbounds: [...de.outbounds, { tag: "direct-ru", protocol: "freedom" }, { tag: "block", protocol: "blackhole" }],
+    outbounds: [relayBlackhole, ...de.outbounds],
     routing: {
-      domainStrategy: secure.defaults.domain_strategy,
+      domainStrategy: "AsIs",
       balancers: [{ tag: "de-auto", selector: de.balancerTags, strategy: { type: "leastPing" } }],
-      rules: [...ruRelayRules(full), ...withRelayThroughputRoute(smart, ruRelayRules(smart))],
+      rules: [relayPrivateBlock, ...ruRelayRules(full), ...withRelayThroughputRoute(smart, ruRelayRules(smart))],
     },
     observatory: {
       subjectSelector: de.balancerTags,
@@ -1255,11 +1248,11 @@ export async function ruFullServerConfig(pool: DbPool, secure: SecureConfig): Pr
   return {
     log: { loglevel: "warning" },
     inbounds: [await ruRelayInbound(pool, secure, serverConfig, full)],
-    outbounds: [...de.outbounds, { tag: "direct-ru", protocol: "freedom" }, { tag: "block", protocol: "blackhole" }],
+    outbounds: [relayBlackhole, ...de.outbounds],
     routing: {
-      domainStrategy: secure.defaults.domain_strategy,
+      domainStrategy: "AsIs",
       balancers: [{ tag: "de-auto", selector: de.balancerTags, strategy: { type: "leastPing" } }],
-      rules: ruRelayRules(full),
+      rules: [relayPrivateBlock, ...ruRelayRules(full)],
     },
     observatory: {
       subjectSelector: de.balancerTags,

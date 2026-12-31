@@ -1,4 +1,5 @@
 use super::*;
+use bez_panel_server::relay_policy::{private_destination_rule, relay_outbounds};
 fn vless(tag: &str, address: &str, port: V, id: &str, flow: Option<&str>, stream: V) -> V {
     let mut user = json!({"id":id,"encryption":"none"});
     if let Some(f) = flow {
@@ -202,18 +203,7 @@ fn rules(tag: &str, target: &str, p: &Policy) -> Vec<V> {
         "balancerTag"
     };
     speed[key] = end[0][key].clone();
-    let mut result = vec![speed];
-    for (key, value) in [
-        ("ip", "geoip:private"),
-        ("domain", "geosite:ru-inside"),
-        ("ip", "geoip:ru"),
-    ] {
-        result.push(
-            json!({"type":"field","inboundTag":[tag],(key):[value],"outboundTag":"direct-ru"}),
-        )
-    }
-    result.extend(end);
-    result
+    std::iter::once(speed).chain(end).collect()
 }
 fn check_loop(secure: &V, f: &V) -> Result<(), String> {
     let dest = &f["settings"]["vnext"][0];
@@ -517,18 +507,21 @@ fn render(secure: &V, id: &str, rows: &V) -> Result<V, String> {
             }
         }
     }
-    out.extend([
-        json!({"tag":"direct-ru","protocol":"freedom"}),
-        json!({"tag":"block","protocol":"blackhole"}),
-    ]);
     out.extend(smart);
     let mut inbound = vec![];
-    let mut routing = vec![];
+    let mut routing = vec![private_destination_rule()];
     for (tag, port, target) in inputs {
-        inbound.push(reality(c, d, tag, port, &rows[tag], special(c, tag)?));
+        let mut listener = reality(c, d, tag, port, &rows[tag], special(c, tag)?);
+        // Keep the requested IP visible to the private-address guard even if
+        // the HTTP Host or TLS SNI claims a public domain.
+        listener
+            .as_object_mut()
+            .expect("Xray listener object")
+            .shift_remove("sniffing");
+        inbound.push(listener);
         routing.extend(rules(tag, target, &policy))
     }
     Ok(
-        json!({"log":{"loglevel":"warning"},"inbounds":inbound,"outbounds":out,"routing":{"domainStrategy":d["domain_strategy"],"balancers":balances,"rules":routing},"observatory":{"subjectSelector":probes,"probeUrl":"https://www.gstatic.com/generate_204","probeInterval":"30s"}}),
+        json!({"log":{"loglevel":"warning"},"inbounds":inbound,"outbounds":relay_outbounds(out)?,"routing":{"domainStrategy":"AsIs","balancers":balances,"rules":routing},"observatory":{"subjectSelector":probes,"probeUrl":"https://www.gstatic.com/generate_204","probeInterval":"30s"}}),
     )
 }

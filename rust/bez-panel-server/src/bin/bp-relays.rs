@@ -446,7 +446,12 @@ mod ops {
             let tag = field(ib, "tag")?;
             rows[tag]=V::Array(sqlx::query_scalar("select json_build_object('id',vc.xray_uuid::text,'email',a.login) from client_profiles cp join vpn_clients vc on vc.id=cp.client_id join accounts a on a.id=vc.account_id where cp.endpoint_id=$1 and vc.enabled and a.enabled order by a.login").bind(tag).fetch_all(&mut db).await?);
         }
-        let config = render(&cfg, id, &rows)?;
+        let pin_id = if id == "ru" { "ru-smart" } else { id };
+        let merged = merged(&cfg["server_configs"], pin_id);
+        let config = bez_panel_server::relay_policy::pin_exits(
+            render(&cfg, id, &rows)?,
+            &merged["relay_exit_pins"],
+        )?;
         let bytes = encode(&config)?;
         fs::create_dir_all(out.parent().ok_or("invalid output")?)?;
         let tmp = stage(out, &bytes, None)?;
@@ -470,6 +475,26 @@ mod ops {
     #[tokio::main(flavor = "current_thread")]
     pub async fn run() -> Res<()> {
         let args: Vec<_> = env::args().skip(1).collect();
+        if let [cmd, input, output] = args.as_slice() {
+            if cmd == "render:vps-lane" {
+                let input = Path::new(input);
+                let output = Path::new(output);
+                let meta = fs::symlink_metadata(input)?;
+                if !meta.is_file() || meta.mode() & 0o077 != 0 {
+                    return Err("lane inputs must be an owner-only regular file".into());
+                }
+                let bundle: V = serde_json::from_slice(&fs::read(input)?)?;
+                let candidate = bez_panel_server::relay_policy::lane(
+                    &bundle["inbound"],
+                    &bundle["exit"],
+                    &bundle["targets"],
+                    &bundle["pins"],
+                )?;
+                stage(output, &encode(&candidate)?, None)?.persist_noclobber(output)?;
+                println!("Staged lane config; no services changed");
+                return Ok(());
+            }
+        }
         let path = env::var_os("VPN_PANEL_SECURE_CONFIG")
             .unwrap_or_else(|| "/etc/vpn-panel/secure.json".into());
         let path = Path::new(&path);
@@ -483,7 +508,7 @@ mod ops {
         let report=match args.as_slice(){
  [cmd,rest @ ..] if cmd=="write:xray-relay-config"&&rest.len()<=2=>write(&cfg,path,Path::new(rest.first().map(String::as_str).unwrap_or("/etc/vpn-panel/xray-relay/config.json")),rest.get(1).map(String::as_str).unwrap_or("ru-combined")).await?,
  [cmd,rest @ ..] if cmd=="migrate:regional-relays"&&(rest.is_empty()||rest==["--dry-run"])=>migrate(path,&cfg,&bytes,&meta,!rest.is_empty()).await?,
- _=>return Err("usage: bp-relays write:xray-relay-config [output [serverId]] | migrate:regional-relays [--dry-run]".into())};
+ _=>return Err("usage: bp-relays write:xray-relay-config [output [serverId]] | migrate:regional-relays [--dry-run] | render:vps-lane INPUT NEW_OUTPUT".into())};
         println!("{}", serde_json::to_string_pretty(&report)?);
         Ok(())
     }

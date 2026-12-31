@@ -32,20 +32,18 @@ const secure: SecureConfig = {
   },
 };
 
-test("smart relay uses the compact RU-only inverse-routing tags", async () => {
+test("smart relay blocks private addresses before forwarding to the exit", async () => {
   const config = await regionalRelayServerConfig(mockPool, secure);
   const routing = config.routing as { rules: Array<Record<string, unknown>> };
-  const rules = routing.rules.filter((rule) => (rule.inboundTag as string[]).includes("smart-de-relay"));
+  const rules = routing.rules.filter((rule) => (rule.inboundTag as string[] | undefined)?.includes("smart-de-relay"));
 
   assert.deepEqual(rules.map((rule) => rule.ip ?? rule.domain ?? rule.network), [
     ["full:speed.cloudflare.com"],
-    ["geoip:private"],
-    ["geosite:ru-inside"],
-    ["geoip:ru"],
     "tcp,udp",
   ]);
   assert.equal(rules[0].balancerTag, "de-auto");
-  assert.equal(rules[4].balancerTag, "de-auto");
+  assert.equal(rules[1].balancerTag, "de-auto");
+  assert.deepEqual(routing.rules[0], { type: "field", ip: ["geoip:private"], outboundTag: "block" });
 });
 
 test("legacy DE relay excludes the stalling XHTTP routes", async () => {
@@ -156,9 +154,7 @@ test("Smart AIVPN changes only Smart terminal paths, preserving Full, FIN, auth,
   for (const tag of ["full-de-relay", "full-us-relay", "fi-helsinki-relay"]) {
     assert.deepEqual(relayRules(config, tag), relayRules(baseline, tag));
   }
-  for (const tag of ["smart-de-relay", "smart-us-relay"]) {
-    assert.deepEqual(relayRules(config, tag).slice(1, 4), relayRules(baseline, tag).slice(1, 4));
-  }
+  assert.deepEqual(config.routing.rules[0], baseline.routing.rules[0]);
   assert.deepEqual(taggedOutbound(config, "to-fi-aivpn"), {
     tag: "to-fi-aivpn", protocol: "socks", settings: { servers: [{ address: "127.0.0.1", port: 21080 }] },
   });
