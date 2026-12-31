@@ -149,7 +149,11 @@ pub fn decide(check: &Check, choice: Choice, evidence: Evidence, now: u64) -> St
     if !evidence.direct {
         return Step::Hold;
     }
-    let can_heal = automatic && evidence.exit == Exit::Other || answers;
+    // Changing the selected server cannot fix a missing local Smart DNS path.
+    // Once the local probe has settled, let the chooser try the next way
+    // instead of returning a pending success for up to HEAL_GRACE_MS.
+    let local_path_failed = check.mode == "smart-dns" && !evidence.path;
+    let can_heal = !local_path_failed && (automatic && evidence.exit == Exit::Other || answers);
     if elapsed < SETTLE_MS || (evidence.engine && can_heal && elapsed < HEAL_GRACE_MS) {
         return Step::Wait;
     }
