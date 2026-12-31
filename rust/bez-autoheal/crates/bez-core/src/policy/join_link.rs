@@ -53,16 +53,24 @@ impl Invitation {
             code: code(rest)?,
         })
     }
-    /// The site names the file of an installer after the invitation:
-    /// `BezVPN-XXXX-XXXX-XXXX-XXXX (1).exe`. Nothing for a renamed file.
-    pub fn from_file_name(origin: &str, path: &str) -> Option<Self> {
+    /// The site names the file of an installer after the invitation and itself:
+    /// `BezVPN-XXXX-XXXX-XXXX-XXXX_vpn.example_ (1).exe`. Nothing for a renamed
+    /// file. One installer is built for every site, so the address in the name
+    /// wins over the one the installer was built with (`built`).
+    pub fn from_file_name(built: &str, path: &str) -> Option<Self> {
         const MARK: &str = "BezVPN-";
         let name = path.rsplit(['/', '\\']).next()?;
         let written = CODE_LETTERS + 3;
         let start = name.find(MARK)? + MARK.len();
+        let code = code(name.get(start..start + written)?)?;
+        let named = name[start + written..]
+            .strip_prefix('_')
+            .and_then(|rest| rest.split_once('_'))
+            .filter(|(host, _)| host.contains('.') && !host.contains(':'))
+            .and_then(|(host, _)| origin(host));
         Some(Self {
-            origin: origin.to_owned(),
-            code: code(name.get(start..start + written)?)?,
+            origin: named.unwrap_or_else(|| built.to_owned()),
+            code,
         })
     }
     pub fn host(&self) -> &str {
@@ -170,6 +178,29 @@ mod tests {
             r"C:\BezVPN-0ABC-DEFG-HJKM-NPQR\setup.exe",
         ] {
             assert_eq!(code(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_an_installer_may_carry_the_site() {
+        let from = |path| Invitation::from_file_name("https://built.example", path);
+        let host = |path| from(path).map(|found| found.origin);
+        for path in [
+            "BezVPN-0ABC-DEFG-HJKM-NPQR_Vpn.Example_.pkg",
+            "BezVPN-0ABC-DEFG-HJKM-NPQR_vpn.example_ (1).exe",
+        ] {
+            assert_eq!(host(path).as_deref(), Some("https://vpn.example"), "{path}");
+        }
+        for path in [
+            "BezVPN-0ABC-DEFG-HJKM-NPQR.pkg",
+            "BezVPN-0ABC-DEFG-HJKM-NPQR_copy_.pkg",
+            "BezVPN-0ABC-DEFG-HJKM-NPQR_a@evil.example_.pkg",
+        ] {
+            assert_eq!(
+                host(path).as_deref(),
+                Some("https://built.example"),
+                "{path}"
+            );
         }
     }
 

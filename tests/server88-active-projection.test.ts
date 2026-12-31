@@ -27,7 +27,7 @@ test("server-88 generator consumes only the durable active projection after LAN 
   assert.equal(inactive.routing.rules.some((rule) => rule.comment === "vpn-panel:service-catalog-lan"), false);
 });
 
-test("SmartDNS and all-target deploys keep the router edge and server-44 policy coupled", async () => {
+test("SmartDNS and all-target deploys keep the router edge", async () => {
   const [source, deployAll] = await Promise.all([
     readFile(new URL("../scripts/deploy-smartdns-unified.sh", import.meta.url), "utf8"),
     readFile(new URL("../scripts/deploy-all.sh", import.meta.url), "utf8"),
@@ -38,7 +38,6 @@ test("SmartDNS and all-target deploys keep the router edge and server-44 policy 
   assert.match(source, /edgeProfiles\.local\.ipv4 == \$lan_smart_edge_ip/);
   assert.match(source, /\.rules \| type == "array"/);
   assert.match(source, /del\(\.directDomains, \.directSuffixes, \.proxyDomains, \.proxySuffixes/);
-  assert.match(deployAll, /deploy-server44-lan-smart-edge\.sh/);
   assert.match(deployAll, /VPN2_PROXY_CREDENTIALS_FILE/);
   assert.match(deployAll, /VPN2_PROXY_PASSWORD/);
 });

@@ -39,11 +39,11 @@ impl Context {
         } else {
             self.cancellation()?;
             let policy = self.hosts_policy()?;
-            let ip = policy
-                .edges
-                .get(target)
-                .ok_or("Unpinned hosts edge")?
-                .to_string();
+            let ip = policy.edges.get(target).ok_or("Unpinned hosts edge")?;
+            if ip.to_string().starts_with("192.0.2.") {
+                return Err("В этой сборке адреса серверов для hosts не заданы".into());
+            }
+            let ip = ip.to_string();
             let resolve = format!("chatgpt.com:443:{ip}");
             let output = try_run_guarded(
                 "/usr/bin/curl",

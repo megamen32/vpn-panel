@@ -81,12 +81,23 @@ class SyncTests(unittest.TestCase):
 
     def test_exits_get_time_to_come_up_after_a_start(self):
         answers={'fi-regional':iter([None,None,40]),'de-regional':iter([None,50,50])}
-        with patch.object(mod,'proxy_delay',side_effect=lambda name:next(answers[name])) as probe:
+        with patch.object(mod,'proxy_delay',side_effect=lambda name,limit:next(answers[name])) as probe:
             WAIT_EXITS(set(answers),pause=0)
         self.assertEqual(probe.call_count,6)
         with patch.object(mod,'proxy_delay',return_value=None) as probe:
             WAIT_EXITS({'fi-regional'},seconds=0,pause=0)
         self.assertEqual(probe.call_count,1)
+
+    def test_waiting_for_exits_keeps_to_its_deadline(self):
+        clock=[0.0]
+        def silent(name,limit):
+            clock[0]+=min(8,limit);return None
+        def sleep(seconds):clock[0]+=seconds
+        with patch.object(mod,'proxy_delay',side_effect=silent), \
+             patch.object(mod.time,'monotonic',lambda:clock[0]), \
+             patch.object(mod.time,'sleep',sleep):
+            WAIT_EXITS({'fi-regional'},seconds=20,pause=2)
+        self.assertEqual(clock[0],18)  # a third round would end at 28
 
     def test_unknown_restart_is_recorded_and_not_replayed(self):
         (ROOT/'.tmp').mkdir(exist_ok=True)

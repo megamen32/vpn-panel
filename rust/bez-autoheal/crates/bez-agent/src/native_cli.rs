@@ -45,7 +45,7 @@ pub(crate) mod group_exits;
 mod healing;
 mod invitation;
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
-pub(crate) use invitation::{HOME_SITE, INVITATION_PROBLEM};
+pub(crate) use invitation::{site, HOME_SITE, INVITATION_PROBLEM};
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod launchctl_state;
 mod log_limits;
