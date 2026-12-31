@@ -1,5 +1,6 @@
 // Synthetic HTTP answers captured once from e98a5657, before retiring Fastify.
 // Only the greeting and unordered neighbours are normalized (see ask and settled).
+// The two native Smart DNS answers also include the intended cross-region failover candidates.
 import { checkCatalog } from "./service-catalog-admin.test.js";
 import test from "node:test";
 import assert from "node:assert/strict";
