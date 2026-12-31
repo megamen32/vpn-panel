@@ -15,6 +15,9 @@ pub struct Options {
     /// Loopback ports where Xray reports its probes and takes orders.
     pub report_port: u16,
     pub order_port: u16,
+    pub site_rules: BTreeMap<String, bool>,
+    /// A SOCKS listener is only emitted when the actual LAN subnet is known.
+    pub telegram_source: Option<String>,
     /// Every server costs memory and a probe, so only a varied part is taken.
     pub servers: usize,
     pub per_address: usize,
@@ -30,6 +33,8 @@ impl Options {
             socks_port: 21808,
             report_port: 21809,
             order_port: 21810,
+            site_rules: BTreeMap::new(),
+            telegram_source: None,
             servers: 10,
             per_address: 2,
             probe_seconds: 20,
@@ -58,7 +63,7 @@ fn address(outbound: &Value) -> Option<&str> {
         .or_else(|| settings["address"].as_str())
 }
 /// Panel tags look like `de-cdn` or `full-us-relay-mobile`.
-fn country(tag: &str) -> &str {
+pub fn country(tag: &str) -> &str {
     let tag = tag.strip_prefix("full-").unwrap_or(tag);
     tag.split('-').next().unwrap_or_default()
 }
@@ -118,8 +123,8 @@ pub fn compose(
             .ok_or("the subscription has no profile with site groups")?,
         single => single,
     };
-    let sites = sites(policy);
-    let groups: BTreeSet<&str> = sites.values().flatten().map(String::as_str).collect();
+    let mut sites = sites(policy);
+    let groups: BTreeSet<String> = sites.values().flatten().cloned().collect();
     if groups.is_empty() {
         return Err("the subscription lists no sites for the VPN".into());
     }
@@ -135,7 +140,7 @@ pub fn compose(
         .iter()
         .map(|group| {
             let countries: BTreeSet<&str> = list(&policy["routing"], "balancers")
-                .filter(|b| b["tag"] == *group)
+                .filter(|b| b["tag"] == group.as_str())
                 .flat_map(|b| list(b, "selector"))
                 .filter_map(Value::as_str)
                 .map(country)
@@ -145,7 +150,10 @@ pub fn compose(
                 .copied()
                 .filter(|t| countries.contains(country(t)))
                 .collect();
-            (*group, if own.is_empty() { tags.clone() } else { own })
+            (
+                group.as_str(),
+                if own.is_empty() { tags.clone() } else { own },
+            )
         })
         .collect();
     let balancers: Vec<Value> = members
@@ -155,6 +163,12 @@ pub fn compose(
         })
         .collect();
 
+    let default_group = groups.iter().next().unwrap().to_owned();
+    for (host, proxy) in &o.site_rules {
+        if let Some(name) = Name::parse(&format!("full:{host}")) {
+            sites.insert(name, proxy.then(|| default_group.clone()));
+        }
+    }
     let through: Vec<String> = sites
         .iter()
         .filter(|(_, group)| group.is_some())
@@ -166,6 +180,16 @@ pub fn compose(
         // DNS of the home network; "no such name" keeps them on it.
         json!({"action":"return","rCode":3,"domain":["full:use-application-dns.net","full:mask.icloud.com","full:mask-h2.icloud.com"]}),
     ];
+    // Explicit, exact user rules must precede inherited DNS suffix rules.
+    for (host, proxy) in &o.site_rules {
+        let domain = [format!("full:{host}")];
+        if *proxy {
+            answers.push(json!({"action":"return","rCode":0,"qType":"28,64,65","domain":domain}));
+            answers.push(json!({"action":"hijack","qType":"1","domain":domain}));
+        } else {
+            answers.push(json!({"action":"direct","domain":domain}));
+        }
+    }
     if !direct.is_empty() {
         answers.push(json!({"action":"direct","domain":direct}));
     }
@@ -200,6 +224,22 @@ pub fn compose(
             .filter(|(_, group)| members.contains_key(group.as_str()))
             .map(|(ip, group)| json!({"inboundTag":["local"],"ip":ip,"balancerTag":group})),
     );
+    if let Some(source) = &o.telegram_source {
+        let telegram_group = ordered(&sites)
+            .into_iter()
+            .find_map(|(name, group)| {
+                if name.covers("telegram.org") {
+                    group
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(&default_group);
+        rules.extend([
+            json!({"inboundTag":["telegram"],"sourceIP":[source],"balancerTag":telegram_group}),
+            json!({"inboundTag":["telegram"],"outboundTag":"deny"}),
+        ]);
+    }
     rules.extend([
         json!({"inboundTag":["edge"],"outboundTag":"deny"}),
         json!({"network":"tcp,udp","outboundTag":"direct"}),
@@ -211,7 +251,7 @@ pub fn compose(
         json!({"tag":"direct","protocol":"freedom"}),
         json!({"tag":"deny","protocol":"blackhole"}),
     ]);
-    let config = json!({
+    let mut config = json!({
         "log":{"loglevel":"error","access":"none"},
         "dns":{"hosts":hosts,"servers":[{"address":o.resolver,"port":53}]},
         "inbounds":[
@@ -233,6 +273,11 @@ pub fn compose(
         "api":{"tag":"order","listen":format!("127.0.0.1:{}", o.order_port),"services":["RoutingService"]},
         "routing":{"domainStrategy":"AsIs","rules":rules,"balancers":balancers},
     });
+    if o.telegram_source.is_some() {
+        config["inbounds"].as_array_mut().unwrap().push(json!({
+            "tag":"telegram","listen":o.lan,"port":21908,"protocol":"socks","settings":{"udp":false}
+        }));
+    }
     let chosen = tags.into_iter().map(str::to_owned).collect();
     Ok(Composed { config, chosen })
 }
@@ -244,5 +289,13 @@ pub fn sample(config: &Value) -> Option<String> {
         .keys()
         .filter_map(|k| Name::parse(k))
         .map(|n| n.host)
-        .find(|h| h.contains('.'))
+        .find(|h| {
+            h.contains('.')
+                && !config["routing"]["rules"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|rule| rule["outboundTag"] == "direct")
+                    .any(|rule| list(rule, "domain").any(|name| name == &format!("full:{h}")))
+        })
 }
