@@ -5,6 +5,7 @@
   "edge_port": 2443,
   "edge_listen_host": "10.77.0.40",
   "edge_ipv4": "203.0.113.1",
+  "lan_dns_peers": ["10.77.0.10", "10.77.0.12", "10.77.0.40", "10.77.0.11"],
   "singbox_internal_port": 24128,
   "require_singbox_config": true,
   "telegram_tproxy_enabled": false,

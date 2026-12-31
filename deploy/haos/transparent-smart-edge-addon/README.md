@@ -1,23 +1,35 @@
 # Transparent Smart Edge add-on
 
-The private VPN Panel repository is the canonical source for the add-on code:
-Go adapters under `smartdns/` and `smartedge/`, `rootfs/`, `Dockerfile`, tests,
-and the shared Rust policy under `rust/bez-autoheal` are edited there.
+The release source is the exact reviewed commit in public `megamen32/vpn-panel`.
+Build `scripts/build-haos-addon-image.sh --save <archive>` on an ARM64 development
+host, then publish the versioned image with `skopeo` using authorized registry
+credentials. Do not run `render-operator.py` on the build context or copy app data
+into it. The public Store repository owns the metadata and compatibility snapshot;
+advance it only after the image is checked and its registry digest is recorded.
 
-The release path is **private canonical source → audited public VPN Panel
-mirror → image publisher**. Private-repository Actions are disabled. The
-enabled workflow in `megamen32/vpn-panel` publishes an image only through an
-explicit manual run on `main` with publication selected. Pull-request and push
-builds validate source without publishing it.
+### Configure before updating
 
-`megamen32/haos-smart-edge-addons` owns HAOS Store metadata and retains a
-matching compatibility source snapshot. It is not a second image publisher.
-Advance its version only after the reviewed image and digest are available.
-Runtime policy and transport credentials remain in private app data.
+In Home Assistant, back up the add-on (including its data and options), then
+prepare and save the target's own options before starting the new version:
+
+- `edge_ipv4`: the synthetic IPv4 answer your LAN routes to the TLS edge.
+  Keep your current working value; `203.0.113.1` is an example.
+- `smartdns_sync_url`: the reachable panel sync URL if the installation uses
+  panel sync. Keep the token in private `/data/config.json`. Standalone installs
+  without a `sync` block can leave the option empty.
+- `lan_dns_peers`: the IP literals of the LAN router, this gateway, its partner
+  resolver and any other serving-pool addresses. Use `[]` only when there are
+  no such peers. Neither upstream may point to a peer or a private IP.
+
+Do not change the router's DNS pool or the transport configuration. On a
+working install, obtain approval before updating. Afterwards check Supervisor
+health and logs, ordinary DNS and UDP/TCP answers for a selected site, HTTPS
+for selected sites and Claude from a LAN client. On failure, restore the prior
+version and its app-data/options backup and repeat the same checks.
 
 This local HAOS add-on runs the existing VPN Panel `smartdns-go` resolver,
 Smart Edge, and a pinned statically linked sing-box `1.13.14` together.
-SmartDNS selects configured domains and synthesizes the router LAN address;
+SmartDNS selects configured domains and synthesizes the configured synthetic address;
 the TCP edge reads TLS SNI and opens an HTTP `CONNECT` tunnel through the
 add-on's loopback-only sing-box listener.
 
@@ -41,8 +53,8 @@ rejects. After a start the route is therefore closed until the first round.
 
 `/data/config.json` is the durable, panel-rendered SmartDNS policy. On first
 boot only, a direct-only safe default is created there. Each start writes
-listener/proxy overrides to `/data/runtime-config.json` without modifying the
-durable policy.
+listener and proxy overrides to `/data/runtime-config.json` and persists the
+target's network settings without replacing its routing rules.
 
 After an atomic policy update, send `SIGHUP` to `smartdns` to reload its routing
 rules without restarting the add-on or interrupting the TLS edge, sing-box, or
@@ -54,11 +66,11 @@ deployment tooling must require that marker before sending the signal.
 The transport is intentionally not bundled: `/data/singbox.json` contains the
 real VLESS leaves plus the `de-regional` and `us-regional` sing-box `urltest`
 groups. Each group probes its members and automatically selects a reachable,
-low-latency transport. To import both complete groups from the server-44
+low-latency transport. To import both complete groups from the upstream gateway
 config without printing credentials:
 
 ```bash
-/usr/bin/prepare-singbox-config.sh /data/server44-source.json de-regional /data/singbox.json 23128 us-regional
+/usr/bin/prepare-singbox-config.sh /data/upstream-source.json de-regional /data/singbox.json 23128 us-regional
 ```
 
 The importer writes mode `0600` and runs `sing-box check` before replacing the

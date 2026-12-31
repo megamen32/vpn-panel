@@ -19,6 +19,8 @@ import subprocess
 import sys
 
 RENDERED = ("deploy/", "infra/", "scripts/", "src/")
+# The public HAOS image reads target topology from Supervisor options.
+PUBLIC_ADDON = "deploy/haos/transparent-smart-edge-addon/"
 # Product code and tests inside those folders keep their neutral values.
 VERBATIM = re.compile(r"\.(go|rs|md)$|(^|/)tests?/|\.test\.")
 NUMERIC = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}|\d{1,3}(?:-\d{1,3}){3}")
@@ -76,7 +78,7 @@ def compile_renderer(table):
 
 
 def is_rendered(name):
-    return name.startswith(RENDERED) and not VERBATIM.search(name)
+    return name.startswith(RENDERED) and not name.startswith(PUBLIC_ADDON) and not VERBATIM.search(name)
 
 
 def tracked_files(source):
