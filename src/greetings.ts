@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
  * inlined by the selector. The kind decides which pool the line belongs to.
  */
 export type GreetingKind =
-  | "monday" | "friday" | "weekend" | "morning" | "day" | "evening" | "night" | "general" | "oleg";
+  | "monday" | "friday" | "weekend" | "morning" | "day" | "evening" | "night" | "general" | "oleg"
+  | `holiday-${string}`;
 
 export type Greeting = {
   /** Russian greeting text. May contain {name} and {weekday}. */

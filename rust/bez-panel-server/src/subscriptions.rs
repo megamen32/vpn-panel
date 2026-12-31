@@ -7,6 +7,8 @@ mod clash;
 pub(super) mod deploy_sing_box;
 #[path = "happ.rs"]
 mod happ;
+#[path = "holiday_greetings.rs"]
+mod holiday_greetings;
 #[path = "server_data.rs"]
 mod server_data;
 #[path = "sing_box.rs"]
@@ -258,49 +260,6 @@ fn routing(base: &str, rules: &[RoutingRule]) -> String {
     let data = json!({"Name":"Relay-managed routing","GlobalProxy":"true","RemoteDNSType":"DoH","RemoteDNSDomain":"https://dns.google/dns-query","RemoteDNSIP":"8.8.8.8","DomesticDNSType":"DoU","DomesticDNSDomain":"77.88.8.8","DomesticDNSIP":"77.88.8.8","Geoipurl":format!("{base}/geo/geoip.dat"),"Geositeurl":format!("{base}/geo/geosite.dat"),"LastUpdated":"","DnsHosts":{"dns.google":"8.8.8.8","cloudflare-dns.com":"1.1.1.1"},"DirectSites":values(true,false),"DirectIp":values(true,true),"ProxySites":values(false,false),"ProxyIp":values(false,true),"BlockSites":[],"BlockIp":[],"DomainStrategy":"IPIfNonMatch","FakeDNS":"false"});
     format!("happ://routing/onadd/{}", STANDARD.encode(data.to_string()))
 }
-fn announce(
-    g: &server_data::Greetings,
-    login: &str,
-    name: &str,
-    day: usize,
-    hour: i32,
-    [theme, shared, special, line]: [f64; 4],
-) -> String {
-    let kind = match day {
-        _ if (login.eq_ignore_ascii_case("oleg") && theme < 0.7) || shared < 0.12 => "oleg",
-        1 if special < 0.4 => "monday",
-        5 if special < 0.4 => "friday",
-        0 | 6 if special < 0.6 => "weekend",
-        0 | 6 => "general",
-        _ => match hour {
-            7..=11 => "morning",
-            12..=16 => "day",
-            17..=21 => "evening",
-            _ => "night",
-        },
-    };
-    let text = g
-        .pools
-        .get(kind)
-        .or_else(|| g.pools.get("general"))
-        .and_then(|v| v.get((line * v.len() as f64) as usize))
-        .map(String::as_str)
-        .unwrap_or("{name}");
-    let name = g.names.get(login).map(String::as_str).unwrap_or(name);
-    let weekday = [
-        "воскресенье",
-        "понедельник",
-        "вторник",
-        "среду",
-        "четверг",
-        "пятницу",
-        "субботу",
-    ][day];
-    format!(
-        "base64:{}",
-        STANDARD.encode(text.replace("{name}", name).replace("{weekday}", weekday))
-    )
-}
 async fn capture(store: &Store, id: i64, h: &HeaderMap) -> Result<(), sqlx::Error> {
     let get = |key: &str| h.get(key).and_then(|v| v.to_str().ok());
     let Some(hwid) = get("hwid")
@@ -442,10 +401,11 @@ async fn text(
         }
         .into_response()
     };
-    let message = announce(
+    let message = holiday_greetings::announce(
         &c.greetings,
         &login,
         &name,
+        now,
         day as usize,
         hour,
         rand::random(),
