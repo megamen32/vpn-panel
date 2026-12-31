@@ -24,8 +24,9 @@ LEGACY_FALLBACK_ENDPOINTS = [
 
 # A verdict is a bounded window of tunnel observations, not one sample. One
 # transient failure must not condemn an endpoint for the life of the row, and
-# one success must not bless it: both are decided by this many hours of history.
-DEFAULT_WINDOW_HOURS = 1
+# one success must not bless it. Two hours retain multiple completed runs
+# when exploration takes about 25 minutes between completions.
+DEFAULT_WINDOW_HOURS = 2
 
 # Every verdict below is produced by driving real traffic through the endpoint
 # and observing the exit IP. A TCP or TLS handshake that never carries traffic
@@ -103,7 +104,8 @@ def expected_endpoint_ids(run: Mapping[str, Any]) -> List[str]:
 
 
 def observation_window(database_url: str, endpoint_ids: List[str], hours: int,
-                       target: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
+                       target: Mapping[str, Any], profile: str,
+                       finished_at: str) -> Dict[str, Dict[str, Any]]:
     """Count recent tunnel verdicts per endpoint from the telemetry history.
 
     Runner errors are not endpoint failures and are excluded from the window,
@@ -113,22 +115,30 @@ def observation_window(database_url: str, endpoint_ids: List[str], hours: int,
     if not endpoint_ids or not database_url or not target.get("id") or not target.get("networkClass"):
         return {}
     sql = """
+with observations as (
+ select distinct on (endpoint_id, run_id) endpoint_id, event_timestamp, payload
+   from vpn_test_events
+  where event_type = 'endpoint_finished'
+    and target_id = :'target' and network_class = :'network' and profile = :'profile'
+    and endpoint_id = any(string_to_array(:'ids', ','))
+    and nullif(payload->>'error', '') is null
+    and event_timestamp between
+        coalesce(nullif(:'finished_at', '')::timestamptz, now()) - (:'hours'::int * interval '1 hour')
+        and coalesce(nullif(:'finished_at', '')::timestamptz, now())
+  order by endpoint_id, run_id, event_timestamp desc, event_id
+)
 select endpoint_id,
        count(*)::int as observations,
        count(*) filter (where coalesce((payload->>'eligible')::boolean, false))::int as passed,
        max(event_timestamp) as last_at
-  from vpn_test_events
- where event_type = 'endpoint_finished'
-   and target_id = :'target' and network_class = :'network'
-   and endpoint_id = any(string_to_array(:'ids', ','))
-   and nullif(payload->>'error', '') is null
-   and event_timestamp >= now() - (:'hours'::int * interval '1 hour')
+  from observations
  group by endpoint_id
 """
     completed = subprocess.run(
         ["psql", database_url, "-At", "-F", "|",
          "-v", f"ids={','.join(endpoint_ids)}", "-v", f"hours={hours}",
-         "-v", f"target={target['id']}", "-v", f"network={target['networkClass']}"],
+         "-v", f"target={target['id']}", "-v", f"network={target['networkClass']}",
+         "-v", f"profile={profile}", "-v", f"finished_at={finished_at}"],
         input=sql, text=True, capture_output=True, check=False,
     )
     if completed.returncode != 0:
@@ -234,6 +244,12 @@ def health_payload(run: Dict[str, Any], window: Mapping[str, Dict[str, Any]] | N
         entry = _unmeasured_result(endpoint_id, window)
         entry["reason"] = reason
         unmeasured.append(entry)
+    for row in results:
+        endpoint = measured[row["endpoint"]]
+        row["last_ok"] = bool(endpoint.get("eligible"))
+        row["observed_at"] = run.get("finishedAt") or row["observed_at"]
+        if endpoint.get("error"):
+            row["error"] = endpoint["error"]
     return {"results": results, "unmeasured": unmeasured}
 
 
@@ -306,7 +322,8 @@ def main() -> int:
         return 3
 
     window = observation_window(os.environ.get("DATABASE_URL", ""), expected_endpoint_ids(run),
-                                health_window_hours(), run.get("target") or {})
+                                health_window_hours(), run.get("target") or {},
+                                run.get("profile") or "health", run.get("finishedAt") or "")
     payload = health_payload(run, window)
     if args.health_output:
         args.health_output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

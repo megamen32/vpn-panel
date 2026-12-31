@@ -23,13 +23,13 @@
       </div>
       <div class="stat-card">
         <div class="stat-label">Endpoints</div>
-        <div class="stat-value blue">{enabled}<span style="font-size:14px;color:var(--text-muted);font-weight:400">/{total}</span></div>
-        <div class="stat-hint">enabled in the catalog — {enabled} of {total} endpoints</div>
+        <div class="stat-value blue">{enabled}</div>
+        <div class="stat-hint">enabled in the catalog</div>
       </div>
       <a class="stat-card stat-card-link" id="admin-health-tile" href="/admin/tests">
         <div class="stat-label">Health</div>
         <div class="stat-value purple">{healthy}<span style="font-size:14px;color:var(--text-muted);font-weight:400"> healthy</span></div>
-        <div class="stat-hint">passed the last check — {healthy} of {checked} checked endpoints ({total} in the catalog)</div>
+        <div class="stat-hint">{healthy} of {enabled} enabled endpoints ready</div>
         <div class="stat-hint stat-hint-link">Open the test center to see the endpoints that failed →</div>
       </a>
       <div class="stat-card">
