@@ -72,3 +72,57 @@ nonsecret init while that prerequisite remains open.
 Optional host BusyBox fixture: `FIRSTBOOT_TEST_BUSYBOX=1 python3 deploy/nanokvm/test_firstboot_enroll.py -v`. The device uses POSIX shell and standard BusyBox-compatible utilities; Python
 is a test dependency only. Actual applet availability and device permissions
 must be checked on the stock image before staging the wrapper.
+
+
+## Vendor stock identity and SSH preflight (candidate only)
+
+Pinned Sipeed source: NanoKVM v1.4.3,
+[3b2ba7c0](https://github.com/sipeed/NanoKVM/tree/3b2ba7c0c1214f44da9d328f90bbdd025fac0413).
+The normal workflow uses POST `/api/auth/login`, an authenticated
+`nano-kvm-token` cookie, then POST `/api/auth/password`. See the exact
+`server/router/auth.go`, `server/middleware/jwt.go`,
+`server/service/auth/{account,password}.go` and `server/utils/encrypt.go`.
+The vendor changes the bcrypt web account and then runs its root password
+operation. A root-password failure deletes the changed web account, which may
+restore the factory account fallback; never report success, retry blindly or
+assume the old password persists. Changing the account file alone is not the
+vendor operation. The vendor encryption uses a public fixed obfuscation key,
+not an authenticated private transport. The local HTTP handler can redirect
+authentication routes when HTTPS is configured (`server/main.go` and
+`server/router/router.go`). Do not enable a client until exact installed
+crypto/transport, authenticated listener and isolated first-boot conditions
+are demonstrated; never disable authentication or TLS to make it work.
+
+The separate read-only `stock-firstboot-guard-lib.sh` candidate can be staged
+as a root-owned regular file mode 0600/0644 alongside the existing enrollment
+library; it is not automatically included in the release build. The fixed
+entrypoint exposes two silent checks (zero means the check passed):
+
+* `firstboot-enroll.sh verify-stock-ssh` requires a protected single global
+  OpenSSH configuration, verified using the installed sshd's syntax and
+  effective-config outputs. No Match/Include rules accepted because one
+  context cannot attest all root login paths. The policy requires publickey
+  authentication, prohibit-password root login, and no password or keyboard
+  interactive authentication. Verify this before the vendor password change,
+  which also rotates the system root password, and after the change. This is
+  file/effective-config preflight only; it does not install keys, change
+  authentication, prove the running daemon uses the file, restart sshd or
+  prove a successful SSH session. Real-device acceptance must test the actual
+  authorized key and reject password/kbd-interactive login after reboot.
+* `firstboot-enroll.sh verify-stock-hostname` compares the protected staged
+  hostname with the exact boot/rootfs files, an actual host alias in
+  `/etc/hosts`, and the running kernel hostname. Stock SetHostname writes the
+  two files without newline and rewrites hosts, but ignores the final
+  runtime hostname command's result after returning success
+  (`server/service/vm/hostname.go`, `server/router/vm.go`).
+
+Both checks refuse rather than guess on missing tools, unexpected files,
+invalid hostnames or incomplete state. They never read the pending password,
+key, subscription, or output contents; neither check establishes successful
+password rotation or permits enrollment. Leave the existing production
+enrollment gate closed until the exact vendor operation, runtime log review,
+artifact and real-device acceptance are complete.
+
+Network-free simulated checks:
+`python3 -B deploy/nanokvm/test_stock_firstboot_guard.py -q`;
+`FIRSTBOOT_TEST_BUSYBOX=1 python3 -B deploy/nanokvm/test_stock_firstboot_guard.py -q`.

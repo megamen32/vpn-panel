@@ -15,6 +15,25 @@ done
 case "$(stat -c '%u:%a:%h' "$lib")" in 0:600:1|0:644:1) ;; *) exit 1;; esac
 . "$lib"
 [ "$#" -eq 1 ] || exit 1
+# Explicit candidate checks only; these do not run vendor auth/password
+# changes or bring up any service. A successful policy check is not proof
+# of the currently running sshd's authentication behavior.
+case "$1" in
+    verify-stock-ssh|verify-stock-hostname)
+        guard=$package/stock-firstboot-guard-lib.sh
+        [ ! -L "$guard" ] && [ -f "$guard" ] || exit 1
+        case "$(stat -c '%u:%a:%h' "$guard")" in 0:600:1|0:644:1) ;; *) exit 1;; esac
+        . "$guard"
+        case "$1" in
+            verify-stock-ssh) verify_stock_ssh_policy /etc/ssh/sshd_config /usr/sbin/sshd 0;;
+            verify-stock-hostname)
+                uid=0
+                protected_dir /etc/bezvpn-enroll || exit 1
+                verify_stock_hostname /etc/bezvpn-enroll/hostname /boot/hostname /etc/hostname /etc/hosts /bin/hostname 0;;
+        esac
+        exit 0
+        ;;
+esac
 # The verified repack is compiled from the existing gateway; its daemon's
 # raw curl/Xray error log contract has not been reviewed for secret redaction.
 # Leave real enrollment disabled until the integrated runtime review closes
