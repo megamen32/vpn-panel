@@ -30,8 +30,7 @@ profiles and edge probe flows continue to work unchanged.
 
 The Go binary is the canonical SmartDNS implementation. The bundled systemd
 unit is the current server-100 rollback runtime; the selected LAN target
-packages this binary with TCP Smart Edge in a HAOS Supervisor add-on. The Node
-implementation under `infra/smart-dns/` is deprecated.
+packages this binary with TCP Smart Edge in a HAOS Supervisor add-on.
 
 ## Scope and DPI limitations
 

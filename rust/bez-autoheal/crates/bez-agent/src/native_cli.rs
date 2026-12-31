@@ -45,7 +45,7 @@ pub(crate) mod group_exits;
 mod healing;
 mod invitation;
 #[cfg_attr(target_os = "macos", allow(unused_imports))]
-pub(crate) use invitation::{HOME_SITE, INVITATION_PROBLEM};
+pub(crate) use invitation::{site, HOME_SITE, INVITATION_PROBLEM};
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod launchctl_state;
 mod log_limits;
@@ -593,7 +593,11 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["connection" | "tray-connection", mode] => connection(&root, mode),
         // Quick setup measures and rolls back by itself.
-        ["connection", mode, "--unverified"] => apply_connection(&root, mode),
+        ["connection", mode, "--unverified"] => {
+            let answer = apply_connection(&root, mode)?;
+            verification::taken(&root, mode);
+            Ok(answer)
+        }
         ["service-smart-dns", service] => {
             smart_dns_on(&root, Some(service))?;
             Ok("BezVPN: Smart DNS applied to network service\n".into())

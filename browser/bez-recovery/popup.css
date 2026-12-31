@@ -22,6 +22,9 @@ h2 { font-size: 15px; margin: 0 0 10px; overflow-wrap: anywhere; }
 #hosts-list .asking { display: block; }
 #hosts-list .asking div { margin-bottom: 8px; }
 #hosts-list .asking button + button { background: none; color: #b3362b; }
+#offer-names { margin: 0; font-weight: 600; overflow-wrap: anywhere; line-height: 1.5; }
+#offer-text { margin: 8px 0 14px; }
+#offer-decline { display: block; margin-top: 8px; padding-left: 0; }
 #hosts-title + .hint { margin-top: 0; }
 #hosts-list { list-style: none; margin: 14px 0 0; padding: 0; max-height: 248px; overflow-y: auto; }
 #hosts-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid #e0e5ef; }
@@ -62,3 +65,6 @@ details .setting { margin-top: 12px; }
   .link { color: #c3b5ff; }
   .plain, #hosts-list button { color: #d8cfff; background: #322c55; }
 }
+
+/* Said to a screen reader, not shown. */
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -3,6 +3,7 @@
 //! `see` takes one packet, `tick` takes the time; both return the next state.
 //! A site is reported after two of its connections stalled while some other
 //! site answered, so a lost Wi-Fi reports nothing.
+use super::doubt::{self, STALLS_WITHIN_MS};
 use super::packets::{Packet, Transport, ACK, FIN, RST, SYN};
 use super::tls::{self, Hello};
 use super::{names, SMART_DNS_PORT};
@@ -17,8 +18,6 @@ const HELLO_MS: u64 = 6_000;
 const PATIENCE_MS: u64 = 2_000;
 /// Somebody must have answered this recently.
 const ALIVE_MS: u64 = 60_000;
-const STALLS_WANTED: usize = 2;
-const STALLS_WITHIN_MS: u64 = 600_000;
 const NAME_LIVES_MS: u64 = 3_600_000;
 const MAX_ATTEMPTS: usize = 2_048;
 const MAX_ADDRESSES: usize = 4_096;
@@ -234,12 +233,8 @@ impl Watch {
             .into_iter()
             .filter(|host| {
                 let seen = self.stalls.entry(host.clone()).or_default();
-                seen.retain(|at| now.saturating_sub(*at) < STALLS_WITHIN_MS);
-                seen.push(now);
-                let enough = seen.len() >= STALLS_WANTED;
-                if enough {
-                    seen.clear();
-                }
+                let (next, enough) = doubt::stalled(now, seen);
+                *seen = next;
                 enough
             })
             .map(|host| Stalled { host, address })

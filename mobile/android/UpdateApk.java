@@ -49,7 +49,7 @@ public final class UpdateApk extends ContentProvider {
             if (incoming == null || !current.packageName.equals(incoming.packageName)
                 || version(incoming) <= version(current))
                 throw new IOException("not a newer BezVPN APK");
-            Files.move(temp.toPath(), staged(context).toPath(), StandardCopyOption.ATOMIC_MOVE);
+            Files.move(temp.toPath(), staged(context).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             return new Intent(Intent.ACTION_VIEW).setDataAndType(APK, TYPE)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (PackageManager.NameNotFoundException error) {

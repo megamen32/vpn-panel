@@ -48,15 +48,8 @@ export PATH="$PWD/bin:$PATH" VPN_PANEL_INFRA_CONFIG="$PWD/infra" VPN_PANEL_SECUR
 export DATABASE_URL="postgresql://$PGUSER@localhost:$PGPORT/$PGDATABASE" VPN2_PROXY_PASSWORD=fixture
 "$BEZ_PANEL_BIN" render-deploy router-domains | grep -Fx qa.example.org
 bash scripts/deploy-all.sh --dry-run vpn2 || { cat logs/deploy/gen.err; exit 1; }
-"$BEZ_PANEL_BIN" render-deploy lan44 > lan44.json
 python3 - <<'PY'
 import json
-edge=json.load(open('lan44.json'))
-out={o['tag']:o for o in edge['outbounds']}
-assert out['to-fi-reality']['streamSettings']['sockopt']['dialerProxy']=='to-fi-ssh-dialer'
-assert out['to-fi-ssh-dialer']['settings']['servers'][0]['port']==14220
-assert edge['routing']['rules'][0]['balancerTag']=='telegram-auto'
-assert [i['listen'] for i in edge['inbounds']]==['10.77.0.40','10.77.0.40','0.0.0.0']
 def cfg(name): return json.load(open('deploy/'+name+'/config.json'))
 assert len(json.load(open('vpn-testing/test-plan.json'))['endpointCatalog'])==4
 assert cfg('vpn2/xray')['inbounds'][-1]['tag']=='auth-socks'

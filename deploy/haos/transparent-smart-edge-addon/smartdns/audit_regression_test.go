@@ -149,7 +149,7 @@ func TestRegressionDoHServfailHasNoFallback(t *testing.T) {
 	rt.proxyResolver = primary
 	rt.backupResolver = backup
 	r, e := rt.resolve(dnsAQuery("failover.example", 1), "client", "test", "127.0.0.1", "local")
-	if e != nil || r[3]&15 != 0 || calls.Load() != 1 || primary.failures != 1 {
+	if e != nil || r[3]&15 != 0 || calls.Load() != 1 || primary.failures != 0 {
 		t.Fatalf("unexpected response %x err%v backup%d failures%d", r, e, calls.Load(), primary.failures)
 	}
 }

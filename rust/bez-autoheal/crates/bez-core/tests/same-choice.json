@@ -1,0 +1,2166 @@
+{
+ "about": "Recorded answer times, anonymized: lanes are letters and times are milliseconds from the first round of the series. [ok, latency_ms]: ok false is a failed probe, a lane missing from a round was not measured. Every series is replayed through the client, the regional planner and the OpenAI planner; each moves exactly in the rounds named by moves and keeps its route in all others.",
+ "series": [
+  {
+   "name": "gateway kept-address group: one three-times round, then calm",
+   "sticky": true,
+   "start": "a",
+   "rounds": [
+    {
+     "at": 0,
+     "lanes": {
+      "a": [
+       true,
+       797
+      ],
+      "b": [
+       true,
+       1209
+      ],
+      "c": [
+       true,
+       1955
+      ],
+      "d": [
+       true,
+       2166
+      ],
+      "e": [
+       true,
+       1371
+      ],
+      "f": [
+       true,
+       1852
+      ]
+     }
+    },
+    {
+     "at": 70407,
+     "lanes": {
+      "a": [
+       true,
+       862
+      ],
+      "b": [
+       true,
+       1368
+      ],
+      "c": [
+       true,
+       1605
+      ],
+      "d": [
+       true,
+       1600
+      ],
+      "e": [
+       true,
+       581
+      ],
+      "f": [
+       true,
+       1802
+      ]
+     }
+    },
+    {
+     "at": 138960,
+     "lanes": {
+      "a": [
+       true,
+       472
+      ],
+      "b": [
+       true,
+       784
+      ],
+      "c": [
+       true,
+       1568
+      ],
+      "d": [
+       true,
+       1598
+      ],
+      "e": [
+       true,
+       906
+      ],
+      "f": [
+       true,
+       1721
+      ]
+     }
+    },
+    {
+     "at": 207491,
+     "lanes": {
+      "a": [
+       true,
+       781
+      ],
+      "b": [
+       true,
+       1413
+      ],
+      "c": [
+       true,
+       2792
+      ],
+      "d": [
+       true,
+       2444
+      ],
+      "e": [
+       true,
+       877
+      ],
+      "f": [
+       true,
+       2912
+      ]
+     }
+    },
+    {
+     "at": 280711,
+     "lanes": {
+      "a": [
+       true,
+       1172
+      ],
+      "b": [
+       true,
+       1252
+      ],
+      "c": [
+       true,
+       1755
+      ],
+      "d": [
+       true,
+       1987
+      ],
+      "e": [
+       true,
+       766
+      ],
+      "f": [
+       true,
+       2460
+      ]
+     }
+    },
+    {
+     "at": 350637,
+     "lanes": {
+      "a": [
+       true,
+       3235
+      ],
+      "b": [
+       true,
+       968
+      ],
+      "c": [
+       true,
+       1327
+      ],
+      "d": [
+       true,
+       1577
+      ],
+      "e": [
+       true,
+       651
+      ],
+      "f": [
+       true,
+       1505
+      ]
+     }
+    },
+    {
+     "at": 420723,
+     "lanes": {
+      "a": [
+       true,
+       793
+      ],
+      "b": [
+       true,
+       1739
+      ],
+      "c": [
+       true,
+       1610
+      ],
+      "d": [
+       true,
+       1426
+      ],
+      "e": [
+       true,
+       898
+      ],
+      "f": [
+       true,
+       2003
+      ]
+     }
+    },
+    {
+     "at": 491927,
+     "lanes": {
+      "a": [
+       true,
+       644
+      ],
+      "b": [
+       true,
+       975
+      ],
+      "c": [
+       true,
+       2016
+      ],
+      "d": [
+       true,
+       1719
+      ],
+      "e": [
+       true,
+       1277
+      ],
+      "f": [
+       true,
+       1926
+      ]
+     }
+    },
+    {
+     "at": 561556,
+     "lanes": {
+      "a": [
+       true,
+       974
+      ],
+      "b": [
+       true,
+       1225
+      ],
+      "c": [
+       true,
+       2183
+      ],
+      "d": [
+       true,
+       2013
+      ],
+      "e": [
+       true,
+       1471
+      ],
+      "f": [
+       true,
+       1938
+      ]
+     }
+    },
+    {
+     "at": 629999,
+     "lanes": {
+      "a": [
+       true,
+       754
+      ],
+      "b": [
+       true,
+       1069
+      ],
+      "c": [
+       true,
+       1501
+      ],
+      "d": [
+       true,
+       1705
+      ],
+      "e": [
+       true,
+       851
+      ],
+      "f": [
+       true,
+       1437
+      ]
+     }
+    },
+    {
+     "at": 704470,
+     "lanes": {
+      "a": [
+       true,
+       947
+      ],
+      "b": [
+       true,
+       1016
+      ],
+      "c": [
+       true,
+       1840
+      ],
+      "d": [
+       true,
+       1504
+      ],
+      "e": [
+       true,
+       833
+      ],
+      "f": [
+       true,
+       1839
+      ]
+     }
+    },
+    {
+     "at": 773290,
+     "lanes": {
+      "a": [
+       true,
+       1017
+      ],
+      "b": [
+       true,
+       1309
+      ],
+      "c": [
+       true,
+       1480
+      ],
+      "d": [
+       true,
+       1659
+      ],
+      "e": [
+       true,
+       888
+      ],
+      "f": [
+       true,
+       1549
+      ]
+     }
+    },
+    {
+     "at": 844950,
+     "lanes": {
+      "a": [
+       true,
+       671
+      ],
+      "b": [
+       true,
+       1157
+      ],
+      "c": [
+       true,
+       2350
+      ],
+      "d": [
+       true,
+       2066
+      ],
+      "e": [
+       true,
+       916
+      ],
+      "f": [
+       true,
+       1954
+      ]
+     }
+    },
+    {
+     "at": 915183,
+     "lanes": {
+      "a": [
+       true,
+       842
+      ],
+      "b": [
+       true,
+       1293
+      ],
+      "c": [
+       true,
+       1675
+      ],
+      "d": [
+       true,
+       1508
+      ],
+      "e": [
+       true,
+       647
+      ],
+      "f": [
+       true,
+       1677
+      ]
+     }
+    },
+    {
+     "at": 984808,
+     "lanes": {
+      "a": [
+       true,
+       1220
+      ],
+      "b": [
+       true,
+       1728
+      ],
+      "c": [
+       true,
+       2071
+      ],
+      "d": [
+       true,
+       2077
+      ],
+      "e": [
+       true,
+       684
+      ],
+      "f": [
+       true,
+       2011
+      ]
+     }
+    },
+    {
+     "at": 1059986,
+     "lanes": {
+      "a": [
+       true,
+       593
+      ],
+      "b": [
+       true,
+       997
+      ],
+      "c": [
+       true,
+       1920
+      ],
+      "d": [
+       true,
+       2560
+      ],
+      "e": [
+       true,
+       1384
+      ],
+      "f": [
+       true,
+       2033
+      ]
+     }
+    },
+    {
+     "at": 1131912,
+     "lanes": {
+      "a": [
+       true,
+       956
+      ],
+      "b": [
+       true,
+       1156
+      ],
+      "c": [
+       false,
+       null
+      ],
+      "d": [
+       false,
+       null
+      ],
+      "e": [
+       true,
+       2617
+      ],
+      "f": [
+       true,
+       4882
+      ]
+     }
+    },
+    {
+     "at": 1210076,
+     "lanes": {
+      "a": [
+       true,
+       843
+      ],
+      "b": [
+       true,
+       943
+      ],
+      "c": [
+       true,
+       4854
+      ],
+      "d": [
+       true,
+       4525
+      ],
+      "e": [
+       true,
+       1530
+      ],
+      "f": [
+       true,
+       5679
+      ]
+     }
+    },
+    {
+     "at": 1282300,
+     "lanes": {
+      "a": [
+       true,
+       647
+      ],
+      "b": [
+       true,
+       1137
+      ],
+      "c": [
+       true,
+       1768
+      ],
+      "d": [
+       true,
+       2064
+      ],
+      "e": [
+       true,
+       1015
+      ],
+      "f": [
+       true,
+       1785
+      ]
+     }
+    }
+   ],
+   "moves": [],
+   "moves_as_ordinary": [
+    [
+     5,
+     "e"
+    ],
+    [
+     8,
+     "a"
+    ],
+    [
+     14,
+     "e"
+    ],
+    [
+     16,
+     "a"
+    ]
+   ],
+   "why": "One round in which another lane answers three times faster is noise: nobody moves."
+  },
+  {
+   "name": "client kept-address group: two single three-times rounds",
+   "sticky": true,
+   "start": "a",
+   "rounds": [
+    {
+     "at": 0,
+     "lanes": {
+      "a": [
+       true,
+       647
+      ],
+      "b": [
+       true,
+       738
+      ],
+      "c": [
+       true,
+       726
+      ],
+      "d": [
+       true,
+       725
+      ],
+      "e": [
+       true,
+       706
+      ]
+     }
+    },
+    {
+     "at": 302541,
+     "lanes": {
+      "a": [
+       true,
+       639
+      ],
+      "b": [
+       true,
+       819
+      ],
+      "e": [
+       true,
+       572
+      ],
+      "f": [
+       true,
+       1305
+      ],
+      "g": [
+       true,
+       1317
+      ]
+     }
+    },
+    {
+     "at": 626833,
+     "lanes": {
+      "a": [
+       true,
+       2034
+      ],
+      "c": [
+       true,
+       1061
+      ],
+      "e": [
+       true,
+       605
+      ],
+      "h": [
+       true,
+       2679
+      ],
+      "i": [
+       true,
+       2616
+      ]
+     }
+    },
+    {
+     "at": 906011,
+     "lanes": {
+      "a": [
+       true,
+       607
+      ],
+      "b": [
+       true,
+       686
+      ],
+      "d": [
+       true,
+       592
+      ],
+      "e": [
+       true,
+       649
+      ],
+      "j": [
+       true,
+       1089
+      ]
+     }
+    },
+    {
+     "at": 1213463,
+     "lanes": {
+      "a": [
+       true,
+       684
+      ],
+      "b": [
+       true,
+       1047
+      ],
+      "c": [
+       true,
+       3493
+      ],
+      "d": [
+       true,
+       554
+      ],
+      "e": [
+       true,
+       1435
+      ]
+     }
+    },
+    {
+     "at": 1515403,
+     "lanes": {
+      "a": [
+       true,
+       534
+      ],
+      "b": [
+       true,
+       605
+      ],
+      "d": [
+       true,
+       574
+      ],
+      "e": [
+       true,
+       549
+      ],
+      "j": [
+       true,
+       1880
+      ]
+     }
+    },
+    {
+     "at": 1821887,
+     "lanes": {
+      "a": [
+       true,
+       590
+      ],
+      "c": [
+       true,
+       748
+      ],
+      "d": [
+       true,
+       808
+      ],
+      "f": [
+       true,
+       2675
+      ],
+      "h": [
+       true,
+       1504
+      ]
+     }
+    },
+    {
+     "at": 2118406,
+     "lanes": {
+      "a": [
+       true,
+       513
+      ],
+      "b": [
+       true,
+       1387
+      ],
+      "c": [
+       true,
+       1025
+      ],
+      "d": [
+       true,
+       553
+      ],
+      "f": [
+       true,
+       1609
+      ]
+     }
+    },
+    {
+     "at": 2430836,
+     "lanes": {
+      "a": [
+       true,
+       637
+      ],
+      "d": [
+       true,
+       555
+      ],
+      "e": [
+       true,
+       1032
+      ],
+      "g": [
+       true,
+       1433
+      ],
+      "i": [
+       true,
+       1358
+      ]
+     }
+    },
+    {
+     "at": 2736343,
+     "lanes": {
+      "a": [
+       true,
+       538
+      ],
+      "b": [
+       true,
+       591
+      ],
+      "e": [
+       true,
+       551
+      ],
+      "g": [
+       true,
+       1560
+      ],
+      "h": [
+       true,
+       1381
+      ]
+     }
+    },
+    {
+     "at": 3043991,
+     "lanes": {
+      "a": [
+       true,
+       532
+      ],
+      "b": [
+       true,
+       615
+      ],
+      "d": [
+       true,
+       532
+      ],
+      "g": [
+       true,
+       1315
+      ],
+      "h": [
+       true,
+       1321
+      ]
+     }
+    },
+    {
+     "at": 3336502,
+     "lanes": {
+      "a": [
+       true,
+       1994
+      ],
+      "d": [
+       true,
+       667
+      ],
+      "e": [
+       true,
+       620
+      ],
+      "g": [
+       true,
+       1898
+      ],
+      "j": [
+       true,
+       1244
+      ]
+     }
+    },
+    {
+     "at": 3651040,
+     "lanes": {
+      "a": [
+       true,
+       684
+      ],
+      "b": [
+       true,
+       987
+      ],
+      "c": [
+       true,
+       1115
+      ],
+      "d": [
+       true,
+       624
+      ],
+      "j": [
+       true,
+       911
+      ]
+     }
+    }
+   ],
+   "moves": [],
+   "moves_as_ordinary": [],
+   "why": "Two isolated three-times rounds, each followed by a normal one: nobody moves."
+  },
+  {
+   "name": "client ordinary group: the same faster lane twice in a row",
+   "sticky": false,
+   "start": "a",
+   "rounds": [
+    {
+     "at": 0,
+     "lanes": {
+      "a": [
+       true,
+       664
+      ],
+      "b": [
+       true,
+       612
+      ],
+      "c": [
+       true,
+       995
+      ],
+      "d": [
+       true,
+       2159
+      ],
+      "e": [
+       true,
+       1292
+      ]
+     }
+    },
+    {
+     "at": 302541,
+     "lanes": {
+      "a": [
+       true,
+       803
+      ],
+      "b": [
+       true,
+       587
+      ],
+      "d": [
+       true,
+       1873
+      ],
+      "e": [
+       true,
+       564
+      ],
+      "f": [
+       true,
+       2393
+      ]
+     }
+    },
+    {
+     "at": 626833,
+     "lanes": {
+      "a": [
+       true,
+       655
+      ],
+      "e": [
+       true,
+       1553
+      ],
+      "g": [
+       true,
+       4160
+      ],
+      "h": [
+       true,
+       1125
+      ],
+      "i": [
+       true,
+       3144
+      ]
+     }
+    },
+    {
+     "at": 906011,
+     "lanes": {
+      "a": [
+       true,
+       1424
+      ],
+      "b": [
+       true,
+       590
+      ],
+      "e": [
+       true,
+       803
+      ],
+      "h": [
+       true,
+       1405
+      ],
+      "j": [
+       true,
+       990
+      ]
+     }
+    },
+    {
+     "at": 1213463,
+     "lanes": {
+      "a": [
+       true,
+       712
+      ],
+      "b": [
+       true,
+       557
+      ],
+      "c": [
+       true,
+       510
+      ],
+      "e": [
+       true,
+       539
+      ],
+      "h": [
+       true,
+       3764
+      ]
+     }
+    },
+    {
+     "at": 1515403,
+     "lanes": {
+      "a": [
+       true,
+       579
+      ],
+      "b": [
+       true,
+       1396
+      ],
+      "c": [
+       true,
+       541
+      ],
+      "e": [
+       true,
+       483
+      ],
+      "j": [
+       true,
+       888
+      ]
+     }
+    },
+    {
+     "at": 1821887,
+     "lanes": {
+      "a": [
+       true,
+       663
+      ],
+      "c": [
+       true,
+       748
+      ],
+      "d": [
+       true,
+       2338
+      ],
+      "g": [
+       true,
+       1927
+      ],
+      "h": [
+       true,
+       976
+      ]
+     }
+    },
+    {
+     "at": 2118406,
+     "lanes": {
+      "a": [
+       true,
+       937
+      ],
+      "b": [
+       true,
+       547
+      ],
+      "c": [
+       true,
+       970
+      ],
+      "d": [
+       true,
+       2870
+      ],
+      "j": [
+       true,
+       827
+      ]
+     }
+    },
+    {
+     "at": 2430836,
+     "lanes": {
+      "a": [
+       true,
+       526
+      ],
+      "c": [
+       true,
+       616
+      ],
+      "e": [
+       true,
+       564
+      ],
+      "f": [
+       true,
+       1672
+      ],
+      "i": [
+       true,
+       1637
+      ]
+     }
+    },
+    {
+     "at": 2736343,
+     "lanes": {
+      "a": [
+       true,
+       559
+      ],
+      "c": [
+       true,
+       503
+      ],
+      "e": [
+       true,
+       661
+      ],
+      "f": [
+       true,
+       1684
+      ],
+      "g": [
+       true,
+       1988
+      ]
+     }
+    },
+    {
+     "at": 3043991,
+     "lanes": {
+      "a": [
+       true,
+       840
+      ],
+      "b": [
+       true,
+       472
+      ],
+      "c": [
+       true,
+       557
+      ],
+      "f": [
+       true,
+       2251
+      ],
+      "g": [
+       true,
+       1550
+      ]
+     }
+    },
+    {
+     "at": 3336502,
+     "lanes": {
+      "a": [
+       true,
+       491
+      ],
+      "c": [
+       true,
+       1474
+      ],
+      "e": [
+       true,
+       663
+      ],
+      "f": [
+       true,
+       1850
+      ],
+      "j": [
+       true,
+       857
+      ]
+     }
+    },
+    {
+     "at": 3651040,
+     "lanes": {
+      "a": [
+       true,
+       1048
+      ],
+      "b": [
+       true,
+       551
+      ],
+      "e": [
+       true,
+       518
+      ],
+      "h": [
+       true,
+       1139
+      ],
+      "j": [
+       true,
+       901
+      ]
+     }
+    },
+    {
+     "at": 3942430,
+     "lanes": {
+      "a": [
+       true,
+       1043
+      ],
+      "b": [
+       true,
+       510
+      ],
+      "c": [
+       true,
+       700
+      ],
+      "e": [
+       true,
+       795
+      ],
+      "j": [
+       true,
+       967
+      ]
+     }
+    },
+    {
+     "at": 4244087,
+     "lanes": {
+      "a": [
+       true,
+       484
+      ],
+      "b": [
+       true,
+       489
+      ],
+      "c": [
+       true,
+       890
+      ],
+      "e": [
+       true,
+       699
+      ],
+      "j": [
+       true,
+       1736
+      ]
+     }
+    },
+    {
+     "at": 4550334,
+     "lanes": {
+      "a": [
+       true,
+       527
+      ],
+      "b": [
+       true,
+       532
+      ],
+      "e": [
+       true,
+       979
+      ],
+      "h": [
+       true,
+       1060
+      ],
+      "j": [
+       true,
+       1547
+      ]
+     }
+    },
+    {
+     "at": 4847333,
+     "lanes": {
+      "a": [
+       true,
+       776
+      ],
+      "b": [
+       true,
+       683
+      ],
+      "c": [
+       true,
+       952
+      ],
+      "f": [
+       true,
+       965
+      ],
+      "h": [
+       true,
+       846
+      ]
+     }
+    },
+    {
+     "at": 5150007,
+     "lanes": {
+      "a": [
+       true,
+       531
+      ],
+      "b": [
+       true,
+       610
+      ],
+      "d": [
+       true,
+       1899
+      ],
+      "f": [
+       true,
+       2337
+      ],
+      "j": [
+       true,
+       1500
+      ]
+     }
+    },
+    {
+     "at": 5451704,
+     "lanes": {
+      "a": [
+       true,
+       763
+      ],
+      "c": [
+       true,
+       504
+      ],
+      "e": [
+       true,
+       613
+      ],
+      "f": [
+       true,
+       2055
+      ],
+      "g": [
+       true,
+       1703
+      ]
+     }
+    },
+    {
+     "at": 5750170,
+     "lanes": {
+      "a": [
+       true,
+       506
+      ],
+      "b": [
+       true,
+       517
+      ],
+      "d": [
+       true,
+       1707
+      ],
+      "e": [
+       true,
+       723
+      ],
+      "f": [
+       true,
+       1720
+      ]
+     }
+    },
+    {
+     "at": 6053915,
+     "lanes": {
+      "a": [
+       true,
+       626
+      ],
+      "b": [
+       true,
+       526
+      ],
+      "c": [
+       true,
+       529
+      ],
+      "e": [
+       true,
+       1106
+      ],
+      "j": [
+       true,
+       892
+      ]
+     }
+    },
+    {
+     "at": 6353745,
+     "lanes": {
+      "a": [
+       true,
+       491
+      ],
+      "b": [
+       true,
+       525
+      ],
+      "c": [
+       true,
+       524
+      ],
+      "e": [
+       true,
+       559
+      ],
+      "j": [
+       true,
+       1689
+      ]
+     }
+    },
+    {
+     "at": 6660900,
+     "lanes": {
+      "a": [
+       true,
+       505
+      ],
+      "b": [
+       true,
+       656
+      ],
+      "c": [
+       true,
+       610
+      ],
+      "e": [
+       true,
+       651
+      ],
+      "j": [
+       true,
+       1473
+      ]
+     }
+    },
+    {
+     "at": 6967746,
+     "lanes": {
+      "a": [
+       true,
+       489
+      ],
+      "b": [
+       true,
+       557
+      ],
+      "c": [
+       true,
+       520
+      ],
+      "e": [
+       true,
+       1575
+      ],
+      "j": [
+       true,
+       1020
+      ]
+     }
+    },
+    {
+     "at": 7277031,
+     "lanes": {
+      "a": [
+       true,
+       478
+      ],
+      "b": [
+       true,
+       499
+      ],
+      "c": [
+       true,
+       618
+      ],
+      "h": [
+       true,
+       862
+      ],
+      "i": [
+       true,
+       1603
+      ]
+     }
+    },
+    {
+     "at": 7575851,
+     "lanes": {
+      "a": [
+       true,
+       511
+      ],
+      "b": [
+       true,
+       568
+      ],
+      "c": [
+       true,
+       499
+      ],
+      "d": [
+       true,
+       1884
+      ],
+      "e": [
+       true,
+       476
+      ]
+     }
+    },
+    {
+     "at": 7884167,
+     "lanes": {
+      "a": [
+       true,
+       523
+      ],
+      "b": [
+       true,
+       545
+      ],
+      "c": [
+       true,
+       541
+      ],
+      "d": [
+       true,
+       1559
+      ],
+      "f": [
+       true,
+       2300
+      ]
+     }
+    },
+    {
+     "at": 8179831,
+     "lanes": {
+      "a": [
+       true,
+       522
+      ],
+      "b": [
+       true,
+       897
+      ],
+      "c": [
+       true,
+       534
+      ],
+      "d": [
+       true,
+       1707
+      ],
+      "g": [
+       true,
+       1904
+      ]
+     }
+    },
+    {
+     "at": 8479660,
+     "lanes": {
+      "a": [
+       true,
+       1019
+      ],
+      "b": [
+       true,
+       512
+      ],
+      "c": [
+       true,
+       944
+      ],
+      "f": [
+       true,
+       1743
+      ],
+      "g": [
+       true,
+       1715
+      ]
+     }
+    },
+    {
+     "at": 8786240,
+     "lanes": {
+      "a": [
+       true,
+       906
+      ],
+      "b": [
+       true,
+       507
+      ],
+      "c": [
+       true,
+       544
+      ],
+      "e": [
+       true,
+       894
+      ],
+      "i": [
+       true,
+       1730
+      ]
+     }
+    },
+    {
+     "at": 9091991,
+     "lanes": {
+      "a": [
+       true,
+       499
+      ],
+      "b": [
+       true,
+       605
+      ],
+      "c": [
+       true,
+       509
+      ],
+      "e": [
+       true,
+       544
+      ],
+      "j": [
+       true,
+       1508
+      ]
+     }
+    },
+    {
+     "at": 9398118,
+     "lanes": {
+      "a": [
+       true,
+       615
+      ],
+      "b": [
+       true,
+       518
+      ],
+      "c": [
+       true,
+       696
+      ],
+      "h": [
+       true,
+       894
+      ],
+      "j": [
+       true,
+       1764
+      ]
+     }
+    },
+    {
+     "at": 9693712,
+     "lanes": {
+      "a": [
+       true,
+       1468
+      ],
+      "b": [
+       true,
+       684
+      ],
+      "c": [
+       true,
+       554
+      ],
+      "e": [
+       true,
+       516
+      ],
+      "j": [
+       true,
+       978
+      ]
+     }
+    },
+    {
+     "at": 10007868,
+     "lanes": {
+      "a": [
+       true,
+       632
+      ],
+      "b": [
+       true,
+       531
+      ],
+      "e": [
+       true,
+       623
+      ],
+      "h": [
+       true,
+       868
+      ],
+      "j": [
+       true,
+       1557
+      ]
+     }
+    },
+    {
+     "at": 10308369,
+     "lanes": {
+      "b": [
+       true,
+       716
+      ],
+      "c": [
+       true,
+       1342
+      ],
+      "d": [
+       true,
+       1957
+      ],
+      "h": [
+       true,
+       848
+      ],
+      "i": [
+       true,
+       1760
+      ]
+     }
+    },
+    {
+     "at": 10609167,
+     "lanes": {
+      "a": [
+       true,
+       1546
+      ],
+      "b": [
+       true,
+       533
+      ],
+      "c": [
+       true,
+       985
+      ],
+      "g": [
+       true,
+       1758
+      ],
+      "i": [
+       true,
+       1904
+      ]
+     }
+    },
+    {
+     "at": 10910618,
+     "lanes": {
+      "b": [
+       true,
+       521
+      ],
+      "c": [
+       true,
+       1389
+      ],
+      "e": [
+       true,
+       539
+      ],
+      "f": [
+       true,
+       1776
+      ],
+      "i": [
+       true,
+       1840
+      ]
+     }
+    }
+   ],
+   "moves": [
+    [
+     29,
+     "b"
+    ]
+   ],
+   "moves_as_kept": [],
+   "why": "An ordinary group moves for a fifth after the same gain in two rounds in a row, then keeps the new lane. The OpenAI group keeps its address, so it does not follow a fifth."
+  },
+  {
+   "name": "client kept-address group without a route",
+   "sticky": true,
+   "start": null,
+   "rounds": [
+    {
+     "at": 0,
+     "lanes": {
+      "a": [
+       true,
+       2261
+      ],
+      "b": [
+       true,
+       1631
+      ],
+      "c": [
+       true,
+       1923
+      ]
+     }
+    },
+    {
+     "at": 312218,
+     "lanes": {
+      "a": [
+       true,
+       1278
+      ],
+      "b": [
+       true,
+       2020
+      ],
+      "c": [
+       true,
+       1557
+      ]
+     }
+    },
+    {
+     "at": 618617,
+     "lanes": {
+      "a": [
+       true,
+       2174
+      ],
+      "c": [
+       true,
+       1623
+      ]
+     }
+    },
+    {
+     "at": 1215747,
+     "lanes": {
+      "a": [
+       true,
+       1420
+      ],
+      "b": [
+       true,
+       1291
+      ],
+      "c": [
+       true,
+       1351
+      ]
+     }
+    }
+   ],
+   "moves": [
+    [
+     0,
+     "b"
+    ]
+   ],
+   "moves_as_ordinary": [
+    [
+     0,
+     "b"
+    ]
+   ],
+   "why": "The first route is the fastest at once; a somewhat faster lane and a round without a measurement of the route in use change nothing."
+  },
+  {
+   "name": "made up, ordinary group: the gain, a round without it, the gain again",
+   "sticky": false,
+   "start": "a",
+   "rounds": [
+    {
+     "at": 0,
+     "lanes": {
+      "a": [
+       true,
+       1000
+      ],
+      "b": [
+       true,
+       400
+      ]
+     }
+    },
+    {
+     "at": 61000,
+     "lanes": {
+      "a": [
+       true,
+       400
+      ],
+      "b": [
+       true,
+       390
+      ]
+     }
+    },
+    {
+     "at": 122000,
+     "lanes": {
+      "a": [
+       true,
+       1000
+      ],
+      "b": [
+       true,
+       400
+      ]
+     }
+    },
+    {
+     "at": 183000,
+     "lanes": {
+      "a": [
+       true,
+       1000
+      ],
+      "b": [
+       true,
+       400
+      ]
+     }
+    },
+    {
+     "at": 244000,
+     "lanes": {
+      "a": [
+       true,
+       1000
+      ],
+      "b": [
+       true,
+       400
+      ]
+     }
+    }
+   ],
+   "moves": [
+    [
+     3,
+     "b"
+    ]
+   ],
+   "moves_as_kept": [],
+   "why": "The two rounds must follow each other: a round without the gain starts the count anew, everywhere."
+  },
+  {
+   "name": "made up, kept-address group: forty percent is not enough, three times twice is",
+   "sticky": true,
+   "start": "a",
+   "rounds": [
+    {
+     "at": 0,
+     "lanes": {
+      "a": [
+       true,
+       2000
+      ],
+      "b": [
+       true,
+       1200
+      ]
+     }
+    },
+    {
+     "at": 61000,
+     "lanes": {
+      "a": [
+       true,
+       2000
+      ],
+      "b": [
+       true,
+       1200
+      ]
+     }
+    },
+    {
+     "at": 122000,
+     "lanes": {
+      "a": [
+       true,
+       3000
+      ],
+      "b": [
+       true,
+       900
+      ]
+     }
+    },
+    {
+     "at": 183000,
+     "lanes": {
+      "a": [
+       true,
+       3000
+      ],
+      "b": [
+       true,
+       900
+      ]
+     }
+    },
+    {
+     "at": 244000,
+     "lanes": {
+      "a": [
+       true,
+       3000
+      ],
+      "b": [
+       true,
+       900
+      ]
+     }
+    }
+   ],
+   "moves": [
+    [
+     3,
+     "b"
+    ]
+   ],
+   "moves_as_ordinary": [
+    [
+     1,
+     "b"
+    ]
+   ],
+   "why": "A lane forty percent faster never gets the address; three times faster in two rounds in a row does, and the new lane is then kept the same way."
+  },
+  {
+   "name": "made up, kept-address group: the gain, a quarter of an hour, the gain again",
+   "sticky": true,
+   "start": "a",
+   "rounds": [
+    {
+     "at": 0,
+     "lanes": {
+      "a": [
+       true,
+       1000
+      ],
+      "b": [
+       true,
+       300
+      ]
+     }
+    },
+    {
+     "at": 900000,
+     "lanes": {
+      "a": [
+       true,
+       1000
+      ],
+      "b": [
+       true,
+       300
+      ]
+     }
+    },
+    {
+     "at": 961000,
+     "lanes": {
+      "a": [
+       true,
+       1000
+      ],
+      "b": [
+       true,
+       300
+      ]
+     }
+    }
+   ],
+   "moves": [
+    [
+     2,
+     "b"
+    ]
+   ],
+   "moves_as_ordinary": [
+    [
+     2,
+     "b"
+    ]
+   ],
+   "why": "Two rounds in a row means within ten minutes of each other, as on the client: after a longer pause the count starts anew."
+  }
+ ]
+}

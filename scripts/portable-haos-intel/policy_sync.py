@@ -98,12 +98,13 @@ def preserve_portable_groups(source,current):
     return source
 
 
-def proxy_delay(region):
-    """Milliseconds to the first answer through this exit, None if none came."""
-    params=urllib.parse.urlencode({'url':PROBE,'timeout':'10000'})
+def proxy_delay(region,limit=12):
+    """Milliseconds to the first answer through this exit, None if none came.
+    limit is how long the caller can wait, in seconds."""
+    params=urllib.parse.urlencode({'url':PROBE,'timeout':str(int(min(10,limit)*1000))})
     url=API+'/proxies/'+urllib.parse.quote(region,safe='')+'/delay?'+params
     try:
-        with urllib.request.urlopen(url,timeout=12) as response:
+        with urllib.request.urlopen(url,timeout=min(12,limit+1)) as response:
             delay=json.load(response).get('delay')
         return delay if isinstance(delay,(int,float)) and delay>0 else None
     except (OSError,ValueError):
@@ -140,6 +141,24 @@ def measure(probe,names):
     names=sorted(names)
     with ThreadPoolExecutor(max_workers=max(1,len(names))) as pool:
         return dict(zip(names,pool.map(probe,names)))
+
+
+def first_exits(groups):
+    """The exits that serve while they can, without the reserves. Pure."""
+    return {name for selector,names in groups.items() if selector in SELECTORS
+            for name in names if name in SELECTORS[selector][0]}
+
+
+def wait_exits(names,seconds=20,pause=2):
+    """Until every exit answers. Right after a start the first connections are
+    often refused; judged by those, a selector would go to its slow reserve."""
+    until=time.monotonic()+seconds
+    while True:
+        # A round started near the deadline must not add a whole probe to it.
+        left=max(1,until-time.monotonic())
+        if all(measure(lambda name:proxy_delay(name,left),names).values()):return
+        if time.monotonic()+pause>=until:return
+        time.sleep(pause)
 
 
 def choose_exits(groups):
@@ -254,6 +273,7 @@ def sync_once():
                     restart()
                     if groups:
                         wait_selector_ready()
+                        wait_exits(first_exits(groups))
                         chosen=choose_exits(groups)
                         use_exits(chosen)
                     if not proxy_ready():raise RuntimeError('POST_RESTART_CANARY_FAILED')

@@ -1,3 +1,6 @@
+// REMOVE_AFTER(2027-03-30): the Windows client of 1.4 in PowerShell, with the
+// windows-*.ts files it is made of. The client in Rust replaces it. First drop the
+// import check of it in scripts/bez-release-lib.mjs.
 import { BEZ_DASHBOARD_HTML } from "./bez-web-ui.js";
 import { BEZ_PAC_TEMPLATE } from "./bez-pac.js";
 import { BEZ_CLIENT_VERSION } from "./bez-version.js";
