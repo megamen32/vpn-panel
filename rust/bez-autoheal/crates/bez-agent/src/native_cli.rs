@@ -33,6 +33,7 @@ mod configuration;
 mod direct_watch;
 #[cfg(target_os = "macos")]
 pub(crate) use direct_watch::run as watch_direct_sites;
+mod configured;
 mod egress;
 mod first_choice;
 #[cfg(not(any(target_os = "macos", target_os = "android")))]
@@ -380,6 +381,19 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
     let root = state_dir()?;
     let mut parts: Vec<&str> = args.iter().map(String::as_str).collect();
     parts.truncate(without_json(&parts));
+    if parts.as_slice() == ["connection", "configured", "--plan"] {
+        if !guard() {
+            return Err("support_consent_expired".into());
+        }
+        return Ok(format!(
+            "{}\n",
+            serde_json::to_string(&configured::load(&root)?)?
+        ));
+    }
+    let configured_activation = matches!(
+        parts.as_slice(),
+        ["connection" | "tray-connection", "configured"]
+    );
     let mutating = !only_reads(&parts);
     let cleanup = matches!(
         parts.as_slice(),
@@ -414,6 +428,10 @@ pub fn execute_guarded(args: &[String], guard: impl FnOnce() -> bool) -> Result<
         } else {
             configuration::recover_heal_transaction(&root, true)?;
         }
+    }
+    if configured_activation {
+        configured::verify_installed_policy(&root)?;
+        parts[1] = configured::activation_mode(&configured::load(&root)?)?;
     }
     progress::tracked(&root, &parts, || dispatch(&root, &parts))
 }

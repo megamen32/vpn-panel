@@ -8,7 +8,7 @@
     "start": "\"${BEZ_PANEL_BIN:-/usr/local/lib/vpn-panel/bez-panel-server}\" \"${BEZ_PANEL_ASSET_DIR:-/etc/vpn-panel/xray-geo-ru}\" \"${PORT:-30139}\" \"${VPN_PANEL_PUBLIC_BASE_URL:-https://vpn.example.com}\"",
     "migrate": "\"${BEZ_DATA_BIN:-/usr/local/lib/vpn-panel/bp-data}\" migrate",
     "import:xray": "\"${BEZ_DATA_BIN:-/usr/local/lib/vpn-panel/bp-data}\" import:xray",
-    "test": "tsx --test --test-concurrency=4 tests/*.test.ts",
+    "test": "tsx --test --test-concurrency=4 tests/*.test.ts tests/desktop-installer-workspace.test.mjs",
     "write:xray-relay-config": "\"${BEZ_RELAYS_BIN:-/usr/local/lib/vpn-panel/bp-relays}\" write:xray-relay-config",
     "validate:xray": "tsx src/cli/validate-xray-routing.ts",
     "validate:compact-geo": "bash scripts/deploy-compact-xray-geo.sh --dry-run",

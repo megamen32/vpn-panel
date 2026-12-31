@@ -51,6 +51,15 @@ impl Resolver {
             .map_err(|e| e.to_string())?;
         let rules =
             serde_json::from_value(config["dns"]["rules"].take()).map_err(|e| e.to_string())?;
+        Self::from_lowered(rules, snapshot)
+    }
+
+    pub fn from_rules(input: &Value, snapshot: &str) -> Result<Self, String> {
+        let (rules, _) = super::config::compile_rules(input).map_err(|e| e.to_string())?;
+        Self::from_lowered(rules, snapshot)
+    }
+
+    fn from_lowered(rules: Vec<Value>, snapshot: &str) -> Result<Self, String> {
         let names: Vec<String> = serde_json::from_str(snapshot).map_err(|e| e.to_string())?;
         let slots: HashMap<_, _> = names
             .iter()

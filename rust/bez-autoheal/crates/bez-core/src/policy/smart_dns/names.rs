@@ -2,8 +2,8 @@
 pub const PROTECTED_PROXY_SUFFIXES: &[&str] = &["ua", "hailuo.ai"];
 
 pub(super) const SMART_DNS_LOCAL: &str = "127.0.0.1";
-pub(super) const SMART_DNS_SITE_IP: &str = "203.0.113.1";
-pub(super) const SMART_DNS_VIRTUAL_NET: &str = "198.18.0.0/15";
+pub(crate) const SMART_DNS_SITE_IP: &str = "203.0.113.1";
+pub(crate) const SMART_DNS_VIRTUAL_NET: &str = "198.18.0.0/15";
 pub(super) const SMART_DNS_UPSTREAM_IP: &str = "1.1.1.1";
 pub(super) const SMART_DNS_UPSTREAM_HOST: &str = "cloudflare-dns.com";
 pub(super) const SMART_DNS_MACOS_PORT: u16 = 28_153;

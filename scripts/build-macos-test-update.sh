@@ -8,20 +8,22 @@ source=$(cd "$(dirname "$0")/.." && pwd)
 platform=$1
 case $platform in macos-arm64) target=aarch64-apple-darwin ;; macos-x64) target=x86_64-apple-darwin ;; *) exit 64 ;; esac
 mkdir "$2"; out=$(cd "$2" && pwd)
+work=$(mktemp -d)
+old_source=
+cleanup() {
+  if [[ -n $old_source ]]; then git -C "$source" worktree remove --force "$old_source" || true; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
 commit=$(git -C "$source" rev-parse HEAD) next=$(printf '2%.0s' {1..40})
 cd "$source/rust/bez-autoheal"
-cargo build --locked --quiet -p bez-release --bin bez-release-sign --target-dir "$out/tools"
-sign=$out/sign; cp "$out/tools/debug/bez-release-sign" "$sign"
+cargo build --locked --quiet -p bez-release --bin bez-release-sign --target-dir "$work/tools"
+sign=$out/sign; cp "$work/tools/debug/bez-release-sign" "$sign"
 key=$("$sign" key "$out/release.key"); "$sign" key "$out/stranger.key" >/dev/null
 export BEZ_TEST_RELEASE_KEY=$key
-node "$source/scripts/build-desktop-installers.mjs" --platform "$platform" --out "$out/packages" --commit "$commit"
-runtime=$(find "$out/packages" -type f -path '*/payload/Library/Application Support/BezVPN/runtime/sing-box' -print -quit)
-if [[ -z "$runtime" ]]; then
-  printf 'macOS package did not stage sing-box for %s under %s\n' "$platform" "$out/packages" >&2
-  exit 1
-fi
-work=${runtime%%/payload/*}
-runtime=${runtime%/sing-box}
+node "$source/scripts/build-desktop-installers.mjs" --platform "$platform" --out "$work/packages" --commit "$commit"
+mv "$work"/packages/*/*.pkg "$out/old.pkg"
+bash "$source/scripts/export-macos-installer-runtime.sh" "$out/old.pkg" "$work/old-runtime"
 printf '%s\n' "$platform" > "$out/platform"
 
 # REMOVE_AFTER(2027-06-30): exercise the updater that shipped with 1.5.2.
@@ -31,13 +33,12 @@ if [[ ${3:-} == 1.5.2 ]]; then
   earlier=$(git -C "$source" rev-parse v1.5.2^{commit})
   old_source=$out/source-1.5
   git -C "$source" worktree add --quiet --detach "$old_source" "$earlier"
-  trap 'git -C "$source" worktree remove --force "$old_source"' EXIT
   (cd "$old_source" && npm ci && npm run build)
   node "$old_source/scripts/build-desktop-installers.mjs" --platform "$platform" --out "$out/packages-1.5" --commit "$earlier"
   cp "$out"/packages-1.5/1.5.2/*.pkg "$out/old.pkg"
   mkdir "$out/new"
   for name in bezvpn bezvpn-tray bezvpn-engine bezvpn-dns xray geoip.dat geosite.dat sing-box bezvpn-setup; do
-    cp "$runtime/$name" "$out/new/"
+    if [[ -f $work/old-runtime/$name ]]; then cp "$work/old-runtime/$name" "$out/new/"; elif [[ $name != sing-box ]]; then exit 1; fi
   done
   printf '%s\n' "$earlier" > "$out/commit"
   printf '%s\n' "$commit" > "$out/next-commit"
@@ -46,13 +47,14 @@ if [[ ${3:-} == 1.5.2 ]]; then
   exit 0
 fi
 
-cp "$out"/packages/*/*.pkg "$out/old.pkg"
 MACOSX_DEPLOYMENT_TARGET=12.0 BEZ_RELEASE_VERSION=99.0.0 BEZ_SOURCE_COMMIT=$next \
   cargo build --locked --quiet --release -p bez-agent --target "$target" --target-dir "$work/cargo"
 mkdir "$out/new"
-for name in xray geoip.dat geosite.dat sing-box bezvpn-setup; do
-  cp "$runtime/$name" "$out/new/"
+for name in xray geoip.dat geosite.dat bezvpn-setup; do
+  cp "$work/old-runtime/$name" "$out/new/"
 done
+# Some macOS packages include the optional tunnel binary.
+if [[ -f $work/old-runtime/sing-box ]]; then cp "$work/old-runtime/sing-box" "$out/new/"; fi
 for name in bezvpn bezvpn-tray bezvpn-engine bezvpn-dns; do cp "$work/cargo/$target/release/$name" "$out/new/"; done
 # The system part of the new version is another one too.
 echo "# the next version" >> "$out/new/bezvpn-setup"

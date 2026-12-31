@@ -243,3 +243,21 @@ fn a_state_of_the_former_planner_still_loads() {
         assert!(saved.get(former).is_none(), "{former} is written again");
     }
 }
+
+#[test]
+fn live_slow_burst_overrides_a_good_history_only_with_a_fresh_fast_reserve() {
+    let mut r = request();
+    let first = plan(&r).unwrap();
+    assert_eq!(first.action, OpenAiAction::Hold);
+    again(&mut r, first, MINUTE);
+    r.candidates[0].latency_ms = Some(12_500);
+    r.candidates[1].latency_ms = Some(2_700);
+    let p = plan(&r).unwrap();
+    assert_eq!(p.target.as_deref(), Some("reserve"));
+    assert_eq!(p.reason, "active_slow_verified_fast_reserve");
+    r.candidates[1].latency_ms = Some(3_001);
+    assert_eq!(plan(&r).unwrap().action, OpenAiAction::Hold);
+    r.candidates[1].latency_ms = Some(2_700);
+    r.candidates[1].checked_at_ms = Some(r.now_ms - MAX_AGE_MS - 1);
+    assert_eq!(plan(&r).unwrap().action, OpenAiAction::Hold);
+}

@@ -20,7 +20,7 @@ fn main() {
         let output = output.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "expected infrastructure-plan --json or engine-version --json",
+                "expected infrastructure-plan --json, xray-readback --json or engine-version --json",
             )
         })?;
         io::stdout().lock().write_all(output.as_bytes())?;

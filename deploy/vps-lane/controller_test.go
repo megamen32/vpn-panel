@@ -220,19 +220,58 @@ func TestActualCoreSelectorCASAndPostEffectReadback(t *testing.T) {
 }
 
 func TestStrictXrayReadback(t *testing.T) {
+	binary := plannerBinary(t)
 	good := "- Selecting Override:\n  1 relay\n- Selects:\n  1 direct\n"
-	got, err := parseBalancerInfo([]byte(good))
+	got, err := readBalancerInfo("fixture-current", binary, []byte(good))
 	if err != nil || got.Override != "relay" || *got.current() != "relay" {
 		t.Fatalf("%+v %v", got, err)
 	}
-	empty, err := parseBalancerInfo([]byte("- Selecting Override:\n1\n- Selects:\n1 direct\n"))
+	empty, err := readBalancerInfo("fixture-current", binary, []byte("- Selecting Override:\n1\n- Selects:\n1 direct\n"))
 	if err != nil || empty.Override != "" || *empty.current() != "direct" {
 		t.Fatalf("%+v %v", empty, err)
 	}
 	for _, text := range []string{"", good + "noise", good + "- Selects:\n1 other\n", "- Selecting Override:\n1 relay\n", strings.Replace(good, "1 relay", "1 relay extra", 1)} {
-		if _, err = parseBalancerInfo([]byte(text)); err == nil {
+		if _, err = readBalancerInfo("fixture-current", binary, []byte(text)); err == nil {
 			t.Fatalf("accepted malformed readback: %q", text)
 		}
+	}
+}
+
+func TestReadbackLegacyModeIsExplicitAndManagedModeFailsClosed(t *testing.T) {
+	good := []byte("- Selecting Override:\n1 direct\n- Selects:\n1 relay\n")
+	missing := filepath.Join(t.TempDir(), "missing-planner")
+	got, err := readBalancerInfo(legacyInstallerSourceRevision, missing, good)
+	if err != nil || got != (selectorSnapshot{Override: "direct", Strategy: "relay"}) {
+		t.Fatalf("legacy installer lost readback parity: %+v %v", got, err)
+	}
+	if _, err := readBalancerInfo(legacyInstallerSourceRevision, missing, []byte("malformed")); err == nil {
+		t.Fatal("legacy mode accepted malformed readback")
+	}
+	cases := []struct {
+		name, planner string
+		input         []byte
+	}{
+		{name: "missing planner must not use legacy parser", planner: missing, input: good},
+		{name: "actual parser rejects malformed readback", planner: plannerBinary(t), input: []byte("malformed")},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.io.readSelector = func() (selectorSnapshot, error) {
+				return readBalancerInfo("fixture-current", test.planner, test.input)
+			}
+			f.io.load = func() (json.RawMessage, error) {
+				t.Fatal("state was loaded after readback failure")
+				return nil, nil
+			}
+			f.io.save = func(json.RawMessage) error {
+				t.Fatal("state was written after readback failure")
+				return nil
+			}
+			if _, err := tick(f); err == nil || f.writes != 0 {
+				t.Fatalf("unsafe readback failure: effects=%d %v", f.writes, err)
+			}
+		})
 	}
 }
 

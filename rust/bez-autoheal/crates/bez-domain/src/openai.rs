@@ -442,6 +442,8 @@ fn effect_plan(
     )
 }
 
+const LIVE_SERVICE_SLOW_MS: u32 = 3_000;
+
 pub fn plan(request: &OpenAiPlanRequest) -> Result<OpenAiPlan, OpenAiPlanError> {
     validate(request)?;
     let now = request.now_ms as f64 / 1000.0;
@@ -614,6 +616,17 @@ pub fn plan(request: &OpenAiPlanRequest) -> Result<OpenAiPlan, OpenAiPlanError> 
             Some((_, false)) => {
                 selected = Some(best.id.clone());
                 reason = "active_failed_verified_reserve";
+            }
+            Some((current, true))
+                if current
+                    .latency_ms
+                    .zip(best.latency_ms)
+                    .is_some_and(|(active, reserve)| {
+                        active > LIVE_SERVICE_SLOW_MS && reserve <= LIVE_SERVICE_SLOW_MS
+                    }) =>
+            {
+                selected = Some(best.id.clone());
+                reason = "active_slow_verified_fast_reserve";
             }
             Some((current, true)) => {
                 // This group keeps its address, as on the client.

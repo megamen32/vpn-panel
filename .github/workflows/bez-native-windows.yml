@@ -15,6 +15,12 @@ on:
       - "tests/fixtures/windows-native-readiness.ps1"
       - "tests/fixtures/windows-native-search-identity.ps1"
       - "tests/windows-native-readiness.test.ts"
+      - "tests/fixtures/windows-powershell51-environment.ps1"
+      - "tests/smart-dns-acceptance.test.mjs"
+      - "tests/fixtures/*smart-dns*.mjs"
+      - "tests/fixtures/windows-smart-dns-snapshot.ps1"
+      - "tests/windows-native-worker.test.ts"
+      - "scripts/stage-windows-native-worker.mjs"
       - "src/bez-version.ts"
       - "src/windows-*.ts"
       - "src/bez-native-runtime.ts"
@@ -251,6 +257,26 @@ jobs:
           cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-agent --bin bezvpn-tray hint::tests -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath $hintLog
           if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           if(-not (Select-String -LiteralPath $hintLog -Pattern 'test result: ok\. 3 passed' -Quiet)){throw 'Native tray hint regressions did not execute'}
+      - name: Verify native PowerShell 5.1 module isolation
+        run: |
+          $receipt=& ./tests/fixtures/windows-powershell51-environment.ps1 -Root $env:GITHUB_WORKSPACE -Scratch $env:RUNNER_TEMP
+          $receipt | Set-Content -LiteralPath (Join-Path $env:BEZ_CI_OUT 'powershell51-environment.json') -Encoding utf8
+          $proof=$receipt | ConvertFrom-Json
+          if(-not $proof.passed -or -not $proof.nativeWindowsPowerShell51AclChecked){throw 'Native PowerShell 5.1 module isolation and ACL roundtrip did not execute'}
+      - name: Verify Smart DNS acceptance receipt fixtures without changing the runner network
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null; $parseErrors=$null
+          $null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE 'tests/fixtures/windows-smart-dns-snapshot.ps1'),[ref]$tokens,[ref]$parseErrors)
+          if($parseErrors.Count){throw ($parseErrors | Out-String)}
+          node --test tests/smart-dns-acceptance.test.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:BEZ_CI_OUT 'smart-dns-receipt-fixtures.log')
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+      - name: Test offline Windows native worker candidates
+        run: |
+          cargo test --locked --target $env:BEZ_RUST_TARGET --manifest-path rust/bez-autoheal/Cargo.toml -p bez-core --test windows_native_worker
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          node --import tsx --test tests/windows-native-worker.test.ts
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
       - name: Exercise Windows NRPT apply and restore
         env:
           BEZ_WINDOWS_NRPT_ACCEPTANCE: "1"
@@ -352,6 +378,7 @@ jobs:
             ${{ runner.temp }}/bez-native-artifacts/*-build.json
             ${{ runner.temp }}/bez-native-artifacts/*.log
             ${{ runner.temp }}/bez-native-artifacts/native-registration.json
+            ${{ runner.temp }}/bez-native-artifacts/powershell51-environment.json
             ${{ runner.temp }}/bez-native-artifacts/desktop-fixture.json*
             ${{ runner.temp }}/bez-native-artifacts/smoke/**
             ${{ runner.temp }}/bez-native-artifacts/update/**

@@ -11,6 +11,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 if(-not $IsWindows){throw 'This smoke test requires real Windows'}
+. (Join-Path $PSScriptRoot 'fixtures/windows-powershell51-environment.ps1')
 $Utf8=[Text.UTF8Encoding]::new($false)
 $Lf=[string][char]10
 # The two places of the machine where the network of this smoke shows.
@@ -46,6 +47,7 @@ function Invoke-Bounded(
 ) {
  $start=[Diagnostics.ProcessStartInfo]::new()
  $start.FileName=$File
+ Set-BezWindowsPowerShell51Environment $start
  $start.UseShellExecute=$false
  $start.CreateNoWindow=$true
  $start.RedirectStandardInput=$true
@@ -142,7 +144,7 @@ $report=[ordered]@{
  runtimeVerified=$false;allFourExecutablesRan=$false;installerPassed=$false;settingsPreserved=$false
  tamperedPayloadRejected=$false;runtimeRecoveryPassed=$false;nativeWebPassed=$false;traySnapshotPassed=$false
  trayRegistered=$false;visibleTrayManuallyVerified=$false;updaterDisabled=$false;tailscaleSmartStatusPassed=$false
- realTransportPassed=$false;systemProxyPassed=$false;transport=$null;nsis=$null
+ realTransportPassed=$false;systemProxyPassed=$false;nativeCandidateRefusalPassed=$false;transport=$null;nsis=$null
  networkAndStartupUnchanged=$false;ownedProcessesStopped=$false;limitations=@();passed=$false
 }
 $initialNetwork=$null
@@ -186,6 +188,18 @@ try {
  $launched=(Invoke-Bounded -File $launcher -Arguments @('runtime','identity','--json')).Stdout|ConvertFrom-Json
  Assert-True ($launched.sourceCommit -ceq $ExpectedCommit) 'Stable Windows launcher did not resolve the installed runtime'
  $report.installerPassed=$true
+
+ # Only the new candidate command is refused; normal Windows connection modes are unchanged.
+ $beforeCandidate=Get-NetworkFingerprint
+ foreach($mode in @('smart-dns','full-tun')){
+  $request=Invoke-Bounded -File $launcher -Arguments @('windows-native-worker',$mode) -AllowFailure
+  Assert-True ($request.Code -ne 0 -and $request.Stderr.Contains('staging-only candidate') -and $request.Stderr.Contains('network settings unchanged')) ('Installed launcher did not refuse native candidate: '+$mode)
+ }
+ $badCandidate=Invoke-Bounded -File $launcher -Arguments @('windows-native-worker','smart-dns','--worker','unexpected.exe') -AllowFailure
+ Assert-True ($badCandidate.Code -ne 0 -and $badCandidate.Stderr.Contains('Usage:') -and $badCandidate.Stderr.Contains('network settings unchanged')) 'Installed launcher accepted a caller-supplied worker'
+ Assert-Settings $beforeCandidate (Get-NetworkFingerprint)
+ Assert-True (-not (Test-Path -LiteralPath (Join-Path $app 'runtime-jobs\xray-supervisor.json'))) 'Refused candidate unexpectedly started the VPN engine'
+ $report.nativeCandidateRefusalPassed=$true
 
  $settings=[ordered]@{
   'state'=('mode=smart'+$Lf);'endpoint'=('auto-maxspeed'+$Lf);'proxy-mode'=('mode=socks'+$Lf)

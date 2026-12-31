@@ -144,6 +144,7 @@ pub enum VpnRoute {
 pub type RouteScope = DnsScope;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SmartDnsRule {
     pub id: String,
     pub text: String,
@@ -184,6 +185,8 @@ impl From<serde_json::Error> for SmartDnsCompilerError {
 }
 
 mod config;
+mod listener;
+pub use listener::*;
 pub mod native;
 mod voice;
 pub use config::*;
@@ -697,6 +700,31 @@ fn vpn_route(target: Option<RouteTarget>) -> VpnRoute {
     }
 }
 
+fn public_dns_route(
+    rules: &[SmartDnsRule],
+    host: &str,
+    external_rule: Option<&SmartDnsRule>,
+) -> ResolvedRoute {
+    if let Some(rule) = external_rule {
+        return resolved_route(rule.through.first().copied());
+    }
+    // Preserve the public-only fallback for OpenAI LAN rows.
+    let mut matching = rules.iter().filter(|rule| {
+        (rule.conditions.contains(&DnsScope::InternalDns)
+            || rule.conditions.contains(&DnsScope::ExternalDns))
+            && matches(rule, host)
+    });
+    if matching
+        .next()
+        .is_some_and(|rule| rule.id.starts_with("openai-us:"))
+        && matching.all(|rule| rule.id.starts_with("openai-us:"))
+    {
+        ResolvedRoute::Proxy
+    } else {
+        ResolvedRoute::Direct
+    }
+}
+
 pub fn plan_smart_dns_route(
     input: &str,
     policy: &SmartDnsPolicy,
@@ -705,29 +733,8 @@ pub fn plan_smart_dns_route(
     let internal_rule = best_matching_rule(&policy.rules, &host, DnsScope::InternalDns);
     let external_rule = best_matching_rule(&policy.rules, &host, DnsScope::ExternalDns);
     let vpn_rule = best_matching_rule(&policy.rules, &host, DnsScope::Vpn);
-    let matching_dns_rules = policy
-        .rules
-        .iter()
-        .filter(|rule| {
-            (rule.conditions.contains(&DnsScope::InternalDns)
-                || rule.conditions.contains(&DnsScope::ExternalDns))
-                && matches(rule, &host)
-        })
-        .collect::<Vec<_>>();
     let local_route = resolved_route(internal_rule.and_then(|rule| rule.through.first().copied()));
-    let public_route = external_rule
-        .map(|rule| resolved_route(rule.through.first().copied()))
-        .unwrap_or_else(|| {
-            if matching_dns_rules
-                .iter()
-                .all(|rule| rule.id.starts_with("openai-us:"))
-                && !matching_dns_rules.is_empty()
-            {
-                ResolvedRoute::Proxy
-            } else {
-                ResolvedRoute::Direct
-            }
-        });
+    let public_route = public_route(&policy.rules, &host, external_rule);
     let public_edge_profile = (public_route == ResolvedRoute::Proxy).then(|| {
         if external_rule.and_then(|rule| rule.through.first()) == Some(&RouteTarget::Vusa) {
             PublicEdgeProfile::Vusa

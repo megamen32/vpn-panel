@@ -48,3 +48,19 @@ bounded TCP/TLS/HTTP probes через локальные Xray SOCKS-входы.
 остаётся границей для существующего scheduler-а. На переходном этапе macOS
 Bez Python сохраняет свой route owner, а server-100 Xray route может работать
 через Rust adapter с двухфазным commit и rollback.
+
+### Smart DNS listener policy boundary
+
+`bez_core::policy::smart_dns::ListenerPolicy` is the shared admission and
+matching boundary for future listener adapters, not a DNS resolver or a rollout.
+An adapter assigns listener ownership separately from the rule scope. Omitted
+scope defaults to `local`; only a client-owned standalone listener bound to
+`127.0.0.1` or `::1` may opt in to `desktop`. Desktop matches the supervisor's
+reviewed `externalDns` rows and sends unmatched names direct. It does not get
+public edge behavior or credentials. The caller still owns policy approval,
+exclusive listener binding, and answer/transport handling.
+
+Desktop takes its policy only at startup: it cannot enable gateway sync,
+consume live or restored gateway sync snapshots, or participate in policy-only
+reloads (including desktop-to-desktop). Restart to use a new reviewed snapshot.
+Existing listener wiring and deployments are unchanged.
