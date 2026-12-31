@@ -66,10 +66,8 @@ fn a_kept_route_moves_after_two_rounds_of_a_three_times_faster_lane() {
     let mut r = request();
     r.candidates[1].latency_ms = Some(50);
     let first = plan(&r).unwrap();
-    assert_eq!(
-        (first.action, first.reason),
-        (OpenAiAction::Hold, "improvement_awaits_next_round")
-    );
+    assert_eq!(first.action, OpenAiAction::Hold);
+    assert_eq!(first.reason, "improvement_awaits_next_round");
     assert_eq!(
         first.state.better.as_ref().map(|better| better.rounds),
         Some(1)
@@ -89,10 +87,8 @@ fn a_somewhat_faster_lane_never_moves_a_kept_route() {
     let mut r = request();
     r.candidates[1].latency_ms = Some(400);
     let first = plan(&r).unwrap();
-    assert_eq!(
-        (first.action, first.reason),
-        (OpenAiAction::Hold, "healthy_active_kept")
-    );
+    assert_eq!(first.action, OpenAiAction::Hold);
+    assert_eq!(first.reason, "healthy_active_kept");
     again(&mut r, first, MINUTE);
     let second = plan(&r).unwrap();
     assert_eq!(second.action, OpenAiAction::Hold);
@@ -120,7 +116,7 @@ fn a_round_without_a_route_in_use_takes_the_fastest_lane_at_once() {
     r.candidates[1].latency_ms = Some(100);
     let p = plan(&r).unwrap();
     assert_eq!(
-        (p.action, p.target.as_deref(), p.reason),
+        (p.action, p.target.as_deref(), p.reason.as_str()),
         (
             OpenAiAction::Select,
             Some("reserve"),
@@ -131,7 +127,7 @@ fn a_round_without_a_route_in_use_takes_the_fastest_lane_at_once() {
     blocked.current = Some(BLOCK.to_owned());
     let p = plan(&blocked).unwrap();
     assert_eq!(
-        (p.target.as_deref(), p.reason),
+        (p.target.as_deref(), p.reason.as_str()),
         (Some("current"), "initial_verified_selection")
     );
 }

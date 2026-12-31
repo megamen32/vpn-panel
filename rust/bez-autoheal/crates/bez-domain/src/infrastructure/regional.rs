@@ -324,11 +324,7 @@ fn decide(
                 "no_admitted_country_traffic_blocked",
             ),
             _ if current.is_some() && current == blocked => hold("still_no_admitted_country"),
-            // A round in which nothing answered compared nothing: the vote stays.
-            _ if all_failed => Verdict {
-                better: state.better.clone(),
-                ..hold("all_routes_unavailable_preserve_selection")
-            },
+            _ if all_failed => hold("all_routes_unavailable_preserve_selection"),
             _ => hold("no_verified_candidate"),
         };
     };

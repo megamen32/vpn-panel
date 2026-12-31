@@ -631,9 +631,8 @@ pub fn plan(request: &OpenAiPlanRequest) -> Result<OpenAiPlan, OpenAiPlanError> 
                         });
                 if worth {
                     // A count kept for another route in use says nothing.
-                    let carried = previous
-                        .better
-                        .filter(|_| previous.active.as_deref() == active);
+                    let same_route = previous.active.as_deref() == active;
+                    let carried = previous.better.filter(|_| same_route);
                     let seen = seen_better(carried.as_ref(), &best.id, request.now_ms);
                     if seen.rounds >= ROUNDS_IN_A_ROW {
                         selected = Some(best.id.clone());

@@ -194,14 +194,15 @@ fn regional(series: &Series, sticky: bool) -> Vec<Move> {
 }
 
 /// The OpenAI planner of the gateway. It keeps its address, whatever the
-/// series says. After every move the caller reports what the selector shows.
+/// series says. After every move the caller reports at once what the selector
+/// shows, in the same round, as the adapter on the gateway does.
 fn openai(series: &Series) -> Vec<Move> {
     let mut current = series.start.clone();
-    let (mut state, mut effect) = (None, None);
+    let mut state = None;
     let mut moves = Vec::new();
     for (index, round) in series.rounds.iter().enumerate() {
         let now_ms = round_time(round);
-        let candidates = series
+        let candidates: Vec<OpenAiCandidate> = series
             .lanes()
             .into_iter()
             .map(|id| {
@@ -217,38 +218,46 @@ fn openai(series: &Series) -> Vec<Move> {
                 }
             })
             .collect();
-        let plan = openai_plan(&OpenAiPlanRequest {
-            family: OpenAiFamily::OpenAiRoute,
-            schema_version: 1,
-            now_ms,
-            context: "same-choice".into(),
-            current: current.clone(),
-            candidates,
-            topology_valid: true,
-            state,
-            effect_result: effect.take(),
-        })
-        .unwrap();
-        assert_ne!(
-            plan.action,
-            OpenAiAction::Rollback,
-            "{}: round {index} wants a rollback",
-            series.name
-        );
-        state = Some(plan.state);
+        let ask = |current: &Option<String>, state, effect_result| {
+            openai_plan(&OpenAiPlanRequest {
+                family: OpenAiFamily::OpenAiRoute,
+                schema_version: 1,
+                now_ms,
+                context: "same-choice".into(),
+                current: current.clone(),
+                candidates: candidates.clone(),
+                topology_valid: true,
+                state,
+                effect_result,
+            })
+            .unwrap()
+        };
+        let mut plan = ask(&current, state, None);
         if plan.action == OpenAiAction::Select {
             let target = plan.target.clone().expect("a select names its target");
             moves.push((index, target.clone()));
             current = Some(target.clone());
-            effect = Some(OpenAiEffectResult {
-                target,
-                actual: current.clone(),
-                generation_matches: true,
-                ok: Some(true),
-                confirmed: false,
-                checked_at_ms: Some(now_ms),
-            });
+            let readback = ask(
+                &current,
+                Some(plan.state),
+                Some(OpenAiEffectResult {
+                    target,
+                    actual: current.clone(),
+                    generation_matches: true,
+                    ok: Some(true),
+                    confirmed: false,
+                    checked_at_ms: Some(now_ms),
+                }),
+            );
+            assert_eq!(
+                readback.action,
+                OpenAiAction::Hold,
+                "{}: round {index} is confirmed by the selector",
+                series.name
+            );
+            plan = readback;
         }
+        state = Some(plan.state);
     }
     moves
 }
