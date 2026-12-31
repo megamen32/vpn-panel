@@ -55,12 +55,15 @@ enroll is a no-op; an interrupted, failed or unclear attempt keeps input and
 blocks any further automatic invocation. Recovery must inspect the exact
 device, not blindly remove markers or retry.
 
-The existing 0.1.1 runtime starts a daemon which writes gateway and Xray
-diagnostics and can propagate raw upstream errors. Suppressing installer
-stdout/stderr does not establish that the independently started daemon never
-records a secret. Do not enable the production enroll call until runtime log
-redaction, package provenance, and real-device cold-boot/failed-activation
-acceptance have been reviewed. The fixed entrypoint intentionally provides only
+The already published 0.1.1 binaries do not contain this source change.
+The updated source discards curl download stderr and both Xray configuration-test
+streams, reporting only process exit status/classification. The running daemon
+still forwards Xray runtime process streams and its steering command's raw
+failure output; this patch does not prove those logs secret-safe. Suppressing
+installer stdout/stderr does not establish that the independently started
+daemon never records a secret. Do not enable the production enroll call until
+the remaining runtime log boundaries, a rebuilt exact package with new hashes,
+and real-device cold-boot/failed-activation acceptance have been reviewed. The fixed entrypoint intentionally provides only
 nonsecret init while that prerequisite remains open.
 
 ## Network-free check
