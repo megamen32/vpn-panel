@@ -138,20 +138,17 @@ if [[ "$runner_status" -eq 124 ]]; then
   exit "$runner_status"
 fi
 "${scp_command[@]}" "$remote:$remote_result" "$output"
-if python3 - "$output" "$REPO_DIR" <<'PY'
-import os
-import pathlib
-import sys
-
-artifact = pathlib.Path(sys.argv[1]).resolve()
-repo = pathlib.Path(sys.argv[2]).resolve()
-roots = [repo / "bench-results", repo / "vpn-testing" / "results"]
-raise SystemExit(0 if any(str(artifact).startswith(f"{root.resolve()}{os.sep}") for root in roots) else 1)
-PY
-then
-  : "${telemetry_key:?TELEMETRY_API_KEY, HEALTH_API_KEY, or VPN_PANEL_HEALTH_API_KEY is required for local artifact handoff}"
-  TELEMETRY_API_KEY="$telemetry_key" LOCAL_TELEMETRY_URL="$local_telemetry_url" REMOTE_TELEMETRY_DISABLED="${REMOTE_TELEMETRY_DISABLED:-1}" \
-    python3 "$REPO_DIR/vpn-testing/record-artifact.py" "$output"
+# This is the artifact fetched by this invocation, not a path discovered
+# under the source tree. Release scripts and persistent state can be on
+# different mounts (or symlinked) without changing the telemetry contract.
+if [[ -z "$telemetry_key" ]]; then
+  echo "Missing local telemetry API key; artifact retained: $output" >&2
+  exit 1
+fi
+if ! TELEMETRY_API_KEY="$telemetry_key" LOCAL_TELEMETRY_URL="$local_telemetry_url" REMOTE_TELEMETRY_DISABLED="${REMOTE_TELEMETRY_DISABLED:-1}" \
+  python3 "$REPO_DIR/vpn-testing/record-artifact.py" "$output"; then
+  echo "Local telemetry handoff failed; artifact retained: $output" >&2
+  exit 1
 fi
 echo "$output"
 if [[ "$runner_status" -ne 0 && "$runner_status" -ne 2 ]]; then exit "$runner_status"; fi
