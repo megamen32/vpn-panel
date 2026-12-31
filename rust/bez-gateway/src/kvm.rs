@@ -21,6 +21,8 @@ const WEB: &str = "/kvmapp/server/web";
 const SCRIPTS: &str = "/etc/kvm/scripts";
 const BRIDGE: &str = "bezvpn.sh";
 const VERSION: &str = "/kvmapp/version";
+// Both tags share the script, session and stock web contracts in KVM_PAGE.md.
+const SUPPORTED_VERSIONS: &[&str] = &["1.4.3", "2.5.4"];
 const ENABLED: &str = "kvm-panel.json";
 const SCRIPT_MODE: &str = "sipeed-script-mode.json";
 const MARKER: &str = r#"<script defer src="/bezvpn/overlay.js" data-bezvpn></script>"#;
@@ -78,8 +80,13 @@ pub fn enabled(home: &Home) -> bool {
     home.0 == Path::new("/opt/bezvpn") && read::<bool>(&home.file(ENABLED)) == Ok(true)
 }
 
-fn supported() -> bool {
-    fs::read_to_string(VERSION).is_ok_and(|version| matches!(version.trim(), "1.4.3" | "v1.4.3"))
+fn supported(version: &str) -> bool {
+    let version = version.trim();
+    SUPPORTED_VERSIONS.contains(&version.strip_prefix('v').unwrap_or(version))
+}
+
+fn installed_supported() -> bool {
+    fs::read_to_string(VERSION).is_ok_and(|version| supported(&version))
 }
 
 // Verify the running stock server, not a browser's assertion or a config file.
@@ -101,8 +108,11 @@ fn gated() -> bool {
 }
 
 pub fn enable(home: &Home) -> Result<(), Failure> {
-    if home.0 != Path::new("/opt/bezvpn") || !supported() {
-        return Err("Для этой панели нужен штатный Sipeed 1.4.3 и шлюз /opt/bezvpn.".into());
+    if home.0 != Path::new("/opt/bezvpn") || !installed_supported() {
+        return Err(format!(
+            "Для этой панели нужен штатный Sipeed ({}) и шлюз /opt/bezvpn.",
+            SUPPORTED_VERSIONS.join(", ")
+        ));
     }
     write(&home.file(ENABLED), &true)?;
     restore(home)
@@ -123,7 +133,7 @@ pub fn restore(home: &Home) -> Result<(), Failure> {
         return Ok(());
     }
     inbox::discard_stale(script_path());
-    if !supported() {
+    if !installed_supported() {
         // A replaced stock UI must not display a stale control link.
         let index = Path::new(WEB).join("index.html");
         if let Ok(stock) = fs::read_to_string(&index) {
@@ -279,7 +289,7 @@ pub fn consume(
     outcomes: &mut Outcomes,
     apply: impl FnOnce(Change) -> Result<(), Failure>,
 ) {
-    if !enabled(home) || !supported() {
+    if !enabled(home) || !installed_supported() {
         return;
     }
     outcomes.retain(|_, (time, _)| now().saturating_sub(*time) < 600);
@@ -437,8 +447,11 @@ pub fn report(
 }
 
 pub fn status(home: &Home) -> Result<(), Failure> {
-    if !enabled(home) || !supported() || !gated() {
-        return Err("Панель требует входа в штатный Sipeed 1.4.3.".into());
+    if !installed_supported() {
+        return Err("Панель BezVPN не поддерживает установленную версию Sipeed.".into());
+    }
+    if !enabled(home) || !gated() {
+        return Err("Панель требует входа в штатный Sipeed.".into());
     }
     inbox::admit(script_path());
     let mut report: Report = read(Path::new(REPORT)).unwrap_or(Report {
@@ -467,6 +480,16 @@ pub fn status(home: &Home) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_reviewed_sipeed_versions_are_supported() {
+        for marker in ["1.4.3", "v1.4.3", "2.5.4\n", "v2.5.4"] {
+            assert!(supported(marker), "{marker:?}");
+        }
+        for marker in ["", "vv2.5.4", "1.4.4", "2.5.3", "2.5.5", "2.5.4-rc1"] {
+            assert!(!supported(marker), "{marker:?}");
+        }
+    }
 
     #[test]
     fn telegram_cidr_stays_in_the_interfaces_private_block() {

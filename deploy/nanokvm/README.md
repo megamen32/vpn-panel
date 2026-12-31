@@ -27,7 +27,7 @@ ssh -t root@ADDRESS /root/bezvpn-nanokvm-0.1.1/bez-gateway install
 
 Перед подарком смените заводской пароль NanoKVM: он же открывает SSH.
 
-Для образа Sipeed 1.4.3 см. [встроенную панель BezVPN](KVM_PAGE.md).
+Для образов Sipeed 1.4.3 и 2.5.4 см. [встроенную панель BezVPN](KVM_PAGE.md).
 
 ## Дома у друга
 

@@ -1,7 +1,7 @@
 // Adds only the BezVPN entry. Sipeed still owns the login, menu and KVM.
 (() => {
   const addButton = () => {
-    // Match the stock 1.4.3 menubar by its grip, not a localized tooltip.
+    // Both supported stock menubars have this grip and height class.
     const bar = document.querySelector("#root .lucide-grip-vertical")?.closest('div[class~="h-[36px]"]');
     if (!bar || bar.querySelector("[data-bezvpn-page]")) return;
 

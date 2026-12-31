@@ -5,7 +5,15 @@ import vm from "node:vm";
 
 const script = await readFile(new URL("../../rust/bez-gateway/src/kvm/page.js", import.meta.url), "utf8");
 
-const fixture = ({ signedIn = true, requiresLogin = true, ram = true } = {}) => {
+// Both tags use the same Go response envelope and string log. Only 2.5.4
+// also checks the terminal permission after authenticating the session.
+const firmware = [
+  { version: "1.4.3", checksTerminalPermission: false },
+  { version: "2.5.4", checksTerminalPermission: true },
+];
+const fixture = ({
+  stock = firmware[0], signedIn = true, requiresLogin = true, terminal = true, ram = true
+} = {}) => {
   const calls = [];
   const nodes = new Map();
   let uploaded;
@@ -20,25 +28,32 @@ const fixture = ({ signedIn = true, requiresLogin = true, ram = true } = {}) => 
     if (!nodes.has(key)) nodes.set(key, element());
     return nodes.get(key);
   };
-  const success = data => ({ok:true,status:200,json:async () => ({code:0,data})});
-  const guest = { ok:false, status:401 };
+  const success = data => ({ok:true,status:200,json:async () => ({code:0,msg:"success",data})});
+  const guest = { ok:false, status:401, json:async () => "unauthorized" };
   const fetch = async (path, init) => {
     calls.push({path,init});
     if (init.credentials === "omit") return requiresLogin ? guest : success({});
     if (!signedIn) return guest;
-    if (path === "/api/vm/script") return success({});
+    if (stock.checksTerminalPermission && !terminal) {
+      return {ok:false,status:403,json:async () => "forbidden"};
+    }
+    assert.equal(init.credentials, "same-origin");
+    if (path === "/api/vm/script") return success({files:["bezvpn.sh"]});
     if (path === "/api/vm/script/upload") {
+      assert.equal(init.method, "POST");
       const file = init.body.get("file");
       id = /^bezvpn-inbox-([a-f0-9]{32})\.sh$/.exec(file.name)[1];
       uploaded = await file.text();
       return success({file:file.name});
     }
     assert.equal(path, "/api/vm/script/run");
+    assert.equal(init.method, "POST");
+    assert.equal(init.headers["Content-Type"], "application/json");
     assert.deepEqual(JSON.parse(init.body), {name:"bezvpn.sh",type:"foreground"});
     return success({log:JSON.stringify({
       address:"10.77.0.20", working:true, countries:["DE"], telegram:true,
       outcomes:id ? {[id]:true} : {}, sites:{}, subscription:ram
-    })});
+    }) + "\n"});
   };
   const ctx = vm.createContext({
     document:{getElementById:node,querySelectorAll:() => [],createElement:element},
@@ -50,8 +65,11 @@ const fixture = ({ signedIn = true, requiresLogin = true, ram = true } = {}) => 
   return { started, node, run, calls, upload:() => uploaded };
 };
 
-test("unknown session and Sipeed without authentication can neither run nor upload", async () => {
-  for (const options of [{signedIn:false},{requiresLogin:false}]) {
+test("unknown session, missing terminal permission, and login-disabled Sipeed fail closed", async () => {
+  for (const options of [
+    ...firmware.flatMap(stock => [{stock,signedIn:false},{stock,requiresLogin:false}]),
+    {stock:firmware[1],terminal:false}
+  ]) {
     const page = fixture(options);
     await page.started;
     await page.run('save({action:"site",host:"example.org",proxy:true})');
@@ -60,22 +78,24 @@ test("unknown session and Sipeed without authentication can neither run nor uplo
   }
 });
 
-test("stock login, status, LAN Telegram and a typed site update through fixed Scripts run", async () => {
-  const page = fixture();
-  await page.started;
-  assert.equal(page.node("controls").hidden, false);
-  assert.equal(page.node("status").textContent, "Работает");
-  assert.match(page.node("region").textContent, /Германия/);
-  assert.equal(page.node("telegram").href, "tg://socks?server=10.77.0.20&port=21908");
-  await page.run('save({action:"site",host:"example.org",proxy:true})');
-  const data = /^# bezvpn-v1 ([A-Za-z0-9+/=]+)\n$/.exec(page.upload())[1];
-  assert.deepEqual(JSON.parse(Buffer.from(data,"base64")), {
-    action:"site",host:"example.org",proxy:true
+for (const stock of firmware) {
+  test(`Sipeed ${stock.version}: stock login, foreground log and typed upload`, async () => {
+    const page = fixture({stock});
+    await page.started;
+    assert.equal(page.node("controls").hidden, false);
+    assert.equal(page.node("status").textContent, "Работает");
+    assert.match(page.node("region").textContent, /Германия/);
+    assert.equal(page.node("telegram").href, "tg://socks?server=10.77.0.20&port=21908");
+    await page.run('save({action:"site",host:"example.org",proxy:true})');
+    const data = /^# bezvpn-v1 ([A-Za-z0-9+/=]+)\n$/.exec(page.upload())[1];
+    assert.deepEqual(JSON.parse(Buffer.from(data,"base64")), {
+      action:"site",host:"example.org",proxy:true
+    });
+    const paths = page.calls.map(({path}) => path);
+    assert.equal(paths[paths.indexOf("/api/vm/script/upload")+1], "/api/vm/script/run");
+    assert.equal(page.node("feedback").textContent, "Сохранено.");
   });
-  const paths = page.calls.map(({path}) => path);
-  assert.equal(paths[paths.indexOf("/api/vm/script/upload")+1], "/api/vm/script/run");
-  assert.equal(page.node("feedback").textContent, "Сохранено.");
-});
+}
 
 test("subscription input is hidden without RAM storage and never uploaded there", async () => {
   const page = fixture({ram:false});
