@@ -1,14 +1,18 @@
 //! Pure OpenAI route decisions. The adapter supplies observations and applies
 //! the returned intent; this module never reads time, files, processes or sockets.
+//!
+//! The choice is the shared one from `gain`, the same the client and the
+//! regional planner make: a lane that fails is left at once, a healthy one only
+//! for a lane several times faster in two rounds in a row.
+use crate::gain::{
+    seen_better, time_worth_moving, wanted_gain, Better, ANSWER_NOISE_MS, ROUNDS_IN_A_ROW,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub const BLOCK: &str = "openai-us-blocked";
 const MAX_AGE_MS: u64 = 180_000;
-const HISTORY_SECONDS: f64 = 86_400.0;
-const FRESH_SECONDS: f64 = 1_800.0;
-const BUCKET_SECONDS: f64 = 60.0;
 const MAX_ROWS: usize = 1_442;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -41,6 +45,8 @@ pub struct OpenAiCandidate {
     pub ok: Option<bool>,
     pub checked_at_ms: Option<u64>,
     pub latency_ms: Option<u32>,
+    /// The adapter measured the route in use twice and both failed. A failed
+    /// route is left at once, so nothing waits for this.
     #[serde(default)]
     pub confirmed: bool,
     #[serde(default = "unknown")]
@@ -61,8 +67,8 @@ pub struct OpenAiEffectResult {
     pub checked_at_ms: Option<u64>,
 }
 
-// Keep the legacy ten-field observation wire shape so mature evidence survives
-// the migration. OpenAI measures reachability/latency; other fields are retained.
+// The observation of the former history: kept only so that a state saved by
+// the former planner still loads. OpenAI measures reachability/latency.
 pub type HistoryObservation = (
     f64,
     Option<bool>,
@@ -80,15 +86,27 @@ pub type HistoryObservation = (
 #[serde(default, deny_unknown_fields)]
 pub struct OpenAiState {
     pub at: f64,
+    /// The history of the former planner. It is read and never written again.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rows: BTreeMap<String, Vec<HistoryObservation>>,
+    /// The route whose failure the former planner was still confirming.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+    /// The route in use when `better` was counted.
     pub active: Option<String>,
+    /// The route the former planner was voting for.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// When the former planner started its vote.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub vote_at: Option<f64>,
     pub context: Option<String>,
     pub lanes: BTreeMap<String, OpenAiLane>,
     pub pending: Option<PendingEffect>,
     pub all_fail_rounds: u64,
+    /// A lane worth moving to, counted over the rounds in a row so far.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub better: Option<Better>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -219,6 +237,9 @@ fn validate(request: &OpenAiPlanRequest) -> Result<(), OpenAiPlanError> {
             || state.rows.len() > 32
             || state.lanes.len() > 32
             || state.vote_at.is_some_and(|t| !t.is_finite() || t < 0.0)
+            || state.better.as_ref().is_some_and(|better| {
+                !valid_id(&better.target) || better.checked_at_ms > request.now_ms
+            })
         {
             return Err(OpenAiPlanError("invalid state"));
         }
@@ -256,8 +277,6 @@ fn validate(request: &OpenAiPlanRequest) -> Result<(), OpenAiPlanError> {
     Ok(())
 }
 
-mod evidence;
-use evidence::*;
 enum PlanIntent {
     Hold,
     Select(String),
@@ -301,7 +320,7 @@ fn finish(
         country: actual_lane
             .map(|lane| lane.country.clone())
             .unwrap_or_else(unknown),
-        preference: "stability".to_owned(),
+        preference: "kept-address".to_owned(),
         fallback: None,
         lanes: state.lanes.clone(),
         checked_at: request.now_ms / 1000,
@@ -488,6 +507,7 @@ pub fn plan(request: &OpenAiPlanRequest) -> Result<OpenAiPlan, OpenAiPlanError> 
     }
     let mut state = OpenAiState {
         at: now,
+        active: request.current.clone(),
         context: Some(request.context.clone()),
         ..OpenAiState::default()
     };
@@ -495,59 +515,11 @@ pub fn plan(request: &OpenAiPlanRequest) -> Result<OpenAiPlan, OpenAiPlanError> 
     for candidate in &request.candidates {
         let ok = verdict(request, candidate);
         measurements.insert(candidate.id.clone(), ok);
-        let mut rows: Vec<_> = previous
-            .rows
-            .get(&candidate.id)
-            .into_iter()
-            .flatten()
-            .filter(|row| row.0 >= now - HISTORY_SECONDS && row.0 <= now)
-            .cloned()
-            .collect();
-        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some(ok) = ok {
-            let sample = (
-                now,
-                Some(ok),
-                if ok {
-                    candidate.latency_ms.map(f64::from)
-                } else {
-                    None
-                },
-                now,
-                None,
-                "unmeasured".to_owned(),
-                None,
-                None,
-                None,
-                true,
-            );
-            if rows
-                .last()
-                .is_some_and(|row| (row.0 / 60.0).floor() == (now / 60.0).floor())
-            {
-                if rows.last().unwrap().1 != Some(false) || !ok {
-                    *rows.last_mut().unwrap() = sample;
-                }
-            } else {
-                rows.push(sample);
-            }
-        }
-        if rows.len() > MAX_ROWS {
-            rows.drain(..rows.len() - MAX_ROWS);
-        }
         let mut lane = previous
             .lanes
             .get(&candidate.id)
             .cloned()
             .unwrap_or_default();
-        if lane.last_ok == 0 {
-            lane.last_ok = rows
-                .iter()
-                .filter(|row| row.1 == Some(true))
-                .map(|row| row.0 as u64)
-                .max()
-                .unwrap_or(0);
-        }
         lane.country = candidate.country.clone();
         lane.country_checked_at = candidate.country_checked_at_ms.unwrap_or(0) / 1000;
         match ok {
@@ -579,7 +551,6 @@ pub fn plan(request: &OpenAiPlanRequest) -> Result<OpenAiPlan, OpenAiPlanError> 
                 lane.observation = "unknown".to_owned();
             }
         }
-        state.rows.insert(candidate.id.clone(), rows);
         state.lanes.insert(candidate.id.clone(), lane);
     }
     state.all_fail_rounds = if measurements.values().all(|ok| *ok == Some(false)) {
@@ -587,26 +558,14 @@ pub fn plan(request: &OpenAiPlanRequest) -> Result<OpenAiPlan, OpenAiPlanError> 
     } else {
         0
     };
-    let scores: BTreeMap<_, _> = state
-        .rows
-        .iter()
-        .map(|(id, rows)| (id.clone(), stats(rows, now)))
-        .collect();
-    for (id, score) in &scores {
-        if let Some(value) = score.score.filter(|value| positive(*value)) {
-            state.lanes.get_mut(id).unwrap().ewma_ms =
-                value.round_ties_even().clamp(1.0, u32::MAX as f64) as u32;
-        }
-    }
     let active = request.current.as_deref();
-    let current_ok = active
-        .and_then(|id| measurements.get(id).copied())
-        .flatten();
-    let working: Vec<_> = request
+    // The route in use together with its verdict, when both are known.
+    let route = request
         .candidates
         .iter()
-        .filter(|c| measurements[&c.id] == Some(true))
-        .collect();
+        .find(|candidate| Some(candidate.id.as_str()) == active)
+        .and_then(|candidate| measurements[&candidate.id].map(|ok| (candidate, ok)));
+    let current_ok = route.map(|(_, ok)| ok);
     let hold_verified = active == Some(BLOCK)
         || active
             .and_then(|id| state.lanes.get(id))
@@ -622,209 +581,87 @@ pub fn plan(request: &OpenAiPlanRequest) -> Result<OpenAiPlan, OpenAiPlanError> 
             "hold",
         ));
     }
-    let mut reason = "no-working-candidate".to_owned();
+    // The lane that answered fastest this round.
+    let best = request
+        .candidates
+        .iter()
+        .filter(|candidate| measurements[&candidate.id] == Some(true))
+        .min_by_key(|candidate| (candidate.latency_ms.unwrap_or(u32::MAX), &candidate.id));
     let mut selected: Option<String> = None;
-    let mut urgent = current_ok != Some(true);
-    let mut stability_target = false;
-    if working.is_empty() {
-        if current_ok == Some(false) {
-            state.failed = request.current.clone();
-        }
-        if measurements.values().any(Option::is_none) {
-            return Ok(finish(
-                request,
-                state,
-                PlanIntent::Hold,
-                "unavailable-observation-unknown",
-                request.current.clone(),
-                hold_verified,
-                "hold",
-            ));
-        }
-        selected = Some(BLOCK.to_owned());
-    } else {
-        let current_stats = active.and_then(|id| scores.get(id));
-        // Historical reliability must never veto a freshly confirmed outage.
-        if current_ok == Some(true) {
-            if let Some(current) = current_stats.filter(|s| s.ready) {
-                if current.reliability.unwrap_or(0.0) >= 0.985
-                    && current.median.unwrap_or(f64::MAX) <= 1500.0
-                {
-                    return Ok(finish(
-                        request,
-                        state,
-                        PlanIntent::Hold,
-                        "stable-sufficient-route",
-                        request.current.clone(),
-                        true,
-                        "hold",
-                    ));
-                }
-                let mut stable: Vec<_> = working
-                    .iter()
-                    .filter_map(|candidate| {
-                        let metric = &scores[&candidate.id];
-                        if Some(candidate.id.as_str()) != active
-                            && metric.ready
-                            && metric.median.unwrap_or(f64::MAX) <= 1500.0
-                            && metric.reliability.unwrap_or(0.0) >= 0.985
-                            && metric.reliability.unwrap_or(0.0)
-                                - current.reliability.unwrap_or(0.0)
-                                >= 0.05
-                        {
-                            Some((
-                                candidate.id.clone(),
-                                metric.reliability.unwrap(),
-                                metric.median.unwrap(),
-                            ))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                stable.sort_by(|a, b| {
-                    b.1.total_cmp(&a.1)
-                        .then(a.2.total_cmp(&b.2))
-                        .then(a.0.cmp(&b.0))
-                });
-                if let Some(candidate) = stable.first() {
-                    selected = Some(candidate.0.clone());
-                    stability_target = true;
-                    reason = "reliability-improved".to_owned();
-                }
+    let mut reason = "no-working-candidate";
+    let mut better = None;
+    match best {
+        None => {
+            if measurements.values().any(Option::is_none) {
+                return Ok(finish(
+                    request,
+                    state,
+                    PlanIntent::Hold,
+                    "unavailable-observation-unknown",
+                    request.current.clone(),
+                    hold_verified,
+                    "hold",
+                ));
             }
+            selected = Some(BLOCK.to_owned());
         }
-        if selected.is_none() {
-            let mature = current_stats.is_some_and(|s| s.ready) && current_ok == Some(true);
-            let mut ranked: Vec<_> = working
-                .iter()
-                .filter_map(|candidate| {
-                    let metric = &scores[&candidate.id];
-                    if mature && !metric.ready {
-                        return None;
+        Some(best) => match route {
+            // No route, a blocked one or one that left the topology.
+            None => {
+                selected = Some(best.id.clone());
+                reason = "initial_verified_selection";
+            }
+            Some((_, false)) => {
+                selected = Some(best.id.clone());
+                reason = "active_failed_verified_reserve";
+            }
+            Some((current, true)) => {
+                // This group keeps its address, as on the client.
+                let worth =
+                    current
+                        .latency_ms
+                        .zip(best.latency_ms)
+                        .is_some_and(|(before, after)| {
+                            time_worth_moving(
+                                f64::from(before),
+                                f64::from(after),
+                                ANSWER_NOISE_MS,
+                                wanted_gain(None, true),
+                            )
+                        });
+                if worth {
+                    // A count kept for another route in use says nothing.
+                    let carried = previous
+                        .better
+                        .filter(|_| previous.active.as_deref() == active);
+                    let seen = seen_better(carried.as_ref(), &best.id, request.now_ms);
+                    if seen.rounds >= ROUNDS_IN_A_ROW {
+                        selected = Some(best.id.clone());
+                        reason = "confirmed_material_improvement";
+                    } else {
+                        better = Some(seen);
                     }
-                    Some((
-                        candidate.id.clone(),
-                        if mature || urgent {
-                            metric
-                                .score
-                                .unwrap_or(f64::from(candidate.latency_ms.unwrap()))
-                        } else {
-                            f64::from(candidate.latency_ms.unwrap())
-                        },
-                    ))
-                })
-                .collect();
-            ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-            if let Some((id, score)) = ranked.first() {
-                let baseline = if mature {
-                    current_stats.and_then(|s| s.score)
-                } else {
-                    request
-                        .candidates
-                        .iter()
-                        .find(|c| Some(c.id.as_str()) == active)
-                        .and_then(|c| c.latency_ms.map(f64::from))
-                };
-                if urgent || baseline.is_some_and(|before| improved(before, *score)) {
-                    selected = Some(id.clone());
                 }
             }
-            reason = if urgent {
-                "confirmed-current-route-failure"
-            } else if mature {
-                "historical-quality-comparison"
-            } else {
-                "insufficient-history-current-network"
-            }
-            .to_owned();
-        }
+        },
     }
+    state.better = better;
     let Some(target) = selected.filter(|id| Some(id.as_str()) != active) else {
+        let reason = if state.better.is_some() {
+            "improvement_awaits_next_round"
+        } else {
+            "healthy_active_kept"
+        };
         return Ok(finish(
             request,
             state,
             PlanIntent::Hold,
-            &reason,
+            reason,
             request.current.clone(),
             hold_verified,
             "hold",
         ));
     };
-    if target == BLOCK {
-        urgent = true;
-    }
-    let previous_fresh = now > previous.at && now - previous.at <= FRESH_SECONDS;
-    if target != BLOCK && current_ok == Some(false) {
-        let confirmed = request
-            .candidates
-            .iter()
-            .find(|c| Some(c.id.as_str()) == active)
-            .is_some_and(|c| c.confirmed);
-        if !(confirmed || previous_fresh && previous.failed.as_deref() == active) {
-            state.failed = request.current.clone();
-            return Ok(finish(
-                request,
-                state,
-                PlanIntent::Hold,
-                "confirm-active-failure",
-                request.current.clone(),
-                false,
-                "hold",
-            ));
-        }
-    }
-    if !urgent {
-        let last_target = if previous_fresh && previous.active.as_deref() == active {
-            previous.target.as_deref()
-        } else {
-            None
-        };
-        let independent = now - previous.vote_at.unwrap_or(0.0) >= 60.0;
-        if last_target != Some(target.as_str()) || !independent {
-            state.active = request.current.clone();
-            state.target = Some(target.clone());
-            state.vote_at = if last_target == Some(target.as_str()) {
-                previous.vote_at
-            } else {
-                Some(now)
-            };
-            return Ok(finish(
-                request,
-                state,
-                PlanIntent::Hold,
-                "confirm-next-round",
-                request.current.clone(),
-                hold_verified,
-                "hold",
-            ));
-        }
-        let measured = request
-            .candidates
-            .iter()
-            .find(|c| c.id == target)
-            .and_then(|c| c.latency_ms)
-            .unwrap_or(u32::MAX);
-        let current = request
-            .candidates
-            .iter()
-            .find(|c| Some(c.id.as_str()) == active)
-            .and_then(|c| c.latency_ms)
-            .unwrap_or(0);
-        if (stability_target && measured > 1500)
-            || (!stability_target && !improved(f64::from(current), f64::from(measured)))
-        {
-            return Ok(finish(
-                request,
-                state,
-                PlanIntent::Hold,
-                "paired-comparison-hold",
-                request.current.clone(),
-                hold_verified,
-                "hold",
-            ));
-        }
-    }
     state.pending = Some(PendingEffect {
         from: request.current.clone(),
         target: target.clone(),
@@ -836,7 +673,7 @@ pub fn plan(request: &OpenAiPlanRequest) -> Result<OpenAiPlan, OpenAiPlanError> 
         request,
         state,
         PlanIntent::Select(target),
-        &reason,
+        reason,
         request.current.clone(),
         false,
         "switch-pending",

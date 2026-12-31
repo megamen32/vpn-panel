@@ -1,7 +1,9 @@
 //! How much better another exit must be before traffic moves to it.
 //!
 //! The one rule for every place that chooses an exit by time: the client on a
-//! computer and the planner on the home gateway call this same function.
+//! computer and the planners on the home gateway call these same functions.
+
+use serde::{Deserialize, Serialize};
 
 /// Three times better: below that a new address is not worth it.
 pub const KEPT_ADDRESS_GAIN: u16 = 200;
@@ -12,6 +14,19 @@ pub const ORDINARY_GAIN: f64 = 0.20;
 /// The smallest difference of two answer times that is not noise.
 pub const ANSWER_NOISE_MS: f64 = 50.0;
 
+/// How many measurements in a row must show the gain before a healthy exit
+/// is left. One measurement is noise.
+pub const ROUNDS_IN_A_ROW: u16 = 2;
+
+/// How long an earlier measurement still counts as the one before: the vote
+/// of the client lives this long too.
+pub const VOTE_TTL_MS: u64 = 600_000;
+
+/// The gain in percent a group asks for: its own, or the one its kind implies.
+pub fn wanted_gain(own: Option<u16>, keeps_address: bool) -> Option<u16> {
+    own.or(keeps_address.then_some(KEPT_ADDRESS_GAIN))
+}
+
 /// Whether the time `after` is so much smaller than `before` that a move is
 /// worth it. `gain` is the wanted gain in percent, `None` the ordinary rule.
 pub fn time_worth_moving(before: f64, after: f64, noise: f64, gain: Option<u16>) -> bool {
@@ -19,6 +34,32 @@ pub fn time_worth_moving(before: f64, after: f64, noise: f64, gain: Option<u16>)
     match gain {
         Some(percent) => before >= after * (1.0 + f64::from(percent) / 100.0) && saved >= noise,
         None => saved >= (before * ORDINARY_GAIN).max(noise),
+    }
+}
+
+/// An exit that was worth moving to for `rounds` rounds in a row, the last
+/// one at `checked_at_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Better {
+    pub target: String,
+    pub rounds: u16,
+    pub checked_at_ms: u64,
+}
+
+/// How often in a row `target` was worth moving to, this round at `at_ms`
+/// included. The same moment is not a second round, another exit starts anew,
+/// and so does a vote older than `VOTE_TTL_MS`.
+pub fn seen_better(before: Option<&Better>, target: &str, at_ms: u64) -> Better {
+    let again = before.filter(|before| {
+        before.target == target
+            && at_ms > before.checked_at_ms
+            && at_ms - before.checked_at_ms <= VOTE_TTL_MS
+    });
+    Better {
+        target: target.to_owned(),
+        rounds: again.map_or(1, |before| before.rounds.saturating_add(1)),
+        checked_at_ms: at_ms,
     }
 }
 
@@ -50,5 +91,29 @@ mod tests {
             assert!(!moves(100.0, 100.0, gain));
             assert!(!moves(100.0, 900.0, gain));
         }
+    }
+
+    #[test]
+    fn the_own_gain_comes_first_and_only_a_kept_address_gets_the_implied_one() {
+        assert_eq!(wanted_gain(None, false), None);
+        assert_eq!(wanted_gain(None, true), Some(KEPT_ADDRESS_GAIN));
+        assert_eq!(wanted_gain(Some(10), true), Some(10));
+    }
+
+    #[test]
+    fn two_rounds_in_a_row_are_two_measurements_within_ten_minutes() {
+        let first = seen_better(None, "fi", 1_000);
+        assert_eq!(first.rounds, 1);
+        assert_eq!(seen_better(Some(&first), "fi", 2_000).rounds, 2);
+        assert_eq!(seen_better(Some(&first), "de", 2_000).rounds, 1);
+        assert_eq!(seen_better(Some(&first), "fi", 1_000).rounds, 1);
+        assert_eq!(
+            seen_better(Some(&first), "fi", 1_000 + VOTE_TTL_MS).rounds,
+            2
+        );
+        assert_eq!(
+            seen_better(Some(&first), "fi", 1_001 + VOTE_TTL_MS).rounds,
+            1
+        );
     }
 }

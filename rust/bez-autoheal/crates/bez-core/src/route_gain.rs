@@ -11,17 +11,14 @@ use crate::route_choice::{
     Sample,
 };
 use bez_domain::auto_route::balanced_improves;
-pub use bez_domain::gain::KEPT_ADDRESS_GAIN;
-use bez_domain::gain::{time_worth_moving, ANSWER_NOISE_MS};
+use bez_domain::gain::time_worth_moving;
 use bez_domain::macos_reducer::Strategy;
 use bez_domain::reserve::is_reserve;
 use serde::Serialize;
 
 /// The gain in percent that this group asks for; `None` is the ordinary rule.
 pub fn wanted_gain(policy: &GroupPolicy) -> Option<u16> {
-    policy
-        .switch_gain_percent
-        .or_else(|| policy.sticky.then_some(KEPT_ADDRESS_GAIN))
+    bez_domain::gain::wanted_gain(policy.switch_gain_percent, policy.sticky)
 }
 
 /// The person's own limits say what is too slow. Without a chosen gain they
