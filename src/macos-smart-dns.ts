@@ -1,4 +1,3 @@
-import { getBezHostsTargets } from "./bez-hosts.js";
 import { macosRustBinaryPython } from "./macos-package-runtime.js";
 import { BEZ_SMART_DNS_PORTS, BEZ_DNS_UPSTREAM_IP, BEZ_DNS_UPSTREAM_HOST, bezSmartDnsCorePython } from "./bez-smart-dns-core.js";
 export { BEZ_DNS_UPSTREAM_IP, BEZ_DNS_UPSTREAM_HOST };
@@ -489,6 +488,8 @@ export function nativeHostsPolicy(): string {
   return JSON.stringify({
     schema: "bez.native-hosts-policy.v1",
     ownerUid: "__BEZ_NATIVE_UID__",
-    edges: Object.fromEntries(getBezHostsTargets().map(edge => [edge.id, edge.ip])),
+    // Endpoint addresses are resolved from the downloaded subscription when
+    // hosts is applied; never bake infrastructure example addresses into a build.
+    edges: {},
   }).replace('"__BEZ_NATIVE_UID__"', "__BEZ_NATIVE_UID__");
 }

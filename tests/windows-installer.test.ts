@@ -82,9 +82,11 @@ test("bez web dashboard mirrors the macOS local dashboard core", () => {
   const hostsBlob = script.match(/\$BezHostsPolicy = .*FromBase64String\('([A-Za-z0-9+/=]+)'\)/);
   assert.ok(hostsBlob);
   const hosts = JSON.parse(Buffer.from(hostsBlob[1], "base64").toString("utf8"));
-  assert.deepEqual(hosts.targets, getBezHostsTargets());
+  assert.deepEqual(hosts.targets, getBezHostsTargets().map(({ id, label }) => ({ id, label })));
   assert.deepEqual(hosts.domains, BEZ_HOSTS_DOMAINS);
   assert.match(script, /Get-BezHostsPreview/);
+  assert.match(script, /Get-BezHostsAddress/);
+  assert.doesNotMatch(Buffer.from(hostsBlob[1], "base64").toString("utf8"), /192\\.0\\.2\\./);
   assert.ok(!html.includes("`"), "dashboard js must avoid backticks");
 });
 

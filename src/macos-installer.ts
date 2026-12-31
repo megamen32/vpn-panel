@@ -103,9 +103,9 @@ ${q(tools.launchctl)} asuser "$console_uid" ${q(tools.sudo)} -u "$console_user" 
 }
 
 export function macHostsScript(
-  vpn2Ip = MACOS_SNI_EDGE_IPS.vpn2,
-  vusaIp = MACOS_SNI_EDGE_IPS.vusa,
-  finIp = MACOS_SNI_EDGE_IPS.fin,
+  vpn2Ip = "",
+  vusaIp = "",
+  finIp = "",
 ): string {
   return `#!/bin/bash
 set -euo pipefail
@@ -187,6 +187,17 @@ elif [[ "$TARGET" == resume ]]; then
   fi
   rm -f "$snapshot"
   exit 0
+fi
+# The installed native controller resolves the selected address from the
+# current subscription. Keep this legacy entry point as a compatibility wrapper.
+SUPPORT="/Library/Application Support/BezVPN"
+if [[ -x "$SUPPORT/runtime/bezvpn-dns" ]]; then
+  owner_uid="$(sed -n 's/.*"ownerUid":\\([0-9][0-9]*\\).*/\\1/p' "$SUPPORT/native-hosts-policy.json" | head -n 1)"
+  [[ "$owner_uid" =~ ^[1-9][0-9]*$ ]] || { echo "bez-hosts: native owner is not configured" >&2; exit 1; }
+  case "$TARGET" in vpn2|vusa|fin|off)
+    exec "$SUPPORT/runtime/bezvpn-dns" "hosts-$TARGET" --owner-uid "$owner_uid"
+    ;;
+  esac
 fi
 if [[ "$TARGET" == "--remove" || "$TARGET" == "off" ]]; then
   { remove_block | drop_managed_lines; } > /etc/hosts.bez-new

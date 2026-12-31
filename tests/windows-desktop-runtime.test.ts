@@ -302,7 +302,8 @@ $env:TEMP=$Scratch
 $etc=Join-Path $env:SystemRoot 'System32/drivers/etc'
 [void](New-Item -ItemType Directory -Path $etc -Force)
 $script:HostsFile="$env:SystemRoot\System32\drivers\etc\hosts"
-$AppDir=$Scratch;$ConfigPath=Join-Path $Scratch 'missing-config.json'
+$AppDir=$Scratch;$ConfigPath=Join-Path $Scratch 'config.json'
+Set-Content -LiteralPath $ConfigPath -Value '{"outbounds":[{"tag":"de-direct","settings":{"vnext":[{"address":"198.51.100.42"}]}}]}'
 $script:DenyRead=$false;$script:DenyWrite=$false
 $script:Flushes=0
 $script:Reports=[Collections.Generic.List[string]]::new()
@@ -354,7 +355,7 @@ $preview=Get-BezHostsPreview
 $state=Get-BezDesktopState
 $missing=@{current=$preview.current;connection=$state.connection;off=(@($state.hosts.targets|Where-Object {$_.id -eq 'off'})[0].checked);exists=(Test-Path -LiteralPath $script:HostsFile)}
 $target=[string]$BezHostsPolicy.targets[0].id
-$targetIp=[string]$BezHostsPolicy.targets[0].ip
+$targetIp=[string](Get-BezHostsAddress $target)
 $detail=Set-BezHosts $target
 $created=@{
   detail=$detail;exists=(Test-Path -LiteralPath $script:HostsFile)

@@ -924,8 +924,9 @@ test("mac hosts script manages an idempotent vpn2 SNI block for OpenAI/Claude", 
   assert.equal(spawnSync("bash", ["-n"], { input: script }).status, 0);
   assert.match(script, /# >>> bez vpn2 sni hosts >>>/);
   assert.match(script, /# <<< bez vpn2 sni hosts <<</);
-  assert.ok(script.includes('VPN2_IP="' + hostIpFixture.vpn2 + '"'));
-  assert.ok(script.includes('VUSA_IP="' + hostIpFixture.vusa + '"'));
+  assert.ok(script.includes('VPN2_IP=""'));
+  assert.ok(script.includes('VUSA_IP=""'));
+  assert.match(script, /current subscription/);
   assert.match(script, /EDGE_IP=.*VPN2_IP/);
   assert.ok(script.includes("printf '%s\\t%s\\n' \"$EDGE_IP\" 'openai.com'"));
   assert.ok(script.includes("assets-proxy.anthropic.com"));
@@ -941,15 +942,16 @@ test("mac hosts script manages an idempotent vpn2 SNI block for OpenAI/Claude", 
   assert.match(script, /tail -n \+6 \| xargs rm -f/);
 });
 
-test("mac hosts defaults come from the canonical VPS registry", () => {
+test("mac hosts resolves addresses at runtime instead of the build-time registry", () => {
   const script = macHostsScript();
   const expected = new Map(VPS_REGISTRY.map((entry) => [entry.id, entry.publicIp]));
   assert.equal(expected.get("vpn2"), hostIpFixture.vpn2);
   assert.equal(expected.get("vusa"), hostIpFixture.vusa);
   assert.equal(expected.get("finland"), hostIpFixture.finland);
-  assert.match(script, new RegExp('VPN2_IP="' + expected.get("vpn2") + '"'));
-  assert.match(script, new RegExp('VUSA_IP="' + expected.get("vusa") + '"'));
-  assert.match(script, new RegExp('FIN_IP="' + expected.get("finland") + '"'));
+  assert.match(script, /VPN2_IP=""/);
+  assert.match(script, /VUSA_IP=""/);
+  assert.match(script, /FIN_IP=""/);
+  assert.match(script, /runtime\/bezvpn-dns/);
   assert.doesNotMatch(script, /198\.51\.100\.40/);
   assert.ok(bezMacInstallerScript("https://vpn.example.com", CLIENT_TOKEN).includes('plan("fin", "' + expected.get("finland") + '")'));
 });
@@ -1001,7 +1003,8 @@ test("bez upgrade fetches authenticated CLI and retains existing network profile
 
 test("Finnish Helsinki SNI edge remains selectable and is checked on the client Mac", () => {
   const hosts = macHostsScript();
-  assert.ok(hosts.includes('FIN_IP="' + hostIpFixture.finland + '"'));
+  assert.ok(hosts.includes('FIN_IP=""'));
+  assert.ok(hosts.includes('runtime/bezvpn-dns'));
   assert.ok(hosts.includes('fin) EDGE_IP="$FIN_IP"'));
   assert.ok(hosts.includes('edge_https_reachable "$EDGE_IP"'));
   assert.ok(hosts.includes('::ffff:%s'));

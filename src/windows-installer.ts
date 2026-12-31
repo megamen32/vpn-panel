@@ -315,7 +315,7 @@ function Get-BezProxyPortsFromConfig($Config) {
 function Get-BezProxyPorts([switch]$Required) {
   try {
     if (-not (Test-Path -LiteralPath $ConfigPath)) { throw 'missing config' }
-    return (Get-BezProxyPortsFromConfig (Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json))
+    return (Get-BezProxyPortsFromConfig (Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json))
   } catch {
     if ($Required) { throw 'Bez local proxy config is missing or invalid' }
     return (New-BezProxyPorts $BezWindowsProxyPorts.Socks $BezWindowsProxyPorts.Http $false)
@@ -904,10 +904,37 @@ function Test-BezHostsTarget([string]$Ip) {
   if ($code -in @(51,58,59,60,77,83,90,91)) { throw 'TLS certificate verification failed; hosts unchanged' }
   return ($code -eq 0 -and ([string]$status -match '^[23][0-9][0-9]$'))
 }
+function Get-BezHostsAddress([string]$Target) {
+  if (-not (Test-Path -LiteralPath $ConfigPath)) { throw 'hosts requires a downloaded subscription configuration' }
+  $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+  foreach ($outbound in @($config.outbounds)) {
+    $tag = [string]$outbound.tag
+    $matches = switch ($Target) {
+      'vpn2' { $tag -match '(^|[-_.])(vpn2|de)([-_.]|$)' }
+      'vusa' { $tag -match '(^|[-_.])(vusa|us)([-_.]|$)' }
+      'fin'  { $tag -match '(^|[-_.])(fin|fi|finland)([-_.]|$)' }
+      default { $false }
+    }
+    if (-not $matches) { continue }
+    $ip = if ($outbound.settings.vnext) { [string]$outbound.settings.vnext[0].address }
+      elseif ($outbound.settings.address) { [string]$outbound.settings.address }
+      else { [string]$outbound.server }
+    if ($ip -match '^(?:[0-9]{1,3}[.]){3}[0-9]{1,3}$' -and $ip -notmatch '^192[.]0[.]2[.]') { return $ip }
+  }
+  throw ('subscription has no public IPv4 address for hosts edge: ' + $Target)
+}
 function Set-BezHosts([string]$Target,[switch]$AcceptUnverified) {
   $selected = @($BezHostsPolicy.targets | Where-Object { $_.id -ceq $Target })
   if ($Target -ne 'off' -and $selected.Count -ne 1) { throw 'invalid hosts target' }
-  $ip = if ($Target -eq 'off') { '' } else { [string]$selected[0].ip }
+  if ($Target -eq 'off') {
+    $ip = ''
+  } else {
+    try { $ip = Get-BezHostsAddress $Target }
+    catch {
+      if (-not $AcceptUnverified) { return (Get-BezConfirmationResponse 'hosts-unverified') }
+      throw
+    }
+  }
   $unverified=$false
   if ($Target -ne 'off' -and -not (Test-BezHostsTarget $ip)) {
     if (-not $AcceptUnverified) { return (Get-BezConfirmationResponse 'hosts-unverified') }
@@ -1139,7 +1166,7 @@ switch ($Command) {
   // escaped by doubling it, and a line break would end the statement.
   const configToken = clientToken.replace(/'/g, "''").replace(/[\r\n]/g, "");
   const dashboardB64 = Buffer.from(DASHBOARD_HTML, "utf8").toString("base64");
-  const hostsB64 = Buffer.from(JSON.stringify({domains: BEZ_HOSTS_DOMAINS, targets: getBezHostsTargets(), begin: BEZ_HOSTS_LEGACY_WINDOWS_BEGIN, end: BEZ_HOSTS_LEGACY_WINDOWS_END}), 'utf8').toString('base64');
+  const hostsB64 = Buffer.from(JSON.stringify({domains: BEZ_HOSTS_DOMAINS, targets: getBezHostsTargets().map(({ id, label }) => ({ id, label })), begin: BEZ_HOSTS_LEGACY_WINDOWS_BEGIN, end: BEZ_HOSTS_LEGACY_WINDOWS_END}), 'utf8').toString('base64');
   return script
     .replace('__BEZ_DESKTOP_SUPPORT__', () => bezDesktopPowerShellSupport() + windowsDesktopPowerShell() + windowsSupportPowerShell() + windowsWslDiagnosticsPowerShell() + windowsWslIntegrationPowerShell() + windowsProxyNativePowerShell() + windowsSmartDnsPowerShell())
     .replace('__BEZ_VERSION__', () => BEZ_CLIENT_VERSION)
