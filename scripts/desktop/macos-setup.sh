@@ -129,7 +129,7 @@ cat > "$stage/native-policy.in" <<'BEZ_NATIVE_POLICY'
 BEZ_NATIVE_POLICY
 sed "s/__BEZ_NATIVE_UID__/$proxy_uid/" "$stage/native-policy.in" > "$stage/native-xray-policy.json"
 cat > "$stage/native-hosts-policy.in" <<'BEZ_NATIVE_HOSTS_POLICY'
-{"schema":"bez.native-hosts-policy.v1","ownerUid":__BEZ_NATIVE_UID__,"edges":{"vpn2":"192.0.2.15","vusa":"192.0.2.10","fin":"192.0.2.16"}}
+{"schema":"bez.native-hosts-policy.v1","ownerUid":__BEZ_NATIVE_UID__,"edges":{}}
 BEZ_NATIVE_HOSTS_POLICY
 sed "s/__BEZ_NATIVE_UID__/$proxy_uid/" "$stage/native-hosts-policy.in" > "$stage/native-hosts-policy.json"
 [[ -x "$support/runtime/bezvpn-engine" ]] || { echo "bez: требуется пакет с native Rust Xray broker" >&2; exit 1; }
@@ -212,9 +212,9 @@ set -euo pipefail
 if [[ "$(uname -s)" != Darwin ]]; then echo "macOS only" >&2; exit 1; fi
 [[ ${EUID:-$(id -u)} -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
 
-VPN2_IP="192.0.2.15"
-VUSA_IP="192.0.2.10"
-FIN_IP="192.0.2.16"
+VPN2_IP=""
+VUSA_IP=""
+FIN_IP=""
 BEGIN="# >>> bez vpn2 sni hosts >>>"
 END="# <<< bez vpn2 sni hosts <<<"
 MANAGED_DOMAINS="openai.com www.openai.com chatgpt.com www.chatgpt.com api.openai.com auth.openai.com platform.openai.com status.openai.com help.openai.com claude.ai www.claude.ai claude.com anthropic.com www.anthropic.com console.anthropic.com platform.claude.com api.anthropic.com statsig.anthropic.com s-cdn.anthropic.com assets-proxy.anthropic.com a.claude.ai status.anthropic.com"
@@ -284,6 +284,17 @@ elif [[ "$TARGET" == resume ]]; then
   fi
   rm -f "$snapshot"
   exit 0
+fi
+# The installed native controller resolves the selected address from the
+# current subscription. Keep this legacy entry point as a compatibility wrapper.
+SUPPORT="/Library/Application Support/BezVPN"
+if [[ -x "$SUPPORT/runtime/bezvpn-dns" ]]; then
+  owner_uid="$(sed -n 's/.*"ownerUid":\([0-9][0-9]*\).*/\1/p' "$SUPPORT/native-hosts-policy.json" | head -n 1)"
+  [[ "$owner_uid" =~ ^[1-9][0-9]*$ ]] || { echo "bez-hosts: native owner is not configured" >&2; exit 1; }
+  case "$TARGET" in vpn2|vusa|fin|off)
+    exec "$SUPPORT/runtime/bezvpn-dns" "hosts-$TARGET" --owner-uid "$owner_uid"
+    ;;
+  esac
 fi
 if [[ "$TARGET" == "--remove" || "$TARGET" == "off" ]]; then
   { remove_block | drop_managed_lines; } > /etc/hosts.bez-new
