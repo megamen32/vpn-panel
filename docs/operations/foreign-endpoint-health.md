@@ -52,6 +52,28 @@ as a fix for the direct endpoint. Earlier direct results really did flap:
 at 20:14 and 20:28 MSK the HTTPS gate and expected exit passed while native
 Telegram DC handshakes hit the 3-second deadline; at 21:10 all seven HTTPS
 requests timed out. The server retained no Xray request or error logs for
-that interval. These observations explain the failure decisions, but do
-not establish which server or network setting caused the 21:10 timeouts.
+that interval, so the exact cause of the historical 21:10 timeout cannot
+be established from that run alone.
+
+At 22:04 MSK a concurrent read-only retest reproduced the full outage
+from home and localized it **before XHTTP**. Two ordinary TCP connections
+from server-100 established, but both TLS handshakes timed out; the real
+Xray client also timed out on HTTPS and passed 0/5 primary Telegram DC
+checks in each round. At the same time a non-relay foreign VPS using the
+same direct subscription profile negotiated TLS with ALPN `h2`, verified
+the expected exit over HTTPS, and passed 5/5 primary DC checks in both
+rounds. An origin-local client targeting the same listener over loopback
+with the same SNI and profile also passed both rounds. A later standard
+TLS handshake from home negotiated `h2` again without a deployment.
+
+This is evidence of intermittent, home-path TLS failure, not of a
+globally broken XHTTP listener or a wrong XHTTP path, mode or credential.
+The test did not identify which network device stalled TLS and does not
+prove that the earlier post-connection Telegram failures had the same
+cause. Changing XHTTP client connection reuse or running the DC checks
+serially did not restore the fully failing home probe. There is no
+justified server configuration change for this finding. The ready client
+fallback is the existing direct US WebSocket profile (`us-direct-ws`):
+a paired home check verified the expected HTTPS exit and 20/20 primary
+DC checks on that profile while direct XHTTP H2 passed 0/20 DC checks.
 No live setting was changed.
