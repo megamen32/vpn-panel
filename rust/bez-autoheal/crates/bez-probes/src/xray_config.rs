@@ -163,6 +163,31 @@ mod tests {
     }
 
     #[test]
+    fn earlier_unscoped_tcp_route_cannot_shadow_the_canary() {
+        let baseline = probe_map(&config()).unwrap();
+        for network in [json!("tcp"), json!("tcp,udp"), json!(["udp", "TCP"])] {
+            let rule = json!({"type":"field","network":network,"outboundTag":"us-hysteria2"});
+            let mut shadowed = config();
+            shadowed["routing"]["rules"].as_array_mut().unwrap().insert(0, rule.clone());
+            assert!(probe_map(&shadowed).is_err(), "earlier TCP route changes the actual first match");
+            let mut later = config();
+            later["routing"]["rules"].as_array_mut().unwrap().push(rule);
+            assert_eq!(probe_map(&later).unwrap(), baseline);
+        }
+        // These rules cannot match the ordinary TCP canary, or are not a
+        // proven catch-all: preserve the generated private-network rule.
+        for rule in [
+            json!({"type":"field","network":"udp","outboundTag":"us-hysteria2"}),
+            json!({"type":"field","network":"tcp","inboundTag":["socks-in"],"outboundTag":"us-hysteria2"}),
+            json!({"type":"field","ip":["10.0.0.0/8"],"outboundTag":"direct"}),
+        ] {
+            let mut ordinary = config();
+            ordinary["routing"]["rules"].as_array_mut().unwrap().insert(0, rule);
+            assert_eq!(probe_map(&ordinary).unwrap(), baseline);
+        }
+    }
+
+    #[test]
     fn reject_shared_or_mislabeled_probe_routes() {
         let mut value = config();
         value["inbounds"][3]["port"] = json!(49161);
