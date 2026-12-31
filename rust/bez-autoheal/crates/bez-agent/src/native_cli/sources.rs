@@ -600,6 +600,52 @@ mod tests {
         }
     }
 
+    /// Check the built Xray rule order for a stand-alone subscription and the
+    /// same exception on top of the panel's unmodified full-profile response.
+    #[test]
+    fn except_country_builds_one_direct_domain_and_ip_pair() {
+        use bez_domain::except_country::ExceptCountry;
+
+        for (profile, domain, ip) in [
+            ("ru", "geosite:category-ru", "geoip:ru"),
+            ("except-cn", "ext:bez-country-geosite.dat:cn", "ext:bez-country-geoip.dat:cn"),
+            ("except-ir", "ext:bez-country-geosite.dat:category-ir", "ext:bez-country-geoip.dat:ir"),
+        ] {
+            let root = fixture(profile);
+            let standalone = sources::own_base(profile);
+            let full = sources::own_base("all");
+            let account = sources::with_country_exception(
+                full.clone(),
+                ExceptCountry::from_profile(profile).unwrap(),
+            );
+            assert_eq!(account["outbounds"], full["outbounds"]);
+            for base in [standalone, account] {
+                let mixed = sources::mix(&base, &state());
+                let config = materialize(&root, &mixed, profile, "auto-balanced").unwrap();
+                let rules = config["routing"]["rules"].as_array().unwrap();
+                let country_rules = rules.iter().filter(|rule| {
+                    [("domain", "geosite:"), ("domain", "ext:"), ("ip", "geoip:"), ("ip", "ext:")]
+                        .into_iter().any(|(field, prefix)| rule[field].as_array()
+                            .into_iter().flatten().any(|value| value.as_str().is_some_and(|s| s.starts_with(prefix))))
+                }).collect::<Vec<_>>();
+                assert_eq!(
+                    country_rules,
+                    [
+                        &json!({"type":"field","domain":[domain],"outboundTag":"direct"}),
+                        &json!({"type":"field","ip":[ip],"outboundTag":"direct"}),
+                    ],
+                    "{profile}",
+                );
+                let fallback = rules.last().unwrap();
+                assert_eq!(fallback["network"], "tcp,udp");
+                assert_eq!(fallback["balancerTag"], "bez-all");
+                assert!(rules[..rules.len()-1].iter().any(|rule| rule == country_rules[1]));
+                println!("{profile}: {domain} and {ip} → direct; fallback → bez-all");
+            }
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     /// The engine reads the whole configuration of such a client.
     /// `BEZ_XRAY=/path/to/xray cargo test -p bez-agent the_engine -- --ignored`
     #[test]

@@ -340,6 +340,8 @@ pub fn is_command(args: &[String]) -> bool {
             | "all"
             | "full"
             | "ru"
+            | "except-cn"
+            | "except-ir"
             | "custom"
             | "mode"
             | "tailscale-smart"
@@ -647,16 +649,16 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         }
         ["profile", profile] => change_profile(&root, profile, false),
         ["profile", profile, "--offline" | "--use-cached"] => change_profile(&root, profile, true),
-        [profile @ ("smart" | "all" | "full" | "ru"), "--offline" | "--use-cached"] => {
+        [profile @ ("smart" | "all" | "full" | "ru" | "except-cn" | "except-ir"), "--offline" | "--use-cached"] => {
             change_profile(&root, profile, true)?;
             connection(&root, "global")
         }
-        [profile @ ("smart" | "all" | "full" | "ru")]
-        | [profile @ ("smart" | "all" | "full" | "ru"), "--global"] => {
+        [profile @ ("smart" | "all" | "full" | "ru" | "except-cn" | "except-ir")]
+        | [profile @ ("smart" | "all" | "full" | "ru" | "except-cn" | "except-ir"), "--global"] => {
             change_profile(&root, profile, false)?;
             connection(&root, "global")
         }
-        [profile @ ("smart" | "all" | "full" | "ru"), "--local" | "--no-system-proxy"] => {
+        [profile @ ("smart" | "all" | "full" | "ru" | "except-cn" | "except-ir"), "--local" | "--no-system-proxy"] => {
             change_profile(&root, profile, false)?;
             connection(&root, "local")
         }

@@ -130,7 +130,10 @@ async function setPathPurpose(strategy) {
 function renderTraffic(data) {
   const custom = document.getElementById("traffic-custom");
   if (!custom) return;
-  const value = data.connection === "off" || !data.running ? "off" : data.profile;
+  const country = document.getElementById("traffic-country");
+  const isException = Array.from(country.options).some(option => option.value === data.profile);
+  country.value = isException ? data.profile : "ru";
+  const value = data.connection === "off" || !data.running ? "off" : isException ? "ru" : data.profile;
   custom.hidden = data.profile !== "custom";
   for (const input of document.querySelectorAll('input[name="traffic"]')) input.checked = input.value === value;
 }
@@ -160,7 +163,10 @@ document.getElementById("paths-edit").addEventListener("click", () => {
   if (saved && document.getElementById("group-editor").hidden) openGroup(saved);
   document.getElementById("group-editor").scrollIntoView({block: "start"});
 });
-document.getElementById("traffic-choice").addEventListener("change", event => chooseTraffic(event.target.value));
+document.getElementById("traffic-choice").addEventListener("change", event => {
+  const country = document.getElementById("traffic-country");
+  chooseTraffic(event.target.id === "traffic-except" || event.target === country ? country.value : event.target.value);
+});
 document.getElementById("speed-unit").value = speedUnit();
 document.getElementById("speed-unit").addEventListener("change", event => {
   try { localStorage.setItem("bez.speedUnit", event.target.value); } catch (_) {}

@@ -181,7 +181,9 @@ pub(super) fn follow_servers(root: &Path) -> Result<()> {
         return Ok(());
     };
     // A list that came from the panel stays until the mode is chosen again.
-    let from_panel = matches!(DesktopSnapshot::read(root)?.profile.as_str(), "all" | "ru")
+    let profile = DesktopSnapshot::read(root)?.profile;
+    let from_panel = (profile == "all"
+        || bez_domain::except_country::ExceptCountry::from_profile(&profile).is_some())
         && super::sources::has_account(root);
     let names = match &before.names {
         Some(_) if !from_panel => Some(chosen_sites(root)?),

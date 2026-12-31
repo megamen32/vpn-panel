@@ -2,6 +2,7 @@
 //! those of other VPNs. Pure: a change turns one state into the next, and
 //! `mix` turns the panel's configuration and the state into the one to run.
 use crate::{answer::Plan, render, Imported, Skipped};
+use bez_domain::except_country::ExceptCountry;
 use bez_domain::is_server_protocol;
 use bez_domain::reserve::{self, is_reserve, Reserve};
 use serde::{Deserialize, Serialize};
@@ -455,6 +456,40 @@ pub fn mix(base: &Value, state: &Sources) -> Value {
     config
 }
 
+/// Separate rules: a destination can match by domain OR by address.
+/// Keep the legacy RU file names; the panel can serve RU-only databases.
+fn country_direct_rules(country: ExceptCountry) -> [Value; 2] {
+    use bez_domain::except_country::{GEOIP_ASSET, GEOSITE_ASSET};
+    let (domain, ip) = match country {
+        ExceptCountry::Russia => ("geosite:category-ru".into(), "geoip:ru".into()),
+        ExceptCountry::China => (
+            format!("ext:{GEOSITE_ASSET}:cn"),
+            format!("ext:{GEOIP_ASSET}:cn"),
+        ),
+        ExceptCountry::Iran => (
+            format!("ext:{GEOSITE_ASSET}:category-ir"),
+            format!("ext:{GEOIP_ASSET}:ir"),
+        ),
+    };
+    [
+        json!({"type": "field", "domain": [domain], "outboundTag": "direct"}),
+        json!({"type": "field", "ip": [ip], "outboundTag": "direct"}),
+    ]
+}
+
+/// Add the country exception to the panel's full profile without changing
+/// its outbounds, route catalogue binding, or catch-all proxy rule.
+pub fn with_country_exception(mut base: Value, country: ExceptCountry) -> Value {
+    if let Some(rules) = base["routing"]["rules"].as_array_mut() {
+        let start = rules
+            .iter()
+            .position(|rule| rule["balancerTag"].is_string())
+            .unwrap_or(rules.len());
+        rules.splice(start..start, country_direct_rules(country));
+    }
+    base
+}
+
 /// The configuration of a client without a panel account: no servers of its
 /// own, the same ports and the same meaning of the profiles.
 pub fn own_base(profile: &str) -> Value {
@@ -465,15 +500,6 @@ pub fn own_base(profile: &str) -> Value {
     };
     let sniffing =
         json!({"enabled": true, "destOverride": ["http", "tls", "quic"], "routeOnly": true});
-    let russia_direct = (profile == "ru")
-        .then(|| {
-            [
-                json!({"type": "field", "domain": ["geosite:category-ru"], "outboundTag": "direct"}),
-                json!({"type": "field", "ip": ["geoip:ru"], "outboundTag": "direct"}),
-            ]
-        })
-        .into_iter()
-        .flatten();
     let rules = [
         json!({"type": "field", "ip": [
             "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
@@ -483,7 +509,11 @@ pub fn own_base(profile: &str) -> Value {
         json!({"type": "field", "domain": ["domain:local", "domain:lan", "full:localhost"], "outboundTag": "direct"}),
     ]
     .into_iter()
-    .chain(russia_direct)
+    .chain(
+        ExceptCountry::from_profile(profile)
+            .into_iter()
+            .flat_map(country_direct_rules),
+    )
     .chain([json!({"type": "field", "network": "tcp,udp", "balancerTag": main})])
     .collect::<Vec<_>>();
     json!({

@@ -32,6 +32,18 @@
       "default": "proxy"
     },
     {
+      "id": "except-cn",
+      "label": "Кроме Китая",
+      "aliases": ["except-cn"],
+      "default": "proxy"
+    },
+    {
+      "id": "except-ir",
+      "label": "Кроме Ирана",
+      "aliases": ["except-ir"],
+      "default": "proxy"
+    },
+    {
       "id": "custom",
       "label": "Мои правила",
       "aliases": [
