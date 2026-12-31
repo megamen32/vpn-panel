@@ -1,0 +1,23 @@
+#!/bin/sh
+set -u
+umask 077
+CONF=/etc/nanokvm-reverse-ssh
+RUN=/run/nanokvm-reverse-ssh
+. /usr/libexec/nanokvm-reverse-ssh/supervisor.sh
+# Require the applets and exact owner/modes before reading any config.
+[ "$(id -u)" = 0 ] || exit 1
+[ -x /usr/bin/ssh ] && [ -d "$CONF" ] && [ ! -L "$CONF" ] || exit 1
+[ "$(stat -c '%u:%a' "$CONF")" = 0:700 ] || exit 1
+for f in tunnel.conf device_key known_hosts; do
+    [ -f "$CONF/$f" ] && [ ! -L "$CONF/$f" ] && [ -s "$CONF/$f" ] || exit 1
+    [ "$(stat -c '%u:%a:%h' "$CONF/$f")" = 0:600:1 ] || exit 1
+done
+[ -d "$RUN" ] && [ ! -L "$RUN" ] && [ "$(stat -c '%u:%a' "$RUN")" = 0:700 ] || exit 1
+read_config "$CONF/tunnel.conf" || exit 1
+# Linux /proc stat after the final ')' starts at field 3. Field22 is #20.
+starttime() { value=$(cat "/proc/$1/stat") || return 1; value=${value##*) }; set -- $value; [ "$#" -ge 20 ] || return 1; shift 19; printf '%s\n' "$1"; }
+started=$(starttime "$$") || exit 1
+printf '%s %s\n' "$$" "$started" > "$RUN/pid" || exit 1
+cleanup() { rm -f "$RUN/pid"; rmdir "$RUN" 2>/dev/null || :; }
+trap cleanup EXIT
+supervise /usr/bin/ssh "$CONF"

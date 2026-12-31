@@ -1,0 +1,10 @@
+{
+  "namespace": "CHANGE_ME",
+  "image": "CHANGE_ME_PINNED_RELAY_IMAGE_DIGEST",
+  "device_host_key_secret": "CHANGE_ME_DEVICE_HOST_KEY_SECRET",
+  "admin_host_key_secret": "CHANGE_ME_ADMIN_HOST_KEY_SECRET",
+  "devices": [
+    {"user":"dev-CHANGE_ME","port":0,"public_key":"CHANGE_ME_DEVICE_PUBLIC_KEY"}
+  ],
+  "admin_public_key": "CHANGE_ME_SEPARATE_RELAY_ADMIN_PUBLIC_KEY"
+}
