@@ -1,6 +1,7 @@
 use super::*;
-use bez_panel_server::presentation_dashboard::{render, User};
+use bez_panel_server::presentation_dashboard::{render, User, UserActivity};
 use serde_json::Value;
+use std::collections::HashMap;
 #[path = "test_center.rs"]
 mod center;
 #[path = "network.rs"]
@@ -86,29 +87,63 @@ fn with_grants(store: &Store, v: Value) -> Result<User, StatusCode> {
             ))
         })
         .transpose()?;
-    Ok(User { data: v, grants })
+    Ok(User {
+        data: v,
+        grants,
+        activity: UserActivity::default(),
+    })
 }
+async fn user_activity(store: &Store) -> Result<HashMap<String, UserActivity>, StatusCode> {
+    sqlx::query_as::<_, (String, Option<String>, Option<f64>, Option<String>)>(include_str!(
+        "user_activity.sql"
+    ))
+    .fetch_all(&store.db)
+    .await
+    .map_err(|_| UNAVAILABLE)
+    .map(|rows| {
+        rows.into_iter()
+            .map(|(id, last_check_in, speed, measured_at)| {
+                (
+                    id,
+                    UserActivity {
+                        last_check_in,
+                        speed_test: speed.zip(measured_at),
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
 pub(super) async fn home(
     State(store): State<Store>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     let principal = read_session(&store, sid(&headers)).await?;
     let body = if principal.is_some_and(|p| p.role == Role::Admin) {
-        let (records, endpoints, geo, router) = tokio::join!(
+        let (records, endpoints, geo, router, activity) = tokio::join!(
             accounts::users(&store),
             routes(&store),
             geo_auto::snapshot(),
-            router_status()
+            router_status(),
+            user_activity(&store)
         );
         #[derive(serde::Deserialize)]
         struct List {
             users: Vec<Value>,
         }
         let list: List = serde_json::from_str(&records?).map_err(|_| UNAVAILABLE)?;
+        let activity = activity?;
         let users = list
             .users
             .into_iter()
-            .map(|v| with_grants(&store, v))
+            .map(|v| {
+                let acquired = v["account_id"].as_str().and_then(|id| activity.get(id));
+                with_grants(&store, v).map(|user| User {
+                    activity: acquired.cloned().unwrap_or_default(),
+                    ..user
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let now = std::time::UNIX_EPOCH
             .elapsed()

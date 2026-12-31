@@ -10,6 +10,12 @@ pub use user_detail::detail;
 pub struct User {
     pub data: Value,
     pub grants: Option<(String, String)>,
+    pub activity: UserActivity,
+}
+#[derive(Clone, Default)]
+pub struct UserActivity {
+    pub last_check_in: Option<String>,
+    pub speed_test: Option<(f64, String)>,
 }
 fn text(v: &Value, k: &str) -> String {
     escape(v[k].as_str().unwrap_or_default())
@@ -46,7 +52,30 @@ fn buttons(base: &str, user: &User) -> String {
     let links=[("Sub",format!("{base}/sub/{key}/plain")),("V2Box",format!("{base}/sub/{key}/happ-json")),("Mac",format!("curl -fsSL '{base}/install/macos.sh?token={key}' | zsh")),("macOS",format!("(set -o pipefail && curl -q -fsSL --proto '=https' -H 'Authorization: Bearer {mac}' '{base}/install/bez' | /bin/bash -s -- bootstrap-install)")),("Windows",format!("iwr -useb -Headers @{{Authorization='Bearer {win}'}} '{base}/install/bez-windows' | iex")),("QR",token.to_owned())];
     links.iter().map(|(label,value)|{let action=if *label=="QR"{"openQr"}else{"copyText"};format!(r#"<button class="btn btn-ghost btn-sm" data-copy="{}" onclick="{action}(this.dataset.copy)">{label}</button>"#,escape(value))}).collect::<Vec<_>>().concat()
 }
-fn row(base: &str, user: &User, endpoints: &[Value], now: i64) -> String {
+fn activity_summary(activity: &UserActivity) -> String {
+    let check_in = activity
+        .last_check_in
+        .as_deref()
+        .map(|seen| format!("Last Bez check-in: {}", escape(seen)));
+    let speed = activity.speed_test.as_ref().map(|(speed, measured_at)| {
+        let mbps = if *speed < 0.1 {
+            "&lt;0.1".into()
+        } else {
+            format!("{speed:.1}")
+        };
+        format!(
+            "Best speed in last measured test: {mbps} Mbps ({})",
+            escape(measured_at)
+        )
+    });
+    let metrics: Vec<_> = [check_in, speed].into_iter().flatten().collect();
+    if metrics.is_empty() {
+        "No recorded client activity".into()
+    } else {
+        metrics.join(" · ")
+    }
+}
+fn row(base: &str, user: &User) -> String {
     let u = &user.data;
     let id = text(u, "account_id");
     let name = text(u, "display_name");
@@ -76,27 +105,10 @@ fn row(base: &str, user: &User, endpoints: &[Value], now: i64) -> String {
             count(u, "device_count")
         )
     };
-    let tags = items(&u["profiles"])
-        .iter()
-        .filter_map(|p| endpoints.iter().find(|e| e["id"] == *p))
-        .map(|e| {
-            let (s, label) = state(e, now);
-            let css = match s {
-                "ready" => "success",
-                "fail" => "error",
-                _ => "neutral",
-            };
-            format!(
-                r#"<span class="tag tag-{css}" title="{}">{} · {label}</span>"#,
-                text(e, "checked"),
-                text(e, "id")
-            )
-        })
-        .collect::<Vec<_>>()
-        .concat();
+    let summary = activity_summary(&user.activity);
     let controls = buttons(base, user);
     format!(
-        r#"<div class="user-row"><div class="user-info"><div class="user-avatar">{initials}</div><div><div class="user-name">{name}</div><div class="user-login">@{login}</div></div></div><div class="user-meta"><span class="user-status">{status} · DNS {dns} {happ}</span><span class="user-endpoints">{tags}</span></div><div class="user-actions"><a class="btn btn-secondary btn-sm" href="/admin/users/{id}">Edit</a>{controls}</div></div>"#
+        r#"<div class="user-row"><div class="user-info"><div class="user-avatar">{initials}</div><div><div class="user-name">{name}</div><div class="user-login">@{login}</div></div></div><div class="user-meta"><span class="user-status">{status} · DNS {dns} {happ}</span><span class="user-summary">{summary}</span></div><div class="user-actions"><a class="btn btn-secondary btn-sm" href="/admin/users/{id}">Edit</a>{controls}</div></div>"#
     )
 }
 fn route(e: &Value, now: i64) -> String {
@@ -184,7 +196,7 @@ pub fn render(
         .sum::<u64>();
     let users = records
         .iter()
-        .map(|u| row(base, u, endpoints, now))
+        .map(|u| row(base, u))
         .collect::<Vec<_>>()
         .concat();
     let (router, tint, start, stop) = match router_status["serviceRunning"].as_bool() {
