@@ -228,6 +228,7 @@
     .connection-indicator.active { color: var(--mint); }
     .mini-label { color: var(--muted); display: block; font-size: 11px; font-weight: 620; letter-spacing: .015em; }
     .cli-update-card { padding: 16px; }
+    #app-updates[data-android] :is(#cli-auto-update, .cli-update-content) { display:none; }
     .cli-update-heading,.cli-update-content { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .cli-update-heading { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
     .cli-update-title strong { display: flex; align-items: center; gap: 9px; font-size: 15px; }
@@ -832,7 +833,7 @@
         <button class="profile-button mode-button" id="proxy-mode-socks">SOCKS</button>
       </div>
     </section>
-    <section id="app-updates"><h2>Приложение</h2>
+    <section id="app-updates" __BEZ_ANDROID__><h2>Приложение</h2>
       <div class="update-panel cli-update-card">
         <div class="cli-update-heading">
           <div class="cli-update-title"><strong>BezVPN <span class="version-tag" id="cli-version">—</span></strong></div>
@@ -845,6 +846,7 @@
           <div class="header-actions cli-update-actions"><button class="secondary" id="cli-update-check" type="button">Проверить</button><button class="primary" id="cli-update-now" type="button">Обновить сейчас <span aria-hidden="true">↗</span></button></div>
         </div>
       </div>
+      <!-- bez-android-update -->
       <div class="smart-actions"><button class="secondary" id="refresh">Обновить статус</button><button class="danger" id="off">Остановить Xray</button></div>
     </section>
     <section id="connection-tools">
