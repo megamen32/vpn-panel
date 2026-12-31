@@ -19,6 +19,7 @@ mod following;
 mod legacy;
 mod native;
 mod operations;
+mod paths;
 mod policy;
 mod quick;
 mod report;
@@ -94,9 +95,9 @@ fn interactive_page(csrf_token: &str) -> WebResponse {
         StatusCode::Ok,
         ContentType::Html,
         for_this_device(
-            &telegram::into_page(&tutorial::into_page(include_str!(
+            &paths::into_page(&telegram::into_page(&tutorial::into_page(include_str!(
                 "web/assets/advanced.html"
-            ))),
+            )))),
             cfg!(target_os = "android"),
         )
         .replace("\"__BEZ_CSRF__\"", &token)
