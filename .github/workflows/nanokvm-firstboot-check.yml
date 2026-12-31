@@ -1,0 +1,24 @@
+name: NanoKVM firstboot and diagnostics
+on:
+  push:
+    branches: [maha-dot/nanokvm-firstboot-enroll-20261231]
+    paths:
+      - "rust/bez-gateway/**"
+      - "deploy/nanokvm/**"
+      - ".github/workflows/nanokvm-firstboot-check.yml"
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Firstboot fictional shell fixtures
+        run: python3 deploy/nanokvm/test_firstboot_enroll.py -v
+      - name: Fake curl and Xray process diagnostic tests
+        run: |
+          rustup toolchain install 1.82.0 --profile minimal
+          rustup run 1.82.0 cargo test --locked --manifest-path rust/bez-gateway/Cargo.toml --bin bez-gateway diagnostics_

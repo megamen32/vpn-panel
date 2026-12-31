@@ -131,7 +131,17 @@ pub fn local(listen: &str, path: &str) -> Result<Value, Failure> {
 
 /// The link goes to curl through a pipe, so it is not in the process list.
 fn get(url: &str, host: &str, port: &str, address: Option<Ipv4Addr>) -> Result<Vec<u8>, Failure> {
-    let mut child = Command::new("curl")
+    get_with_command(Command::new("curl"), url, host, port, address)
+}
+
+fn get_with_command(
+    mut command: Command,
+    url: &str,
+    host: &str,
+    port: &str,
+    address: Option<Ipv4Addr>,
+) -> Result<Vec<u8>, Failure> {
+    let mut child = command
         .args(["-q", "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -190,4 +200,47 @@ pub fn subscription(link: &str) -> Result<String, Failure> {
         return Err(bad());
     }
     Ok(format!("{base}/sub/{token}"))
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    const URL: &str = "https://fixture.invalid/sub/fictional-token/xray-json";
+
+    fn fake(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn diagnostics_curl_failure_is_status_only() {
+        let error = get_with_command(
+            fake("cat >/dev/null; printf '%s\n' 'https://fixture.invalid/sub/fictional-token' >&2; exit 22"),
+            URL,
+            "fixture.invalid",
+            "443",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "curl subscription download failed (exit 22: HTTP error)"
+        );
+        assert!(!error.contains("fictional-token"));
+    }
+
+    #[test]
+    fn diagnostics_curl_success_still_returns_body() {
+        let bytes = get_with_command(
+            fake("cat >/dev/null; printf '%s' '{\"fixture\":true}'; printf '%s' 'fictional-token' >&2"),
+            URL,
+            "fixture.invalid",
+            "443",
+            None,
+        )
+        .unwrap();
+        assert_eq!(bytes, br#"{"fixture":true}"#);
+    }
 }
