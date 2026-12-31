@@ -78,9 +78,9 @@ function publicationWithEquivalentGroup(country: "auto" | "us" = "auto") {
   return {publication, preset, ordinary};
 }
 
-function assertMainUsesFinlandAndGermany(routing: Routing) {
+function assertMainKeepsColdStartPreference(routing: Routing, extra = ["us-reality", "full-us-relay-mobile"]) {
   const main = routing.balancers.find((balancer) => balancer.tag === "bez-de");
-  assert.deepEqual(main?.selector, ["fi-helsinki-relay", "smart-de-relay-mobile"]);
+  assert.deepEqual(main?.selector, ["fi-helsinki-relay", "smart-de-relay-mobile", ...extra]);
   assert.equal(main?.fallbackTag, "fi-helsinki-relay");
   assert.equal(routeForHost(routing, "ordinary.example"), "direct");
 }
@@ -94,15 +94,13 @@ function assertGoogleUserExceptions(routing: Routing) {
   assert.equal(routing.rules.find((rule) => rule.ip?.includes("8.8.8.8"))?.outboundTag, "direct");
 }
 
-test("macOS Smart Auto retains Finland and Germany for selected VPN traffic", () => {
+test("Smart Auto keeps Finland and Germany and admits US routes to the main group", () => {
   const generated = macosXraySubscription(bundle, secure, policy, "smart");
   const outbounds = generated.outbounds as Array<Record<string, unknown>>;
   const tags = outbounds.filter((outbound) => outbound.protocol === "vless").map((outbound) => String(outbound.tag));
   assert.deepEqual(tags, ["us-reality", "fi-helsinki-relay", "smart-de-relay-mobile", "full-us-relay-mobile"]);
 
-  const balancers = generated.routing as { balancers: Array<Record<string, unknown>> };
-  assert.deepEqual(balancers.balancers.find((balancer) => balancer.tag === "bez-de")?.selector, ["fi-helsinki-relay", "smart-de-relay-mobile"]);
-  assert.equal(balancers.balancers.some((balancer) => (balancer.selector as string[]).includes("smart-us-relay")), false);
+  assertMainKeepsColdStartPreference(generated.routing as Routing);
 
   const mobile = outbounds.find((outbound) => outbound.tag === "smart-de-relay-mobile");
   const reality = (mobile?.streamSettings as Record<string, unknown>).realitySettings as Record<string, unknown>;
@@ -147,7 +145,7 @@ test("AI preset and ordinary groups share country fallback and preserve explicit
   assert.equal(routeForHost(routing, "openai.com"), "bez-ai-us");
   assert.equal(routeForHost(routing, "generativelanguage.googleapis.com"), "bez-ai-us");
   assert.equal(routeForHost(routing, "research.example"), "bez-user-research");
-  assertMainUsesFinlandAndGermany(routing);
+  assertMainKeepsColdStartPreference(routing);
   assertGoogleUserExceptions(routing);
 
   const ai = routing.balancers.find((balancer) => balancer.tag === "bez-ai-us");
@@ -167,7 +165,7 @@ test("enabled groups use the main reserve when their preferred country has no el
     endpoint.id !== "us-reality" && endpoint.id !== "full-us-relay-mobile")};
   const generated = macosXraySubscription(withoutUs, secure, policy, "smart", publication);
   const routing = generated.routing as Routing;
-  assertMainUsesFinlandAndGermany(routing);
+  assertMainKeepsColdStartPreference(routing, []);
   for (const tag of ["bez-ai-us", "bez-user-research"]) {
     const group = routing.balancers.find((balancer) => balancer.tag === tag);
     assert.deepEqual(group?.selector, ["fi-helsinki-relay", "smart-de-relay-mobile"]);
@@ -189,7 +187,7 @@ for (const action of ["disabled", "deleted"] as const) {
     }
     const generated = macosXraySubscription(bundle, secure, policy, "smart", publication);
     const routing = generated.routing as Routing;
-    assertMainUsesFinlandAndGermany(routing);
+    assertMainKeepsColdStartPreference(routing);
     assertGoogleUserExceptions(routing);
     for (const host of ["openai.com", "generativelanguage.googleapis.com"]) {
       assert.equal(routeForHost(routing, host), "bez-de", host);
@@ -202,12 +200,12 @@ for (const action of ["disabled", "deleted"] as const) {
 }
 
 
-test("the main VPN group never falls back to a US endpoint when FI and DE are absent", () => {
+test("the main VPN group can start on an assigned US endpoint without FI or DE", () => {
   const generated = macosXraySubscription({ ...bundle, endpoints: [relay("us-reality")] }, secure, policy, "smart");
   const routing = generated.routing as { balancers: Array<{tag:string; selector:string[]; fallbackTag:string}> };
   const general = routing.balancers.find((b) => b.tag === "bez-de");
-  assert.deepEqual(general?.selector, ["block"]);
-  assert.equal(general?.fallbackTag, "block");
+  assert.deepEqual(general?.selector, ["us-reality"]);
+  assert.equal(general?.fallbackTag, "us-reality");
 });
 
 test("Germany HY2 direct precedes its relay and Finland stays independently selectable", () => {

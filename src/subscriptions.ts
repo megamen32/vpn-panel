@@ -1243,7 +1243,7 @@ export function macosXraySubscription(
   policy: SmartDnsPolicy,
   mode: MacosXrayMode,
   publication: BezPublication = embeddedBezPublication(),
-  options: {retainRemovedPresetScopes?:boolean} = {},
+  options: {retainRemovedPresetScopes?:boolean; keepRegionalMain?:boolean} = {},
 ): Record<string, unknown> {
   const outbounds = macosEndpoints(bundle, secure);
   if (!outbounds.length) {
@@ -1258,7 +1258,11 @@ export function macosXraySubscription(
   const allTagsForAuto = allRelayTags.length ? allRelayTags : allTags;
   const managed = macosManagedGroups(publication, policy, mode);
   const mainTag = mode === "smart" ? "bez-de" : "bez-all";
-  const deFallback = macosFallbackTag(deTags, "de-httpupgrade");
+  // Keep the historical tag and cold-start preference, not the old country lock.
+  const publicIds = new Set(bundle.endpoints.filter(endpoint => endpoint.enabled && endpoint.config.public_catalog !== false).map(endpoint => endpoint.id));
+  const mainTags = options.keepRegionalMain ? deTags : [...new Set([...regionalTags, ...allTags.filter(tag => publicIds.has(tag))])];
+  const smartSelector = mainTags.length ? mainTags : ["block"];
+  const smartFallback = macosFallbackTag(smartSelector, "de-httpupgrade");
 
   // Local and control-plane names must not recurse into the tunnel.
   const localDirectRules = [{ type: "field", domain: ["domain:local", "domain:lan", "full:localhost", ...getInfrastructureConfig().routing.subscriptionDirectDomains.map((domain) => "domain:" + domain)], outboundTag: "direct" }];
@@ -1329,7 +1333,7 @@ export function macosXraySubscription(
 
   const balancers: Record<string, unknown>[] = [];
   if (mode === "smart") {
-    balancers.push({ tag: "bez-de", selector: deTags, fallbackTag: deFallback, strategy: { type: "leastPing" } });
+    balancers.push({ tag: "bez-de", selector: smartSelector, fallbackTag: smartFallback, strategy: { type: "leastPing" } });
   }
   for (const item of managed.groups) {
     if (!item.group.enabled) continue;
@@ -1431,7 +1435,7 @@ export function happJsonSubscription(
   const defaults=embeddedBezPublication();
   const legacyPresetIds=new Set<string>(bezGroupRoutePresets.filter(preset=>preset.legacyTargets.length).map(preset=>preset.id));
   const publication={...defaults,groups:defaults.groups.filter(group=>legacyPresetIds.has(group.id))};
-  const auto = macosXraySubscription({ ...bundle, endpoints: candidates }, secure, policy, "smart", publication, {retainRemovedPresetScopes:false});
+  const auto = macosXraySubscription({ ...bundle, endpoints: candidates }, secure, policy, "smart", publication, {retainRemovedPresetScopes:false, keepRegionalMain:true});
   delete auto.bezPolicy;
   const outbounds = auto.outbounds as Record<string, unknown>[];
   const rank = new Map(candidates.map((endpoint, index) => [endpoint.id, index]));
