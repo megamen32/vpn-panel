@@ -47,3 +47,9 @@ tower = { version = "=0.5.3", features = ["util"] }
 name = "bez-hy-sync"
 path = "src/bin/bez-hy-sync/main.rs"
 required-features = ["subscription-pg-sqlx"]
+
+
+[[bin]]
+name = "bez-xray-sync"
+path = "src/bin/bez-xray-sync/main.rs"
+required-features = ["subscription-pg-sqlx"]
