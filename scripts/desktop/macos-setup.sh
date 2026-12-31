@@ -387,6 +387,8 @@ printf '%s ALL=(root) NOPASSWD: %s proxy-capabilities, %s proxy-on, %s proxy-off
 printf '%s ALL=(root) NOPASSWD: %s tailscale-smart-status, %s tailscale-smart-plan, %s tailscale-smart-apply, %s tailscale-smart-restore\n' "$login" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 /usr/sbin/visudo -cf "$stage/sudoers"
 
+# REMOVE_AFTER(2027-06-30): stage and validate the legacy full VPN engine for
+# rollback on Macs migrating from 1.5.x. Native Xray does not use this engine.
 version=1.13.14
 case "$(uname -m)" in
   arm64) arch=arm64; expected=73e8967b0fc08e17bce4263ca56ebc394822401a16497a1c4e02316c888202ab ;;
