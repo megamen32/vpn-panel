@@ -672,22 +672,28 @@
   <form id="group-editor" class="group-editor" hidden>
     <h3 id="group-caption">Новая группа</h3>
     <label class="group-enabled"><input id="group-enabled" type="checkbox" checked> Группа включена</label>
-    <div class="group-fields"><label>Название<input id="group-name" required maxlength="80" placeholder="Видео"></label>
-      <label>Предпочтительная страна<select id="group-country"></select></label></div>
+    <label>Название<input id="group-name" required maxlength="80" placeholder="Видео"></label>
+    <fieldset class="country-picker">
+      <legend>Предпочтительные страны</legend>
+      <div id="group-country" class="country-options"></div>
+      <p class="hint">Без отметок подходит любая страна. Запреты действуют независимо от предпочтений.</p>
+    </fieldset>
     <label>Сайты<textarea id="group-domains" rows="3" required spellcheck="false" placeholder="youtube.com&#10;instagram.com&#10;facebook.com"></textarea></label>
     <p class="hint">По одному домену в строке. Новые домены включают поддомены; точные правила профиля сохраняются.</p>
     <label class="group-enabled"><input id="group-sticky" type="checkbox"> Удерживать подходящий IP</label>
-    <p class="hint">Для сайтов, которым не нравится смена адреса. Если ниже выбрано «Решает BezVPN», IP сохраняется, пока соблюдаются ваши пороги, а без порогов BezVPN уйдёт с сервера, только если другой втрое быстрее. Выбранный вами выигрыш действует вместо этих правил. Предпочтительная страна учитывается при первом выборе и замене маршрута.</p>
+    <p class="hint">Для сайтов, которым не нравится смена адреса. Если ниже выбрано «Решает BezVPN», IP сохраняется, пока соблюдаются ваши пороги, а без порогов BezVPN уйдёт с сервера, только если другой втрое быстрее. Выбранный вами выигрыш действует вместо этих правил. Предпочтительные страны учитываются при первом выборе и замене маршрута.</p>
     <label>Когда переходить на другой сервер<select id="group-gain"></select></label>
     <label class="group-enabled"><input id="group-system" type="checkbox"> Разрешить проверенный системный маршрут или внешний VPN</label>
     <p class="hint">BezVPN может использовать текущий системный выход после проверки. При собственном VPN/TUN BezVPN этот вариант не предлагается.</p>
     <label class="group-enabled"><input id="group-guard-enabled" type="checkbox" aria-controls="group-guard-fields"> Контролировать фактический выход</label>
     <div id="group-guard-fields" hidden>
-      <div class="group-fields">
-        <label>Запрещённые страны<textarea id="group-guard-countries" rows="2" spellcheck="false" placeholder="RU&#10;CN"></textarea></label>
-        <label>Запрещённые IP и подсети выхода<textarea id="group-guard-ips" rows="2" spellcheck="false" placeholder="203.0.113.7&#10;198.51.100.0/24&#10;2001:db8::/32"></textarea></label>
-      </div>
-      <p class="hint">Двухбуквенные коды стран и адреса публичного выхода, с которого отправляется запрос. Это не адрес сайта назначения. Разделяйте записи строками, пробелами или запятыми. Совпадение с любым из списков блокирует соединение; списки можно оставить пустыми, чтобы требовать только проверенный выход.</p>
+      <fieldset class="country-picker">
+        <legend>Запрещённые страны</legend>
+        <label>Найти страну<input id="group-guard-search" type="search" autocomplete="off" placeholder="Название или код страны"></label>
+        <div id="group-guard-countries" class="country-options country-options-scroll"></div>
+      </fieldset>
+      <label>Запрещённые IP и подсети выхода<textarea id="group-guard-ips" rows="2" spellcheck="false"></textarea></label>
+      <p class="hint">Выберите страны выхода, которые нужно блокировать. IP и подсети выхода разделяйте строками, пробелами или запятыми. Совпадение с любым из списков блокирует соединение; списки можно оставить пустыми, чтобы требовать только проверенный выход.</p>
       <p class="hint">Непроверенный выход блокируется. Защита действует поверх Direct для соединений через BezVPN. Проверяется IPv4 TCP-выход; UDP группы блокируется. Внешний VPN может направлять отдельные домены иначе, чем проверочный запрос: такой отдельный путь этой проверкой не подтверждён.</p>
     </div>
     <label>Как выбирать маршрут<select id="group-strategy"><option value="balanced">Авто: задержка и скорость</option><option value="maxspeed">По скорости загрузки</option><option value="leastping">По задержке</option></select></label>
@@ -3499,9 +3505,6 @@ for(const [id,action] of [["site-portable-export","export"],["site-portable-impo
 const groupsView={data:null,editId:null,editGroup:null,editRevision:null,busy:false,loading:false};
 const GROUP_GAINS=[["","Решает BezVPN"],["10","Даже при небольшом выигрыше (от 10%)"],["50","Если он быстрее в полтора раза"],["200","Если он быстрее втрое"],["900","Если он быстрее в десять раз"]];
 const groupEl = id => document.getElementById(id);
-function groupCountryLabel(countries,code) {
-  return countries.find(item=>item.code===code)?.label || (code==="auto"?"Автоматически":String(code).toUpperCase());
-}
 function renderRouteCatalog(catalog) {
   const note=groupEl("route-catalog-note"), body=groupEl("route-catalog-rows"), rows=document.createDocumentFragment();
   if(!note||!body)return;
@@ -3578,7 +3581,7 @@ function renderGroups(data) {
   for(const g of data.groups){
     const row=document.createElement("div"), copy=document.createElement("div"), name=document.createElement("strong"), meta=document.createElement("small"), actions=document.createElement("div"), toggle=document.createElement("button"), btn=document.createElement("button");
     row.className="group-row"; row.dataset.enabled=String(g.enabled!==false); name.textContent=g.name;
-    const parts=[g.enabled===false?"Выключена · основной маршрут":"Включена",g.domains.length+" доменов",groupCountryLabel(data.countries,g.country),g.strategy==="balanced"?"Задержка и скорость":g.strategy==="maxspeed"?"По скорости":"По задержке"];
+    const parts=[g.enabled===false?"Выключена · основной маршрут":"Включена",g.domains.length+" доменов",preferredCountryLabels(g,data.countries)||"Любая страна",g.strategy==="balanced"?"Задержка и скорость":g.strategy==="maxspeed"?"По скорости":"По задержке"];
     if(g.selection?.mode==="sticky")parts.push("IP удерживается");
     if(g.selection?.allowSystem)parts.push("Проверенный системный выход разрешён");
     if(g.egressGuard){
@@ -3631,10 +3634,7 @@ function openGroup(g) {
   groupEl("group-caption").textContent=g?"Настройки группы":"Новая группа";
   groupEl("group-enabled").checked=g?.enabled!==false;
   groupEl("group-name").value=g?.name||"";groupEl("group-domains").value=(g?.domains||[]).join("\n");
-  const country=groupEl("group-country"), options=data.countries.map(c=>new Option(c.label,c.code));
-  if(!data.countries.some(c=>c.code==="auto"))options.unshift(new Option("Автоматически","auto"));
-  if(g?.country&&!options.some(o=>o.value===g.country))options.push(new Option(groupCountryLabel(data.countries,g.country),g.country));
-  country.replaceChildren(...options);country.value=g?.country||"auto";
+  openCountryChoices(data,g);
   groupEl("group-strategy").value=g?.strategy||"maxspeed";
   groupEl("group-sticky").checked=g?.selection?.mode==="sticky";
   groupEl("group-system").checked=g?.selection?.allowSystem===true;
@@ -3643,7 +3643,6 @@ function openGroup(g) {
   if(!gains.some(o=>o.value===wanted))gains.push(new Option("Если он быстрее на "+wanted+"%",wanted));
   gain.replaceChildren(...gains);gain.value=wanted;
   groupEl("group-guard-enabled").checked=!!g?.egressGuard;
-  groupEl("group-guard-countries").value=(g?.egressGuard?.denyCountries||[]).join("\n");
   groupEl("group-guard-ips").value=(g?.egressGuard?.denyIps||[]).join("\n");
   groupGuardEditing();
   groupEl("group-check").replaceChildren(...(data.checks||[{id:"neutral",label:"Нейтральная проверка HTTPS"}]).map(c=>new Option(c.label,c.id)));
@@ -3658,9 +3657,8 @@ function groupThreshold(id) {
   if(!Number.isFinite(input.valueAsNumber)||input.valueAsNumber<=0)throw new Error("Укажите положительные пороги или оставьте поля пустыми.");
   return input.valueAsNumber;
 }
-function groupGuardEntries(id,uppercase=false) {
-  const values=groupEl(id).value.split(/[\s,;]+/).filter(Boolean).map(value=>uppercase?value.toUpperCase():value);
-  return [...new Set(values)];
+function groupGuardEntries(id) {
+  return [...new Set(groupEl(id).value.split(/[\s,;]+/).filter(Boolean))];
 }
 function groupGuardEditing() {
   groupEl("group-guard-fields").hidden=!groupEl("group-guard-enabled").checked;
@@ -3669,7 +3667,8 @@ function groupDraft() {
   const name=groupEl("group-name").value.trim();
   const domains=[...new Set(groupEl("group-domains").value.split(/[\s,]+/).map(v=>v.trim()).filter(Boolean))];
   if(!name||!domains.length)throw new Error("Введите название и хотя бы один домен.");
-  const group={name,domains,enabled:groupEl("group-enabled").checked,country:groupEl("group-country").value,strategy:groupEl("group-strategy").value,
+  const countryFields=countryChoiceFields(checkedCountryCodes("group-country"),groupsView.editGroup);
+  const group={name,domains,enabled:groupEl("group-enabled").checked,...countryFields,strategy:groupEl("group-strategy").value,
     maxLatencyMs:groupThreshold("group-latency"),minSpeedMbps:groupThreshold("group-speed")};
   const check=groupEl("group-check").value;
   if(check)group.check=check;
@@ -3683,8 +3682,7 @@ function groupDraft() {
     if(gain || previous?.selection?.switchGainPercent!==undefined)group.selection.switchGainPercent=gain;
   }
   if(groupEl("group-guard-enabled").checked){
-    const denyCountries=groupGuardEntries("group-guard-countries",true), denyIps=groupGuardEntries("group-guard-ips");
-    if(denyCountries.some(code=>!/^[A-Z]{2}$/.test(code)))throw new Error("Укажите двухбуквенные коды стран, например DE или FI.");
+    const denyCountries=checkedCountryCodes("group-guard-countries"), denyIps=groupGuardEntries("group-guard-ips");
     group.egressGuard={...(previous?.egressGuard||{}),denyCountries,unknown:"block"};
     if(denyIps.length)group.egressGuard.denyIps=denyIps;else delete group.egressGuard.denyIps;
   }else if(previous?.egressGuard)group.egressGuard=null;

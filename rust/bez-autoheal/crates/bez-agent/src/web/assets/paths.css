@@ -29,3 +29,10 @@
 /* «+ Группа» beside the tabs does the same. */
 #site-groups #group-new { display: none; }
 .quality-more summary { cursor: pointer; margin: 14px 0; }
+
+.country-picker { min-width: 0; margin: 0 0 12px; border: 1px solid currentColor; border-radius: 8px; padding: 8px 12px; }
+.country-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 4px 12px; }
+.country-options-scroll { max-height: 9em; overflow-y: auto; }
+.country-options label { display: flex; flex-direction: row; align-items: baseline; gap: 6px; margin: 0; }
+.country-options label[hidden] { display: none; }
+.country-options input[type="checkbox"] { width: auto; flex: none; }

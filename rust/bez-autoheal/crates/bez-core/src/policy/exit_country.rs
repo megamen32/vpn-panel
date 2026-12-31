@@ -22,6 +22,15 @@ pub enum ExitCountry {
 impl ExitCountry {
     pub const REAL: [Self; 3] = [Self::De, Self::Fi, Self::Us];
 
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::De => "de",
+            Self::Fi => "fi",
+            Self::Us => "us",
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Auto => "Автоматически",

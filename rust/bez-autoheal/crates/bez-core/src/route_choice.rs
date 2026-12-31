@@ -18,6 +18,8 @@ use std::collections::BTreeSet;
 pub struct GroupPolicy {
     pub strategy: Strategy,
     pub country: Option<country::ExitCountry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_countries: Option<BTreeSet<country::ExitCountry>>,
     pub max_latency_ms: Option<f64>,
     pub min_speed_mbps: Option<f64>,
     pub sticky: bool,
@@ -30,6 +32,14 @@ pub struct GroupPolicy {
     pub service: Option<crate::probe_plan::ProbeWitness>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<crate::probe_plan::ProbeWitness>,
+}
+
+impl GroupPolicy {
+    pub fn has_country_preference(&self) -> bool {
+        self.preferred_countries
+            .as_ref()
+            .map_or(self.country.is_some(), |set| !set.is_empty())
+    }
 }
 
 pub fn group_policy(
@@ -66,6 +76,7 @@ pub fn group_policy(
         country: prefs
             .and_then(|group| country::ExitCountry::parse(group.country.as_str()).ok())
             .filter(|country| country.is_real()),
+        preferred_countries: prefs.and_then(|group| group.preferred_countries.clone()),
         max_latency_ms: prefs.and_then(|group| group.max_latency_ms),
         min_speed_mbps: prefs.and_then(|group| group.min_speed_mbps),
         sticky: prefs
@@ -327,9 +338,19 @@ pub fn sample_country(sample: &Sample, now: u64) -> Option<country::ExitCountry>
 }
 
 pub fn preferred_sample(sample: &Sample, policy: &GroupPolicy, now: u64) -> bool {
-    policy
-        .country
-        .is_some_and(|cc| sample_country(sample, now) == Some(cc))
+    sample_country(sample, now).is_some_and(|code| {
+        policy.preferred_countries.as_ref().map_or_else(
+            || policy.country == Some(code),
+            |countries| countries.contains(&code),
+        )
+    })
+}
+
+// A multi-country preference puts all its members in the same tier. Outside
+// that tier retain the existing same-country rule for adaptive switches.
+pub(crate) fn same_country_tier(a: &Sample, b: &Sample, policy: &GroupPolicy, now: u64) -> bool {
+    sample_country(a, now) == sample_country(b, now)
+        || (preferred_sample(a, policy, now) && preferred_sample(b, policy, now))
 }
 
 pub fn compare_strategy_samples(
@@ -399,7 +420,7 @@ fn replaces_relay(direct: &Sample, relay: &Sample, policy: &GroupPolicy, now: u6
         && candidate_admitted(direct, policy, now)
         && quality(direct, policy) == Quality::Pass
         && strategy_measured(direct, policy)
-        && (policy.country.is_none() || sample_country(direct, now) == sample_country(relay, now))
+        && (!policy.has_country_preference() || same_country_tier(direct, relay, policy, now))
 }
 
 // Eliminate within an exit before comparing across exits. A pairwise sort
@@ -478,7 +499,7 @@ pub fn proposed_target(
             return Some(server.endpoint.clone());
         }
     }
-    let preferred = policy.country.is_none() || preferred_sample(current, policy, now);
+    let preferred = !policy.has_country_preference() || preferred_sample(current, policy, now);
     let mut options = samples
         .iter()
         .filter(|row| {
@@ -526,9 +547,7 @@ pub fn proposed_target(
         if active_quality != Quality::Pass {
             continue;
         }
-        if policy.country.is_some()
-            && sample_country(current, now) != sample_country(candidate, now)
-        {
+        if policy.has_country_preference() && !same_country_tier(current, candidate, policy, now) {
             continue;
         }
         if replaces_relay(candidate, current, policy, now) {
@@ -672,3 +691,7 @@ pub fn round_input_for(
 #[cfg(test)]
 #[path = "route_choice_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "preferred_countries_tests.rs"]
+mod preferred_countries_tests;

@@ -33,6 +33,7 @@ fn response(policy: Value) -> Value {
     json!({"revision":revision(&policy),"sites":policy["sites"],"groups":policy["groups"],
         "portablePolicy":{"schema":1,"sites":policy["sites"],"groups":policy["groups"]},
         "countries":countries,"routeCatalog":catalog,
+        "guardCountryCodes":bez_core::policy::shared_policy::ISO_COUNTRY_CODES.split_whitespace().collect::<Vec<_>>(),
         "checks":[{"id":"neutral","label":"Нейтральная проверка"},{"id":"chatgpt","label":"ChatGPT"},
             {"id":"claude","label":"Claude"},{"id":"youtube","label":"YouTube"},{"id":"telegram","label":"Telegram"}]})
 }
@@ -71,6 +72,13 @@ fn saved_group(current: Option<&Value>, mut input: Value, id: &str) -> Value {
             {
                 selection.insert(key.into(), kept.clone());
             }
+        }
+    }
+    if let Some(current) = current.filter(|_| input.get("preferredCountries").is_none()) {
+        // Unchanged legacy edits (such as renaming a group) preserve the set.
+        // A newly selected legacy country replaces it deliberately.
+        if current.get("preferredCountries").is_some() && input["country"] == current["country"] {
+            input["preferredCountries"] = current["preferredCountries"].clone();
         }
     }
     input["id"] = json!(id);
@@ -392,6 +400,25 @@ mod tests {
         let cleared = saved_group(Some(&saved), cleared, "work");
         assert!(cleared["egressGuard"].is_null());
         assert_eq!(cleared["selection"]["mode"], "adaptive");
+    }
+
+    #[test]
+    fn preferred_countries_survive_legacy_edits_or_are_replaced_on_request() {
+        let current = json!({"country":"de","preferredCountries":["de","fi"]});
+        let rename = saved_group(
+            Some(&current),
+            json!({"country":"de","name":"Edited"}),
+            "work",
+        );
+        assert_eq!(rename["preferredCountries"], current["preferredCountries"]);
+        let changed = saved_group(Some(&current), json!({"country":"us"}), "work");
+        assert!(changed.get("preferredCountries").is_none());
+        let cleared = saved_group(
+            Some(&current),
+            json!({"country":"auto","preferredCountries":[]}),
+            "work",
+        );
+        assert_eq!(cleared["preferredCountries"], json!([]));
     }
 
     #[test]

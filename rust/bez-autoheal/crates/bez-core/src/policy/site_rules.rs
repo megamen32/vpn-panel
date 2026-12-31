@@ -211,6 +211,9 @@ pub struct SiteGroup {
     pub name: String,
     pub domains: Vec<SiteHost>,
     pub country: SiteCountry,
+    /// When present, replaces the legacy preference; an empty set means any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_countries: Option<BTreeSet<super::exit_country::ExitCountry>>,
     pub strategy: SiteGroupStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<SiteGroupSelection>,
@@ -371,6 +374,15 @@ pub fn validate_site_policy(policy: &SitePolicy) -> Result<(), SitePolicyError> 
         {
             return Err(SitePolicyError::InvalidGroupId {
                 value: group.id.clone(),
+            });
+        }
+        if group
+            .preferred_countries
+            .as_ref()
+            .is_some_and(|countries| countries.contains(&super::exit_country::ExitCountry::Auto))
+        {
+            return Err(SitePolicyError::InvalidCountry {
+                value: "auto".into(),
             });
         }
         if group.name.trim().is_empty() || group.name.chars().count() > MAX_GROUP_NAME_LENGTH {
@@ -797,7 +809,17 @@ pub fn site_materialize(
         }
         let preferred = allowed
             .iter()
-            .filter(|tag| source.countries.get(*tag) == Some(&group.country))
+            .filter(|tag| {
+                source.countries.get(*tag).is_some_and(|candidate| {
+                    group.preferred_countries.as_ref().map_or_else(
+                        || candidate == &group.country,
+                        |countries| {
+                            super::exit_country::ExitCountry::parse(candidate.as_str())
+                                .is_ok_and(|code| countries.contains(&code))
+                        },
+                    )
+                })
+            })
             .cloned()
             .collect::<Vec<_>>();
         let fallback = original

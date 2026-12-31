@@ -577,7 +577,7 @@ mod strategy_tests {
     }
 
     #[test]
-    fn direct_first_respects_country_and_observed_guard() {
+    fn preferred_countries_never_override_the_observed_guard() {
         let mut policy = group_policy(&json!({}), "default", "auto").unwrap();
         let mut rows = [route("a", 5, None), route("b", 300, None)];
         rows[0].path = Some(ExitPath::Direct("one".into()));
@@ -590,12 +590,20 @@ mod strategy_tests {
         policy.country = Some(country::ExitCountry::De);
         assert_eq!(initial_target(&rows, &policy, NOW).as_deref(), Some("b"));
         assert_eq!(proposed_target("b", &rows, &policy, NOW), None);
-        policy.country = None;
+        policy.preferred_countries = Some(BTreeSet::from([
+            country::ExitCountry::De,
+            country::ExitCountry::Fi,
+        ]));
         policy.egress_guard = Some(
             serde_json::from_value(json!({"denyCountries":["FI"],"unknown":"block"})).unwrap(),
         );
+        assert!(preferred_sample(&rows[0], &policy, NOW));
         assert_eq!(initial_target(&rows, &policy, NOW).as_deref(), Some("b"));
         assert_eq!(proposed_target("b", &rows, &policy, NOW), None);
+        assert_eq!(
+            proposed_target("a", &rows, &policy, NOW).as_deref(),
+            Some("b")
+        );
     }
 
     const PROGRAM: &str = "reserve-socks-1080";

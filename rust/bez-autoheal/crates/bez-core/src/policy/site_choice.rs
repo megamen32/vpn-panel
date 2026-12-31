@@ -56,6 +56,7 @@ fn new_country_group(country: ExitCountry) -> Result<SiteGroup, ChoiceError> {
         name: format!("Только {}", country.label()),
         domains: Vec::new(),
         country: SiteCountry::parse(code(country)).map_err(|_| ChoiceError::NotACountry)?,
+        preferred_countries: None,
         strategy: SiteGroupStrategy::LeastPing,
         selection: None,
         egress_guard: Some(SiteEgressGuard {
