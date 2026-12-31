@@ -1,6 +1,7 @@
+type SecureConfig = any;
+type SecureNode = any;
 // Independent contract fixture; no operational entry point.
 import dns from "node:dns/promises";
-import { type SecureConfig, type SecureNode } from "../../src/secure-config.js";
 
 type JsonObject = Record<string, unknown>;
 

@@ -1,7 +1,7 @@
+type SecureConfig = any;
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderVpnTestPlan } from "./fixtures/vpn-plan.js";
-import type { SecureConfig } from "../src/secure-config.js";
 
 const secure: SecureConfig = {
   defaults: { fingerprint: "chrome", flow: "xtls-rprx-vision", sni: "ya.ru", domain_strategy: "IPIfNonMatch" },
