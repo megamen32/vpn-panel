@@ -28,7 +28,8 @@ export const openPage = (page, now) => ({ page, since: now, loaded: false, answe
 /** One event of a request of the page. Returns the next memory of the page. */
 export function seeRequest(page, { type, requestId, url, error }, now) {
   const host = siteHost(url);
-  if (!host || !/^https:/u.test(url)) return page;
+  // The client asks on 443 and the rule covers the whole name: another port says nothing about either.
+  if (!host || !/^https:/u.test(url) || new URL(url).port) return page;
   const { [requestId]: before, ...pending } = page.pending;
   if (type === 'sent') {
     if (host === page.page || page.answered.includes(host) || Object.keys(pending).length >= STALL.maxRequests) return before ? { ...page, pending } : page;

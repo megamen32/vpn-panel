@@ -6,6 +6,7 @@ import {
   STALL, addVerdicts, decline, movable, notSilent, openPage, readDeclined, readOffered, readOffers, seeRequest, silentNames, sortNames, stalledRequest,
 } from './stall-core.js';
 import { siteHost } from './site-core.js';
+import { MAX_HOSTS } from './page-hosts-core.js';
 
 export function createStallWatch(io) {
   const pages = new Map();
@@ -32,6 +33,16 @@ export function createStallWatch(io) {
     await Promise.all([io.saveOffers(offers), io.show(offers)]).catch(() => {});
   }
 
+  /** Takes names out of every offer at once, so that no tab is written back as it was before a wait. */
+  async function withdraw(hosts) {
+    const entries = Object.entries(offers);
+    if (!entries.some(([, offer]) => offer.hosts.some(host => hosts.includes(host)))) return;
+    offers = Object.fromEntries(entries
+      .map(([tabId, offer]) => [tabId, { ...offer, hosts: offer.hosts.filter(host => !hosts.includes(host)) }])
+      .filter(([, offer]) => offer.hosts.length));
+    await Promise.all([io.saveOffers(offers), io.show(offers)]).catch(() => {});
+  }
+
   async function look() {
     await ready;
     const now = io.now();
@@ -39,7 +50,7 @@ export function createStallWatch(io) {
       const dealt = [...declined, ...[...quiet].filter(([, until]) => until > now).map(([host]) => host)];
       const { offer, ask } = sortNames(silentNames(page, now), verdicts, dealt, now);
       const gone = notSilent(page);
-      const hosts = [...new Set([...offers[tabId]?.page === page.page ? offers[tabId].hosts : [], ...offer])].filter(host => !gone.includes(host)).sort();
+      const hosts = [...new Set([...offers[tabId]?.page === page.page ? offers[tabId].hosts : [], ...offer])].filter(host => !gone.includes(host)).sort().slice(0, MAX_HOSTS);
       await setOffer(tabId, page.page, hosts);
       if (ask.length && !asking) void question(ask);
       // A page waits for the verdict on its names, and only then is let go.
@@ -114,14 +125,14 @@ export function createStallWatch(io) {
       const hosts = (offers[tabId]?.hosts ?? []).filter(host => shown.includes(host));
       declined = decline(declined, hosts);
       await io.saveDeclined(declined);
-      for (const [other, offer] of Object.entries(offers)) await setOffer(Number(other), offer.page, offer.hosts.filter(host => !hosts.includes(host)));
+      await withdraw(hosts);
       return { status: 'ready', hosts: offers[tabId]?.hosts ?? [] };
     },
     /** The person has chosen a way for these names, so there is nothing to offer. */
     async settled(hosts) {
       await ready;
       for (const host of hosts) quiet.set(host, io.now() + STALL.verdictMs);
-      for (const [tabId, offer] of Object.entries(offers)) await setOffer(Number(tabId), offer.page, offer.hosts.filter(host => !hosts.includes(host)));
+      await withdraw(hosts);
     },
   };
 }
