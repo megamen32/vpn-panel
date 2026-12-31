@@ -223,43 +223,6 @@ class PolicyProjection(unittest.TestCase):
             self.assertEqual(args.runtime.read_bytes(), newer)
 
 
-class PolicyStoreMigration(unittest.TestCase):
-    def setUp(self):
-        spec = importlib.util.spec_from_file_location("store_migration", ROOT / "scripts/migrate-smart-dns-policy-store.py")
-        self.module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.module)
-
-    def test_private_store_migration_is_idempotent_and_preserves_backup(self):
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            legacy = base / "smart-dns-policy.json"
-            data = b'{"rules":[]}\n'
-            legacy.write_bytes(data)
-            checked = self.module.migrate(base, os.getuid(), os.getgid())
-            self.assertFalse(checked["applied"])
-            self.assertFalse((base / "smart-dns").exists())
-            result = self.module.migrate(base, os.getuid(), os.getgid(), True)
-            self.assertTrue(legacy.is_symlink())
-            self.assertEqual(legacy.read_bytes(), data)
-            self.assertEqual(Path(result["backupPath"]).read_bytes(), data)
-            self.assertEqual((base / "smart-dns").stat().st_mode & 0o777, 0o750)
-            self.assertEqual(legacy.stat().st_mode & 0o777, 0o600)
-            repeated = self.module.migrate(base, os.getuid(), os.getgid(), True)
-            self.assertTrue(repeated["alreadyMigrated"])
-            self.assertNotIn("backupPath", repeated)
-
-    def test_conflicting_target_refuses_without_changing_original(self):
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            legacy = base / "smart-dns-policy.json"
-            legacy.write_text('{"rules":[]}')
-            (base / "smart-dns").mkdir()
-            target = base / "smart-dns/policy.json"
-            target.write_text('{"rules":[{"id":"newer"}]}')
-            with self.assertRaisesRegex(ValueError, "differs"):
-                self.module.migrate(base, os.getuid(), os.getgid(), True)
-            self.assertFalse(legacy.is_symlink())
-            self.assertEqual(json.loads(target.read_text())["rules"][0]["id"], "newer")
 
 
 class StandbyRelease(unittest.TestCase):

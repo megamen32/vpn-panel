@@ -86,7 +86,7 @@ fn ask(origin: &str, address: &str, body: &Value) -> Result<Account> {
 
 /// The site this computer is signed in to, for the page and for a question
 /// before it is replaced.
-pub(super) fn site() -> Option<String> {
+pub(crate) fn site() -> Option<String> {
     client_configuration()
         .ok()
         .map(|account| account.base_url)
@@ -102,7 +102,9 @@ pub(super) fn first_steps(root: &Path) -> Value {
     };
     let home = kept(HOME_SITE)
         .and_then(|home| join_link::site(&home))
-        .map(|home| home.trim_start_matches("https://").to_owned());
+        .map(|home| home.trim_start_matches("https://").to_owned())
+        // The address an installer is built with when it names no real site.
+        .filter(|home| home != "vpn.example.com");
     json!({"home": home, "problem": kept(INVITATION_PROBLEM)})
 }
 

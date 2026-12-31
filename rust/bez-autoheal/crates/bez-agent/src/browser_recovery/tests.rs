@@ -529,3 +529,30 @@ fn the_names_of_a_page_are_asked_and_changed_together() {
         assert!(parse(bad, None).is_err());
     }
 }
+
+#[test]
+fn names_that_did_not_answer_come_with_the_time_they_were_waited_for() {
+    let parse = |stalled: serde_json::Value| {
+        let value = serde_json::json!({"version":1,"id":"s","op":"stalled","stalled":stalled});
+        parse_request(&serde_json::to_vec(&value).unwrap()).map(|request| request.action)
+    };
+    let row = serde_json::json!({"host":"CDN.a.org","agesMs":[6000, 12]});
+    assert_eq!(
+        parse(serde_json::json!([row])).unwrap(),
+        Action::Stalled(vec![StalledName {
+            host: SiteHost::parse("cdn.a.org").unwrap(),
+            ages_ms: vec![6000, 12],
+        }])
+    );
+    for bad in [
+        serde_json::json!([]),
+        serde_json::json!(vec![row; MAX_STALLED + 1]),
+        serde_json::json!([{"host":"a.org"}]),
+        serde_json::json!([{"host":"a.org","agesMs":[]}]),
+        serde_json::json!([{"host":"a.org","agesMs":[-1]}]),
+        serde_json::json!([{"host":"localhost","agesMs":[1]}]),
+        serde_json::json!([{"host":"a.org","agesMs":[1],"url":"https://a.org/x"}]),
+    ] {
+        assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+}

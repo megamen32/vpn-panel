@@ -30,6 +30,7 @@ POLICY={'rules':[{'text':'openai.com','match':'suffix','conditions':['internalDn
 GUARDED=mod.render_configs.GUARDED_SELECTOR
 PLANNER=os.environ.get('BEZ_PLAN_BIN','')
 RUN=subprocess.run
+WAIT_EXITS=mod.wait_exits
 
 
 def only_the_planner_runs(run):
@@ -46,7 +47,8 @@ class SyncTests(unittest.TestCase):
             raise RuntimeError('BEZ_PLAN_BIN must identify the built real Rust bez-plan executable')
 
     def setUp(self):
-        for name,value in (('PLANNER',PLANNER),('seen_exit',lambda name:(50,'FI'))):
+        for name,value in (('PLANNER',PLANNER),('seen_exit',lambda name:(50,'FI')),
+                           ('wait_exits',lambda names:None)):
             patcher=patch.object(mod,name,value);patcher.start();self.addCleanup(patcher.stop)
 
     def test_preserves_valid_native_selector_without_mutating_source(self):
@@ -68,6 +70,34 @@ class SyncTests(unittest.TestCase):
         relay=next(x for x in rendered['outbounds'] if x['tag']==tag)
         self.assertEqual(relay['server'],mod.render_configs.PANEL_PUBLIC_HOST)
         self.assertNotIn('server',current['outbounds'][0])
+
+    def test_first_exits_leave_the_reserves_out(self):
+        fast,us=mod.render_configs.FAST_SELECTOR,mod.render_configs.US_SELECTOR
+        relay=mod.render_configs.PANEL_RELAY_TAG
+        groups={fast:['fi-regional','de-regional',relay],us:['us-regional',relay,'fi-regional'],
+                GUARDED:['claude-blocked','fi-regional']}
+        self.assertEqual(mod.first_exits(groups),{'fi-regional','de-regional','us-regional'})
+        self.assertEqual(mod.first_exits({us:[relay,'fi-regional']}),set())
+
+    def test_exits_get_time_to_come_up_after_a_start(self):
+        answers={'fi-regional':iter([None,None,40]),'de-regional':iter([None,50,50])}
+        with patch.object(mod,'proxy_delay',side_effect=lambda name,limit:next(answers[name])) as probe:
+            WAIT_EXITS(set(answers),pause=0)
+        self.assertEqual(probe.call_count,6)
+        with patch.object(mod,'proxy_delay',return_value=None) as probe:
+            WAIT_EXITS({'fi-regional'},seconds=0,pause=0)
+        self.assertEqual(probe.call_count,1)
+
+    def test_waiting_for_exits_keeps_to_its_deadline(self):
+        clock=[0.0]
+        def silent(name,limit):
+            clock[0]+=min(8,limit);return None
+        def sleep(seconds):clock[0]+=seconds
+        with patch.object(mod,'proxy_delay',side_effect=silent), \
+             patch.object(mod.time,'monotonic',lambda:clock[0]), \
+             patch.object(mod.time,'sleep',sleep):
+            WAIT_EXITS({'fi-regional'},seconds=20,pause=2)
+        self.assertEqual(clock[0],18)  # a third round would end at 28
 
     def test_unknown_restart_is_recorded_and_not_replayed(self):
         (ROOT/'.tmp').mkdir(exist_ok=True)

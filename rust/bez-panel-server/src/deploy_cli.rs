@@ -45,42 +45,6 @@ async fn database() -> Result<sqlx::PgPool> {
         .map_err(|_| io::Error::other("deployment database unavailable"))
 }
 
-// The server-44 script always deploys FI Reality with Telegram TPROXY.
-async fn lan44() -> Result<V> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let info = tokio::fs::metadata(super::vps_io::config_path()).await?;
-        require(info.permissions().mode() & 0o077 == 0)?;
-    }
-    let cfg = xray_generate::secure().await.map_err(|_| invalid())?;
-    let base = read(&path("LAN_SMART_EDGE_SOURCE_CONFIG", BASE)).await?;
-    let file = path("LAN_SMART_EDGE_REGIONAL_CONFIG", "");
-    let regional = if file.is_empty() {
-        xray_generate::load(&database().await?, &cfg, "regional-relays")
-            .await
-            .map_err(|_| io::Error::other("Xray generation failed"))?
-    } else {
-        read(&file).await?
-    };
-    let infra = operator::load().await?.unwrap_or_default();
-    let listen = match path("LAN_SMART_EDGE_LISTEN_IP", "") {
-        listen if listen.is_empty() => {
-            operator::required(&infra, "/networkMap/standbyEdgeAddress")?.to_owned()
-        }
-        listen => listen,
-    };
-    let edge = lan::fi_edge(base, &regional, &listen)?;
-    let mut lane = read(LANE).await?;
-    lane["target"]["candidate"]["outboundTag"] = json!("telegram-auto");
-    lane["tproxy"]["listenAddress"] = json!("0.0.0.0");
-    telegram::standby(
-        telegram::candidate(edge, &lane)?,
-        &cfg["server_configs"]["regional-relays"],
-        &infra,
-    )
-}
-
 pub(crate) async fn run(target: &str) -> Result<()> {
     if target == "router-domains" {
         let file = path(
@@ -98,7 +62,6 @@ pub(crate) async fn run(target: &str) -> Result<()> {
         return Ok(());
     }
     let output = match target {
-        "lan44" => lan44().await?,
         "telegram-validation" => telegram::validate(&read(LANE).await?)?,
         "telegram-candidate" => telegram::candidate(read(BASE).await?, &read(LANE).await?)?,
         "de" | "us" | "server44" | "server88" => {

@@ -500,13 +500,6 @@ deploy_server_44() {
   curl -s --max-time 5 -x http://10.77.0.40:3128 https://api.ipify.org | head -1
   echo ""
 
-  log "  Deploying server-44 Xray LAN Smart Edge + Telegram TPROXY policy..."
-  if $DRY_RUN; then
-    "$PANEL_DIR/scripts/deploy-server44-lan-smart-edge.sh" --dry-run
-  else
-    "$PANEL_DIR/scripts/deploy-server44-lan-smart-edge.sh"
-  fi
-
   log "  server-44: ✓ done"
 }
 

@@ -218,13 +218,24 @@ fn subscribe(root: &Path, from: From) -> Result<String> {
         }
         From::Package { file, site } => {
             let origin = join_link::site(site).ok_or("в установщике нет адреса сайта")?;
-            write_private(&root.join(native_cli::HOME_SITE), origin.as_bytes())?;
-            let Some(invitation) = Invitation::from_file_name(&origin, file) else {
+            let invitation = Invitation::from_file_name(&origin, file);
+            let home = invitation.as_ref().map_or(&origin, |found| &found.origin);
+            write_private(&root.join(native_cli::HOME_SITE), home.as_bytes())?;
+            let Some(invitation) = invitation else {
                 return Ok(String::new());
             };
             // A person who has downloaded this very file wants this very account.
+            // But a name alone must not move a computer to another site: a
+            // subscription of another site stays until the person replaces it.
             // Without it BezVPN works all the same: the page takes another link.
-            command(&["source", "join", &invitation.address(), "--replace"]).or_else(|error| {
+            let address = invitation.address();
+            let mut words = vec!["source", "join", address.as_str()];
+            let elsewhere = invitation.origin != origin
+                && native_cli::site().is_some_and(|now| now != invitation.host());
+            if !elsewhere {
+                words.push("--replace");
+            }
+            command(&words).or_else(|error| {
                 write_private(
                     &root.join(native_cli::INVITATION_PROBLEM),
                     error.to_string().as_bytes(),

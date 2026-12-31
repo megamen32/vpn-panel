@@ -29,25 +29,12 @@ test("server-88 generator does not unconditionally add the Telegram TPROXY inbou
   assert.match(source, /telegram::candidate\(doc, [^\n]+\s*\} else \{\s*doc\s*\}/);
 });
 
-test("Telegram TPROXY policy artifacts are guarded and reversible", async () => {
-  const [policy, unit, nft, failover, init] = await Promise.all([
-    readFile(path.join(process.cwd(), "deploy/server-44/xray-lan-edge/telegram-transparent-policy.sh"), "utf8"),
-    readFile(path.join(process.cwd(), "deploy/server-44/xray-lan-edge/telegram-transparent-policy.service"), "utf8"),
-    readFile(path.join(process.cwd(), "deploy/server-44/xray-lan-edge/telegram-transparent-lane.nft"), "utf8"),
+test("the router Telegram failover keeps its health check", async () => {
+  const [failover, init] = await Promise.all([
     readFile(path.join(process.cwd(), "deploy/router/telegram-dc-failover.sh"), "utf8"),
     readFile(path.join(process.cwd(), "deploy/router/telegram-dc-failover.init"), "utf8"),
   ]);
 
-  assert.match(policy, /--rollback/);
-  assert.match(policy, /ip rule add (priority \d+ )?fwmark/);
-  assert.match(policy, /ip route replace local 0\.0\.0\.0\/0 dev lo table/);
-  assert.match(unit, /Requires=xray-lan-edge\.service/);
-  assert.match(unit, /ExecStart=.*xray-lan-edge-telegram-policy\.sh --apply/);
-  assert.match(nft, /table inet telegram_transparent/);
-  assert.match(nft, /set telegram_v4/);
-  assert.doesNotMatch(nft, /set github_v4/);
-  assert.doesNotMatch(nft, /185\.199\.108\.0\/22/);
-  assert.match(nft, /tproxy ip to :12555/);
   assert.match(failover, /PRIMARY=10\.77\.0\.41/);
   assert.match(failover, /BACKUP=10\.77\.0\.40/);
   assert.match(failover, /PORT=12555/);
