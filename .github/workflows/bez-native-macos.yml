@@ -39,7 +39,7 @@ env:
 
 jobs:
   package:
-    if: ${{ github.event.repository.private == false && github.event_name != 'pull_request' }}
+    if: ${{ github.event.repository.private == false && github.event_name != 'pull_request' && github.ref_name != 'bez-install-link-pr14-mac-161-check' }}
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -106,7 +106,7 @@ jobs:
 
   # A computer of its own: the check starts from a Mac without BezVPN.
   update:
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && github.ref_name != 'bez-install-link-pr14-mac-161-check' }}
     name: update from ${{ matrix.from }} on ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -150,3 +150,19 @@ jobs:
       - name: Update the installed client without a password
         timeout-minutes: 15
         run: scripts/test-macos-update.sh "$RUNNER_TEMP/update"
+
+  release-friend-mac:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'bez-install-link-pr14-mac-161-check'
+    name: macos-x64 release invitation
+    runs-on: macos-15-intel
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install published package from disposable invitation
+        env:
+          BEZ_TEST_LINK: ${{ secrets.BEZ_FRIEND_PR14_MAC161_LINK }}
+          BEZ_TEST_AUTHOR: ${{ secrets.BEZ_FRIEND_PR14_MAC161_AUTHOR }}
+          BEZ_TEST_TOKEN_HASH: ${{ secrets.BEZ_FRIEND_PR14_MAC161_TOKEN_HASH }}
+        run: python3 scripts/check-bez-release-friend-path.py macos-x64
