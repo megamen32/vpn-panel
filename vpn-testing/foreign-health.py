@@ -5,7 +5,6 @@ import argparse
 import datetime
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -45,7 +44,14 @@ with tempfile.TemporaryDirectory(prefix="vpn-foreign-") as directory:
 """
 
 
+# Three endpoints run at once and one can spend about 170 s in retries. The
+# total stays inside the exploration service's 25-minute limit.
+BATCH = 6
+TOTAL_SECONDS = 900
+
+
 def collect(plan, home, groups):
+    deadline = time.monotonic() + TOTAL_SECONDS
     subscription = _subscription(
         f"{os.environ['BASE_URL'].rstrip('/')}/sub/{os.environ['VPN_TOKEN']}/xray-json"
     )
@@ -58,30 +64,39 @@ def collect(plan, home, groups):
         selected = available & measured & {i for i in ids if "relay" not in i.lower()}
         if not selected:
             continue
-        files = {
-            "runner.py": Path(__file__).with_name("unified_runner.py").read_text(),
-            "plan.json": plan.read_text(),
-            "outbounds.json": json.dumps({
-                "inbounds": [v for v in subscription["inbounds"] if v["tag"] == "socks-in"],
-                "outbounds": [v for v in subscription["outbounds"]
-                              if v["tag"] in selected | {"direct", "block"}],
-                **({"dns": subscription["dns"]} if "dns" in subscription else {}),
-            }),
-        }
-        try:
-            result = subprocess.run(
-                ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                 "-o", "ConnectTimeout=8", host, "umask 077; python3 -"],
-                input=f"files = {files!r}\nendpoints = {','.join(sorted(selected))!r}\n" + REMOTE,
-                # Three endpoints run at once; one can spend about 170 s in retries.
-                text=True, capture_output=True, check=True,
-                timeout=min(900, 120 + 180 * math.ceil(len(selected) / 3)),
-            )
-            for endpoint, ok in json.loads(result.stdout).items():
-                if endpoint in selected and isinstance(ok, bool):
-                    yield endpoint, ok
-        except (subprocess.SubprocessError, OSError, ValueError):
-            print("Foreign probe unavailable for one configured vantage", file=sys.stderr)
+        # Small batches: a slow or dead one loses only its own verdicts.
+        ordered = sorted(selected)
+        for batch in (ordered[i:i + BATCH] for i in range(0, len(ordered), BATCH)):
+            remaining = deadline - time.monotonic()
+            if remaining < 60:
+                print("Foreign probe ran out of time", file=sys.stderr)
+                return
+            yield from probe(plan, subscription, host, batch, min(480, remaining))
+
+
+def probe(plan, subscription, host, batch, timeout):
+    files = {
+        "runner.py": Path(__file__).with_name("unified_runner.py").read_text(),
+        "plan.json": plan.read_text(),
+        "outbounds.json": json.dumps({
+            "inbounds": [v for v in subscription["inbounds"] if v["tag"] == "socks-in"],
+            "outbounds": [v for v in subscription["outbounds"]
+                          if v["tag"] in {*batch, "direct", "block"}],
+            **({"dns": subscription["dns"]} if "dns" in subscription else {}),
+        }),
+    }
+    try:
+        result = subprocess.run(
+            ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+             "-o", "ConnectTimeout=8", host, "umask 077; python3 -"],
+            input=f"files = {files!r}\nendpoints = {','.join(batch)!r}\n" + REMOTE,
+            text=True, capture_output=True, check=True, timeout=timeout,
+        )
+        for endpoint, ok in json.loads(result.stdout).items():
+            if endpoint in batch and isinstance(ok, bool):
+                yield endpoint, ok
+    except (subprocess.SubprocessError, OSError, ValueError):
+        print("Foreign probe unavailable for one configured vantage", file=sys.stderr)
 
 
 def main():
