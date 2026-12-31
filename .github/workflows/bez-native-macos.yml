@@ -7,7 +7,6 @@ on:
       - "rust/bez-autoheal/**"
       - "config/**"
       - "src/bez-version.ts"
-      - "src/macos-*.ts"
       - "scripts/build-desktop-installers.mjs"
       - "scripts/build-native-runtime.mjs"
       - "scripts/test-macos-*.sh"
@@ -15,7 +14,7 @@ on:
       - "scripts/build-macos-test-update.sh"
       - "scripts/fixtures/installer-site.mjs"
       - "scripts/fixtures/mac-computer.sh"
-      - "scripts/desktop/dependencies.json"
+      - "scripts/desktop/**"
       - ".github/workflows/bez-native-macos.yml"
   workflow_dispatch:
 

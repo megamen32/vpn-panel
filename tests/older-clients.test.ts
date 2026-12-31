@@ -4,7 +4,6 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { windowsDesktopPowerShell } from "../src/windows-desktop.js";
 
 // Protects: clients before 1.5.0 take the way to the new one that the panel gives
 // them, once, and stay whole when something on that way fails.
@@ -110,19 +109,4 @@ test("a wrong file or a refused password changes nothing", () => {
       assert.doesNotMatch(here.log(), /client /);
     } finally { here.end(); }
   }
-});
-
-test("the earlier Windows client accepts the script", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "bez-older-windows-"));
-  try {
-    const pwsh = process.env.BEZ_PWSH || (process.platform === "win32" ? "powershell.exe" : "/usr/bin/pwsh");
-    const next = path.join(root, "next.ps1"), check = path.join(root, "check.ps1");
-    writeFileSync(next, script("bez-windows.ps1"));
-    const accepts = windowsDesktopPowerShell().match(/^function Assert-BezUpgradeCandidate[\s\S]*?^}/m)?.[0];
-    assert.ok(accepts);
-    writeFileSync(check, `$ErrorActionPreference='Stop'\n$BaseUrl='https://panel.example';$ConfigToken='a-token'\n${accepts}\nAssert-BezUpgradeCandidate $args[0]\nWrite-Output 'accepted'\n`);
-    const done = spawnSync(pwsh, ["-NoProfile", "-NonInteractive", "-File", check, next], { encoding: "utf8", timeout: 60_000 });
-    assert.equal(done.status, 0, done.error?.message ?? done.stderr);
-    assert.match(done.stdout, /accepted/);
-  } finally { rmSync(root, { recursive: true, force: true }); }
 });

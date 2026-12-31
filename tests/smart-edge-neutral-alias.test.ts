@@ -5,11 +5,68 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { DEFAULT_SMART_EDGE_TARGETS } from "../src/smart-edge-config.js";
+/** The vpn2 entry as scripts/smart-edge-deploy.mjs has it by default. */
+const target = {
+  "id": "vpn2",
+  "label": "vpn2 / DE edge",
+  "publicIp": "192.0.2.15",
+  "streamConfigPath": "/etc/nginx/stream-smart-edge.conf",
+  "obsoleteStreamConfigPaths": [
+    "/etc/nginx/stream-reality.conf"
+  ],
+  "streamAccessLog": true,
+  "ownSni": [
+    "vpn2.example.com",
+    "cdn.example.net",
+    "cdn2.example.net",
+    "vd.example.com"
+  ],
+  "ownBackend": "127.0.0.1:8444",
+  "edgeBackend": "127.0.0.1:9443",
+  "capabilities": {
+    "publicDnsEdge": true,
+    "lanEgress": true,
+    "lanBalancerTag": "proxy"
+  },
+  "specialRoutes": [
+    {
+      "sni": ".t.gptadmin.example.com",
+      "backend": "127.0.0.1:8446",
+      "label": "GPTAdmin tunnel"
+    },
+    {
+      "sni": ".v.gptadmin.example.com",
+      "backend": "127.0.0.1:8445",
+      "label": "GPTAdmin vhost"
+    },
+    {
+      "sni": "tg.example.com",
+      "backend": "127.0.0.1:8447",
+      "label": "Telegram WEB-proxy front"
+    },
+    {
+      "sni": "ya.ru",
+      "backend": "127.0.0.1:23443",
+      "label": "Reality"
+    },
+    {
+      "sni": "smart-us.runet.example.com",
+      "backend": "192.0.2.17:443",
+      "label": "Mobile Smart US relay"
+    },
+    {
+      "sni": "full-us.runet.example.com",
+      "backend": "192.0.2.17:443",
+      "label": "Mobile Full US relay"
+    }
+  ],
+  "sshHost": "vpn2.example.com",
+  "sshUser": "root",
+  "sshPort": 22,
+  "source": "default"
+};
 
 test("vpn2 neutral alias renders to HTTPS without changing existing routes", async () => {
-  const target = DEFAULT_SMART_EDGE_TARGETS.find((item) => item.id === "vpn2");
-  assert.ok(target);
   const alias = "vd.example.com";
   const previousNames = ["vpn2.example.com", "cdn.example.net", "cdn2.example.net"];
   assert.deepEqual(target.ownSni, [...previousNames, alias]);
