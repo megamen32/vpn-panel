@@ -79,12 +79,14 @@ test("package privilege payload shares the canonical helper and validates consol
   assert.ok(root.endsWith(inner.replace(OWNERSHIP_REPAIR_PLACEHOLDER, () => repair) + "\n"));
   assert.doesNotMatch(root.slice(0, root.indexOf(repair)), /\/usr\/sbin\/chown/);
   assert.match(root, /id -u "\$1"/);
-  assert.match(root, /support\/runtime\/sing-box/);
+  assert.doesNotMatch(root, /sing-box|singbox/);
+  assert.match(root, /bezvpn-engine/);
   assert.equal(spawnSync("/bin/bash", ["-n"], { input: root, encoding: "utf8" }).status, 0);
   const postinstall = macosPackagePostinstall();
   assert.match(postinstall, /stat -f '%Su' \/dev\/console/);
   assert.match(postinstall, /"\$console_uid" -lt 500/);
   assert.match(postinstall, /\/bin\/bash -s -- "\$console_user"/);
+  assert.doesNotMatch(postinstall, /sing-box|singbox|version\s*\|/);
   assert.equal(spawnSync("/bin/bash", ["-n"], { input: postinstall, encoding: "utf8" }).status, 0);
 });
 test("packaged client has a setup entrypoint and uses its selected interpreter in generated shell", () => {

@@ -41,6 +41,10 @@ start_site() { # PACKAGE [FOLDER with published versions]
   runtime=$(find "$work/expanded" -type d -path '*BezVPN/runtime' | head -n 1)
   [[ -f $runtime/runtime-manifest.json ]] || fail "no client in the package"
   if [[ -n $(find "$work/expanded" \( -iname '*python*' -o -name '._*' \) -print | head -n 1) ]]; then fail "something old is still in the package"; fi
+  if [[ -n $(find "$work/expanded" -iname '*sing-box*' -print | head -n 1) ]] ||
+     grep -R -a -Eiq 'sing-box|singbox' "$work/expanded"; then
+    fail "the native Mac package contains a legacy sing-box component or command"
+  fi
   node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(Object.fromEntries(process.argv.slice(2).map(pair => pair.split("=")))))' "$work/site.json" \
     "hostname=$host" "code=${code//-/}" "token=$token" "runtime=$runtime" "package=$package" "audit=$work/audit" "ready=$work/ready" "cert=$work/site.pem" "key=$work/site.key" ${2:+"releases=$2"}
   echo "127.0.0.1 $host" | sudo tee -a /etc/hosts >/dev/null

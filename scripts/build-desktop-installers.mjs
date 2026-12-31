@@ -199,13 +199,9 @@ export async function buildInstaller(options){
   for(const name of ["xray","geoip.dat","geosite.dat"])await copyFile(path.join(xr,name),path.join(runtime,name));
   await chmod(path.join(runtime,"xray"),0o755);
   await copyFile(path.join(xr,"LICENSE"),path.join(runtime,"LICENSE.Xray.txt"));
-  // REMOVE_AFTER(2027-06-30): the signed list still needs this part for 1.5.x;
-  // the Mac privilege setup also stages it for rollback from native Xray.
-  const sb=await download(pins.singbox,work,"singbox.tar.gz");
-  const sbRoot=path.join(work,"singbox");await mkdir(sbRoot,{recursive:true});await run("tar",["-xzf",sb,"-C",sbRoot]);
-  const sbDir=(await readdir(sbRoot)).find(x=>x.startsWith("sing-box-"));
-  await copyFile(path.join(sbRoot,sbDir,"sing-box"),path.join(runtime,"sing-box"));await chmod(path.join(runtime,"sing-box"),0o755);
-  await copyFile(path.join(sbRoot,sbDir,"LICENSE"),path.join(runtime,"LICENSE.sing-box.txt"));
+  // The signed release list still names sing-box for clients of 1.5.x, but a
+  // current native Mac package must neither carry nor fetch that compatibility
+  // component. The 1.5.x updater receives it from the signed release itself.
   const app=path.join(payload,"Applications/BezVPN.app/Contents");
   await mkdir(path.join(app,"MacOS"),{recursive:true});
   // The application is the client itself: it sees where it was started from.

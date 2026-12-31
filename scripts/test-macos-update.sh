@@ -67,6 +67,7 @@ if [[ -f $build/next-commit ]]; then
   before=$(settings)
 
   say "1.5.2 takes the signed $version update without installing another package"
+  [[ -f "$build/new/sing-box" ]] || fail "the signed 1.5.x compatibility component was dropped"
   publish release "$version" "$second" "$build/new"
   "$bez" auto-update now || fail "the update did not start"
   updated() { page_is "$second" && package_is "$second" && tidy && [[ ! -e $state/auto-update-request ]]; }
