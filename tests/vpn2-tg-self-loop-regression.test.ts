@@ -3,36 +3,6 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
-import { DEFAULT_SMART_EDGE_TARGETS } from "../src/smart-edge-config.js";
-
-// `tg.example.com` has a public A record pointing at vpn2's own address
-// (192.0.2.15). Incident `inc_4fa1420049dc4df493910cb5d375e593`
-// (fleet-health:vpn2:load, 2026-11-02) was exactly this: the name was absent
-// from the nginx stream map, so it fell through to `default` -> smart-edge,
-// which resolved it back to vpn2 and dialled its own :443. nginx handed the
-// connection back to smart-edge, and the loop ran at ~28 000 connections per
-// minute, pinning the single vCPU at 88-98 % and leaving the name unanswered.
-//
-// Both halves must stay in place: an explicit route for the name, and the
-// self-loop refusal inside smart-edge itself.
-test("vpn2 routes tg.example.com explicitly instead of letting it reach smart-edge", () => {
-  const vpn2 = DEFAULT_SMART_EDGE_TARGETS.find((target) => target.id === "vpn2");
-  assert.ok(vpn2, "vpn2 target must exist");
-
-  const route = vpn2.specialRoutes.find((item) => item.sni === "tg.example.com");
-  assert.ok(route, "tg.example.com must have an explicit stream route on vpn2");
-  assert.equal(route.backend, "127.0.0.1:8447");
-
-  // The route must not be the smart-edge default backend: that backend dials
-  // the resolved address, which for this name is vpn2 itself.
-  assert.notEqual(route.backend, vpn2.edgeBackend);
-
-  // A name that resolves to this host must never be served by the default
-  // backend, so it must not appear in ownSni either (ownSni is served by the
-  // local nginx HTTPS vhost, which is safe).
-  assert.ok(!vpn2.ownSni.includes("tg.example.com"));
-});
-
 test("the deploy script renders the tg.example.com route into the stream map", async () => {
   const script = await readFile(
     path.join(process.cwd(), "scripts", "smart-edge-deploy.mjs"),

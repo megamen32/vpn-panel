@@ -92,3 +92,7 @@ deploy/haos/transparent-smart-edge-addon/shared-autoheal/
 
 # Verified native desktop runtime publications (external mutable release store)
 /native-runtimes/
+
+# Operator-supplied foreign measurement mapping and generated panel cache.
+/data/foreign-endpoint-health.json
+/data/foreign-health-groups.json

@@ -29,28 +29,60 @@ fn items(v: &Value) -> &[Value] {
 fn active(v: &Value) -> bool {
     v["enabled"] == true && v["client_enabled"] == true
 }
-// The last actual tunnel verdict answers "working now"; the window tells
-// us whether we have enough observations to make that claim.
+const MAX_HEALTH_AGE: i64 = 4500;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RouteVerdict {
+    Ready,
+    HomeUnreachable,
+    Broken,
+    Unknown,
+}
+
+/// `None` means no comparable measurement, not a failed connection.
+/// Foreign success does not make an endpoint ready for home users.
+pub fn route_verdict(home: Option<bool>, foreign: Option<bool>) -> RouteVerdict {
+    match (home, foreign) {
+        (Some(true), _) => RouteVerdict::Ready,
+        (Some(false), Some(true)) => RouteVerdict::HomeUnreachable,
+        (Some(false), Some(false)) => RouteVerdict::Broken,
+        _ => RouteVerdict::Unknown,
+    }
+}
+
+fn fresh(stamp: Option<i64>, now: i64) -> bool {
+    stamp.is_some_and(|t| (0..=MAX_HEALTH_AGE).contains(&now.saturating_sub(t)))
+}
+
 fn state(v: &Value, now: i64) -> (&'static str, &'static str) {
+    if v["enabled"] != true {
+        return ("disabled", "Disabled");
+    }
+    let stamp = v["stamp"].as_i64();
     let pass = count(v, "pass_count");
     let total = pass + count(v, "fail_count");
-    if v["enabled"] != true {
-        ("disabled", "Disabled")
-    } else if !v["stamp"]
-        .as_i64()
-        .is_some_and(|t| (0..=4500).contains(&now.saturating_sub(t)))
-    {
-        ("unknown", "Not checked or stale")
-    } else if total < 3 {
-        ("insufficient", "Not enough data")
-    } else if v["last_ok"].as_bool().unwrap_or_else(|| {
-        // Older producers only send the aggregate. Keep the existing
-        // threshold for those records; don't invent a last verdict.
-        pass >= 2 && pass * 10 >= total * 7
-    }) {
-        ("ready", "Ready")
-    } else {
-        ("fail", "Not working")
+    let home = (fresh(stamp, now) && total >= 3).then(|| {
+        v["last_ok"].as_bool().unwrap_or_else(|| {
+            // Older producers only send the aggregate.
+            pass >= 2 && pass * 10 >= total * 7
+        })
+    });
+    let foreign = &v["foreign"];
+    let remote_stamp = foreign["foreign_stamp"].as_i64();
+    // The five-minute home run replaces `stamp` long before the next foreign
+    // run, so pair by closeness in time, in either direction.
+    let foreign_ok = (fresh(remote_stamp, now)
+        && remote_stamp
+            .zip(stamp)
+            .is_some_and(|(remote, home)| remote.saturating_sub(home).saturating_abs() <= 1800))
+    .then(|| foreign["ok"].as_bool())
+    .flatten();
+    match route_verdict(home, foreign_ok) {
+        RouteVerdict::Ready => ("ready", "работает"),
+        RouteVerdict::HomeUnreachable => ("home-unreachable", "не открывается из дома"),
+        RouteVerdict::Broken => ("fail", "сломан"),
+        RouteVerdict::Unknown if fresh(stamp, now) && total < 3 => ("insufficient", "нет данных"),
+        RouteVerdict::Unknown => ("unknown", "нет данных"),
     }
 }
 fn buttons(base: &str, user: &User) -> String {

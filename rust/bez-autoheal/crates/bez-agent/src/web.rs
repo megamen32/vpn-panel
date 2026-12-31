@@ -19,6 +19,7 @@ mod following;
 mod legacy;
 mod native;
 mod operations;
+mod paths;
 mod policy;
 mod quick;
 mod report;
@@ -94,9 +95,9 @@ fn interactive_page(csrf_token: &str) -> WebResponse {
         StatusCode::Ok,
         ContentType::Html,
         for_this_device(
-            &telegram::into_page(&tutorial::into_page(include_str!(
+            &paths::into_page(&telegram::into_page(&tutorial::into_page(include_str!(
                 "web/assets/advanced.html"
-            ))),
+            )))),
             cfg!(target_os = "android"),
         )
         .replace("\"__BEZ_CSRF__\"", &token)
@@ -106,10 +107,17 @@ fn interactive_page(csrf_token: &str) -> WebResponse {
 
 /// The page is one for all; only a phone does not like to be called a computer.
 fn for_this_device(page: &str, phone: bool) -> String {
+    let page = page.replace("__BEZ_ANDROID__", if phone { "data-android" } else { "" });
     if !phone {
-        return page.to_owned();
+        return page;
     }
-    page.replace("этом компьютере", "этом телефоне")
+    page.replace(
+        "<!-- bez-android-update -->",
+        r#"<p class="hint">Скачайте подписанный APK новой версии, затем выберите файл. Android проверит подпись и предложит обновить BezVPN, не удаляя приложение и настройки.</p>
+        <div class="smart-actions"><a class="secondary" href="https://github.com/megamen32/vpn-panel/releases">Выпуски BezVPN</a>
+        <a class="primary" href="/install-android-update">Установить обновление из APK</a></div>"#,
+    )
+        .replace("этом компьютере", "этом телефоне")
         .replace("же компьютере", "же телефоне")
         .replace("этот компьютер", "этот телефон")
 }
@@ -117,9 +125,14 @@ fn for_this_device(page: &str, phone: bool) -> String {
 #[test]
 fn a_phone_is_called_a_phone() {
     let page = include_str!("web/assets/advanced.html");
-    assert_eq!(for_this_device(page, false), page);
+    let desktop = for_this_device(page, false);
+    assert!(!desktop.contains("href=\"/install-android-update\""));
+    assert!(!desktop.contains("id=\"app-updates\" data-android"));
+    assert!(desktop.contains("id=\"cli-update-now\""));
     let phone = for_this_device(page, true);
     assert!(phone.contains("На этом телефоне"));
+    assert!(phone.contains("id=\"app-updates\" data-android"));
+    assert!(phone.contains("href=\"/install-android-update\""));
     assert!(!phone.contains("компьютер"));
 }
 

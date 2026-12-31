@@ -1,5 +1,5 @@
 # Dot-sourced by the native smoke. Only a disposable hosted runner may redirect
-# the package's production hostname; the uploaded .exe itself is never changed.
+# hostnames; the uploaded .exe itself is never changed.
 function Initialize-InstallerCommandLine {
  if('BezInstallerCommandLine' -as [type]){return}
  Add-Type -TypeDefinition @'
@@ -129,6 +129,19 @@ function Restore-InstallerNetworkSnapshot($Snapshot,[string]$Hosts,[scriptblock]
  if($Snapshot.startup){& $RestoreValue $Snapshot.startup}
  return $true
 }
+# Keep existing entries intact, including aliases on someone else's line.
+function New-InstallerLoopbackHostsBlock([string]$Existing,[string[]]$Names) {
+ $aliases=@(foreach($line in ($Existing -split '\r?\n')){
+  $fields=(($line -split '#',2)[0].Trim() -split '\s+')
+  if($fields.Count -gt 1){$fields[1..($fields.Count-1)]}
+ })
+ $block="`r`n# bez-nsis-acceptance-$([Guid]::NewGuid().ToString('N'))`r`n"
+ foreach($name in $Names){
+  Assert-True ($aliases -notcontains $name -and $aliases -notcontains ($name+'.')) "An installer fixture hostname already has a hosts override: $name"
+  $block+="127.0.0.1 $name`r`n::1 $name`r`n"
+ }
+ return $block
+}
 function Copy-NativeInstallerDiagnostics([string]$App,[string]$Directory,[string[]]$Secrets) {
  if(-not (Test-Path -LiteralPath $App)){return}
  Assert-True (-not ((Get-Item -LiteralPath $App).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Native diagnostic parent must not be a reparse point'
@@ -191,13 +204,18 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
  $work=Join-Path $localAppData '.nsis-fixture'
  [void][IO.Directory]::CreateDirectory($work)
  $hostname='vpn.example.com';$origin='https://'+$hostname
+ # The production watcher starts immediately and can fall back to GitHub when
+ # the fixture has no signed release. Keep it enabled, but keep the mutable
+ # public channel off this runner for the duration of installer acceptance.
+ # The fixture presents a certificate only for $hostname, not for GitHub.
+ $loopbackNames=@($hostname,'github.com')
  $hosts=Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
  Assert-True (-not ((Get-Item -LiteralPath $hosts).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Hosts file must not be a reparse point'
  Write-SmokePhase 'installer-hosts-read-begin'
  $hostsBefore=[IO.File]::ReadAllBytes($hosts)
  Write-SmokePhase 'installer-hosts-read-end'
- Assert-True (-not ([IO.File]::ReadAllText($hosts) -match '(?im)^[^#\r\n]*\bvpn\.example\.com\b')) 'The application hostname already has a hosts override'
  Assert-True (-not ($hostsBefore.Length -ge 2 -and (($hostsBefore[0] -eq 255 -and $hostsBefore[1] -eq 254) -or ($hostsBefore[0] -eq 254 -and $hostsBefore[1] -eq 255)))) 'Unsupported hosts encoding'
+ $hostsBlock=New-InstallerLoopbackHostsBlock ([IO.File]::ReadAllText($hosts)) $loopbackNames
  $names=@('LOCALAPPDATA','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY')
  $environment=@{};foreach($name in $names){$environment[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
  $proxyPath='Software\Microsoft\Windows\CurrentVersion\Internet Settings'
@@ -288,15 +306,16 @@ function Invoke-NativeInstallerAcceptance([string]$InstallerPath,[string]$Payloa
    $registry=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($saved.path)
    try {$registry.SetValue($saved.name,$bytes,[Microsoft.Win32.RegistryValueKind]::Binary)}finally{$registry.Dispose()}
   }
-  $entry="`r`n# bez-nsis-acceptance-$([Guid]::NewGuid().ToString('N'))`r`n127.0.0.1 $hostname`r`n::1 $hostname`r`n"
-  $hostsOwned=[byte[]]($hostsBefore+$Utf8.GetBytes($entry));[IO.File]::WriteAllBytes($hosts,$hostsOwned)
+  $hostsOwned=[byte[]]($hostsBefore+$Utf8.GetBytes($hostsBlock));[IO.File]::WriteAllBytes($hosts,$hostsOwned)
   Write-SmokePhase 'installer-dns-flush-begin'
   Clear-DnsClientCache
   Write-SmokePhase 'installer-dns-flush-end'
   Write-SmokePhase 'installer-dns-lookup-begin'
-  $addresses=@([Net.Dns]::GetHostAddresses($hostname))
+  foreach($name in $loopbackNames){
+   $addresses=@([Net.Dns]::GetHostAddresses($name))
+   Assert-True ($addresses.Count -gt 0 -and @($addresses|Where-Object {-not [Net.IPAddress]::IsLoopback($_)}).Count -eq 0) "Installer fixture hostname did not resolve exclusively to loopback: $name"
+  }
   Write-SmokePhase 'installer-dns-lookup-end'
-  Assert-True ($addresses.Count -gt 0 -and @($addresses|Where-Object {-not [Net.IPAddress]::IsLoopback($_)}).Count -eq 0) 'Installer hostname did not resolve exclusively to loopback'
   $probe=Invoke-WebRequest -Uri ($origin+'/api/user/client-policy?schema=2') -NoProxy -SkipHttpErrorCheck -TimeoutSec 10
   Assert-True ($probe.StatusCode -eq 401) 'Local TLS fixture let a stranger in'
   # The site gives everybody the same file under a name of its own.

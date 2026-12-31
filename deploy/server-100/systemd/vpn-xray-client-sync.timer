@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep Xray user membership synchronized
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+
+[Install]
+WantedBy=timers.target

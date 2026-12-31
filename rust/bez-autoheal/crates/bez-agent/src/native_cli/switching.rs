@@ -191,6 +191,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_local_smart_dns_probe_tries_vpn_while_direct_mode_stays_local() {
+        use bez_platform::policy::{
+            connection_check::{self, Choice, Evidence, Exit, Problem, Step, SETTLE_MS},
+            route_mode::{plan, RouteMode},
+        };
+
+        // Ordinary connectivity and the Xray exit both work. Only the local
+        // selected-answer path failed, so waiting for another server won't help.
+        let check = connection_check::begin("smart-dns", "local", None, 0);
+        let evidence = Evidence {
+            engine: true,
+            path: false,
+            exit: Exit::Active,
+            direct: true,
+        };
+        let choice = Choice {
+            automatic: true,
+            guarded: false,
+        };
+        let local = |evidence| connection_check::decide(&check, choice, evidence, SETTLE_MS);
+        assert_eq!(local(evidence), Step::Restore(Problem::Path));
+        assert_eq!(connection_check::fallback(&check, Problem::Path), "local");
+        assert_eq!(
+            local(Evidence {
+                path: true,
+                ..evidence
+            }),
+            Step::Confirm
+        );
+        assert_eq!(
+            local(Evidence {
+                direct: false,
+                ..evidence
+            }),
+            Step::Hold
+        );
+
+        let smart = plan(RouteMode::Smart, "smart", "local", |_| true).unwrap();
+        let mut tried = Vec::new();
+        first_working(&smart.ways, |way| {
+            tried.push(way.to_owned());
+            match (way, local(evidence)) {
+                ("smart-dns", Step::Restore(Problem::Path)) => Err("local path failed".into()),
+                ("vpn", _) => Ok(String::new()),
+                _ => panic!("unexpected connection: {way}"),
+            }
+        })
+        .unwrap();
+        assert_eq!(tried, ["smart-dns", "vpn"]);
+
+        let proxy_only = plan(RouteMode::Proxy, "smart", "off", |_| true).unwrap();
+        assert_eq!(proxy_only.ways, ["local"]);
+        assert_eq!(proxy_only.profile, None);
+    }
+
+    #[test]
     fn the_next_way_is_tried_only_after_a_failure() {
         let mut tried = Vec::new();
         let mut go = |ways: &[&str], working: &str| {
