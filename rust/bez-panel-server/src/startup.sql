@@ -200,6 +200,9 @@ alter table happ_hwids add column if not exists app_version text;
 
 alter table accounts add column if not exists routing_enabled boolean not null default false;
 
+-- Private presentation data; never part of the account API or route catalog.
+alter table accounts add column if not exists subscription_gift jsonb;
+
 alter table accounts add column if not exists endpoint_scope text not null default 'all' check (endpoint_scope in ('all', 'working'));
 
 create table if not exists bez_invites (

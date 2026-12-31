@@ -83,13 +83,15 @@ exported=json.loads(subprocess.check_output(export))
 assert subprocess.check_output(export+['--revision'],text=True).strip()==exported['revision']
 secure.write_text(json.dumps(dict(nodes=[dict(id='active',label='a',kind='vless',address='example.org',port=443,profiles=['a'])],vps=dict(host='Legacy.invalid'),defaults=dict(flow='vision',sni='example.org',fingerprint='chrome'),happ=dict(provider_code='fixture'))))
 secure.chmod(0o600)
-def subscription(token,fmt,device='first',expected=200):
+def subscription(token,fmt,device='first',expected=200,*,gift=False):
     c=http.client.HTTPConnection(address,timeout=15)
     c.request('GET','/sub/'+token+'/'+fmt,headers={'hwid':device})
     r=c.getresponse()
     b=r.read()
     c.close()
     assert r.status==expected,(fmt,r.status)
+    if gift:
+        return b, dict(r.getheaders())
     if expected==200 and not fmt.startswith(('sing-box','clash','xray-json')):
         assert r.getheader('providerid')=='fixture' and r.getheader('profile-title')=='BezVPN'
         assert r.getheader('announce').startswith('base64:')
@@ -426,6 +428,32 @@ exit 7
         assert route.startswith('happ://routing/onadd/')
         assert base64.b64decode(subscription(token,'v2ray','second')[0])==plain
         assert subscription(token,'happ')[0]==route.encode()+b'\n'+plain
+        # Private fixture data only; the Rust runtime reads updates without a restart.
+        sql("""update accounts set subscription_gift =
+            '{"name":"Тест","signature":"Тестовая подпись","hints":["Проверьте Wi-Fi."],
+              "festive_through":"9998-12-31"}' where role='user'""")
+        plain_with_gift, gift_headers = subscription(token,'plain',gift=True)
+        assert plain_with_gift == plain and gift_headers['routing'] == route
+        assert gift_headers['cache-control'] == 'no-store'
+        def decode_gift(header):
+            assert header.startswith('base64:')
+            return base64.b64decode(header[7:]).decode()
+        assert decode_gift(gift_headers['profile-title']) == '🎄 BezVPN'
+        shared = json.loads(decode_gift(gift_headers['bez-gift-v1']))
+        assert shared['greeting'] == 'С Новым годом, Тест!'
+        happ_with_gift, happ_headers = subscription(token,'happ',gift=True)
+        assert happ_with_gift == route.encode()+b'\\n'+plain
+        assert 'bez-gift-v1' not in happ_headers
+        assert decode_gift(happ_headers['announce']) == '\\n'.join(
+            [shared['greeting'], shared['hint'], '— '+shared['signature']])
+        _, missing_headers = subscription('missing','plain',expected=404,gift=True)
+        assert 'bez-gift-v1' not in missing_headers
+        sql("""update accounts set subscription_gift = jsonb_set(
+            subscription_gift,'{festive_through}','"2020-01-01"') where role='user'""")
+        _, expired_headers = subscription(token,'plain',gift=True)
+        assert expired_headers['profile-title'] == 'BezVPN'
+        assert 'festive_until_ms' not in json.loads(decode_gift(expired_headers['bez-gift-v1']))
+        sql("update accounts set subscription_gift=null where role='user'")
         assert sql('select hwid from happ_hwids')=='first'
         sql("""update endpoints set config='{"public_catalog":true}' where id='active'""")
         call('user/links',expected=401)
