@@ -9,7 +9,7 @@ WITH owned AS (
     JOIN accounts a ON a.id = vc.account_id
     JOIN client_profiles cp ON cp.client_id = vc.id
     JOIN endpoints e ON e.id = cp.endpoint_id
-   WHERE vc.enabled AND a.enabled AND e.enabled AND e.kind = 'vless'
+   WHERE vc.enabled AND a.enabled AND e.enabled AND (e.kind IN ('', 'vless') OR e.kind LIKE 'vless-%')
    GROUP BY vc.xray_uuid, a.login
 )
 SELECT jsonb_build_object(
