@@ -17,6 +17,13 @@ on:
       - "scripts/fixtures/mac-computer.sh"
       - "scripts/desktop/dependencies.json"
       - ".github/workflows/bez-native-macos.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/macos-bundle/**"
+      - "scripts/build-macos-test-update.sh"
+      - "scripts/test-macos-update.sh"
+      - ".github/workflows/bez-native-macos.yml"
   workflow_dispatch:
 
 permissions:
@@ -32,7 +39,7 @@ env:
 
 jobs:
   package:
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && github.event_name != 'pull_request' }}
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -100,19 +107,25 @@ jobs:
   # A computer of its own: the check starts from a Mac without BezVPN.
   update:
     if: ${{ github.event.repository.private == false }}
-    name: update on ${{ matrix.platform }}
+    name: update from ${{ matrix.from }} on ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-arm64
+          - from: 1.4.4
+            platform: macos-arm64
             runner: macos-15
             target: aarch64-apple-darwin
-          - platform: macos-x64
+          - from: 1.4.4
+            platform: macos-x64
             runner: macos-15-intel
             target: x86_64-apple-darwin
+          - from: 1.5.2
+            platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
     steps:
       - name: Check out public source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,7 +145,7 @@ jobs:
           npm run build
 
       - name: Build two versions that trust a key made here
-        run: scripts/build-macos-test-update.sh "${{ matrix.platform }}" "$RUNNER_TEMP/update"
+        run: scripts/build-macos-test-update.sh "${{ matrix.platform }}" "$RUNNER_TEMP/update" "${{ matrix.from }}"
 
       - name: Update the installed client without a password
         timeout-minutes: 15

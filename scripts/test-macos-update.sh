@@ -50,6 +50,35 @@ lay() { # FOLDER: what `publish` has just signed, as the client gives it
   find "$1" -type f -maxdepth 1 -exec cp {} "$given/" \;
 }
 
+# REMOVE_AFTER(2027-06-30): keep the real 1.5.x reader in the update test.
+if [[ -f $build/next-commit ]]; then
+  second=$(< "$build/next-commit")
+  version=$(< "$build/next-version")
+  say "Install the client built from v1.5.2"
+  start_site "$build/old.pkg" "$releases"
+  downloaded="$work/BezVPN-$code.pkg"
+  cp "$build/old.pkg" "$downloaded"
+  install_package "$downloaded"
+  soon 30 page_is "$first" || fail "the page of 1.5.2 does not answer"
+  [[ $(installed) == "$first" ]] && package_is "$first" || fail "this is not 1.5.2"
+  grep -Fq "$token" "$state/native-client.json" || fail "1.5.2 did not sign in"
+  "$bez" connection local --unverified || fail "1.5.2 did not connect"
+  soon 20 through_proxy || fail "1.5.2 proxy does not connect"
+  before=$(settings)
+
+  say "1.5.2 takes the signed $version update without installing another package"
+  publish release "$version" "$second" "$build/new"
+  "$bez" auto-update now || fail "the update did not start"
+  updated() { page_is "$second" && package_is "$second" && tidy && [[ ! -e $state/auto-update-request ]]; }
+  soon 240 updated || fail "the update did not finish: $("$bez" auto-update status 2>&1)"
+  [[ $(installed) == "$second" ]] || fail "the client programs were not updated"
+  sudo -k -n "$helper" check || fail "the renewed system part does not work"
+  [[ $(settings) == "$before" ]] || fail "the account or settings changed"
+  soon 20 through_proxy || fail "the proxy was lost during the update"
+  say "Everything passed"
+  exit 0
+fi
+
 say "1.4.4, as it was published"
 start_site "$build/old.pkg" "$releases"
 case $platform in
