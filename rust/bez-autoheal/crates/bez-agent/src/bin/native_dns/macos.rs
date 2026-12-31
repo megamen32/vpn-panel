@@ -145,6 +145,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
                 | "hosts-confirm-vpn2"
                 | "hosts-confirm-vusa"
                 | "hosts-confirm-fin"
+                | "vpn-pause"
                 | "vpn-on"
                 | "vpn-off"
                 | "tailscale-smart-status"
@@ -193,7 +194,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     }
     let input = if matches!(
         action.as_str(),
-        "on" | "service-on" | "service-off" | "health-config" | "vpn-on" | "voice"
+        "on" | "service-on" | "service-off" | "health-config" | "voice"
     ) {
         let mut bytes = Vec::new();
         std::io::stdin()
@@ -247,7 +248,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     )?;
     if stopped {
         context.stop_idle_watch()?;
-        if matches!(action.as_str(), "on" | "service-on" | "vpn-on")
+        if matches!(action.as_str(), "on" | "service-on" | "vpn-on" | "vpn-pause")
             || (action.starts_with("hosts-") && action != "hosts-off")
         {
             return Err("Manual STOP latch blocks Smart DNS activation".into());
@@ -279,12 +280,8 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             other => other.map(|_| ()),
         },
         "health-config" => context.set_health_settings(input),
-        "vpn-on" => context.fallback_on(
-            input
-                .as_u64()
-                .and_then(|port| u16::try_from(port).ok())
-                .ok_or("Invalid fallback SOCKS port")?,
-        ),
+        "vpn-pause" => context.pause_legacy_vpn(),
+        "vpn-on" => context.restore_legacy_vpn(),
         "vpn-off" => context.fallback_off(),
 
         "hosts-vpn2" | "hosts-vusa" | "hosts-fin" | "hosts-off" | "hosts-confirm-vpn2"
@@ -302,7 +299,7 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
         if let Err(error) = cleanup {
             return Err(format!("STOP cleanup failed: {error}"));
         }
-        if matches!(action.as_str(), "on" | "service-on" | "vpn-on")
+        if matches!(action.as_str(), "on" | "service-on" | "vpn-on" | "vpn-pause")
             || (action.starts_with("hosts-") && action != "hosts-off")
         {
             return Err("Smart DNS activation cancelled by STOP".into());

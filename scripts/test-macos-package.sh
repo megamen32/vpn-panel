@@ -10,6 +10,18 @@ package=$1
 . "$(dirname "$0")/fixtures/mac-computer.sh"
 
 start_site "$package"
+if [[ -n $(find "$work/expanded" -iname '*sing-box*' -print -quit) ]]; then
+  fail "the native Mac package contains a legacy sing-box component"
+fi
+# Search executable setup scripts, not native binaries that recognize old state.
+if find "$work/expanded" -type f \( -name postinstall -o -name bezvpn-setup \) \
+  -exec grep -El 'sing-box|singbox' {} + | grep .; then
+  fail "the installer or repair script refers to sing-box"
+fi
+no_legacy() {
+  [[ -z $(sudo find "$system" "$state" -iname '*sing-box*' -print -quit) ]] ||
+    fail "the installer or repair installed sing-box"
+}
 
 say "A downloaded file signs in by itself"
 before=$(system_proxy)
@@ -24,6 +36,7 @@ for old in runtime/python/bin/python3 runtime/network-services runtime/bez-netwo
   sudo touch "$system/$old"
 done
 install_package "$downloaded"
+no_legacy
 if [[ -n $(sudo find "$system" \( -iname '*python*' -o -name '*network-services*' -o -name '*network-control*' -o -name 'smart-dns-preferences' \) -print) ]]; then fail "an old program stays"; fi
 soon 20 page / || fail "the page does not answer"
 grep -q "$token" "$state/native-client.json" || fail "the client did not sign in: $(cat "$state/invitation-problem" 2>/dev/null)"
@@ -37,12 +50,28 @@ say "It connects"
 through_proxy || fail "no page opens through the client"
 "$bez" connection global --unverified || fail "the system proxy does not turn on"
 system_proxy | grep -q 10809 || fail "the system proxy is not ours: $(system_proxy)"
+if sudo -k -n /Library/PrivilegedHelperTools/com.bezrabotnyi.bezvpn vpn-on; then
+  fail "a clean install can start the legacy tunnel without any migration"
+fi
 pkill -9 -f "$state/bin/xray" || fail "there is no engine to kill"
 soon 30 through_proxy || fail "the engine did not return"
+
+say "Repair does not run (even for version checks) or replace a retained legacy file"
+legacy="$system/sing-box"
+sentinel="$work/legacy-probe"
+printf '#!/bin/sh\ntouch "%s"\nexit 99\n' "$sentinel" > "$work/legacy"
+sudo install -o root -g wheel -m 755 "$work/legacy" "$legacy"
+sudo rm "$system/native-xray-policy.json"
+sudo /bin/bash "$system/runtime/bezvpn-setup" || fail "root repair"
+[[ -s $system/native-xray-policy.json ]] || fail "the repair did not run"
+[[ ! -e $sentinel ]] && cmp -s "$work/legacy" "$legacy" || fail "repair invoked or replaced the legacy component"
+sudo rm "$legacy"
+no_legacy
 
 say "Another package keeps the account and the settings"
 printf 'mode=all\n' > "$state/state"
 install_package "$package"
+no_legacy
 soon 20 page / || fail "the page does not answer after the second package"
 grep -q "$token" "$state/native-client.json" || fail "the account is lost"
 grep -q 'mode=all' "$state/state" || fail "the settings are lost"
@@ -97,6 +126,8 @@ gave_up() { sudo launchctl kickstart "$check_label" 2>/dev/null || true; [[ -e $
 soon 60 gave_up || fail "the check did not turn the broken Smart DNS off"
 chose_vpn() { grep -q '"mode":"vpn"' "$state/connection-check.json"; }
 soon 90 chose_vpn || fail "the client did not go to the VPN: $(cat "$state/connection-check.json")"
+native_vpn() { "$bez" vpn status | grep -q 'enabled (native Xray, utun'; }
+soon 30 native_vpn || fail "the whole-device VPN is not using native Xray: $("$bez" vpn status)"
 
 say "Off gives the earlier proxy back"
 "$bez" off || fail "off"

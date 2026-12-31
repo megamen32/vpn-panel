@@ -62,11 +62,11 @@ test("bez bootstrap installs a rootless Xray system-proxy CLI", () => {
   // Rootless bootstrap stays rootless; the TUN tunnel is a separate opt-in elevated path.
   const installPath = script.slice(script.indexOf("\ninstall_bez()"), script.indexOf("\nupdate_bez()"));
   assert.doesNotMatch(installPath, /exec sudo|sudo HOME|LaunchDaemons/);
-  const vpnPath = script.slice(script.indexOf("setup_privileges()"), script.indexOf("fetch_config()"));
+  const vpnPath = script.slice(script.indexOf("setup_privileges()"), script.indexOf("\nBEZ_PRIVILEGE_SETUP\n"));
   assert.ok(script.includes('VPN_PLIST_PATH="/Library/LaunchDaemons/com.bezrabotnyi.bez-vpn.plist"'));
   assert.match(vpnPath, /NOPASSWD: %s vpn-on, %s vpn-off/);
   assert.doesNotMatch(vpnPath, /sudo HOME=/);
-  assert.match(vpnPath, /sing-box SHA-256 verification failed/);
+  assert.doesNotMatch(vpnPath, /sing-box|singbox/);
 });
 
 test("bez avoids a local proxy that already owns the default ports", () => {
@@ -860,12 +860,10 @@ test("bez dashboard exposes the server policy, proxy mode and VPN tunnel control
   assert.match(webUi, /CONFIG_TOKEN = "test-token"/);
 });
 
-test("bez CLI ships an elevated utun tunnel with a pinned sing-box build", () => {
+test("bez CLI ships an elevated utun tunnel without installing the legacy engine", () => {
   const script = bezMacInstallerScript("https://vpn.example.com", CLIENT_TOKEN);
   assert.equal(spawnSync("bash", ["-n"], { input: script }).status, 0);
-  assert.match(script, /version=1\.13\.14/);
-  assert.match(script, /73e8967b0fc08e17bce4263ca56ebc394822401a16497a1c4e02316c888202ab/);
-  assert.match(script, /5245d645e847f90bb708da74bc020ae078c28489690756419685c04f56b4e3bb/);
+  assert.doesNotMatch(script, /SagerNet\/sing-box|sing-box SHA-256 verification failed/);
   assert.match(script, /"action":"sniff"/);
   assert.match(script, /"auto_route":true/);
   assert.ok(script.includes('"route_exclude_address":' + JSON.stringify(BEZ_CONTROL_DIRECT_CIDRS)));
@@ -874,7 +872,7 @@ test("bez CLI ships an elevated utun tunnel with a pinned sing-box build", () =>
   assert.match(script, /"server_port":__SOCKS_PORT__/);
   assert.match(script, /vpn\) shift; vpn_tunnel "\$@"/);
   assert.match(script, /proxy-mode\) shift; proxy_mode_bez "\$@"/);
-  assert.match(script, /vpn-on\|vpn-off\)\s+bez_native_dns_trusted/);
+  assert.match(script, /vpn-on\|vpn-off\|vpn-pause\)\s+bez_native_dns_trusted/);
   assert.match(script, /exec "\$support\/runtime\/bezvpn-dns" "\$1" --owner-uid __BEZ_PROXY_UID__/);
 });
 

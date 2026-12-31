@@ -13,6 +13,7 @@ on:
       - "scripts/test-macos-*.sh"
       - "scripts/test-macos-dns-wire.py"
       - "scripts/build-macos-test-update.sh"
+      - "scripts/fetch-macos-legacy-component.sh"
       - "scripts/fixtures/installer-site.mjs"
       - "scripts/fixtures/mac-computer.sh"
       - "scripts/desktop/dependencies.json"
@@ -21,7 +22,12 @@ on:
     branches: [main]
     paths:
       - "scripts/macos-bundle/**"
+      - "src/macos-privileges.ts"
+      - "scripts/build-desktop-installers.mjs"
+      - "scripts/test-macos-package.sh"
+      - "scripts/fixtures/mac-computer.sh"
       - "scripts/build-macos-test-update.sh"
+      - "scripts/fetch-macos-legacy-component.sh"
       - "scripts/test-macos-update.sh"
       - ".github/workflows/bez-native-macos.yml"
   workflow_dispatch:
@@ -90,13 +96,16 @@ jobs:
         run: scripts/test-macos-package.sh "$(ls "$RUNNER_TEMP"/installers/*/*.pkg)"
 
       - name: Lay the files out for a release
+        if: github.event_name != 'pull_request'
         run: |
           mkdir -p "$RUNNER_TEMP"/release/{parts,installer}
           cp "$RUNNER_TEMP/installers/.build-${{ matrix.platform }}/payload/Library/Application Support/BezVPN/runtime"/* "$RUNNER_TEMP/release/parts/"
+          scripts/fetch-macos-legacy-component.sh "\${{ matrix.platform }}" "$RUNNER_TEMP/release/parts"
           cp "$RUNNER_TEMP"/installers/*/*.pkg "$RUNNER_TEMP"/installers/*/*.pkg.json "$RUNNER_TEMP/release/installer/"
 
       # Taken by `bez-release`: exactly what this check has just installed.
       - name: Keep the files for a release
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: bezvpn-release-${{ matrix.platform }}
@@ -126,6 +135,10 @@ jobs:
             platform: macos-arm64
             runner: macos-15
             target: aarch64-apple-darwin
+          - from: 1.5.2
+            platform: macos-x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
     steps:
       - name: Check out public source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

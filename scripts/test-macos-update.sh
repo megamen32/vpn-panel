@@ -66,9 +66,17 @@ if [[ -f $build/next-commit ]]; then
   soon 20 through_proxy || fail "1.5.2 proxy does not connect"
   before=$(settings)
 
+  say "1.5.2 rolls back a signed update whose system setup fails"
+  cp -R "$build/new" "$work/lame-1.5"
+  printf '#!/bin/bash\nexit 1\n' > "$work/lame-1.5/bezvpn-setup"
+  publish release "$version" "$second" "$work/lame-1.5"
+  refused "a broken signed 1.5.2 migration" "прежняя возвращена"
+  sudo -k -n "$helper" check || fail "the 1.5.2 system part was not restored"
+  [[ $(settings) == "$before" ]] || fail "rollback changed the account or settings"
+
   say "1.5.2 takes the signed $version update without installing another package"
-  [[ -f "$build/new/sing-box" ]] || fail "the signed 1.5.x compatibility component was dropped"
   publish release "$version" "$second" "$build/new"
+  grep -Fq '"sing-box"' "$releases/$platform/release.json" || fail "the signed 1.5.x compatibility component was dropped"
   "$bez" auto-update now || fail "the update did not start"
   updated() { page_is "$second" && package_is "$second" && tidy && [[ ! -e $state/auto-update-request ]]; }
   soon 240 updated || fail "the update did not finish: $("$bez" auto-update status 2>&1)"

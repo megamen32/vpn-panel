@@ -74,7 +74,7 @@ function runJournalSetup(scenario:string){
   }
   const shell=macosPrivilegeSetupShell("#!/bin/bash\nexit 0\n",["127.0.0.0/8"]);
   const start=shell.indexOf('# The journal is root-owned');
-  const end=shell.indexOf('\nif [[ -x "$support/runtime/sing-box" ]]',start);
+  const end=shell.indexOf('\ninstall_root() {',start);
   assert.ok(start>=0&&end>start,"private journal installer is missing");
   const before=existsSync(user)?spawnSync("stat",["-c","%a",user],{encoding:"utf8"}).stdout.trim():null;
   const unowned=scenario==="unowned"?user:"";
@@ -112,7 +112,7 @@ function runAtomicRootInstall(scenario:string){
   if(scenario==="dangling-symlink")symlinkSync(join(outside,"missing"),target);
   const beforeLink=["symlink-file","symlink-directory","dangling-symlink"].includes(scenario)?readlinkSync(target):null;
   const shell=macosPrivilegeSetupShell("#!/bin/bash\nexit 0\n",["127.0.0.0/8"]);
-  const start=shell.indexOf("install_root() {"),end=shell.indexOf('\nif [[ -f "$stage/sing-box" ]]',start);
+  const start=shell.indexOf("install_root() {"),end=shell.indexOf('\ninstall_root 0700',start);
   assert.ok(start>=0&&end>start,"atomic installer is missing");
   const fixture='set -euo pipefail\nscenario='+quote(scenario)+'\ntarget='+quote(target)+'\noutside='+quote(outside)+'\ncalls='+quote(calls)+'\n'+
    'mktemp(){ printf "call\\n" >> "$calls"; command mktemp "$@"; }\n'+

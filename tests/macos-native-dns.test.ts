@@ -10,14 +10,14 @@ test("Smart DNS helper dispatch stays native, fixed and bound to the installing 
   const helper = script.split("<<'BEZ_HELPER'\n", 2)[1]?.split("\nBEZ_HELPER\n", 1)[0] ?? "";
   assert.ok(helper.includes('exec "$support/runtime/bezvpn-dns"'));
   assert.doesNotMatch(helper, /python=|smart-dns\.py|launchctl|exec \/bin\/bash/);
-  assert.match(helper, /vpn-on\|vpn-off\)/);
+  assert.match(helper, /vpn-on\|vpn-off\|vpn-pause\)/);
   assert.match(script, /bez_native_dns_trusted/);
   assert.match(script, /-L "\$path"/);
   assert.match(script, /dns-service-on\|dns-service-off\|dns-sync-hosts\|dns-health-config/);
   assert.doesNotMatch(script, /smart-dns\.py/);
   assert.match(script, /rm -f "\$support\/smart-dns-preferences" "\$support\/bez-network-control"/);
   assert.doesNotMatch(script, /swiftc|BEZ_[A-Z_]*SWIFT/);
-  assert.match(script, /sing-box version/);
+  assert.doesNotMatch(script, /sing-box|singbox/);
   assert.match(script, /exec "\$support\/runtime\/bezvpn-dns" "\$1" --owner-uid __BEZ_PROXY_UID__/);
   assert.match(script, /"schema":"bez\.native-hosts-policy\.v1"/);
   assert.match(script, /"ownerUid":__BEZ_NATIVE_UID__/);

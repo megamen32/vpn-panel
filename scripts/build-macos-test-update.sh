@@ -24,37 +24,6 @@ work=${runtime%%/payload/*}
 runtime=${runtime%/runtime-manifest.json}
 printf '%s\n' "$platform" > "$out/platform"
 
-# The compatibility component remains in signed update lists, but is sourced
-# only from the actual old package in this migration test. New native packages
-# do not contain it.
-extract_legacy_component() {
-  local package=$1 expanded component archive unpack url sha
-  expanded=$(mktemp -d "$out/old-package.XXXXXX")
-  pkgutil --expand-full "$package" "$expanded"
-  component=$(find "$expanded" -type f -path '*/BezVPN/runtime/sing-box' -print -quit)
-  if [[ -z "$component" ]]; then
-    # Some 1.5.x packages did not carry the compatibility binary even though
-    # the signed release list did. Use that signed, pinned source as the
-    # migration fixture; never make the current package or repair fetch it.
-    read -r url sha < <(node - "$source/scripts/desktop/dependencies.json" "$platform" <<'NODE'
-const fs = require("fs");
-const [file, platform] = process.argv.slice(2);
-const pin = JSON.parse(fs.readFileSync(file, "utf8")).macos[platform.slice("macos-".length)].singbox;
-process.stdout.write(pin.url + " " + pin.sha256 + "\n");
-NODE
-    )
-    archive=$(mktemp "$out/sing-box-legacy.XXXXXX.tar.gz")
-    curl -q --silent --show-error --fail --location --retry 3 --connect-timeout 10 --max-time 180 \
-      "$url" --output "$archive"
-    printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c - >/dev/null
-    unpack=$(mktemp -d "$out/legacy-sing-box.XXXXXX")
-    tar -xzf "$archive" -C "$unpack"
-    component=$(find "$unpack" -type f -path '*/sing-box' -print -quit)
-  fi
-  [[ -n "$component" ]] || { echo "signed 1.5.x sing-box component is unavailable" >&2; exit 1; }
-  printf '%s\n' "$component"
-}
-
 # REMOVE_AFTER(2027-06-30): exercise the updater that shipped with 1.5.2.
 if [[ ${3:-} == 1.5.2 ]]; then
   git -C "$source" rev-parse --quiet --verify v1.5.2^{commit} >/dev/null ||
@@ -66,12 +35,11 @@ if [[ ${3:-} == 1.5.2 ]]; then
   (cd "$old_source" && npm ci && npm run build)
   node "$old_source/scripts/build-desktop-installers.mjs" --platform "$platform" --out "$out/packages-1.5" --commit "$earlier"
   cp "$out"/packages-1.5/1.5.2/*.pkg "$out/old.pkg"
-  compat=$(extract_legacy_component "$out/old.pkg")
   mkdir "$out/new"
   for name in bezvpn bezvpn-tray bezvpn-engine bezvpn-dns xray geoip.dat geosite.dat bezvpn-setup; do
     cp "$runtime/$name" "$out/new/"
   done
-  cp "$compat" "$out/new/sing-box"
+  "$source/scripts/fetch-macos-legacy-component.sh" "$platform" "$out/new"
   printf '%s\n' "$earlier" > "$out/commit"
   printf '%s\n' "$commit" > "$out/next-commit"
   node --input-type=module -e 'console.log((await import(process.argv[1])).BEZ_CLIENT_VERSION)' \
@@ -80,14 +48,13 @@ if [[ ${3:-} == 1.5.2 ]]; then
 fi
 
 cp "$out"/packages/*/*.pkg "$out/old.pkg"
-compat=$(extract_legacy_component "$out/old.pkg")
 MACOSX_DEPLOYMENT_TARGET=12.0 BEZ_RELEASE_VERSION=99.0.0 BEZ_SOURCE_COMMIT=$next \
   cargo build --locked --quiet --release -p bez-agent --target "$target" --target-dir "$work/cargo"
 mkdir "$out/new"
 for name in xray geoip.dat geosite.dat bezvpn-setup; do
   cp "$runtime/$name" "$out/new/"
 done
-cp "$compat" "$out/new/sing-box"
+"$source/scripts/fetch-macos-legacy-component.sh" "$platform" "$out/new"
 for name in bezvpn bezvpn-tray bezvpn-engine bezvpn-dns; do cp "$work/cargo/$target/release/$name" "$out/new/"; done
 # The system part of the new version is another one too.
 echo "# the next version" >> "$out/new/bezvpn-setup"

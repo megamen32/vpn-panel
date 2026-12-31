@@ -143,8 +143,8 @@ cat > "$stage/tun-template.json" <<'BEZ_TUN_CONFIG'
   ],"final":"bez-xray","auto_detect_interface":true}
 }
 BEZ_TUN_CONFIG
-printf '%s ALL=(root) NOPASSWD: %s vpn-on, %s vpn-off, %s hosts-vpn2, %s hosts-vusa, %s hosts-fin, %s hosts-off, %s check\n' \
-  "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" > "$stage/sudoers"
+printf '%s ALL=(root) NOPASSWD: %s vpn-on, %s vpn-off, %s vpn-pause, %s hosts-vpn2, %s hosts-vusa, %s hosts-fin, %s hosts-off, %s check\n' \
+  "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" > "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s hosts-confirm-vpn2, %s hosts-confirm-vusa, %s hosts-confirm-fin\n' "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s native-check, %s native-fd, %s renewal-check, %s renew, %s renewal-back, %s renewal-done\n' "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s dns-voice\n' "$login" "$helper" >> "$stage/sudoers"
@@ -153,6 +153,22 @@ printf '%s ALL=(root) NOPASSWD: %s dns-service-on, %s dns-service-off, %s dns-sy
 printf '%s ALL=(root) NOPASSWD: %s proxy-capabilities, %s proxy-on, %s proxy-off\n' "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s tailscale-smart-status, %s tailscale-smart-plan, %s tailscale-smart-apply, %s tailscale-smart-restore\n' "$login" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 /usr/sbin/visudo -cf "$stage/sudoers"
+
+for dir in /Library "/Library/Application Support" "$helper_dir" "$support" /private /private/etc /private/etc/sudoers.d; do
+  [[ ! -L "$dir" ]] || exit 1
+  if [[ ! -d "$dir" ]]; then install -d -o root -g wheel -m 755 "$dir"; fi
+  metadata="$(stat -f '%u:%Lp' "$dir")" || exit 1
+  IFS=: read -r directory_uid directory_mode <<< "$metadata"
+  [[ "$directory_uid" == 0 && "$directory_mode" =~ ^[0-7]{3,4}$ ]] || exit 1
+  (( (8#$directory_mode & 0022) == 0 )) || exit 1
+done
+# The journal is root-owned and never reconstructed from a user's application data.
+for dir in "$support/proxy-state" "$support/proxy-state/$proxy_uid" "$support/tailscale-smart" "$support/tailscale-smart/$proxy_uid"; do
+  [[ ! -L "$dir" ]] || exit 1
+  if [[ ! -e "$dir" ]]; then install -d -o root -g wheel -m 700 "$dir"; fi
+  [[ -d "$dir" && "$(stat -f '%u:%Lp' "$dir")" == "0:700" ]] ||
+    { echo "bez: untrusted privileged proxy journal directory" >&2; exit 1; }
+done
 
 # Current Mac VPN is native Rust + Xray. Legacy migration files are handled
 # only by the signed updater, never by package setup or repair.

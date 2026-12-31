@@ -465,7 +465,7 @@ case "$1" in
     bez_native_dns_trusted || { echo "bez: untrusted native proxy controller" >&2; exit 1; }
     exec "$support/runtime/bezvpn-dns" "$1" --owner-uid __BEZ_PROXY_UID__
     ;;
-  vpn-on|vpn-off)
+  vpn-on|vpn-off|vpn-pause)
     bez_native_dns_trusted || { echo "bez: untrusted native VPN controller" >&2; exit 1; }
     exec "$support/runtime/bezvpn-dns" "$1" --owner-uid __BEZ_PROXY_UID__
     ;;
