@@ -1,0 +1,27 @@
+{
+  "factory_image_sha256": "b03f3be9b556dd68c6175b90ae80abd04f256922580f66186befffa399c47f71",
+  "files": {
+    "assets/CheckOutlined-BvKkjXFD.js": "0a81e1460135e28715728acaf0e7947aa53b4b48ca9ae275592fd11e183d16b1",
+    "assets/LockOutlined-79Ns4cnv.js": "c7dbbc3b905090fe40807ddaa882b9b6690cabdf0bacd2e8d9b3c2b15f59c429",
+    "assets/auth-FaPQC8R8.js": "1cc6447eef17f491ec2284df6c6e29a63a68455ff6396470e43d89adb0c676f8",
+    "assets/direct.worker-D52O-8Xl.js": "ce401d695e39d2c1c793fb4854852ab5167d9f0532a0f4fc6a2580fe16f20805",
+    "assets/encrypt-BiP12_0f.js": "791db2b5cab38a1830db99361548254081ba878e31156b15624f0dd9b532e559",
+    "assets/head-CPMjkkIF.js": "c7d136df3538b293a81d41c9f9310d5757523a8053ec18c13f9eaa9a90691528",
+    "assets/index-0EAb4aKi.js": "12273c85d38fa9a1a4fbe67f0bf4ab2778e2f81129e02aa16a4a94882d1e8f34",
+    "assets/index-B-SPelWm.css": "208b03a3d6c4dc6e72952167cc24cbea3c478b3d912644eff01a6235eeb1bf1f",
+    "assets/index-BlYkK3zg.css": "3c24c8e10450cd157e9226eed2e393c202d0417a154a885b351f564d1002e19d",
+    "assets/index-C9c0nyB2.js": "21866ffda191497cea7747fc713a9f9ffe4b54a27d9a26ed9d9f891f2441cb59",
+    "assets/index-C_EGeJg1.js": "175ff540f6334587d8c02d323fdd631e8157835706f97269cc91b13fb73a285f",
+    "assets/index-Co8xUkiq.js": "cc6fa326e5e8a71ec62b0a18d04629078726071d41716617c93e94e1e63c7ee8",
+    "assets/index-CwDgxTOQ.js": "d26567cb71e0d9ca5bbe2deafa2aafd38bdd687aad8dbbc382b932e95725518f",
+    "assets/index-DEjtCCTj.js": "9821a30f81ffc92243d0148f0880b36b2d0835aa585d7449c0e340dfa07d7ac3",
+    "assets/index-DrlLKa8f.css": "84ad4d469707e352ad0d1370716128231950945c6902403b375013b7ae3edff5",
+    "assets/index-aWFbNy-m.js": "686aa3e55e37e8cee31ed5f2135882da2a03521f41341e4e63b37f191bd0d076",
+    "assets/index-ntyEuQBX.js": "ff274f90d932642e11f84e21b83f1380f76a7722bd774bf3bed9301fe9b5f07a",
+    "assets/network-zCe-6ha4.js": "de0284dcf6e8147740698d7dfb90c3ab082d73f47d204a5f98ded58372c26e22",
+    "index.html": "ba7231d3f0320edaffec6c4881d8e6713e82dd62a599e17ee3bff843013de936",
+    "sipeed.ico": "0eb81193d3767d11a55a141f65069691483485554466a22a31fc460939d5c3f9"
+  },
+  "source_commit": "3b2ba7c0c1214f44da9d328f90bbdd025fac0413",
+  "vendor_tag": "v1.4.3"
+}
