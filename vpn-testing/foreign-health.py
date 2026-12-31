@@ -116,13 +116,22 @@ def main():
     ids = [endpoint for endpoints in groups.values() for endpoint in endpoints]
     if len(set(ids)) != len(ids):
         parser.error("assign each endpoint to exactly one foreign host")
-    verdicts = dict(collect(args.plan, home, groups))
-    with tempfile.NamedTemporaryFile(mode="w", dir=args.output.parent, delete=False) as out:
+    # Rewrite the cache after every verdict: the service may be stopped at its
+    # own time limit before all hosts have answered.
+    verdicts = {}
+    write_cache(args.output, verdicts)
+    for endpoint, ok in collect(args.plan, home, groups):
+        verdicts[endpoint] = ok
+        write_cache(args.output, verdicts)
+
+
+def write_cache(output, verdicts):
+    with tempfile.NamedTemporaryFile(mode="w", dir=output.parent, delete=False) as out:
         path = Path(out.name)
         try:
             json.dump({"foreign_stamp": int(time.time()), "results": verdicts}, out)
             out.flush()
-            path.replace(args.output)
+            path.replace(output)
         finally:
             path.unlink(missing_ok=True)
 
