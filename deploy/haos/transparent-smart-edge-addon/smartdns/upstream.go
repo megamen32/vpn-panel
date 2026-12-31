@@ -291,7 +291,8 @@ func (resolver *proxyDoHResolver) query(ctx context.Context, message []byte) ([]
 	resolver.breakerMu.Unlock()
 	result, err := resolver.queryOnce(ctx, message)
 	resolver.breakerMu.Lock()
-	if err != nil {
+	// A refusal of one name shows that the upstream is alive.
+	if !upstreamAnswered(err) {
 		resolver.failures++
 		if resolver.failures >= 3 {
 			resolver.retryAfter = time.Now().Add(30 * time.Second)

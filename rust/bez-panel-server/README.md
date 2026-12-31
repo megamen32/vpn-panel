@@ -99,7 +99,7 @@ Synthetic expectations are independent of the server under test. `page-contract.
 records SHA-256 of the landing, login and installation HTML at c58db685, including
 escaped errors and configured URL variants. Account and subscription JSON fixtures
 cover rendered content and ordered effects. Review changed responses before updating
-these fixtures. The separate LAN dry-run uses `jq` and `lan44-contract.json`.
+these fixtures.
 
 ## Admin deployment root
 

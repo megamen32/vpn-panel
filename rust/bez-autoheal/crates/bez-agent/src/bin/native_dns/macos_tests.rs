@@ -73,14 +73,24 @@ fn a_long_check_leaves_the_lock_to_the_person() {
         let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
         taken.then_some(file)
     };
-    let held = lock().unwrap();
+    // A child that another test has just started holds the file until it runs
+    // its program, so a lock that should be free is asked for more than once.
+    let free = || {
+        (0..400).find_map(|_| {
+            lock().or_else(|| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                None
+            })
+        })
+    };
+    let held = free().unwrap();
     assert!(lock().is_none());
-    let (held, off) = health::without_lock(held, || lock().is_some(), lock).unwrap();
+    let (held, off) = health::without_lock(held, || free().is_some(), free).unwrap();
     assert!(off, "Smart DNS can be turned off during the check");
     assert!(lock().is_none(), "what follows from the check has the lock");
     // The person's action is still running: nothing follows from the check.
     let mut person = None;
-    let after = health::without_lock(held, || person = lock(), || None);
+    let after = health::without_lock(held, || person = free(), || None);
     assert!(after.is_none() && person.is_some());
     fs::remove_file(path).unwrap();
 }

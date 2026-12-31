@@ -105,8 +105,8 @@ with server('1.5.0') as proc:
             assert 'data-state="fresh" data-ready="windows-x64 linux-x64 linux-arm64"' in shown and 'demo-token' not in shown
         assert b'<svg' in call(path+'/qr')
         # The same file for everybody under a name of its own, and never a damaged one.
-        assert call(path.lower()+'/download/windows-x64',headers={'content-disposition':f'attachment; filename="BezVPN-{code}.exe"'})==b'BezVPN-1.5.0-windows-x64.exe'
-        call(path+'/download/linux-x64',headers={'content-disposition':f'attachment; filename="BezVPN-{code}.tar.gz"'})
+        assert call(path.lower()+'/download/windows-x64',headers={'content-disposition':f'attachment; filename="BezVPN-{code}_example.org_.exe"'})==b'BezVPN-1.5.0-windows-x64.exe'
+        call(path+'/download/linux-x64',headers={'content-disposition':f'attachment; filename="BezVPN-{code}_example.org_.tar.gz"'})
         for missing in ['linux-arm64','macos-x64','..%2f..%2fetc']:
             call(path+'/download/'+missing,status=404)
         script=call(path+'/linux').decode()

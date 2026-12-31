@@ -8,9 +8,10 @@
 //!
 //! `filter` is the program for the kernel, `packets` reads one packet, `tls`
 //! and `names` find the name of a site, `stalls` remembers and decides,
-//! `queue` says which site to check next, `report` carries names from the
+//! `doubt` counts them, `queue` says which site to check next, `report` carries names from the
 //! administrator's part to the program of the person.
 
+pub mod doubt;
 pub mod filter;
 pub mod names;
 pub mod packets;
