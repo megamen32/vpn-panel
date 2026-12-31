@@ -15,7 +15,7 @@ async function view(responses) {
   const calls = [];
   const nodes = new Map();
   const element = id => {
-    if (!nodes.has(id)) nodes.set(id, {hidden:true,textContent:"",href:"",addEventListener(){},removeAttribute(key){delete this[key]}});
+    if (!nodes.has(id)) nodes.set(id, {hidden:true,textContent:"",href:"",addEventListener(_type,handler){this.click=handler},removeAttribute(key){delete this[key]}});
     return nodes.get(id);
   };
   const ctx=vm.createContext({
@@ -80,4 +80,27 @@ test("no active write forms or uploaded executable request", async()=>{
   assert.doesNotMatch(js,/script\/upload|FormData|new Blob|localStorage|sessionStorage/);
   assert.match(contents,/Смена подписки и маршрутов пока недоступна/);
   assert.match(contents,/Sipeed NanoKVM/);
+});
+
+test("session loss on refresh clears previously displayed status and offers retry", async()=>{
+  const listing=envelope({files:["bezvpn-status.sh"]});
+  const responses=[guest,listing,envelope({log:JSON.stringify({...good,telegram:true})})];
+  const {element}=await view(responses);
+  assert.equal(element("controls").hidden,false);
+  assert.ok(element("router").textContent.includes("192.168.10.2"));
+  responses.push(guest,guest);
+  await element("refresh").click();
+  assert.equal(element("controls").hidden,true);
+  assert.equal(element("status").textContent,"");
+  assert.equal(element("region").textContent,"");
+  assert.equal(element("router").textContent,"");
+  assert.equal(element("telegram").href,undefined);
+  assert.equal(element("refresh").disabled,false);
+  responses.push(guest,listing,envelope({log:JSON.stringify(good)}));
+  await element("refresh").click();
+  assert.equal(element("controls").hidden,false);
+});
+test("retry remains outside the hidden authenticated controls", async()=>{
+  const contents=await readFile(html,"utf8");
+  assert.match(contents, /id="refresh"[^>]*>[^<]+<\/button>[\s\S]*<section id="controls" hidden>/);
 });

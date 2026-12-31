@@ -79,6 +79,7 @@ function lock(message) {
   byId("access").textContent = message;
   byId("access").hidden = false;
   byId("controls").hidden = true;
+  for (const id of ["status","region","router"]) byId(id).textContent = "";
   byId("telegram").hidden = true;
   byId("telegram").removeAttribute("href");
 }
@@ -88,6 +89,7 @@ async function refresh() {
   if (busy) return;
   busy = true;
   byId("refresh").disabled = true;
+  lock("Проверяем вход в Sipeed…");
   try {
     await verifySession();
     show(await report());
