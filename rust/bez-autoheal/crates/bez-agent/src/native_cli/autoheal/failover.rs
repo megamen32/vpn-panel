@@ -100,13 +100,21 @@ pub(crate) fn tick(state: State) -> State {
 }
 
 fn check(root: &Path, state: State) -> Result<State> {
-    // The full quality scheduler may be off or busy. STOP and a person's
-    // explicit route choice still take precedence over transport recovery.
-    let ctx = context(root, true)?;
+    // Run independently of quality rounds, but honor the same background
+    // setting, STOP latch and explicit route choices.
+    let ctx = context(root, false)?;
     let policy = group_policy(&ctx.policy, MAIN, &ctx.identity.endpoint)?;
     if !owns(&ctx, MAIN, &policy) {
         return Ok(State::default());
     }
+    // Recheck background admission during recovery and after probes, before
+    // a selection measured under old settings can change the route.
+    let mut effects = Effects {
+        root,
+        ctx: &ctx,
+        manual: false,
+        guard: &|| true,
+    };
     let journal = root.join(JOURNAL);
     if journal.symlink_metadata().is_ok() {
         let Some(_lock) = RuntimeLock::try_acquire(root)? else {
@@ -115,12 +123,6 @@ fn check(root: &Path, state: State) -> Result<State> {
         if !journal.is_file() {
             return Ok(State::default());
         }
-        let mut effects = Effects {
-            root,
-            ctx: &ctx,
-            manual: true,
-            guard: &|| true,
-        };
         if !effects.context_valid(&ctx.identity)? {
             return Ok(State::default());
         }
@@ -181,12 +183,6 @@ fn check(root: &Path, state: State) -> Result<State> {
         let Some(_lock) = RuntimeLock::try_acquire(root)? else {
             return Ok(state);
         };
-        let mut effects = Effects {
-            root,
-            ctx: &ctx,
-            manual: true,
-            guard: &|| true,
-        };
         if root.join(JOURNAL).symlink_metadata().is_ok() {
             return Ok(state);
         }
@@ -201,4 +197,32 @@ fn check(root: &Path, state: State) -> Result<State> {
         )?;
     }
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_background_failover_stops_before_reading_the_engine() {
+        let root = std::env::temp_dir().join(format!(
+            "bez-disabled-failover-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("auto-heal.json"),
+            br#"{"backgroundEnabled":false}"#,
+        )
+        .unwrap();
+
+        // No running engine or selector is needed to reject a disabled tick.
+        let result = check(&root, State::default());
+        fs::remove_dir_all(&root).unwrap();
+        let Err(error) = result else {
+            panic!("failover should be disabled");
+        };
+        assert_eq!(error.to_string(), "background checks are disabled");
+    }
 }
