@@ -40,13 +40,13 @@ extract_legacy_component() {
 const fs = require("fs");
 const [file, platform] = process.argv.slice(2);
 const pin = JSON.parse(fs.readFileSync(file, "utf8")).macos[platform.slice("macos-".length)].singbox;
-process.stdout.write(pin.url + " " + pin.sha256 + "\\n");
+process.stdout.write(pin.url + " " + pin.sha256 + "\n");
 NODE
     )
     archive=$(mktemp "$out/sing-box-legacy.XXXXXX.tar.gz")
     curl -q --silent --show-error --fail --location --retry 3 --connect-timeout 10 --max-time 180 \
       "$url" --output "$archive"
-    printf '%s  %s\\n' "$sha" "$archive" | shasum -a 256 -c - >/dev/null
+    printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c - >/dev/null
     unpack=$(mktemp -d "$out/legacy-sing-box.XXXXXX")
     tar -xzf "$archive" -C "$unpack"
     component=$(find "$unpack" -type f -path '*/sing-box' -print -quit)
