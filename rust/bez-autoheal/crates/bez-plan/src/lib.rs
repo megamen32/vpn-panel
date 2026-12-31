@@ -5,7 +5,7 @@
 //! existing platform owner measures facts, persists returned state, applies
 //! only its permitted effects, and verifies the result.
 
-use bez_domain::{codex, geo, infrastructure, openai};
+use bez_domain::{codex, geo, infrastructure, openai, routing_profile};
 use std::error::Error;
 use std::io::{self, Read};
 mod durable;
@@ -35,6 +35,7 @@ fn dispatch(input: &[u8], required_family: Option<&str>) -> Result<String, Box<d
             return Err(invalid(match expected {
                 "openai_route" => "openai-plan accepts only the openai_route family",
                 "geo_route" => "geo-plan accepts only the geo_route family",
+                "routing_profile" => "routing-profile-plan accepts only the routing_profile family",
                 _ => "planner family mismatch",
             }));
         }
@@ -51,6 +52,11 @@ fn dispatch(input: &[u8], required_family: Option<&str>) -> Result<String, Box<d
         Some("geo_route") => {
             let request: geo::GeoPlanRequest = serde_json::from_value(value)?;
             serde_json::to_string(&geo::plan(&request)?)?
+        }
+        Some("routing_profile") => {
+            // Decode from the original bytes so duplicate fields are rejected.
+            let request: routing_profile::RoutingRequest = serde_json::from_slice(input)?;
+            serde_json::to_string(&request.resolve()?)?
         }
         Some("regional" | "ordered_lane" | "local_repair" | "dual_edge") => {
             let request: infrastructure::InfrastructurePlanRequest = serde_json::from_value(value)?;
@@ -79,13 +85,17 @@ pub fn execute(arguments: &[String], reader: impl Read) -> Result<Option<String>
     }
     if !matches!(
         command,
-        "infrastructure-plan" | "openai-plan" | "geo-plan" | "engine-version"
+        "infrastructure-plan"
+            | "openai-plan"
+            | "geo-plan"
+            | "routing-profile-plan"
+            | "engine-version"
     ) {
         return Ok(None);
     }
     if arguments.len() != 2 || arguments[1] != "--json" {
         return Err(invalid(
-            "expected infrastructure-plan --json, openai-plan --json, geo-plan --json or engine-version --json",
+            "expected infrastructure-plan --json, openai-plan --json, geo-plan --json, routing-profile-plan --json or engine-version --json",
         ));
     }
     if command == "engine-version" {
@@ -102,7 +112,7 @@ pub fn execute(arguments: &[String], reader: impl Read) -> Result<Option<String>
                 "capabilities": capabilities,
                 "version": env!("CARGO_PKG_VERSION"),
                 "source_revision": option_env!("BEZ_SOURCE_COMMIT").unwrap_or("unknown"),
-                "families": ["regional", "ordered_lane", "local_repair", "dual_edge", "openai_route", "codex_route", "geo_route"],
+                "families": ["regional", "ordered_lane", "local_repair", "dual_edge", "openai_route", "codex_route", "geo_route", "routing_profile"],
                 "max_input_bytes": MAX_INPUT_BYTES,
                 "openai_max_input_bytes": MAX_OPENAI_INPUT_BYTES,
                 "geo_max_input_bytes": MAX_GEO_INPUT_BYTES
@@ -112,6 +122,7 @@ pub fn execute(arguments: &[String], reader: impl Read) -> Result<Option<String>
     let (limit, required_family) = match command {
         "openai-plan" => (MAX_OPENAI_INPUT_BYTES, Some("openai_route")),
         "geo-plan" => (MAX_GEO_INPUT_BYTES, Some("geo_route")),
+        "routing-profile-plan" => (MAX_INPUT_BYTES, Some("routing_profile")),
         _ => (MAX_INPUT_BYTES, None),
     };
     dispatch(&read_input(reader, limit)?, required_family).map(Some)
