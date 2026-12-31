@@ -105,7 +105,7 @@ pub(super) fn apply_connection(root: &Path, mode: &str) -> Result<String> {
 /// What goes through the VPN: the rules and the first way that carries them.
 pub(super) fn change_mode(root: &Path, name: &str) -> Result<String> {
     use bez_platform::policy::route_mode::{plan, RouteMode};
-    let mode = RouteMode::parse(name).ok_or("mode expects smart|except-ru|full|proxy")?;
+    let mode = RouteMode::parse(name).ok_or("mode expects smart|except|except-ru|except-cn|except-ir|full|proxy")?;
     let before = DesktopSnapshot::read(root)?.profile;
     let connected = verification::observed(root);
     let steps = plan(mode, &before, &connected, |way| {

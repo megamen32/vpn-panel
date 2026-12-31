@@ -81,7 +81,7 @@ pub fn classify(args: &[&str]) -> Option<(&'static str, String)> {
         ["mode", "proxy"] => Some(("connection", "local".into())),
         ["mode", mode] => Some(("routing", (*mode).into())),
         ["profile", profile, ..] => Some(("routing", (*profile).into())),
-        [profile @ ("smart" | "all" | "full" | "ru" | "custom"), ..]
+        [profile @ ("smart" | "all" | "full" | "ru" | "custom" | "except-cn" | "except-ir"), ..]
             if args.get(1).is_none_or(|flag| {
                 flag.starts_with("--") || *flag == "local" || *flag == "global"
             }) =>

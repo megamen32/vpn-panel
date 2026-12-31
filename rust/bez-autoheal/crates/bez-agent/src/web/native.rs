@@ -289,7 +289,7 @@ pub(super) fn arguments(payload: &Value) -> Result<Vec<String>, &'static str> {
             let mode = match value {
                 "full" => "all",
                 "except-ru" => "ru",
-                "smart" | "custom" => value,
+                "smart" | "custom" | "except-cn" | "except-ir" => value,
                 _ => return Err("unsupported_value"),
             };
             let mut args = vec![mode.to_owned()];
@@ -387,7 +387,7 @@ pub(super) fn browser_recovery_state(
 /// Capabilities come from available native effects, independently of probe mode.
 pub(super) fn capabilities(state: &mut Value, supports: impl Fn(&[String]) -> bool) {
     let supported = |payload: Value| arguments(&payload).is_ok_and(|args| supports(&args));
-    let profiles = ["smart", "full", "except-ru", "custom"]
+    let profiles = ["smart", "full", "except-ru", "except-cn", "except-ir", "custom"]
         .into_iter()
         .filter(|value| supported(json!({"action":"profile","value":value})))
         .collect::<Vec<_>>();

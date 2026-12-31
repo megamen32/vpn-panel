@@ -1,9 +1,11 @@
+mod country_assets;
 mod transactions;
 pub(super) use transactions::*;
 mod following;
 mod shared_policy;
 mod site_policy;
 use super::*;
+use bez_domain::except_country::ExceptCountry;
 use bez_platform::policy::{exit_country as country, site_rules as sites};
 pub(super) use following::*;
 pub(super) use shared_policy::*;
@@ -683,22 +685,21 @@ fn cache_path(root: &Path, profile: &str) -> Result<PathBuf> {
     Ok(root.join(format!("profile-cache-{key}-{profile}.json")))
 }
 pub(super) fn change_profile(root: &Path, name: &str, offline: bool) -> Result<String> {
-    let profile = if name == "full" {
-        "all"
-    } else if name == "except-ru" {
-        "ru"
-    } else {
-        name
-    };
-    if !matches!(profile, "smart" | "all" | "ru" | "custom") {
-        return Err("unknown routing profile".into());
-    }
-    let request = if profile == "custom" {
-        "smart"
-    } else {
-        profile
+    let except = ExceptCountry::from_profile(name);
+    let profile = match (name, except) {
+        (_, Some(country)) => country.profile(),
+        ("full", None) => "all",
+        ("smart" | "all" | "custom", None) => name,
+        _ => return Err("unknown routing profile".into()),
     };
     let account = !super::sources::without_panel(root)?;
+    let alternate = except.filter(|country| *country != ExceptCountry::Russia);
+    // Keep using the established panel protocol: the country is applied here.
+    let request = match profile {
+        "custom" => "smart",
+        _ if account && alternate.is_some() => "all",
+        _ => profile,
+    };
     let cache = if account {
         cache_path(root, request)?
     } else {
@@ -742,7 +743,17 @@ pub(super) fn change_profile(root: &Path, name: &str, offline: bool) -> Result<S
         return Err("Except RU requires installed verified geo assets".into());
     }
     let endpoint = text(&root.join("endpoint"))?.trim().to_string();
-    let mixed = super::sources::mixed(root, &base)?;
+    if alternate.is_some() {
+        country_assets::ensure(root, offline)?;
+    }
+    // Cache the unmodified panel response under `all`, never the local variant.
+    let routed_base = match alternate {
+        Some(country) if account => {
+            bez_import::sources::with_country_exception(base.clone(), country)
+        }
+        _ => base.clone(),
+    };
+    let mixed = super::sources::mixed(root, &routed_base)?;
     let config = materialize(root, &mixed, profile, &endpoint)?;
     let saved = SavedFiles::take(root, &profile_saved_paths(&assets))?;
     let running = saved.is_running();
@@ -752,7 +763,7 @@ pub(super) fn change_profile(root: &Path, name: &str, offline: bool) -> Result<S
             atomic_write(&root.join("bin").join(name), bytes)?;
         }
         validate_config(root, &config)?;
-        atomic_write(&root.join("config-base.json"), &serde_json::to_vec(&base)?)?;
+        atomic_write(&root.join("config-base.json"), &serde_json::to_vec(&routed_base)?)?;
         atomic_write(&root.join("config.json"), &serde_json::to_vec(&config)?)?;
         atomic_write(&root.join("state"), format!("mode={profile}\n").as_bytes())?;
         if running {
@@ -780,7 +791,9 @@ fn refresh_routes_inner(
     let scope = system::dns_scope(root)?;
     let old_config: Value =
         serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
-    let secondary = if scope.is_some() && matches!(d.profile.as_str(), "all" | "ru") {
+    let secondary = if scope.is_some()
+        && (d.profile == "all" || ExceptCountry::from_profile(&d.profile).is_some())
+    {
         Some(download_profile(root, "smart")?)
     } else {
         None

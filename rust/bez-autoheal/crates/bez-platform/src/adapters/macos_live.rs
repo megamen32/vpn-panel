@@ -159,7 +159,10 @@ fn ports(root: &Path) -> Result<(u16, u16), DesktopStateError> {
 impl DesktopSnapshot {
     pub fn read(root: &Path) -> Result<Self, DesktopStateError> {
         let profile = one_line(root, "state", "mode=")?;
-        if !matches!(profile.as_str(), "smart" | "all" | "ru" | "custom") {
+        if !matches!(profile.as_str(), "smart" | "all" | "custom")
+            && !bez_domain::except_country::ExceptCountry::from_profile(&profile)
+                .is_some_and(|country| country.profile() == profile)
+        {
             return Err(DesktopStateError {
                 path: root.join("state"),
                 message: "unsupported profile".into(),

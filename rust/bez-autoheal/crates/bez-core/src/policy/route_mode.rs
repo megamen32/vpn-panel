@@ -3,11 +3,13 @@
 //! The mode decides only about sites without a group of their own. How the
 //! computer is connected follows from the mode and never limits it.
 
+use bez_domain::except_country::ExceptCountry;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RouteMode {
     /// The rules of the author that this person follows.
     Smart,
-    ExceptRu,
+    Except(ExceptCountry),
     Full,
     /// The system works without BezVPN; programs with its proxy keep it.
     Proxy,
@@ -22,16 +24,26 @@ pub struct Plan {
 }
 
 impl RouteMode {
-    pub const ALL: [Self; 4] = [Self::Smart, Self::ExceptRu, Self::Full, Self::Proxy];
+    pub const ALL: [Self; 6] = [
+        Self::Smart,
+        Self::Except(ExceptCountry::Russia),
+        Self::Except(ExceptCountry::China),
+        Self::Except(ExceptCountry::Iran),
+        Self::Full,
+        Self::Proxy,
+    ];
 
     pub fn parse(value: &str) -> Option<Self> {
+        if value == "except" {
+            return Some(Self::Except(ExceptCountry::default()));
+        }
         Self::ALL.into_iter().find(|mode| mode.id() == value)
     }
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::Smart => "smart",
-            Self::ExceptRu => "except-ru",
+            Self::Except(country) => country.mode(),
             Self::Full => "full",
             Self::Proxy => "proxy",
         }
@@ -40,7 +52,7 @@ impl RouteMode {
     const fn profile(self) -> Option<&'static str> {
         match self {
             Self::Smart => Some("smart"),
-            Self::ExceptRu => Some("ru"),
+            Self::Except(country) => Some(country.profile()),
             Self::Full => Some("all"),
             Self::Proxy => None,
         }
@@ -49,9 +61,8 @@ impl RouteMode {
     fn of_profile(profile: &str) -> Option<Self> {
         match profile {
             "smart" => Some(Self::Smart),
-            "ru" | "except-ru" => Some(Self::ExceptRu),
             "all" | "full" => Some(Self::Full),
-            _ => None,
+            _ => ExceptCountry::from_profile(profile).map(Self::Except),
         }
     }
 }
@@ -116,6 +127,8 @@ mod tests {
     use super::*;
     use RouteMode::*;
 
+    const EXCEPT_RU: RouteMode = Except(ExceptCountry::Russia);
+
     const CONNECTIONS: [&str; 8] = [
         "off",
         "local",
@@ -131,7 +144,7 @@ mod tests {
     fn every_mode_and_connection_is_decided() {
         let fits = |mode| CONNECTIONS.map(|way| u8::from(carries(mode, way)));
         assert_eq!(fits(Smart), [0, 0, 1, 1, 1, 1, 1, 0]);
-        assert_eq!(fits(ExceptRu), [0, 0, 1, 1, 1, 1, 0, 0]);
+        assert_eq!(fits(EXCEPT_RU), [0, 0, 1, 1, 1, 1, 0, 0]);
         assert_eq!(fits(Full), [0, 0, 1, 1, 1, 1, 0, 0]);
         assert_eq!(fits(Proxy), [0, 1, 0, 0, 0, 0, 0, 0]);
     }
@@ -147,7 +160,7 @@ mod tests {
         }
         assert_eq!(ways(Smart, |_| true), ["smart-dns", "vpn", "global"]);
         assert_eq!(ways(Full, |_| true), ["vpn", "global"]);
-        assert_eq!(ways(ExceptRu, |way| way != "vpn"), ["global"]);
+        assert_eq!(ways(EXCEPT_RU, |way| way != "vpn"), ["global"]);
         assert_eq!(ways(Proxy, |_| false), ["local"]);
     }
 
@@ -163,7 +176,17 @@ mod tests {
             (Some("smart"), Some("smart-dns"))
         );
         assert_eq!(steps(Full, "all", "smart-dns"), (None, Some("vpn")));
-        assert_eq!(steps(ExceptRu, "all", "vpn"), (Some("ru"), None));
+        assert_eq!(steps(EXCEPT_RU, "all", "vpn"), (Some("ru"), None));
+        assert_eq!(RouteMode::parse("except"), Some(EXCEPT_RU));
+        assert_eq!(steps(EXCEPT_RU, "except-ru", "vpn"), (None, None));
+        assert_eq!(
+            steps(Except(ExceptCountry::China), "ru", "vpn"),
+            (Some("except-cn"), None)
+        );
+        assert_eq!(
+            steps(Except(ExceptCountry::Iran), "except-cn", "vpn"),
+            (Some("except-ir"), None)
+        );
         assert_eq!(steps(Proxy, "ru", "vpn"), (None, Some("local")));
         assert_eq!(steps(Proxy, "ru", "off"), (None, Some("local")));
         assert_eq!(
@@ -177,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_mode_is_shown_only_when_the_connection_carries_it() {
-        assert_eq!(observed("ru", "vpn"), Some(ExceptRu));
+        assert_eq!(observed("ru", "vpn"), Some(EXCEPT_RU));
         assert_eq!(observed("all", "local"), Some(Proxy));
         assert_eq!(observed("all", "off"), Some(Proxy));
         assert_eq!(observed("custom", "global"), None);

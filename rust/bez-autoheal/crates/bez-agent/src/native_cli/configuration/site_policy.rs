@@ -12,7 +12,8 @@ pub(in crate::native_cli) fn chosen_sites(root: &Path) -> Result<Vec<Value>> {
     let runtime: Value =
         serde_json::from_slice(&read_file(&root.join("config.json"), MAX_FILE, false)?)?;
     Ok(match DesktopSnapshot::read(root)?.profile.as_str() {
-        "all" | "ru" if super::sources::has_account(root) => {
+        profile if (profile == "all" || ExceptCountry::from_profile(profile).is_some())
+            && super::sources::has_account(root) => {
             dns_rules(&download_profile(root, "smart")?, &own_rules(runtime))
         }
         _ => dns_rules(&runtime, &runtime),

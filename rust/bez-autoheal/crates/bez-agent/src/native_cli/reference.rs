@@ -78,9 +78,9 @@ pub(super) const COMMANDS: &[(&str, &[Command])] = &[
         rare("heal replay <файл.har>", Changes, "Проверить все сайты, которые не открылись в записи браузера"),
     ]),
     ("Правила для всех сайтов", &[
-        daily("mode smart|except-ru|full", Changes, "Через VPN: нужные сайты | все, кроме русских | все. Способ подключения берётся сам"),
+        daily("mode smart|except|except-ru|except-cn|except-ir|full", Changes, "Через VPN: нужные сайты | всё, кроме одной страны (Россия по умолчанию, Китай или Иран) | всё"),
         rare("mode proxy", Changes, "VPN выключен, BezVPN остаётся прокси для программ"),
-        rare("profile smart|ru|full", Changes, "Сменить только правила, без способа подключения"),
+        rare("profile smart|ru|except-cn|except-ir|full", Changes, "Сменить только правила, без способа подключения"),
         rare("profile <правила> --offline", Changes, "То же из сохранённой копии, если сервер настроек недоступен"),
         rare("update", Changes, "Скачать свежие правила и серверы"),
         rare("site-policy", Reads, "Личные правила и группы сайтов вместе с рекомендациями, JSON"),
@@ -316,7 +316,7 @@ fn advice(words: &[&str], error: &str) -> Option<String> {
     } else if says("unknown group") {
         "id групп: bezvpn status --json, поле endpoint.groups; основная: main".into()
     } else if says("unknown routing profile") {
-        "выберите правила: bezvpn mode smart|except-ru|full".into()
+        "выберите правила: bezvpn mode smart|except|except-ru|except-cn|except-ir|full".into()
     } else if says("enable automatic endpoints before choosing a country") {
         "сейчас закреплён один сервер. Сначала верните автовыбор: bezvpn endpoint auto".into()
     } else if says("country is unavailable") {

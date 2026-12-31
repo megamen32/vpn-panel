@@ -7,6 +7,10 @@
 .paths-purpose label:has(:checked), .traffic label:has(:checked) { background: var(--selected); border-color: var(--violet); }
 .traffic { display: grid; }
 .traffic small { display: block; color: var(--muted); }
+.traffic-except { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 13px; border: 1px solid var(--line); border-radius: 11px; background: var(--field); }
+.traffic-except:has(:checked) { background: var(--selected); border-color: var(--violet); }
+.traffic .traffic-except label { flex: 1 1 15em; min-height: 0; padding: 0; border: 0; background: none; }
+.traffic-except select { width: auto; margin: 0; }
 .paths-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 9px; }
 .path-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto; grid-template-areas: "name time pin" "words time pin" "bar time pin" "detail time pin"; gap: 3px 14px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--field); }
 .path-row.used { border-color: #92df80; }
