@@ -1,6 +1,7 @@
 //! Signs this computer in with an invitation of the site.
 use super::configuration::{
-    change_profile, follow, following, following_status, policy_sync, set_country, SavedFiles,
+    change_profile, follow, following_status, has_follow_choice, policy_sync, set_country,
+    SavedFiles,
 };
 use super::*;
 use bez_platform::policy::exit_country::ExitCountry;
@@ -73,8 +74,11 @@ fn ask(origin: &str, address: &str, body: &Value) -> Result<Account> {
         23,
         never_arrived,
     )
-    .and_then(said)
-    .map_err(|_| refusal(None, None))?;
+    .map_err(|_| transport_problem(None))?;
+    if answer.status != 0 {
+        return Err(transport_problem(Some(answer.status)).into());
+    }
+    let answer = answer.stdout;
     let (body, status) = answer.rsplit_once('\n').unwrap_or(("", &answer));
     let status = status.trim().parse::<u16>().ok();
     let body = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
@@ -82,6 +86,22 @@ fn ask(origin: &str, address: &str, body: &Value) -> Result<Account> {
         return Err(refusal(status, body["reason"].as_str()).into());
     }
     Ok(account(origin, &body).ok_or_else(|| refusal(status, None))?)
+}
+
+// Do not forward curl's stderr: it can contain the private invitation URL.
+fn transport_problem(status: Option<i32>) -> String {
+    let detail = match status {
+        Some(5 | 6) => "Не удалось определить адрес (DNS)".to_owned(),
+        Some(7) => "Не удалось установить соединение".to_owned(),
+        Some(28) => "Истекло время ожидания".to_owned(),
+        Some(35 | 51 | 58 | 60 | 77) => "Ошибка защищённого соединения (TLS)".to_owned(),
+        Some(_) => "Ошибка запроса".to_owned(),
+        None => "Не удалось запустить или дождаться curl".to_owned(),
+    };
+    let code = status
+        .map(|code| format!(" (curl {code})"))
+        .unwrap_or_default();
+    format!("{} {detail}{code}.", refusal(None, None))
 }
 
 /// The site this computer is signed in to, for the page and for a question
@@ -111,13 +131,20 @@ pub(super) fn first_steps(root: &Path) -> Value {
 pub(super) fn join(root: &Path, invitation: &Invitation, replace: bool) -> Result<String> {
     let again = format!("bezvpn source join '{}' --replace", invitation.address());
     let device = device(root)?;
-    enter(root, &invitation.origin, replace, &again, || {
-        ask(
-            &invitation.origin,
-            &invitation.address(),
-            &json!({ "device": device }),
-        )
-    })
+    enter(
+        root,
+        &invitation.origin,
+        replace,
+        &again,
+        || {
+            ask(
+                &invitation.origin,
+                &invitation.address(),
+                &json!({ "device": device }),
+            )
+        },
+        policy_sync,
+    )
 }
 
 fn enter(
@@ -126,8 +153,9 @@ fn enter(
     replace: bool,
     again: &str,
     ask: impl FnOnce() -> Result<Account>,
+    sync: impl FnOnce(&Path) -> Result<String>,
 ) -> Result<String> {
-    let current = client_configuration().ok();
+    let current = client_configuration_at(root).ok();
     let now = current
         .as_ref()
         .map(|now| now.base_url.trim_end_matches('/'));
@@ -152,11 +180,12 @@ fn enter(
     let host = origin.trim_start_matches("https://");
     let ready = account.settings.clone().wanted(Present {
         used: current.is_some() || sources::without_panel(root)?,
-        following: following(root)?.is_some(),
+        following: has_follow_choice(root)?,
     });
     if same && root.join("config.json").exists() {
+        remove_if_exists(&root.join(INVITATION_PROBLEM))?;
         let problem = finish(root, &ready);
-        let _ = policy_sync(root);
+        let _ = sync(root);
         let waiting = awaited(root, &ready);
         return Ok(format!(
             "Этот компьютер уже подключён к сайту {host}\n{problem}{waiting}"
@@ -171,7 +200,7 @@ fn enter(
     remove_if_exists(&root.join(INVITATION_PROBLEM))?;
     let problem = finish(root, &ready);
     // The recommended rules come again by themselves; the servers are here.
-    let _ = policy_sync(root);
+    let _ = sync(root);
     let waiting = awaited(root, &ready);
     Ok(format!(
         "Компьютер подключён к сайту {host}. Осталось включить BezVPN\n{problem}{waiting}"
@@ -311,6 +340,71 @@ mod tests {
             token: "a-new-key".into(),
             settings: ReadySettings::default(),
         }
+    }
+
+    #[test]
+    fn rejoining_clears_an_old_failure_without_undoing_an_unfollow() {
+        let root = fixture();
+        let account = new_account();
+        sign_in(&root, &account, saved(&root), |_| Ok(String::new())).unwrap();
+        fs::write(root.join("config.json"), "{}").unwrap();
+        fs::write(root.join(INVITATION_PROBLEM), "old failure").unwrap();
+        atomic_write(&root.join("following.json"), br#"{"unfollowed":true}"#).unwrap();
+
+        let mut offered = new_account();
+        offered.settings = ReadySettings::offered(
+            &json!({"settings":{"follow":"0ABC-DEFG-HJKM","profile":"all","country":"de"}}),
+        );
+        let answer = enter(
+            &root,
+            &account.origin,
+            false,
+            "again",
+            || Ok(offered),
+            |_| Ok(String::new()),
+        )
+        .unwrap();
+        assert_eq!(answer, "Этот компьютер уже подключён к сайту vpn.example\n");
+        assert!(!root.join(INVITATION_PROBLEM).exists());
+        assert_eq!(
+            text(&root.join("following.json")).unwrap(),
+            r#"{"unfollowed":true}"#
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_install_explains_the_missing_config_and_the_transport_failure() {
+        let root = fixture();
+        fs::remove_file(root.join("config.json")).unwrap();
+        let reason = transport_problem(Some(6));
+        fs::write(root.join(INVITATION_PROBLEM), &reason).unwrap();
+        for command in ["on", "site", "exit-country", "route-check"] {
+            let error = check_invitation_before_config(&root, &[command])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("DNS") && error.contains("curl 6"), "{error}");
+        }
+        assert!(check_invitation_before_config(&root, &["source", "join"]).is_ok());
+        fs::write(root.join("config.json"), "{}").unwrap();
+        assert!(check_invitation_before_config(&root, &["on"]).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_refreshes_the_author_after_the_profile() {
+        let answer = refresh_profile_and_author(
+            || Ok("servers refreshed".into()),
+            || Err("author refresh failed".into()),
+        )
+        .unwrap();
+        assert!(answer.starts_with("servers refreshed"));
+        assert!(answer.contains("author refresh failed"));
+        assert!(refresh_profile_and_author(
+            || Err("servers unavailable".into()),
+            || panic!("author refresh must not run after a profile failure"),
+        )
+        .is_err());
     }
 
     #[test]
