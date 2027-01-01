@@ -25,6 +25,22 @@ create table if not exists vpn_clients (
   updated_at timestamptz not null default now()
 );
 
+-- Keep ownership of removed UUIDs, including cascaded account deletions, so
+-- the reconciler can revoke legacy users without touching service credentials.
+create table if not exists xray_deleted_clients (
+  xray_uuid uuid primary key
+);
+create or replace function xray_remember_deleted_client() returns trigger
+language plpgsql as $$
+begin
+  insert into xray_deleted_clients(xray_uuid) values (old.xray_uuid) on conflict do nothing;
+  return old;
+end;
+$$;
+create or replace trigger xray_remember_deleted_client
+after delete or update of xray_uuid on vpn_clients
+for each row execute function xray_remember_deleted_client();
+
 create table if not exists subscription_tokens (
   id bigserial primary key,
   client_id bigint not null references vpn_clients(id) on delete cascade,
@@ -149,6 +165,8 @@ create table if not exists endpoint_health (
   sites jsonb not null default '[]',
   checked_at timestamptz not null default now()
 );
+
+alter table endpoint_health add column if not exists last_ok boolean;
 
 create table if not exists happ_installs (
   account_id bigint primary key references accounts(id) on delete cascade,

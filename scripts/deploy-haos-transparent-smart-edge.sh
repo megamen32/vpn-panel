@@ -90,7 +90,7 @@ non_local_ipv4() {
 }
 
 with_smart_dns_public_edge_ip() {
-    jq -c --arg edge_ipv4 "$smart_dns_public_edge_ip" '.edge_ipv4 = $edge_ipv4'
+    jq -c --arg edge_ipv4 "$smart_dns_public_edge_ip" --arg url "$smart_dns_sync_url" '.edge_ipv4 = $edge_ipv4 | .smartdns_sync_url = $url'
 }
 
 validate_inputs() {
@@ -666,7 +666,7 @@ run_disable_public_dns() {
 
 run_staging() {
     run_check
-    local stamp receipt state installed_before running_before container_before container rollback_needed=0
+    local stamp receipt state installed_before running_before container_before container rollback_needed=0 final_options existing_lan_dns_peers='[]'
     stamp="$(deployment_stamp)"
     receipt="$backup_root/$stamp"
     state="$(remote_state)"
@@ -674,6 +674,9 @@ run_staging() {
     [[ "$installed_before" =~ ^[01]$ && "$running_before" =~ ^[01]$ ]] || die "unable to read HAOS add-on state"
 
     container_before="$(remote_container || true)"
+    if [[ "$installed_before" == 1 ]]; then
+        existing_lan_dns_peers="$(supervisor_options_get | jq -c '.lan_dns_peers // []')"
+    fi
     if [[ -n "$container_before" ]]; then
         backup_data "$container_before" "$stamp"
     fi
@@ -697,7 +700,8 @@ run_staging() {
         haos_ssh "ha apps install '$addon_slug' >/dev/null"
     fi
     local bootstrap_options
-    bootstrap_options="$(printf '%s' '{"dns_listen_host":"0.0.0.0","dns_port":1053,"doh_port":18053,"edge_listen_host":"0.0.0.0","edge_port":10443,"singbox_internal_port":13128,"singbox_outbound_tag":"world-auto","telegram_outbound_tag":"telegram-auto","require_singbox_config":false,"telegram_tproxy_enabled":true,"telegram_tproxy_port":12555,"lan_world_proxy_enabled":true,"lan_world_proxy_port":3125,"lan_world_proxy_outbound_tag":"world-auto","lan_us_proxy_enabled":true,"lan_us_proxy_port":3127,"lan_us_proxy_outbound_tag":"us-regional","lan_de_proxy_enabled":true,"lan_de_proxy_port":3128,"lan_de_proxy_outbound_tag":"de-regional","lan_fi_proxy_enabled":true,"lan_fi_proxy_port":3126,"lan_fi_proxy_outbound_tag":"fi-regional","lan_ru_proxy_enabled":true,"lan_ru_proxy_port":3130,"lan_ru_proxy_outbound_tag":"direct","public_dns_enabled":false,"public_doh_port":18054,"public_dot_port":18853,"public_plain_port":5354,"public_tls_cert_file":"","public_tls_key_file":""}' | with_smart_dns_public_edge_ip)"
+    bootstrap_options="$(printf '%s' '{"dns_listen_host":"0.0.0.0","dns_port":1053,"doh_port":18053,"edge_listen_host":"0.0.0.0","edge_port":10443,"singbox_internal_port":13128,"singbox_outbound_tag":"world-auto","telegram_outbound_tag":"telegram-auto","require_singbox_config":false,"telegram_tproxy_enabled":true,"telegram_tproxy_port":12555,"lan_world_proxy_enabled":true,"lan_world_proxy_port":3125,"lan_world_proxy_outbound_tag":"world-auto","lan_us_proxy_enabled":true,"lan_us_proxy_port":3127,"lan_us_proxy_outbound_tag":"us-regional","lan_de_proxy_enabled":true,"lan_de_proxy_port":3128,"lan_de_proxy_outbound_tag":"de-regional","lan_fi_proxy_enabled":true,"lan_fi_proxy_port":3126,"lan_fi_proxy_outbound_tag":"fi-regional","lan_ru_proxy_enabled":true,"lan_ru_proxy_port":3130,"lan_ru_proxy_outbound_tag":"direct","public_dns_enabled":false,"public_doh_port":18054,"public_dot_port":18853,"public_plain_port":5354,"public_tls_cert_file":"","public_tls_key_file":"","lan_dns_peers":[]}' | with_smart_dns_public_edge_ip)"
+    bootstrap_options="$(jq -c --argjson peers "$existing_lan_dns_peers" '.lan_dns_peers = $peers' <<<"$bootstrap_options")"
     if [[ "$installed_before" == 0 ]]; then
         # First start must create its target-owned base before private policy
         # and proxy users can be streamed into the new container.
@@ -714,7 +718,9 @@ run_staging() {
     if [[ "$installed_before" == 0 ]]; then stream_bootstrap_proxy_users "$container" "$stamp"; fi
     stream_policy "$container" "$stamp" --bootstrap-identity
     stream_transport "$container" "$stamp"
-    supervisor_options_set "$(printf '%s' '{"dns_listen_host":"0.0.0.0","dns_port":1053,"doh_port":18053,"edge_listen_host":"0.0.0.0","edge_port":10443,"singbox_internal_port":13128,"singbox_outbound_tag":"world-auto","telegram_outbound_tag":"telegram-auto","require_singbox_config":true,"telegram_tproxy_enabled":true,"telegram_tproxy_port":12555,"lan_world_proxy_enabled":true,"lan_world_proxy_port":3125,"lan_world_proxy_outbound_tag":"world-auto","lan_us_proxy_enabled":true,"lan_us_proxy_port":3127,"lan_us_proxy_outbound_tag":"us-regional","lan_de_proxy_enabled":true,"lan_de_proxy_port":3128,"lan_de_proxy_outbound_tag":"de-regional","lan_fi_proxy_enabled":true,"lan_fi_proxy_port":3126,"lan_fi_proxy_outbound_tag":"fi-regional","lan_ru_proxy_enabled":true,"lan_ru_proxy_port":3130,"lan_ru_proxy_outbound_tag":"direct","public_dns_enabled":false,"public_doh_port":18054,"public_dot_port":18853,"public_plain_port":5354,"public_tls_cert_file":"","public_tls_key_file":""}' | with_smart_dns_public_edge_ip)"
+    final_options="$(printf '%s' '{"dns_listen_host":"0.0.0.0","dns_port":1053,"doh_port":18053,"edge_listen_host":"0.0.0.0","edge_port":10443,"singbox_internal_port":13128,"singbox_outbound_tag":"world-auto","telegram_outbound_tag":"telegram-auto","require_singbox_config":true,"telegram_tproxy_enabled":true,"telegram_tproxy_port":12555,"lan_world_proxy_enabled":true,"lan_world_proxy_port":3125,"lan_world_proxy_outbound_tag":"world-auto","lan_us_proxy_enabled":true,"lan_us_proxy_port":3127,"lan_us_proxy_outbound_tag":"us-regional","lan_de_proxy_enabled":true,"lan_de_proxy_port":3128,"lan_de_proxy_outbound_tag":"de-regional","lan_fi_proxy_enabled":true,"lan_fi_proxy_port":3126,"lan_fi_proxy_outbound_tag":"fi-regional","lan_ru_proxy_enabled":true,"lan_ru_proxy_port":3130,"lan_ru_proxy_outbound_tag":"direct","public_dns_enabled":false,"public_doh_port":18054,"public_dot_port":18853,"public_plain_port":5354,"public_tls_cert_file":"","public_tls_key_file":"","lan_dns_peers":[]}' | with_smart_dns_public_edge_ip)"
+    final_options="$(jq -c --argjson peers "$existing_lan_dns_peers" '.lan_dns_peers = $peers' <<<"$final_options")"
+    supervisor_options_set "$final_options"
     haos_ssh "ha apps restart '$addon_slug' >/dev/null"
     haos_ssh "curl -fsS -H \"Authorization: Bearer \$SUPERVISOR_TOKEN\" 'http://supervisor/addons/$addon_slug/info' | jq -e '.data.state == \"started\" and .data.options.require_singbox_config == true and .data.options.dns_port == 1053 and .data.options.edge_port == 10443' >/dev/null"
 

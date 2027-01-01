@@ -123,7 +123,7 @@ test("HAOS transparent Smart Edge add-on owns a pinned static sing-box and keeps
   assert.match(config, /^host_network: true$/m);
   assert.match(config, /^  dns_port: 1053$/m);
   assert.match(config, /^  edge_port: 10443$/m);
-  assert.match(config, /^  edge_ipv4: "10\.77\.0\.10"$/m);
+  assert.match(config, /^  edge_ipv4: ""$/m);
   assert.match(config, /^  singbox_internal_port: 23128$/m);
   assert.doesNotMatch(config, /^  singbox_internal_port: 13128$/m, "WAN DE owns 13128; private loopback must differ");
   assert.match(config, /^  singbox_outbound_tag: "world-auto"$/m);
@@ -147,7 +147,7 @@ test("HAOS transparent Smart Edge add-on owns a pinned static sing-box and keeps
   // Projection is exercised with enabled/disabled public profiles and legacy
   // recursive upstreams in haos-addon-public-dns.test.ts.
   assert.match(run, /project-smartdns-config\.py "\$CONFIG_PATH" "\$OPTIONS_PATH" "\$RUNTIME_CONFIG_PATH"/);
-  assert.match(run, /option smartdns_sync_url/);
+  assert.doesNotMatch(run, /option (edge_ipv4|smartdns_sync_url)/);
   assert.match(run, /SINGBOX_CONFIG_PATH=\/data\/singbox\.json/);
   assert.match(run, /validate-singbox-config\.sh/);
   assert.match(run, /REQUIRE_SINGBOX_CONFIG.*DNS_PORT.*53.*EDGE_PORT.*443/s);

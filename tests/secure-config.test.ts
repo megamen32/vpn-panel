@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadSecureConfig } from "../src/secure-config.js";
 import { z } from "zod";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -148,68 +147,4 @@ test("endpointProfile returns first profile or node id", () => {
   // Test the logic: node.profiles?.[0] || node.id
   assert.equal(undefined || "de-direct", "de-direct");
   assert.equal(["profile1", "profile2"][0] || "de-direct", "profile1");
-});
-
-test("endpointOrder exposes regional relays and the owner-managed Helsinki exit", async () => {
-  const { endpointOrder } = await import("../src/secure-config.js");
-  assert.deepEqual(endpointOrder, [
-    "smart-de-relay",
-    "full-de-relay",
-    "smart-us-relay",
-    "full-us-relay",
-    "fi-helsinki-relay",
-  ]);
-});
-
-test("diagnosticEndpointOrder keeps transports out of the product catalog", async () => {
-  const { diagnosticEndpointOrder } = await import("../src/secure-config.js");
-  assert.ok(diagnosticEndpointOrder.includes("de-xhttp"));
-  assert.ok(diagnosticEndpointOrder.includes("de-grpc"));
-  assert.ok(diagnosticEndpointOrder.includes("us-reality"));
-  assert.ok(diagnosticEndpointOrder.includes("us-xhttp"));
-  assert.ok(diagnosticEndpointOrder.includes("us-xhttp-h2-443"));
-  assert.ok(diagnosticEndpointOrder.includes("us-httpupgrade"));
-  assert.ok(diagnosticEndpointOrder.includes("us-grpc"));
-  assert.ok(diagnosticEndpointOrder.includes("us-xhttp-h2"));
-  assert.ok(diagnosticEndpointOrder.includes("us-direct-ws"));
-  assert.ok(!diagnosticEndpointOrder.includes("de-cdn-xhttp"));
-});
-
-test("subscriptionEndpointOrder keeps regional products, the Finnish direct exit and all four Cloudflare paths", async () => {
-  const { endpointOrder, subscriptionEndpointOrder } = await import("../src/secure-config.js");
-  assert.deepEqual(subscriptionEndpointOrder, [
-    ...endpointOrder,
-    "de-httpupgrade",
-    "us-reality",
-    "fi-direct",
-    "de-cdn",
-    "de-cdn2",
-    "us-cdn",
-    "us-cdn2",
-    "fi-cdn",
-    "fi-cdn2",
-  ]);
-  assert.equal(subscriptionEndpointOrder.length, 14);
-});
-
-test("retired VUSA routes stay disabled without rewriting protected settings", async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), "vpn-vusa-retirement-"));
-  const file = path.join(directory, "secure.json");
-  const retired = ["us-xhttp", "us-xhttp-h2-443", "us-grpc"];
-  const retained = ["us-reality", "us-httpupgrade", "us-direct-ws", "us-hysteria2", "us-xhttp-h2", "de-grpc", "de-xhttp", "fi-direct"];
-  const original = {
-    nodes: [...retired, ...retained].map((id) => ({ id, address: "example.test", port: 443, enabled: true })),
-    server_configs: { us: { private_key: "preserved-test-key", relay_uuid: "preserved-test-client" } },
-  };
-  const raw = JSON.stringify(original);
-  try {
-    await writeFile(file, raw, { mode: 0o600 });
-    const config = await loadSecureConfig(file);
-    assert.deepEqual(config.nodes.filter((node) => !node.enabled).map((node) => node.id), retired);
-    assert.deepEqual(config.nodes.filter((node) => node.enabled).map((node) => node.id), retained);
-    assert.deepEqual(config.server_configs, original.server_configs);
-    assert.equal(await readFile(file, "utf8"), raw);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
 });

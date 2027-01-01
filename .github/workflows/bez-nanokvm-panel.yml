@@ -1,0 +1,41 @@
+name: NanoKVM BezVPN panel
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/bez-nanokvm-panel.yml'
+      - 'deploy/nanokvm/**'
+      - 'rust/bez-gateway/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv64gc-unknown-linux-musl
+      - run: cargo test --locked --manifest-path rust/bez-gateway/Cargo.toml
+      - run: node --test deploy/nanokvm/kvm-page.test.mjs
+      - name: Build the NanoKVM image input
+        run: |
+          deploy/nanokvm/build.sh "$RUNNER_TEMP/nanokvm"
+          cd "$RUNNER_TEMP/nanokvm"
+          cp "$GITHUB_WORKSPACE/rust/bez-gateway/target/riscv64gc-unknown-linux-musl/release/bez-gateway" bez-gateway-riscv64
+          sha256sum bez-gateway-riscv64 > bez-gateway-riscv64.sha256
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > source-commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bez-nanokvm-panel-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/nanokvm/*
+          if-no-files-found: error

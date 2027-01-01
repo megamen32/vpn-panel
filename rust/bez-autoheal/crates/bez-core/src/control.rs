@@ -14,15 +14,16 @@ use bez_domain::macos_reducer::{
     ReducerState, RoundInput, RouteId,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type State = ReducerState;
 
 const PINNED: &str = "Закрепляем проверенный текущий маршрут для сохранения IP";
 
 /// How long a route is distrusted after a failure and how long a vote lasts,
-/// until the first event sets the values of the real context.
-const INITIAL_MS: u64 = 600_000;
+/// until the first event sets the values of the real context. A vote lives as
+/// long as the planners on the gateway keep theirs.
+const INITIAL_MS: u64 = bez_domain::gain::VOTE_TTL_MS;
 
 pub fn initial() -> State {
     State::new(Generation(0), INITIAL_MS, INITIAL_MS)
@@ -58,6 +59,14 @@ pub struct Measured {
     pub samples: Vec<Sample>,
 }
 
+/// One set of samples for selectors with the same effective measurement scope.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MeasuredTogether {
+    pub measured: Measured,
+    pub aliases: Vec<GroupId>,
+}
+
 /// One route change that the caller carries out and then reports.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -84,6 +93,11 @@ pub enum Event {
     Restored { failed: bool },
     /// Fresh measurements of some groups.
     Measured { at_ms: u64, groups: Vec<Measured> },
+    /// Fresh measurements shared by equivalent selectors.
+    MeasuredTogether {
+        at_ms: u64,
+        groups: Vec<MeasuredTogether>,
+    },
     /// No time or permission was left for this switch in this round.
     Postponed { group: GroupId },
     /// A switch ended.
@@ -130,8 +144,11 @@ pub fn advance(state: &State, event: &Event) -> Result<Step, ReducerError> {
             ..state.clone()
         })),
         // An unfinished rollback stops every new switch until it is repaired.
-        Event::Measured { .. } if state.rollback_failed => Ok(quiet(state.clone())),
+        Event::Measured { .. } | Event::MeasuredTogether { .. } if state.rollback_failed => {
+            Ok(quiet(state.clone()))
+        }
         Event::Measured { at_ms, groups } => measured(state, *at_ms, groups),
+        Event::MeasuredTogether { at_ms, groups } => measured_together(state, *at_ms, groups),
         Event::Postponed { group } => Ok(quiet(with_group(state, group, |entry| {
             entry.pending = None;
         }))),
@@ -174,6 +191,91 @@ fn without_group(state: &State, group: &str) -> State {
     let mut next = state.clone();
     next.groups.remove(group);
     next
+}
+
+/// A failed switch or a pending vote can make selectors with the same
+/// settings temporarily need different decisions. Never share that history
+/// across selectors: only reuse a decision when their live histories agree.
+fn same_history(state: &State, left: &str, right: &str, now: u64) -> bool {
+    let entry = |name| {
+        let mut group = state.groups.get(name).cloned().unwrap_or_default();
+        group.pending = None;
+        group
+    };
+    let cooldowns = |name| {
+        state
+            .cooldowns
+            .iter()
+            .filter(move |((group, _), value)| group == name && value.retry_at_ms > now)
+            .map(|((_, route), value)| (route, value))
+    };
+    entry(left) == entry(right) && cooldowns(left).eq(cooldowns(right))
+}
+
+fn measured_together(
+    state: &State,
+    at_ms: u64,
+    groups: &[MeasuredTogether],
+) -> Result<Step, ReducerError> {
+    let mut names = BTreeSet::new();
+    let mut representatives = Vec::new();
+    let mut aliases = BTreeMap::<String, Vec<&str>>::new();
+    for cohort in groups {
+        let mut buckets: Vec<&str> = Vec::new();
+        for group in std::iter::once(cohort.measured.round.group.as_str())
+            .chain(cohort.aliases.iter().map(String::as_str))
+        {
+            if group.is_empty() || !names.insert(group) {
+                return Err(ReducerError::InvalidInput(
+                    "shared groups must be named once",
+                ));
+            }
+            if let Some(&representative) = buckets
+                .iter()
+                .find(|&&name| same_history(state, name, group, at_ms.max(state.now_ms)))
+            {
+                aliases
+                    .entry(representative.into())
+                    .or_default()
+                    .push(group);
+            } else {
+                buckets.push(group);
+                let mut row = cohort.measured.clone();
+                row.round.group = group.into();
+                representatives.push(row);
+            }
+        }
+    }
+    let mut step = measured(state, at_ms, &representatives)?;
+    for (representative, names) in &aliases {
+        let decision = step.decisions.get(representative).cloned();
+        let entry = step.state.groups.get(representative).cloned();
+        for &name in names {
+            if let Some(decision) = &decision {
+                step.decisions.insert(name.into(), decision.clone());
+            }
+            if let Some(entry) = &entry {
+                step.state.groups.insert(name.into(), entry.clone());
+            }
+        }
+    }
+    step.switches = step
+        .switches
+        .into_iter()
+        .flat_map(|switch| {
+            let copies = aliases
+                .get(&switch.group)
+                .into_iter()
+                .flatten()
+                .map(|name| Switch {
+                    group: (*name).into(),
+                    ..switch.clone()
+                })
+                .collect::<Vec<_>>();
+            std::iter::once(switch).chain(copies)
+        })
+        .collect();
+    Ok(step)
 }
 
 fn measured(state: &State, at_ms: u64, groups: &[Measured]) -> Result<Step, ReducerError> {
@@ -319,7 +421,8 @@ fn settled(state: &State) -> State {
     next
 }
 
-/// A fixed route leaves only after it failed or lagged far behind in rounds that follow each other.
+/// A route leaves only after it failed or lagged far behind in rounds that
+/// follow each other, for every group: a round without the gain forgets the vote.
 fn without_stale_vote(state: State, group: &GroupRound, samples: &[Sample], now: u64) -> State {
     let failed = group
         .active
@@ -332,7 +435,7 @@ fn without_stale_vote(state: State, group: &GroupRound, samples: &[Sample], now:
         .is_some_and(|active| proposed_target(active, samples, &group.policy, now).is_some());
     // A round in which nobody answered compared nothing: the row is broken.
     let compared = samples.iter().any(|row| row.reachable);
-    if !group.policy.sticky || compared && (failed || wanted) {
+    if compared && (failed || wanted) {
         return state;
     }
     with_group(&state, &group.group, |entry| entry.vote = None)

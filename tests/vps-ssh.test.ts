@@ -1,6 +1,6 @@
+type VpsConnectionConfig = any;
 import test from "node:test";
 import assert from "node:assert/strict";
-import { type VpsConnectionConfig } from "../src/vps-ssh.js";
 
 test("Version parsing handles standard versions", () => {
   const versions = [

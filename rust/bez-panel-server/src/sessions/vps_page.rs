@@ -342,7 +342,7 @@ fn xray_html(v: &Value, label: &str) -> String {
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         {toggle}
         <div style="width:1px;height:24px;background:var(--border);margin:0 4px"></div>
-        <button class="btn btn-secondary btn-sm" onclick="postJson('/api/admin/vps/xray/sync-clients'+vpsQ(),{{}}).then(r=>{{if(r.ok){{showToast('Config synced & restarted')}}else{{alert('Error: '+(r.error||JSON.stringify(r)))}}}}).then(()=>setTimeout(()=>location.reload(),2000))">Sync clients</button>
+        <button class="btn btn-secondary btn-sm" onclick="postJson('/api/admin/vps/xray/sync-clients'+vpsQ(),{{}}).then(r=>{{if(r.ok){{showToast('Xray membership synchronized')}}else{{alert('Error: '+(r.error||JSON.stringify(r)))}}}}).then(()=>setTimeout(()=>location.reload(),2000))">Sync clients</button>
         <button class="btn btn-primary btn-sm" data-node="{label}" onclick="deployServer(this)">Deploy All Endpoints</button>
         <button class="btn btn-secondary btn-sm" onclick="checkXrayUpdate()">Check update</button>
         <button class="btn btn-ghost btn-sm" onclick="loadXrayConfig()">Config</button>

@@ -180,6 +180,39 @@ fn dns_leaves_direct_names_alone() {
 }
 
 #[test]
+fn kvm_overrides_drive_dns_and_lan_socks_has_no_public_fallback() {
+    let o = Options {
+        site_rules: BTreeMap::from([
+            ("one.test".to_owned(), false),
+            ("extra.example".to_owned(), true),
+        ]),
+        telegram_source: Some("192.0.2.0/28".into()),
+        ..Options::new(LAN, DNS)
+    };
+    let config = compose(&servers(), &policy(), &[], &o).unwrap().config;
+    assert_eq!(config["dns"]["hosts"]["full:extra.example"], json!(LAN));
+    assert!(config["dns"]["hosts"]["full:one.test"].is_null());
+    assert_eq!(target(&config, "edge", "one.test"), "direct");
+    assert_ne!(target(&config, "edge", "extra.example"), "deny");
+    let rules = config["routing"]["rules"].as_array().unwrap();
+    let socks = rules
+        .iter()
+        .position(|r| r["inboundTag"] == json!(["telegram"]))
+        .unwrap();
+    assert_eq!(rules[socks]["sourceIP"], json!(["192.0.2.0/28"]));
+    assert!(rules[socks]["balancerTag"].is_string());
+    assert_eq!(
+        rules[socks + 1],
+        json!({"inboundTag":["telegram"],"outboundTag":"deny"})
+    );
+    assert!(made(&[]).config["inbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["tag"] != "telegram"));
+}
+
+#[test]
 fn an_unusable_subscription_is_refused() {
     let o = Options::new(LAN, DNS);
     assert!(compose(

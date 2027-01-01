@@ -1,7 +1,7 @@
 use crate::device::{
     download, lan, read, resolvers, say, subscription, write, Failure, Home, Settings, Stored,
 };
-use crate::serve;
+use crate::{kvm, serve};
 use std::fs::{File, OpenOptions};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
@@ -182,7 +182,10 @@ fn prepare(
     own: &Path,
 ) -> Result<(), Failure> {
     let package = own.parent().ok_or("bez-gateway has no folder")?;
-    let known: Option<Settings> = read(&home.file("settings.json")).ok();
+    let previous: Stored = read(&home.file("stored.json")).unwrap_or_default();
+    let known: Option<Settings> = read::<Settings>(&home.file("settings.json"))
+        .ok()
+        .map(|settings| settings.for_stored(&previous));
     let mut link_text = String::new();
     std::io::stdin()
         .read_line(&mut link_text)
@@ -220,8 +223,9 @@ fn prepare(
     remove_home(fresh)?;
     std::fs::create_dir_all(&fresh.0).map_err(say("folder"))?;
     std::fs::set_permissions(&fresh.0, PermissionsExt::from_mode(0o700)).map_err(say("folder"))?;
-    copy(own, &fresh.file("bez-gateway"))?;
     std::fs::write(fresh.file(".bez-gateway-owned"), b"").map_err(say("gateway folder"))?;
+    kvm::preserve(home, fresh)?;
+    copy(own, &fresh.file("bez-gateway"))?;
     symlink("bez-gateway", fresh.file("bez-keeper")).map_err(say("bez-keeper"))?;
     copy(&package.join("xray"), &fresh.file("xray"))?;
     let (service, contents) = boot.service();
@@ -240,8 +244,10 @@ fn prepare(
         policy: download(&settings, "happ-json")?,
         chosen: vec![],
         resolver: Some(resolver),
+        site_rules: previous.site_rules,
+        replacement: None,
     };
-    let made = serve::build(&settings, &stored, lan, resolver)?;
+    let made = serve::build(&settings, &stored, lan, resolver, kvm::enabled(home))?;
     stored.chosen = made.chosen;
     write(&fresh.file("settings.json"), &settings)?;
     write(&fresh.file("stored.json"), &stored)?;
@@ -365,6 +371,7 @@ pub fn uninstall(home: &Home) -> Result<(), Failure> {
     // The marker is written only into a staged gateway tree. It also lets a
     // repeated uninstall finish after the service has already been disabled.
     if registered || home.file(".bez-gateway-owned").is_file() {
+        kvm::remove(home)?;
         remove_home(home)?;
     }
     for folder in [beside(home, ".last"), beside(home, ".new")] {

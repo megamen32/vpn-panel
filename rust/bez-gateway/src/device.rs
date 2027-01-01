@@ -32,6 +32,15 @@ pub struct Settings {
     pub xray_memory: String,
 }
 impl Settings {
+    pub fn for_stored(&self, stored: &Stored) -> Self {
+        Self {
+            subscription: stored
+                .replacement
+                .clone()
+                .unwrap_or_else(|| self.subscription.clone()),
+            ..self.clone()
+        }
+    }
     pub fn resolver(&self) -> Result<Ipv4Addr, Failure> {
         let first = self.resolvers.first().copied();
         first.ok_or_else(|| "settings.json lists no resolvers".into())
@@ -59,6 +68,10 @@ pub struct Stored {
     pub policy: Value,
     pub chosen: Vec<String>,
     pub resolver: Option<Ipv4Addr>,
+    #[serde(default)]
+    pub site_rules: std::collections::BTreeMap<String, bool>,
+    #[serde(default)]
+    pub replacement: Option<String>,
 }
 
 pub fn say<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> Failure + '_ {

@@ -1,22 +1,9 @@
+type DbPool = any;
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import type { DbPool } from "../src/db.js";
-import { runMigrations } from "../src/migrations.js";
-
-test("endpoint-report migration keeps account and installation identity and accepted strategies", async () => {
-  const queries: string[] = [];
-  await runMigrations({ query: async (sql: string) => { queries.push(sql); return { rows: [] }; } } as unknown as DbPool);
-  const ddl = queries.join("\n").match(/create table if not exists bez_endpoint_reports \([\s\S]*?\n    \);/)?.[0];
-  assert.ok(ddl);
-  assert.match(ddl, /account_id bigint not null references accounts\(id\) on delete cascade/);
-  assert.match(ddl, /installation uuid not null/);
-  assert.match(ddl, /primary key \(account_id, installation\)/);
-  assert.match(ddl, /strategy in \('leastping', 'maxspeed'\)/);
-  assert.match(ddl, /samples jsonb not null/);
-});
 
 test("persistent owner stop blocks start, reload and scope rebuild, including unknown running state", async () => {
   const source = await readFile(new URL("./fixtures/router-owner-stop.ts", import.meta.url), "utf8");

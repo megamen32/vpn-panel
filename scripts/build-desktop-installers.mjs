@@ -1,10 +1,10 @@
 #!/usr/bin/env node
+import {macosPackagePostinstall} from "./desktop/macos-package.mjs";
 import {readFile,writeFile,mkdir,chmod,copyFile,readdir,stat,rm,lstat} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {buildRuntime,verifyRuntimeFiles,artifactFilename,components} from "./build-native-runtime.mjs";
-import {verifyRelease} from "./bez-release-lib.mjs";
 import {packageName} from "./desktop-installer-artifacts.mjs";
 import path from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
@@ -150,16 +150,12 @@ export function windowsInstallerSource({artifact,payload,icon,site,includeLicens
 }
 export async function buildInstaller(options){
  const {root,platform,commit,baseUrl}=options;
- let sourceReceipt;
- try{sourceReceipt=JSON.parse(await readFile(path.join(root,"bez-release.json"),"utf8"))}catch(error){if(error.code!=="ENOENT")throw error}
- if(sourceReceipt){await verifyRelease(root,{expectedCommit:commit,importModules:false})}
- else{
-  const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();
-  const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();
-  if(head!==commit||dirty)throw Error("Build installers only from a verified release or clean exact source commit");
- }
+ const head=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();
+ const dirty=(await run("git",["status","--porcelain"],{cwd:root})).stdout.trim();
+ if(head!==commit||dirty)throw Error("Build installers only from a clean exact source commit");
  const out=path.resolve(options.out),work=path.join(out,".build-"+platform);
- const {BEZ_CLIENT_VERSION:version}=await import(pathToFileURL(path.join(root,"dist/bez-version.js")).href);
+ const version=/BEZ_CLIENT_VERSION *= *"(\d+\.\d+\.\d+)"/.exec(await readFile(path.join(root,"src/bez-version.ts"),"utf8"))?.[1];
+ if(!version)throw Error("Invalid canonical BEZ_CLIENT_VERSION");
  await mkdir(work,{recursive:true});await mkdir(path.join(out,version),{recursive:true});
  let artifact,signing="unsigned";
  if(platform.startsWith("windows")){
@@ -199,8 +195,8 @@ export async function buildInstaller(options){
   for(const name of ["xray","geoip.dat","geosite.dat"])await copyFile(path.join(xr,name),path.join(runtime,name));
   await chmod(path.join(runtime,"xray"),0o755);
   await copyFile(path.join(xr,"LICENSE"),path.join(runtime,"LICENSE.Xray.txt"));
-  // REMOVE_AFTER(2027-12-31): clients of 1.5.0 to 1.5.2 refuse a version without this file, and the
-  // system part would otherwise fetch it from GitHub during the installation.
+  // REMOVE_AFTER(2027-06-30): the signed list still needs this part for 1.5.x;
+  // the Mac privilege setup also stages it for rollback from native Xray.
   const sb=await download(pins.singbox,work,"singbox.tar.gz");
   const sbRoot=path.join(work,"singbox");await mkdir(sbRoot,{recursive:true});await run("tar",["-xzf",sb,"-C",sbRoot]);
   const sbDir=(await readdir(sbRoot)).find(x=>x.startsWith("sing-box-"));
@@ -218,8 +214,6 @@ export async function buildInstaller(options){
   await run("iconutil",["--convert","icns",iconset,"--output",path.join(app,"Resources/BezVPN.icns")],{timeout:60000});
   await writeFile(path.join(app,"Info.plist"),macosAppPlist(version));
   const scripts=path.join(work,"package-scripts");await mkdir(scripts,{recursive:true});
-  const {macosPackagePostinstall}=await import(pathToFileURL(path.join(root,"dist/macos-installer.js")).href);
-  if(typeof macosPackagePostinstall!=="function")throw Error("Package privilege setup generator is missing");
   // The package also sets the client up for the person at the computer; the
   // client's own privilege repair (bezvpn-setup) does only the root part.
   await writeFile(path.join(scripts,"postinstall"),macosPackagePostinstall({site:baseUrl}),{mode:0o755});

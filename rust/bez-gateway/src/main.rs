@@ -1,6 +1,7 @@
 //! The part that touches the device: files, processes, sockets and the clock.
 mod device;
 mod install;
+mod kvm;
 mod serve;
 
 use device::{Failure, Home};
@@ -24,6 +25,9 @@ fn main() {
         "install" => install::install(&home),
         "uninstall" => install::uninstall(&home),
         "status" => serve::status(&home),
+        "kvm-install-web" => kvm::enable(&home),
+        "kvm-remove-web" => kvm::remove(&home),
+        "kvm-status" => kvm::status(&home),
         "render" => serve::render(&home),
         "version" | "--version" => {
             println!("{}", env!("CARGO_PKG_VERSION"));

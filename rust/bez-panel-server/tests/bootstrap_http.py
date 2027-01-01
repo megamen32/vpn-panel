@@ -17,6 +17,15 @@ insert into smart_dns_clients(account_id,client_id) values(1,'Test_DNS');
 insert into vpn_clients(account_id,xray_uuid) values(1,gen_random_uuid());
 insert into subscription_tokens(client_id,token) values(1,'demo-token');
 """],check=True)
+# The sync reads each client's memberships under the endpoint kinds the catalog really stores.
+subprocess.run(['psql','-Xq','-v','ON_ERROR_STOP=1','-c',"""
+insert into endpoints(id,label,kind,address,port,profile_id)
+ select kind,kind,kind,'sync.invalid',443,'sync' from unnest(array['vless','vless-reality','vless-ws','vless-xhttp','vless-grpc','hysteria2']) kind;
+insert into client_profiles(client_id,endpoint_id) select c.id,e.id from vpn_clients c, endpoints e where e.profile_id='sync';
+"""],check=True)
+snapshot=json.loads(subprocess.check_output(['psql','-XAtq','-v','ON_ERROR_STOP=1','-f',str(Path(__file__).resolve().parents[1]/'src/xray_sync/snapshot.sql')],text=True))
+assert [client['endpoints'] for client in snapshot['clients']]==[['vless','vless-grpc','vless-reality','vless-ws','vless-xhttp']],snapshot
+subprocess.run(['psql','-Xqc',"delete from endpoints where profile_id='sync'"],check=True)
 url=f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'],safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 version='1.4.0'
 release=root/version
@@ -132,14 +141,20 @@ with server('1.5.0') as proc:
         assert json.loads(call(again,data=mine))['settings']==dict(country='de',follow=settings['follow'])
         for wrong in [dict(follow='somebody'),dict(follow='0000-0000-0000'),dict(profile='custom'),dict(profile='smart',country='us'),dict(more=1)]:
             call(make+'self',data=wrong,status=400)
-        # A phone gets the subscription only after the button.
-        _,phone=invite()
+        # Browser clients keep their subscription links; the phone answer also
+        # preserves the ready settings without requiring a second redemption.
+        prepared=dict(profile='all',country='us',follow=settings['follow'])
+        _,phone=invite(prepared)
+        assert b'#Intent;scheme=bezvpn;package=com.bezrabotnyi.mobile;end' in call(phone)
         first,second=dict(device='phone-number-one-1'),dict(device='phone-number-two-2')
         call(phone+'/phone',data=first,origin='https://invalid.test',status=403)
         call(phone+'/phone',data={},status=400)
         for _ in range(2):
             got=json.loads(call(phone+'/phone',data=first))
-        assert got['link']=='https://example.org/sub/demo-token/plain' and got['v2box'].startswith('v2box://') and got['happ'].startswith('happ://')
+            assert got['settings']==prepared
+            assert got['link']=='https://example.org/sub/demo-token/plain' and got['v2box'].startswith('v2box://') and got['happ'].startswith('happ://')
+        _,plain_phone=invite()
+        assert 'settings' not in json.loads(call(plain_phone+'/phone',data=first))
         call(phone+'/phone',data=second,**gone)
         call(phone,data=mine,**gone)
         # Old and invented ones, and an account that is switched off.
