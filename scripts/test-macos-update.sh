@@ -166,11 +166,36 @@ publish release 0.9.0 "$(printf '3%.0s' {1..40})" "$build/new"
 "$bez" upgrade || true
 [[ $(installed) == "$first" ]] && package_is "$first" || fail "an older version is taken"
 lay "$build/new"; offer "an older version" "старше установленной" "$given"
+# Leave a valid old recovery journal and an executable tripwire at the legacy
+# launchd path. A transient invocation (including a version check) is a failure.
+legacy="$system/sing-box"
+legacy_hit="$work/legacy-invoked"
+legacy_label=com.bezrabotnyi.bezvpn-tunnel
+printf '#!/bin/sh\ntouch "%s"\nexit 99\n' "$legacy_hit" > "$work/legacy"
+sudo install -o root -g wheel -m 755 "$work/legacy" "$legacy"
+journal="$system/native-fallback-pending.json"
+node -e 'console.log(JSON.stringify({
+  schema: "bez.native-fallback.pending.v1", ownerUid: Number(process.argv[1]),
+  removing: false, wasRunning: true,
+  beforeConfig: {inbounds:[{type:"tun",tag:"tun-in"}],
+    outbounds:[{type:"socks",tag:"bez-xray",server:"127.0.0.1",server_port:28108}]},
+  beforePlist: {Label:process.argv[2], RunAtLoad:true,
+    ProgramArguments:[process.argv[3],"run","-c",process.argv[4]]}
+}))' "$(id -u)" "$legacy_label" "$legacy" "$system/vpn-tun.json" > "$work/legacy-journal"
+sudo install -o root -g wheel -m 600 "$work/legacy-journal" "$journal"
+assert_no_legacy_launch() {
+  [[ ! -e $legacy_hit ]] || fail "$1 invoked sing-box"
+  if sudo launchctl print "system/$legacy_label" >/dev/null 2>&1; then
+    fail "$1 registered the legacy VPN"
+  fi
+  say "$1: no sing-box invocation"
+}
 cp -R "$build/new" "$work/lame"
 printf '#!/bin/bash\necho "nothing works" >&2\nexit 1\n' > "$work/lame/bezvpn-setup"
 publish release 99.0.0 "$second" "$work/lame"
 refused "a system part that does not settle in" "прежняя возвращена"
 sudo -k -n "$helper" check || fail "the old system part does not work any more"
+assert_no_legacy_launch "Rollback to the Xray baseline"
 
 say "A client that does not start takes the system part back"
 cp -R "$build/new" "$work/no-tray"
@@ -179,8 +204,15 @@ publish release 99.0.0 "$second" "$work/no-tray"
 if "$bez" upgrade; then fail "taken: a client that does not start"; fi
 [[ $(installed) == "$first" ]] && package_is "$first" && tidy || fail "one half of the bad version is left"
 sudo -k -n "$helper" check || fail "the old system part does not work any more"
+assert_no_legacy_launch "Rollback to the Xray baseline"
 soon 20 through_proxy || fail "the connection is lost"
 if sudo -k -n "$helper" renewal-back; then fail "a way back without an update"; fi
+
+say "The old helper command cannot replay a running legacy preimage"
+sudo install -o root -g wheel -m 600 "$work/legacy-journal" "$journal"
+if sudo -k -n "$helper" vpn-on; then fail "the old VPN command was accepted"; fi
+sudo test ! -e "$journal" || fail "the old recovery journal was not cleared"
+assert_no_legacy_launch "Legacy recovery"
 
 say "The right version, by itself"
 publish release 99.0.0 "$second" "$build/new"
@@ -207,10 +239,12 @@ soon 10 "$commands/bezvpn" version || fail "an older installation has no new com
 [[ $(settings) == "$before" ]] || fail "the settings changed"
 /Applications/BezVPN.app/Contents/MacOS/BezVPN || fail "the application does not open the new version"
 [[ $("$bez" upgrade) == *"актуальная"* ]] || fail "the same version is taken again"
+assert_no_legacy_launch "Signed update"
 
 say "An update that was cut off is done again"
 sudo touch "$system/renewal-unfinished"
 "$bez" upgrade || fail "the system part is not repaired"
 package_is "$second" && tidy || fail "something unfinished is left"
+assert_no_legacy_launch "Interrupted update repair"
 
 say "Everything passed"
