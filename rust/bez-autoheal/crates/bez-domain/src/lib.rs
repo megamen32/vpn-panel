@@ -19,6 +19,7 @@ pub mod infrastructure;
 pub mod macos_reducer;
 pub mod measurement_dimensions;
 pub mod openai;
+pub mod routing_profile;
 pub mod subscription_consistency;
 pub mod telegram;
 

@@ -3,7 +3,7 @@
 import { checkCatalog } from "./service-catalog-admin.test.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -102,23 +102,30 @@ test("Rust HTTP subscriptions, authenticated client routes and catalog forms", {
   process.env.VPN_PANEL_INFRA_CONFIG = path.join(folder, "infra.json");
   const { DEFAULT_SMART_DNS_POLICY } = await import("../src/smart-dns-policy.js");
   await writeFile(path.join(folder, "policy.json"), JSON.stringify(DEFAULT_SMART_DNS_POLICY));
-  const { runMigrations, syncCatalogFromSecureConfig } = await import("../src/migrations.js");
   try {
     await withPostgres(async pool => { try {
-      await runMigrations(pool);
+      // The panel's own tool makes the tables and takes the servers from the secure file.
+      const address = pool.options as { host: string; port: number; user: string; database: string };
+      const url = `postgres://${address.user}@${address.host}:${address.port}/${address.database}`;
+      const migrate = () => {
+        const done = spawnSync(path.join(path.dirname(path.resolve(binary!)), "bp-data"), ["migrate"], {
+          encoding: "utf8", timeout: 30000, env: { PATH: process.env.PATH, HOME: folder, DATABASE_URL: url, BEZ_PANEL_DATABASE_URL: url,
+            VPN_PANEL_INFRA_CONFIG: path.join(folder, "infra.json"), VPN_PANEL_SECURE_CONFIG: path.join(folder, "secure.json") },
+        });
+        assert.equal(done.status, 0, done.stderr);
+      };
+      migrate();
       await pool.query(`insert into accounts(id,login,display_name,password_hash,role,routing_enabled) values (50,'first','Имя','none','user',false),(51,'second','Second','none','user',true)`);
       await pool.query(`update accounts set endpoint_scope='working' where id=51`);
       await pool.query(`insert into vpn_clients(id,account_id,xray_uuid) values (60,50,$1),(61,51,'99999999-2222-4333-8444-555555555555')`, [uuid]);
       await pool.query(`insert into subscription_tokens(client_id,token) values (60,'token-first'),(61,'token-second')`);
       await pool.query(`insert into smart_dns_clients(account_id,client_id) values (50,'First_DNS')`);
-      const { loadSecureConfig } = await import("../src/secure-config.js");
-      await syncCatalogFromSecureConfig(pool, await loadSecureConfig(path.join(folder, "secure.json")));
+      // Again: the servers are given to the accounts that are there now.
+      migrate();
       await pool.query(`insert into accounts(id,login,display_name,password_hash,role) values (52,'fixture-admin','Admin','none','admin')`);
       await pool.query(`insert into sessions(id,account_id,expires_at) values ('fixture',52,now()+interval '5 minutes')`);
       await pool.query(`insert into happ_installs(account_id,install_code) values (50,'fixture-install')`);
       const catalogFile = path.join(folder, "catalog.json");
-      const { host, port, user, database } = pool.options as { host: string; port: number; user: string; database: string };
-      const url = `postgres://${user}@${host}:${port}/${database}`;
       const shared = {
         PATH: process.env.PATH, HOME: folder, VPN_PANEL_INFRA_CONFIG: path.join(folder, "infra.json"), VPN_PANEL_SECURE_CONFIG: path.join(folder, "secure.json"),
         VPN_PANEL_HEALTH_API_KEY: key, MACOS_CONFIG_TOKEN: key, VPN_PANEL_SMART_DNS_POLICY: path.join(folder, "policy.json"),

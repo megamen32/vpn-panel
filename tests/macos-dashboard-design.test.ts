@@ -60,7 +60,7 @@ test("the main page draws the whole connection, else its present server, and dis
   const jobs: Array<{params:URLSearchParams, resolve:(value:unknown)=>void}> = [];
   const cells = new Map<string, any>();
   const load = new Function("dashboardHistory", "activePage", "request", "dashboardPlotState", "dashboardEmpty", "historyPlot", "friendlyEndpointName", "document", body+"; return dashboardLoadTrend;")(
-    view, "dashboard",
+    view, "path",
     (url:string) => new Promise(resolve => jobs.push({params:new URL(url,"http://localhost").searchParams,resolve})),
     (message:string) => cells.set("message",message),
     () => "Первый замер скоро начнётся",
@@ -95,23 +95,25 @@ test("the main page draws the whole connection, else its present server, and dis
   assert.match(String(cells.get("message")), /Первый замер/);
 });
 
-test("dashboard opens separately from basic and advanced settings; old section links still resolve", () => {
+test("four sections with the status above them; old section links still resolve", () => {
   const html = web.match(/<body>[\s\S]*?<\/body>/)![0];
-  const dashboard = html.split('<div id="dashboard" data-page>')[1]?.split('<div id="settings"')[0] || "";
-  const basic = html.split('<div id="settings" data-page hidden>')[1]?.split('<div id="advanced"')[0] || "";
-  const advanced = html.split('<div id="advanced" data-page hidden>')[1]?.split("</main>")[0] || "";
-  assert.match(dashboard, /id="quick-setup"/);
-  assert.doesNotMatch(dashboard, /<select|id="off"|id="endpoint-select"/);
-  assert.doesNotMatch(dashboard, /quick-fallback|Перейти на SOCKS/);
-  for (const id of ["dashboard-quality","dashboard-ping","dashboard-speed","dashboard-routes","dashboard-decision"]) {
-    assert.ok(dashboard.includes('id="' + id + '"'), id + " must be visible on the default page");
+  const between = (start: string, end: string) => html.split(start)[1]?.split(end)[0] || "";
+  const dashboard = between('<div id="dashboard" data-page>', '<div id="path"');
+  const path = between('<div id="path" data-page hidden>', '<div id="accounts"');
+  const accounts = between('<div id="accounts" data-page hidden>', '<div id="settings"');
+  const basic = between('<div id="settings" data-page hidden>', '<div id="advanced"');
+  const advanced = between('<div id="advanced" data-page hidden>', "</main>");
+  assert.ok(html.indexOf('id="quick-setup"') < html.indexOf('<div id="dashboard" data-page>'), "the status is above every section");
+  for (const name of ["Сайты", "Путь", "Аккаунты", "Настройки"]) assert.match(html, new RegExp('<a id="[a-z]+-link" href="#[a-z]+"[^>]*>' + name + "</a>"));
+  assert.ok(dashboard.includes('id="site-form"') && dashboard.includes('id="site-saved"'));
+  assert.doesNotMatch(dashboard, /<select|id="off"|id="endpoint-select"|quick-fallback|Перейти на SOCKS/);
+  for (const id of ["paths-list","dashboard-groups","dashboard-quality","dashboard-ping","dashboard-speed","dashboard-routes","dashboard-decision","site-groups"]) {
+    assert.ok(path.includes('id="' + id + '"'), id + " must be on the page of the path");
   }
-  assert.doesNotMatch(dashboard, /<details/);
-  assert.ok(dashboard.indexOf('id="site-form"') > dashboard.indexOf('id="status"') && dashboard.indexOf('id="site-form"') < dashboard.indexOf('id="dashboard-quality"'),
-    "changing how one site opens is a frequent action and stays above the charts");
-  assert.ok(basic.includes('id="site-saved"') && !basic.includes('id="site-form"'));
-  assert.match(dashboard, /name="dashboard-period" value="6"/);
-  assert.match(dashboard, /name="dashboard-period" value="24"/);
+  assert.ok(accounts.includes('id="source-form"'));
+  assert.ok(basic.includes('id="traffic-choice"') && basic.includes('id="browser-recovery-section"') && !basic.includes('id="site-form"'));
+  assert.match(path, /name="dashboard-period" value="6"/);
+  assert.match(path, /name="dashboard-period" value="24"/);
   assert.ok(advanced.includes('id="history-trends"'));
   assert.equal([...html.split("<script>")[0].matchAll(/ id="([^"]+)"/g)].length, new Set([...html.split("<script>")[0].matchAll(/ id="([^"]+)"/g)].map(m=>m[1])).size);
   assert.doesNotMatch(basic, /id="profiles"|data-connection=|id="fact-socks"/);
@@ -147,7 +149,7 @@ test("the first page shows the client's own answer and never calls a running pro
 });
 
 test("the first page speaks about servers without the words of the program", () => {
-  const dashboard = web.split('<div id="dashboard" data-page>')[1].split('<div id="settings"')[0];
+  const dashboard = web.split('<section id="status"')[1].split('<div id="path"')[0];
   assert.doesNotMatch(dashboard, /P90|P25|прогон|маршрут|Local|Smart|Auto|Bez /);
   for (const action of ["connect", "for-browser", "repair", "improve", "automatic"])
     assert.match(web, new RegExp('[{ ]"?' + action + '"?: "'));

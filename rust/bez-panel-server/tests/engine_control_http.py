@@ -30,7 +30,7 @@ def post(action, body=None, status=200, sid="admin"):
 
 env = os.environ
 assert "pg_virtualenv." in env["PGSYSCONFDIR"] and "regress" in sql("show cluster_name")
-from http_fixture import CLIENT_ID, setup_engine
+from http_fixture import setup_engine
 setup_engine(sql)
 db = f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'], safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 root = Path(env["PGSYSCONFDIR"])
@@ -127,14 +127,7 @@ with subprocess.Popen([sys.argv[1], ".", "0", "https://example.org"], stdout=sub
         trace.write_text("")
         assert post("config", {"config": payload}) == {"ok": True}
         assert current.read_text() == payload and "restart" not in trace.read_text()
-        assert post("sync-clients") == {"ok": True, "message": "Xray config synced and restarted"}
-        assert (root / "backup").read_text() == payload
-        lists = [item["settings"]["clients"] for item in json.loads(current.read_text())["inbounds"]]
-        assert lists == [[dict(id=CLIENT_ID, email="fixture", flow="vision")], [], ["old"]]
-        assert trace.read_text().splitlines()[-1].startswith("systemctl restart")
-        current.write_text("invalid")
-        assert post("sync-clients", status=500) == {
-            "ok": False, "error": "Failed to parse existing config on VPS"}
+        assert post("sync-clients", status=503) == {"error": "Xray sync inventory not configured"}
         # Pause A after checking its bytes, then B after writing but before validation.
         def wait_for(point):
             for _ in range(400):
