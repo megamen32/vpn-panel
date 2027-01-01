@@ -174,6 +174,7 @@ async fn anonymous_requests_use_panel_auth_before_actions() {
     use super::super::{accounts, PgPoolOptions, Store};
     use tower::ServiceExt;
     let store = Store {
+        traffic: Default::default(),
         checks: Default::default(),
         probe: Default::default(),
         base: "".into(),

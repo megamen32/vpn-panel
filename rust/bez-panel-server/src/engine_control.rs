@@ -136,6 +136,12 @@ async fn handle(store: Store, req: Request, action: Action) -> Response {
             })
             .into_response();
         }
+        Reset if super::traffic_collect::protects(&store.traffic, &target.id) => {
+            return failure(
+                StatusCode::CONFLICT,
+                "Counter reset would discard uncollected user traffic",
+            );
+        }
         Reset => return Json(json!({"ok":exec(&target,RESET).await.is_ok()})).into_response(),
         Config => {
             let Ok(Json(body)) = Json::<Value>::from_request(req, &store).await else {

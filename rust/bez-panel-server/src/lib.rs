@@ -206,5 +206,11 @@ pub fn router(asset_root: PathBuf, public_base_url: &str) -> Result<Router, Inva
     Ok(geo_router(asset_root).merge(old_pages(public_base_url)?))
 }
 
+pub mod traffic_stats;
 #[cfg(all(unix, feature = "subscription-pg-sqlx"))]
 pub mod xray_sync;
+
+/// The level-zero identity provisioned for a panel-managed access key.
+pub fn xray_user_email(login: &str, key_id: i64) -> String {
+    format!("{login}#{key_id}")
+}

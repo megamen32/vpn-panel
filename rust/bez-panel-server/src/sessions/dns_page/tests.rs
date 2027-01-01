@@ -106,6 +106,7 @@ async fn loopback() {
     .unwrap();
     fs::write("policy.json",r#"{"rules":[{"id":"local","text":"example.org","match":"suffix","through":["vpn2"],"conditions":["internalDns"]}]}"#).unwrap();
     let store = Store {
+        traffic: Default::default(),
         checks: Default::default(),
         probe: Default::default(),
         base: "http://localhost".into(),

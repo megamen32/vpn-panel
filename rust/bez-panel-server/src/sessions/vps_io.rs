@@ -101,7 +101,7 @@ pub(super) async fn ssh_exec(
     ssh_exec_stdin(target, command, timeout_ms, &[]).await
 }
 
-fn prepare(target: &Target, dir: &Path) -> io::Result<Command> {
+fn prepare(target: &Target, dir: &Path, known_hosts: Option<&Path>) -> io::Result<Command> {
     let mut ssh = Command::new("ssh");
     ssh.env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -111,8 +111,6 @@ fn prepare(target: &Target, dir: &Path) -> io::Result<Command> {
             "-T",
             "-oConnectTimeout=10",
             "-oLogLevel=ERROR",
-            "-oStrictHostKeyChecking=no",
-            "-oUserKnownHostsFile=/dev/null",
             "-oGlobalKnownHostsFile=/dev/null",
             "-oIdentityAgent=none",
             "-oIdentitiesOnly=yes",
@@ -120,6 +118,19 @@ fn prepare(target: &Target, dir: &Path) -> io::Result<Command> {
             "-oKbdInteractiveAuthentication=no",
             "-oPreferredAuthentications=publickey,password",
         ]);
+    if let Some(known_hosts) = known_hosts {
+        if !known_hosts.is_absolute() {
+            return Err(io::Error::other("expected an absolute known hosts path"));
+        }
+        let mut option = std::ffi::OsString::from("-oUserKnownHostsFile=");
+        option.push(known_hosts);
+        ssh.arg("-oStrictHostKeyChecking=yes").arg(option);
+    } else {
+        ssh.args([
+            "-oStrictHostKeyChecking=no",
+            "-oUserKnownHostsFile=/dev/null",
+        ]);
+    }
     if target.private_key.is_empty() {
         ssh.arg("-oPubkeyAuthentication=no");
     } else {
@@ -167,12 +178,31 @@ pub(super) async fn ssh_exec_stdin(
     timeout_ms: u64,
     input: &[u8],
 ) -> Result<String, String> {
+    run_ssh(target, command, timeout_ms, input, None).await
+}
+
+pub(super) async fn ssh_exec_verified(
+    target: &Target,
+    command: &str,
+    timeout_ms: u64,
+    known_hosts: &Path,
+) -> Result<String, String> {
+    run_ssh(target, command, timeout_ms, &[], Some(known_hosts)).await
+}
+
+async fn run_ssh(
+    target: &Target,
+    command: &str,
+    timeout_ms: u64,
+    input: &[u8],
+    known_hosts: Option<&Path>,
+) -> Result<String, String> {
     let failed = |_: io::Error| "Error: SSH transport unavailable".to_string();
     let dir = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
         .map_err(failed)?;
-    let mut child = prepare(target, dir.path())
+    let mut child = prepare(target, dir.path(), known_hosts)
         .map_err(failed)?
         .arg(command)
         .stdin(Stdio::piped())
