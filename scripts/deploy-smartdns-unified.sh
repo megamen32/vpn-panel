@@ -221,7 +221,7 @@ if dig @10.77.0.11 ya.ru A +short +time=3 +tries=1 | grep -Fx "$lan_smart_edge_i
   exit 1
 fi
 # Check the configured exact answers over UDP and preserved suffix answers over TCP.
-while IFS=$'\\t' read -r name ip transport; do
+while IFS=$'\t' read -r name ip transport; do
   dig @10.77.0.11 -p 5354 "$name" A "$transport" +short +time=3 +tries=1 | grep -Fx -- "$ip" >/dev/null
 done < <(jq -r '
   (.staticA // {} | to_entries[] | .key as $name | .value[] | [$name, ., "+notcp"]),
