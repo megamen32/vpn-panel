@@ -11,6 +11,13 @@ pub enum Next<'a> {
     Switch(&'a str),
 }
 
+/// The tags used by the panel for the original Smart DNS main selector.
+pub fn preferred_initial_route(tag: &str) -> bool {
+    ["de-", "smart-de-", "full-de-", "fi-"]
+        .into_iter()
+        .any(|prefix| tag.starts_with(prefix))
+}
+
 /// `None` latency is a completed failed probe, not a missing measurement.
 /// The caller resets the count when the engine, policy, network or current
 /// choice changes. An unowned selector has no previous choice to protect.
@@ -30,7 +37,7 @@ pub fn next<'a>(
     let winner = alternatives
         .iter()
         .filter(|(_, ms)| !owned || active_latency_ms.is_none() || *ms <= FAST_ENOUGH_MS)
-        .min_by_key(|(name, ms)| (*ms, *name));
+        .min_by_key(|(name, ms)| (!owned && !preferred_initial_route(name), *ms, *name));
     (
         count,
         winner.map_or(Next::Find, |(name, _)| Next::Switch(name)),
@@ -40,6 +47,20 @@ pub fn next<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_preference_applies_only_before_a_route_is_owned() {
+        let routes = [("us-fast", 40), ("smart-de-near", 75), ("fi-near", 100)];
+        assert_eq!(
+            next(0, false, None, &routes).1,
+            Next::Switch("smart-de-near")
+        );
+        assert_eq!(
+            next(0, false, None, &routes[..1]).1,
+            Next::Switch("us-fast")
+        );
+        assert_eq!(next(1, true, None, &routes).1, Next::Switch("us-fast"));
+    }
 
     #[test]
     fn next_keeps_the_fast_route_until_a_confirmed_drop() {

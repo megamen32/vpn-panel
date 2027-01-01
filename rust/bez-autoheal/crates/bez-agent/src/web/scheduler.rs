@@ -739,5 +739,9 @@ fn guard_refresh_does_not_wait_for_quality_rounds() {
     assert!(!clock.contains("autoheal_step"));
     let schedule = source.split("let schedule = async").nth(1).unwrap();
     let schedule = schedule.split("};").next().unwrap();
-    assert!(schedule.contains("guard_loop()") && schedule.contains("quality_loop("));
+    let schedule: String = schedule.chars().filter(|c| !c.is_whitespace()).collect();
+    assert_eq!(
+        schedule,
+        "{tokio::join!(guard_loop(),quality_loop(state,csrf_token),failover_loop(),);"
+    );
 }
