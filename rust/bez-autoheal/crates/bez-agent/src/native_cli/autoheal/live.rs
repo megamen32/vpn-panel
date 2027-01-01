@@ -102,11 +102,11 @@ pub(in crate::native_cli) fn block_on<F: std::future::Future>(future: F) -> Resu
         .build()?
         .block_on(future))
 }
-struct Effects<'a> {
-    root: &'a Path,
-    ctx: &'a Context,
-    manual: bool,
-    guard: &'a dyn Fn() -> bool,
+pub(super) struct Effects<'a> {
+    pub(super) root: &'a Path,
+    pub(super) ctx: &'a Context,
+    pub(super) manual: bool,
+    pub(super) guard: &'a dyn Fn() -> bool,
 }
 impl SelectionEffects for Effects<'_> {
     fn admitted(&mut self) -> bool {
@@ -594,12 +594,34 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     if !groups.is_empty() {
         let measured = batches
             .iter()
-            .map(|batch| MeasuredTogether {
-                measured: Measured {
-                    round: batch.scope.round.clone(),
-                    samples: grouped[&batch.scope.round.group].clone(),
-                },
-                aliases: batch.aliases.clone(),
+            .filter_map(|batch| {
+                let round = &batch.scope.round;
+                // Keep sharing probes, but never let the background reducer
+                // choose for the fast loop's group, even when it is an alias.
+                let mut names =
+                    std::iter::once(&round.group)
+                        .chain(&batch.aliases)
+                        .filter(|&name| {
+                            if manual || !super::failover::owns(&ctx, name, &round.policy) {
+                                return true;
+                            }
+                            decisions.insert(
+                                name.clone(),
+                                json!({"active":round.active,"status":"hold"}),
+                            );
+                            false
+                        });
+                let group = names.next()?.clone();
+                Some(MeasuredTogether {
+                    measured: Measured {
+                        round: GroupRound {
+                            group,
+                            ..round.clone()
+                        },
+                        samples: grouped[&round.group].clone(),
+                    },
+                    aliases: names.cloned().collect(),
+                })
             })
             .collect();
         let step = memory.decisions.advance(

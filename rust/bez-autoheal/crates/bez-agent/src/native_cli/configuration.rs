@@ -204,8 +204,8 @@ pub(super) fn materialize(
     if config["observatory"].is_object() {
         config["observatory"]["subjectSelector"] = json!([]);
     }
-    // Disabling Xray's observer is safe only while BezVPN preserves the last known
-    // fallback or manually selected endpoint. Background measurements are separate.
+    // Bez owns both selection and health checks; Xray must not change the
+    // selected server between checks.
     // The list of opened connections names every visited site and fills the disk.
     config["log"] = json!({"loglevel":"warning","access":"none"});
     config["api"] = json!({"tag":"bez-api","services":["RoutingService"]});

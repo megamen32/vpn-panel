@@ -345,10 +345,14 @@ pub(super) async fn run(state: Arc<RwLock<State>>, csrf_token: String) {
         return;
     }
     update(|value| value["schedulerRunning"] = json!(true));
-    // Both loops share the server lifetime, but a long diagnostic round
-    // must never delay lease renewal or allow two guard ticks to overlap.
+    // Share the server lifetime without letting diagnostic rounds delay
+    // lease renewal or transport recovery.
     let schedule = async {
-        tokio::join!(guard_loop(), quality_loop(state, csrf_token));
+        tokio::join!(
+            guard_loop(),
+            quality_loop(state, csrf_token),
+            failover_loop(),
+        );
     };
     #[cfg(target_os = "macos")]
     std::thread::spawn(crate::native_cli::watch_direct_sites);
@@ -386,6 +390,18 @@ async fn discovery_loop() {
             };
         });
         tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+async fn failover_loop() {
+    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut state = crate::native_cli::FailoverState::default();
+    loop {
+        ticker.tick().await;
+        state = tokio::task::spawn_blocking(move || crate::native_cli::failover_tick(state))
+            .await
+            .unwrap_or_default();
     }
 }
 
@@ -721,5 +737,11 @@ fn guard_refresh_does_not_wait_for_quality_rounds() {
         .unwrap();
     assert!(clock.contains("egress_guard_tick"));
     assert!(!clock.contains("autoheal_step"));
-    assert!(source.contains("tokio::join!(guard_loop(), quality_loop("));
+    let schedule = source.split("let schedule = async").nth(1).unwrap();
+    let schedule = schedule.split("};").next().unwrap();
+    let schedule: String = schedule.chars().filter(|c| !c.is_whitespace()).collect();
+    assert_eq!(
+        schedule,
+        "{tokio::join!(guard_loop(),quality_loop(state,csrf_token),failover_loop(),);"
+    );
 }

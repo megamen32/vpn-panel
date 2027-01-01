@@ -1,12 +1,15 @@
 //! Right after a start the engine knows nothing about its servers, and a full
-//! round of checks takes about a minute. This picks any server that answers
-//! now, the one that was good here last time first. The rounds choose the best
-//! one later, as usual.
+//! round of checks takes about a minute. Prefer the server that worked here
+//! last time, or a DE/FI exit on a cold Smart DNS start, within the startup
+//! budget. The ordinary rounds handle groups not owned by fast failover.
 use super::engine::{apply, context, observe};
+use super::failover::owns;
 use super::live::last_good;
 use super::probing::{refresh_service_admission, witness};
 use super::*;
+use bez_core::failover::preferred_initial_route;
 use bez_probes::SocksProbeExecutor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
 /// How long the servers with a good past are asked alone.
@@ -32,27 +35,51 @@ fn order(members: &[String], known: &[String], open: bool) -> Vec<(String, Durat
         })
         .collect()
 }
-/// The first one that answers; the others end by themselves.
+/// The first one that answers, unless a preferred route is still being asked.
 fn first(
     order: Vec<(String, Duration)>,
     patience: Duration,
+    prefer_region: bool,
     answers: impl Fn(&str) -> bool + Send + Sync + 'static,
 ) -> Option<String> {
+    let started = Instant::now();
     let (sender, receiver) = mpsc::channel();
     let answers = Arc::new(answers);
-    let found = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let found = Arc::new(AtomicBool::new(false));
+    let mut preferred_left = 0;
     for (server, pause) in order {
+        let preferred = prefer_region && preferred_initial_route(&server);
+        preferred_left += usize::from(preferred);
         let (sender, answers, found) = (sender.clone(), answers.clone(), found.clone());
         std::thread::spawn(move || {
             std::thread::sleep(pause);
-            if !found.load(std::sync::atomic::Ordering::Relaxed) && answers(&server) {
-                found.store(true, std::sync::atomic::Ordering::Relaxed);
-                let _ = sender.send(server);
+            if !found.load(Ordering::Relaxed) {
+                let ready = answers(&server);
+                let _ = sender.send((preferred, ready.then_some(server)));
             }
         });
     }
     drop(sender);
-    receiver.recv_timeout(patience).ok()
+
+    let mut fallback = None;
+    while let Ok((preferred, answer)) =
+        receiver.recv_timeout(patience.saturating_sub(started.elapsed()))
+    {
+        if preferred {
+            preferred_left -= 1;
+            if answer.is_some() {
+                found.store(true, Ordering::Relaxed);
+                return answer;
+            }
+        } else if fallback.is_none() {
+            fallback = answer;
+        }
+        if preferred_left == 0 && fallback.is_some() {
+            break;
+        }
+    }
+    found.store(true, Ordering::Relaxed);
+    fallback
 }
 /// How long the servers of the next group may be waited for, if at all.
 fn patience(spent: Duration) -> Option<Duration> {
@@ -97,9 +124,14 @@ pub(in crate::native_cli) fn pick(root: &Path, before: &Choices) -> Result<()> {
         };
         let policy = group_policy(&ctx.policy, group, &ctx.identity.endpoint)?;
         let open = policy.country.is_none() && policy.egress_guard.is_none();
-        let known = last_good(root, &ctx, group)
+        let previous = last_good(root, &ctx, group)
             .into_iter()
             .chain(before.get(group).filter(|_| open).cloned())
+            .collect::<Vec<_>>();
+        let prefer_region =
+            owns(&ctx, group, &policy) && !previous.iter().any(|tag| members.contains(tag));
+        let known = previous
+            .into_iter()
             .chain(open.then(|| winners.clone()).into_iter().flatten())
             .collect::<Vec<_>>();
         let (executor, asked, home) = (executor.clone(), ctx.clone(), root.to_owned());
@@ -109,7 +141,7 @@ pub(in crate::native_cli) fn pick(root: &Path, before: &Choices) -> Result<()> {
             refresh_service_admission(&home, &asked, &policy, server).unwrap_or(false)
                 && witness(&executor, server, &policy)
         };
-        if let Some(server) = first(order(members, &known, open), patience, ask) {
+        if let Some(server) = first(order(members, &known, open), patience, prefer_region, ask) {
             apply(root, &ctx, group, Some(&server))?;
             winners.push(server);
         }
@@ -147,11 +179,27 @@ mod tests {
         };
         let answers = |server: &str| server == "alive";
         assert_eq!(
-            first(ask(&["dead", "alive"]), PATIENCE, answers).as_deref(),
+            first(ask(&["dead", "alive"]), PATIENCE, false, answers).as_deref(),
             Some("alive")
         );
-        assert_eq!(first(ask(&["dead"]), PATIENCE, answers), None);
+        assert_eq!(first(ask(&["dead"]), PATIENCE, false, answers), None);
     }
+    #[test]
+    fn a_cold_smart_dns_start_prefers_an_answering_regional_exit() {
+        let routes = vec![
+            ("us-fast".to_owned(), Duration::ZERO),
+            ("fi-near".to_owned(), Duration::from_millis(50)),
+        ];
+        assert_eq!(
+            first(routes.clone(), PATIENCE, true, |_| true).as_deref(),
+            Some("fi-near")
+        );
+        assert_eq!(
+            first(routes, PATIENCE, true, |tag| tag == "us-fast").as_deref(),
+            Some("us-fast")
+        );
+    }
+
     #[test]
     fn a_slow_server_is_not_waited_for_longer_than_allowed() {
         let started = Instant::now();
@@ -160,7 +208,7 @@ mod tests {
             true
         };
         let order = vec![("slow".to_owned(), Duration::ZERO)];
-        assert_eq!(first(order, Duration::from_millis(50), slow), None);
+        assert_eq!(first(order, Duration::from_millis(50), false, slow), None);
         assert!(started.elapsed() < Duration::from_secs(4));
     }
     #[test]

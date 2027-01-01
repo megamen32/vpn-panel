@@ -281,6 +281,8 @@ pub(crate) fn exit_countries(
         .filter(|country| known.contains(country))
         .collect()
 }
+pub(crate) use autoheal::failover::{tick as failover_tick, State as FailoverState};
+
 pub fn autoheal_step(round: &Value) -> Result<Value> {
     autoheal::step(round, false, &|| true)
 }
