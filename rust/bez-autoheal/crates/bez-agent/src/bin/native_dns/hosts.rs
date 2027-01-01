@@ -9,13 +9,72 @@ use crate::model::{
     split_managed_hosts, HostsPolicy, HostsProbeDecision, PendingHosts, HOSTS_BEGIN, HOSTS_END,
 };
 use bez_platform::policy::hosts::{
-    hosts_address_from_subscription, hosts_plan, render_hosts_block, HostsInput,
+    hosts_plan, hosts_subscription_servers, is_public_hosts_ipv4, render_hosts_block, HostsEdge,
+    HostsInput, HostsPlanError,
 };
+use serde_json::Value;
 use std::fs;
+use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+fn is_server_name(server: &str) -> bool {
+    let name = server.strip_suffix('.').unwrap_or(server);
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn subscription_hosts_input(
+    subscription: &Value,
+    target: &str,
+    mut lookup_ipv4: impl FnMut(&str) -> Vec<Ipv4Addr>,
+) -> Result<HostsInput> {
+    let edge = HostsEdge::parse(target).map_err(|error| error.to_string())?;
+    // Keep an already usable literal ahead of DNS-dependent candidates.
+    let servers = || hosts_subscription_servers(subscription, edge);
+    if let Some(address) = servers()
+        .filter_map(|server| server.parse().ok())
+        .find(|&ip| is_public_hosts_ipv4(ip))
+    {
+        return Ok(HostsInput { edge, address });
+    }
+    let names =
+        || servers().filter(|server| server.parse::<Ipv4Addr>().is_err() && is_server_name(server));
+    if let Some(address) = names().find_map(|name| {
+        lookup_ipv4(name)
+            .into_iter()
+            .find(|&ip| is_public_hosts_ipv4(ip))
+    }) {
+        return Ok(HostsInput { edge, address });
+    }
+    if let Some(name) = names().next() {
+        return Err(format!(
+            "Hosts edge {target}: no subscription server name (starting with {name}) resolved to a public IPv4 address; hosts unchanged"
+        ));
+    }
+    Err(HostsPlanError::NoSubscriptionAddress {
+        edge: target.to_owned(),
+    }
+    .to_string())
+}
+
+fn host_lookup_ipv4(output: &[u8]) -> Vec<Ipv4Addr> {
+    String::from_utf8_lossy(output)
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("ip_address:"))
+        .filter_map(|value| value.trim().parse().ok())
+        .collect()
+}
 
 impl Context {
     pub(super) fn hosts_policy(&self) -> Result<HostsPolicy> {
@@ -45,9 +104,26 @@ impl Context {
             // public build-time infrastructure example.
             self.hosts_policy()?;
             let subscription = read_json(&support("config.json"))?;
-            let ip = hosts_address_from_subscription(&subscription, target)
-                .map_err(|error| error.to_string())?
-                .to_string();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let input = subscription_hosts_input(&subscription, target, |name| {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() || self.cancellation().is_err() {
+                    return Vec::new();
+                }
+                try_run_guarded(
+                    "/usr/bin/dscacheutil",
+                    &["-q", "host", "-a", "name", name],
+                    None,
+                    left.min(Duration::from_secs(3)),
+                    Some(&self.stop),
+                )
+                .ok()
+                .filter(|output| output.success)
+                .map_or_else(Vec::new, |output| host_lookup_ipv4(&output.stdout))
+            });
+            self.cancellation()?;
+            let input = input?;
+            let ip = input.address;
             let resolve = format!("chatgpt.com:443:{ip}");
             let output = try_run_guarded(
                 "/usr/bin/curl",
@@ -88,12 +164,8 @@ impl Context {
                 HostsProbeDecision::Confirmed => eprintln!("BezVPN: applying explicitly confirmed hosts target {target} without successful HTTPS verification"),
                 HostsProbeDecision::Verified => {}
             }
-            render_hosts_block(
-                &hosts_plan(HostsInput::parse(target, &ip).map_err(|error| error.to_string())?),
-                HOSTS_BEGIN,
-                HOSTS_END,
-            )
-            .map_err(|error| error.to_string())?
+            render_hosts_block(&hosts_plan(input), HOSTS_BEGIN, HOSTS_END)
+                .map_err(|error| error.to_string())?
         };
         let before = read_text(Path::new(HOSTS))?;
         let (foreign, _) = split_managed_hosts(&before)?;
@@ -255,5 +327,51 @@ impl Context {
             remove(path)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SERVER: &str = "edge.example.invalid";
+
+    fn named_subscription() -> Value {
+        json!({"outbounds": [
+            {"tag": "us-direct", "server": "other.example.invalid"},
+            {"tag": "de-direct", "settings": {"vnext": [{"address": SERVER}]}}
+        ]})
+    }
+
+    #[test]
+    fn named_subscription_pins_resolved_public_ipv4() {
+        // Synthetic resolver answer, not an operator endpoint or live lookup.
+        let public = Ipv4Addr::from(*b"BEZ!");
+        let input = subscription_hosts_input(&named_subscription(), "vpn2", |name| {
+            assert_eq!(name, SERVER);
+            host_lookup_ipv4(
+                format!(
+                    "ipv6_address: 2001:db8::1\nip_address: 192.0.2.42\nip_address: {public}\n"
+                )
+                .as_bytes(),
+            )
+        })
+        .unwrap();
+        let block = render_hosts_block(&hosts_plan(input), HOSTS_BEGIN, HOSTS_END).unwrap();
+        assert!(block.contains(&format!("{public}\tchatgpt.com")));
+    }
+
+    #[test]
+    fn named_subscription_refuses_when_no_public_ipv4_resolves() {
+        for output in ["", "ipv6_address: 2001:db8::1\nip_address: 10.77.0.1\n"] {
+            let error = subscription_hosts_input(&named_subscription(), "vpn2", |name| {
+                assert_eq!(name, SERVER);
+                host_lookup_ipv4(output.as_bytes())
+            })
+            .unwrap_err();
+            assert!(error.contains(SERVER));
+            assert!(error.contains("resolved to a public IPv4 address; hosts unchanged"));
+        }
     }
 }
