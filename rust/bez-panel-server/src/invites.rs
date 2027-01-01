@@ -353,15 +353,18 @@ async fn phone(
     };
     Ok(match take(&c, &code, &format!("phone:{device}")).await? {
         Err(state) => refused(state),
-        // The applications of a phone take servers only, not settings.
-        Ok((token, _)) => {
+        Ok((token, ready)) => {
             let link = format!(
                 "{}/sub/{}/plain",
                 site(&c),
                 super::profiles::component(&token)
             );
             let (v2box, happ) = phone_links(&link);
-            private(Json(json!({"link":link,"v2box":v2box,"happ":happ})))
+            let mut answer = json!({"link":link,"v2box":v2box,"happ":happ});
+            if !ready.is_empty() {
+                answer["settings"] = json!(ready);
+            }
+            private(Json(answer))
         }
     })
 }

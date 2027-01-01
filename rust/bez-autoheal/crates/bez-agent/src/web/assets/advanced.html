@@ -2179,6 +2179,14 @@ function invitedHere(){
   if(invitationSite(link))joinSite(link,invitationSite(link)===agreed);
   else document.getElementById("source-notice").textContent="Ссылка для подключения неполная. Скопируйте её ещё раз целиком и вставьте сюда.";
 }
+// Android delivers an external invitation only after the local page loads.
+// It never borrows consent from a sign-in that was already in progress.
+function androidInvitation(link){
+  history.replaceState(null,"","#sources");showPage(true);
+  if(invitationSite(link))joinSite(link);
+  else document.getElementById("source-notice").textContent="Ссылка для подключения неполная. Скопируйте её ещё раз целиком и вставьте сюда.";
+  return true;
+}
 // The password is typed on the site and never here. The site sends the person
 // back to this page with a link for one device.
 document.getElementById("site-login-form").addEventListener("submit",async event=>{
