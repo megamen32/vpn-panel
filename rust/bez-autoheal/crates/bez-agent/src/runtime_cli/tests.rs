@@ -64,6 +64,25 @@ fn legacy_updated_status_cannot_mask_pending_or_failed_native_consumers() {
 }
 use super::*;
 
+#[test]
+fn scheduled_update_defers_only_lock_contention_and_keeps_the_request() {
+    let dir = std::env::temp_dir().join(format!("bez-update-lock-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let request = dir.join("auto-update-request");
+    fs::write(&request, "requested").unwrap();
+    let result = complete_scheduled_update(&request, Err(native_cli::RuntimeBusy.into()));
+    assert!(result.unwrap().contains("отложено"));
+    assert!(request.is_file());
+    assert!(complete_scheduled_update(&request, Err("invalid runtime".into())).is_err());
+    assert!(request.is_file());
+    assert_eq!(
+        complete_scheduled_update(&request, Ok("updated".into())).unwrap(),
+        "updated"
+    );
+    assert!(!request.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn delayed_api_response(delay: Duration) -> (String, std::thread::JoinHandle<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();

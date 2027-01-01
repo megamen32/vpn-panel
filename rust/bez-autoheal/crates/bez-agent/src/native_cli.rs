@@ -176,7 +176,10 @@ pub(crate) fn signed_in() -> bool {
     })
 }
 pub fn client_configuration() -> Result<ClientConfiguration> {
-    let path = state_dir()?.join("native-client.json");
+    client_configuration_at(&state_dir()?)
+}
+fn client_configuration_at(root: &Path) -> Result<ClientConfiguration> {
+    let path = root.join("native-client.json");
     let bytes = read_file(&path, 16_384, true)?;
     let value: ClientConfiguration = serde_json::from_slice(&bytes)?;
     let host = value
@@ -485,7 +488,37 @@ fn without_json(parts: &[&str]) -> usize {
     );
     parts.len() - usize::from(always)
 }
+/// When an installation failed, commands needing the downloaded configuration
+/// should explain how to finish setup rather than trying to open a missing file.
+fn check_invitation_before_config(root: &Path, parts: &[&str]) -> Result<()> {
+    if matches!(
+        parts.first(),
+        Some(&("on" | "site" | "exit-country" | "route-check" | "update"))
+    ) && !root.join("config.json").exists()
+    {
+        if let Ok(problem) = text(&root.join(INVITATION_PROBLEM)) {
+            return Err(format!(
+                "BezVPN не подключён. {} Откройте ссылку приглашения снова или подключите подписку в BezVPN.",
+                problem.trim()
+            ).into());
+        }
+    }
+    Ok(())
+}
+
+fn refresh_profile_and_author(
+    refresh_profile: impl FnOnce() -> Result<String>,
+    refresh_author: impl FnOnce() -> Result<()>,
+) -> Result<String> {
+    let mut result = refresh_profile()?;
+    if let Err(error) = refresh_author() {
+        result.push_str(&format!("\nНе удалось обновить правила автора: {error}\n"));
+    }
+    Ok(result)
+}
+
 fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
+    check_invitation_before_config(root_path, parts)?;
     let root = root_path.to_path_buf();
     match parts {
         ["heal", rest @ ..] => healing::execute(&root, rest),
@@ -699,10 +732,20 @@ fn dispatch(root_path: &Path, parts: &[&str]) -> Result<String> {
         ["egress"] | ["egress", "status"] => Ok(format!("{}\n", egress::status(&root)?)),
         ["egress", "check"] => Ok(format!("{}\n", egress::reconcile(&root)?)),
         ["routes-refresh" | "site-rules-refresh"] => refresh_routes(&root),
-        ["update"] => change_profile(
-            &root,
-            &DesktopSnapshot::read(&root)?.profile,
-            root.join("bundle-offline").exists(),
+        ["update"] => refresh_profile_and_author(
+            || {
+                change_profile(
+                    &root,
+                    &DesktopSnapshot::read(&root)?.profile,
+                    root.join("bundle-offline").exists(),
+                )
+            },
+            || {
+                if root.join("bundle-offline").exists() {
+                    return Ok(());
+                }
+                configuration::sync_following(&root)
+            },
         ),
         ["policy-sync"] => configuration::policy_sync(&root),
         ["policy-share"] => Ok(format!("{}\n", configuration::sharing_status(&root)?)),
