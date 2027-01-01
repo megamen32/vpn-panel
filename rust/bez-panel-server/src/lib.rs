@@ -21,6 +21,7 @@ pub mod restricted_probe;
 mod restricted_probe_tests;
 pub mod session_admission;
 pub mod subscription_clash;
+pub mod subscription_gift;
 pub mod subscription_happ_quality;
 pub mod subscription_happ_text;
 pub mod subscription_hysteria2;
