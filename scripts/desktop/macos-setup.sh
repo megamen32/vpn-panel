@@ -93,7 +93,7 @@ case "$1" in
     bez_native_dns_trusted || { echo "bez: untrusted native proxy controller" >&2; exit 1; }
     exec "$support/runtime/bezvpn-dns" "$1" --owner-uid __BEZ_PROXY_UID__
     ;;
-  vpn-on|vpn-off)
+  vpn-on|vpn-off|vpn-pause)
     bez_native_dns_trusted || { echo "bez: untrusted native VPN controller" >&2; exit 1; }
     exec "$support/runtime/bezvpn-dns" "$1" --owner-uid __BEZ_PROXY_UID__
     ;;
@@ -375,20 +375,8 @@ else
   echo "bez-hosts: warning: chatgpt.com resolved to '$resolved' (DNS cache may lag)" >&2
 fi
 BEZ_MANAGED_HOSTS
-cat > "$stage/tun-template.json" <<'BEZ_TUN_CONFIG'
-{
-  "log": {"level": "warn", "timestamp": true},
-  "inbounds": [{"type":"tun","tag":"tun-in","mtu":1500,"address":["172.19.0.1/30"],"auto_route":true,"route_exclude_address":[],"strict_route":false,"stack":"system"}],
-  "outbounds": [{"type":"socks","tag":"bez-xray","server":"127.0.0.1","server_port":__SOCKS_PORT__},{"type":"direct","tag":"direct"}],
-  "route": {"rules":[
-    {"inbound":["tun-in"],"action":"sniff"},
-    {"process_name":["xray"],"outbound":"direct"},
-    {"ip_cidr":["127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","224.0.0.0/4","255.255.255.255/32","::1/128","fe80::/10","192.0.2.15/32","192.0.2.10/32","192.0.2.16/32"],"outbound":"direct"}
-  ],"final":"bez-xray","auto_detect_interface":true}
-}
-BEZ_TUN_CONFIG
-printf '%s ALL=(root) NOPASSWD: %s vpn-on, %s vpn-off, %s hosts-vpn2, %s hosts-vusa, %s hosts-fin, %s hosts-off, %s check\n' \
-  "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" > "$stage/sudoers"
+printf '%s ALL=(root) NOPASSWD: %s vpn-on, %s vpn-off, %s vpn-pause, %s hosts-vpn2, %s hosts-vusa, %s hosts-fin, %s hosts-off, %s check\n' \
+  "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" > "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s hosts-confirm-vpn2, %s hosts-confirm-vusa, %s hosts-confirm-fin\n' "$login" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s native-check, %s native-fd, %s renewal-check, %s renew, %s renewal-back, %s renewal-done\n' "$login" "$helper" "$helper" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 printf '%s ALL=(root) NOPASSWD: %s dns-voice\n' "$login" "$helper" >> "$stage/sudoers"
@@ -398,14 +386,6 @@ printf '%s ALL=(root) NOPASSWD: %s proxy-capabilities, %s proxy-on, %s proxy-off
 printf '%s ALL=(root) NOPASSWD: %s tailscale-smart-status, %s tailscale-smart-plan, %s tailscale-smart-apply, %s tailscale-smart-restore\n' "$login" "$helper" "$helper" "$helper" "$helper" >> "$stage/sudoers"
 /usr/sbin/visudo -cf "$stage/sudoers"
 
-# REMOVE_AFTER(2027-06-30): stage and validate the legacy full VPN engine for
-# rollback on Macs migrating from 1.5.x. Native Xray does not use this engine.
-version=1.13.14
-case "$(uname -m)" in
-  arm64) arch=arm64; expected=73e8967b0fc08e17bce4263ca56ebc394822401a16497a1c4e02316c888202ab ;;
-  x86_64) arch=amd64; expected=5245d645e847f90bb708da74bc020ae078c28489690756419685c04f56b4e3bb ;;
-  *) exit 2 ;;
-esac
 for dir in /Library "/Library/Application Support" "$helper_dir" "$support" /private /private/etc /private/etc/sudoers.d; do
   [[ ! -L "$dir" ]] || exit 1
   if [[ ! -d "$dir" ]]; then install -d -o root -g wheel -m 755 "$dir"; fi
@@ -421,23 +401,6 @@ for dir in "$support/proxy-state" "$support/proxy-state/$proxy_uid" "$support/ta
   [[ -d "$dir" && "$(stat -f '%u:%Lp' "$dir")" == "0:700" ]] ||
     { echo "bez: untrusted privileged proxy journal directory" >&2; exit 1; }
 done
-if [[ -x "$support/runtime/sing-box" ]]; then
-  bez_package_runtime_trusted "$support/runtime" || exit 1
-  [[ "$("$support/runtime/sing-box" version | awk 'NR == 1 { print }')" == "sing-box version $version" ]] || exit 1
-  cp "$support/runtime/sing-box" "$stage/sing-box"
-elif [[ "$(stat -f '%u:%Lp' "$support")" == "0:755" &&
-      -x "$support/sing-box" && ! -L "$support/sing-box" &&
-      "$(stat -f '%u:%Lp' "$support/sing-box")" == "0:755" &&
-      "$("$support/sing-box" version | awk 'NR == 1 { print }')" == "sing-box version $version" ]]; then
-  echo "bez: using the installed sing-box $version"
-else
-  asset="sing-box-$version-darwin-$arch"
-  curl -q -fsSL --connect-timeout 8 --max-time 90 "https://github.com/SagerNet/sing-box/releases/download/v$version/$asset.tar.gz" -o "$stage/sing-box.tgz"
-  actual="$(shasum -a 256 "$stage/sing-box.tgz" | awk '{print $1}')"
-  [[ "$actual" == "$expected" ]] || { echo "bez: sing-box SHA-256 verification failed" >&2; exit 1; }
-  tar -xOzf "$stage/sing-box.tgz" "$asset/sing-box" > "$stage/sing-box"
-  [[ -s "$stage/sing-box" ]]
-fi
 install_root() {
   local mode="$1" source="$2" target="$3" temporary
   [[ ! -L "$target" && ( ! -e "$target" || -f "$target" ) ]] ||
@@ -458,9 +421,7 @@ install_root() {
     return 1
   fi
 }
-if [[ -f "$stage/sing-box" ]]; then install_root 0755 "$stage/sing-box" "$support/sing-box"; fi
 install_root 0700 "$stage/hosts" "$support/hosts"
-install_root 0644 "$stage/tun-template.json" "$support/tun-template.json"
 install_root 0644 "$stage/native-xray-policy.json" "$support/native-xray-policy.json"
 install_root 0644 "$stage/native-hosts-policy.json" "$support/native-hosts-policy.json"
 install_root 0755 "$stage/helper" "$helper"

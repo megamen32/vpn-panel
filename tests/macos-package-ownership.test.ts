@@ -17,3 +17,11 @@ test("the macOS package installs the payload as root with readable modes", async
   // Extended attributes would be archived as AppleDouble files.
   assert.match(source, /"\/usr\/bin\/xattr",\["-cr",payload\]/);
 });
+
+test("the native Mac installer and repair do not handle the legacy engine", async () => {
+  const builder = await readFile(buildScript, "utf8");
+  const setup = await readFile(new URL("../scripts/desktop/macos-setup.sh", import.meta.url), "utf8");
+  assert.match(builder, /macosPackagePostinstall\(\)/);
+  assert.doesNotMatch(builder, /download\(pins\.singbox,/);
+  assert.doesNotMatch(setup, /sing-box|singbox/i);
+});
