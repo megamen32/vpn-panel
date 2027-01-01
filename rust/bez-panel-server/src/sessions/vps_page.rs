@@ -18,6 +18,26 @@ fn vps_page_renderer_parity() {
         );
     }
 }
+#[test]
+fn sync_button_handles_rejected_requests_without_reloading() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!("vps_page/fixtures.json")).unwrap();
+    let handler = cases
+        .iter()
+        .find_map(|case| {
+            let html = render(&case["input"]);
+            let (_, after) =
+                html.split_once("onclick=\"postJson('/api/admin/vps/xray/sync-clients'")?;
+            Some(after.split('"').next().unwrap().to_owned())
+        })
+        .expect("rendered Sync clients button");
+    let (success, failure) = handler
+        .split_once(".catch(")
+        .expect("handle non-2xx rejection");
+    assert!(success.contains("location.reload()"));
+    assert!(failure.contains("alert('Error: '+e.message)"));
+    assert!(!failure.contains("location.reload()"));
+}
+
 use bez_panel_server::presentation::{admin_page, html_text as escape};
 
 fn string(v: &Value) -> &str {
@@ -342,7 +362,7 @@ fn xray_html(v: &Value, label: &str) -> String {
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         {toggle}
         <div style="width:1px;height:24px;background:var(--border);margin:0 4px"></div>
-        <button class="btn btn-secondary btn-sm" onclick="postJson('/api/admin/vps/xray/sync-clients'+vpsQ(),{{}}).then(r=>{{if(r.ok){{showToast('Xray membership synchronized')}}else{{alert('Error: '+(r.error||JSON.stringify(r)))}}}}).then(()=>setTimeout(()=>location.reload(),2000))">Sync clients</button>
+        <button class="btn btn-secondary btn-sm" onclick="postJson('/api/admin/vps/xray/sync-clients'+vpsQ(),{{}}).then(r=>{{if(!r.ok)throw new Error(r.error||'Xray membership sync failed');showToast('Xray membership synchronized');setTimeout(()=>location.reload(),2000)}}).catch(e=>alert('Error: '+e.message))">Sync clients</button>
         <button class="btn btn-primary btn-sm" data-node="{label}" onclick="deployServer(this)">Deploy All Endpoints</button>
         <button class="btn btn-secondary btn-sm" onclick="checkXrayUpdate()">Check update</button>
         <button class="btn btn-ghost btn-sm" onclick="loadXrayConfig()">Config</button>

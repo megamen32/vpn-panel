@@ -53,11 +53,19 @@ The parts of the client that only Android needs are
 
 ## Build on Linux x86_64
 
-You need JDK 17, Rust 1.82.0 with the target `aarch64-linux-android`, and the
-Android SDK with `platforms;android-35`, `build-tools;35.0.0` and
-`ndk;27.2.12479018`. The rest is downloaded and compared with `dependencies.sh`.
+You need JDK 17, Rust 1.82.0 with `aarch64-linux-android` for the phone or
+`x86_64-linux-android` for the x64 emulator, and the Android SDK with
+`platforms;android-35`, `build-tools;35.0.0` and `ndk;27.2.12479018`.
+The rest is downloaded and compared with `dependencies.sh`. Run from `mobile/`:
 
+    rustup target add --toolchain 1.82.0 aarch64-linux-android x86_64-linux-android
     ANDROID_HOME=/opt/android BEZ_RELEASE_VERSION=1.6.0 ./build.sh /tmp/out
+    ANDROID_HOME=/opt/android BEZ_RELEASE_VERSION=1.6.0 BEZ_MOBILE_ARCH=x64 ./build.sh /tmp/out
+
+The builds can share an output directory: these commands write
+`BezVPN-1.6.0-android-arm64.apk` and `BezVPN-1.6.0-android-x64.apk`, respectively.
+To keep two builds for the same architecture, use different versions or output
+directories (changing only `BEZ_VERSION_CODE` does not change the filename).
 
 | Variable | Meaning |
 | --- | --- |

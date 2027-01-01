@@ -78,14 +78,20 @@ The reconciler requires `xray api inbounduser` for readback, applies only the
 difference via `adu`/`rmu`, and never falls back to a restart on API failure.
 Revocation denies new VLESS sessions; Xray does not terminate streams that
 were already authenticated. API-managed clients need a unique nonempty
-email so Xray can remove them. Provision service accounts with emails distinct
-from panel logins. If a target has no HandlerService, omit `api` and use an
+email so Xray can remove them. Managed users use `bez-panel:<login>:<uuid>` so multiple
+clients of one account and case-equivalent logins do not collide. Reserve
+`bez-panel:` for the reconciler. The first sync replaces old login-only
+labels, so Xray's per-email statistics start under the new labels. If a target has no HandlerService, omit `api` and use an
 explicit restart command array (for example `["/usr/bin/systemctl", "restart",
 "xray.service"]`) that succeeds only on a successful restart. A failed
 restart is recorded for retry even if the config already matches.
 
 A changed file is validated then backed up to `<file>.clients.bak` (0600)
-before atomic replacement. If live apply fails, the validated file remains
+before atomic replacement. Panel config saves and the worker take the same
+`<file>.clients.lock` flock on the target. Other config writers must take
+that lock too or run separately, and must not remove the lock file. Run the
+worker and panel SSH save as the same target user to share the private lock.
+If live apply fails, the validated file remains
 the desired restart state and the next pass reads live state to retry.
 A fleet pass reports any failed targets and continues with the others.
 `bez-xray-sync` without `--apply` only reads the inventory and database;

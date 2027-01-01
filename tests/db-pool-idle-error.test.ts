@@ -37,7 +37,9 @@ async function stop(child: ChildProcess | undefined): Promise<void> {
   try { await ended; } finally { clearTimeout(timeout); }
 }
 
-test("panel pool survives a terminated idle PostgreSQL connection and serves the next query", { skip: !available, timeout: 60000 }, async () => {
+// The Rust-only public tree no longer ships the Node pool or its child fixture.
+const skip = !existsSync("src/db.ts") ? "Legacy Node panel is not in this checkout" : !available;
+test("panel pool survives a terminated idle PostgreSQL connection and serves the next query", { skip, timeout: 60000 }, async () => {
   // Never consumes DATABASE_URL or connects to the shared cluster.
   const root = join(process.cwd(), ".tmp");
   mkdirSync(root, { recursive: true });
