@@ -466,6 +466,94 @@ mod fair_speed_budget_tests {
     }
 
     #[test]
+    fn equivalent_groups_measure_once() {
+        use bez_core::control::{advance, initial, Event, Measured, MeasuredTogether};
+        use bez_core::route_choice::{measurement_batches, MeasurementScope};
+
+        let (template, samples) = scope("template");
+        let run = |copies, extra_country: bool| {
+            let groups = (0..copies)
+                .map(|index| GroupRound {
+                    group: format!("group-{index}"),
+                    ..template.clone()
+                })
+                .chain(extra_country.then(|| {
+                    let mut group = template.clone();
+                    group.group = "country".into();
+                    group.policy.country = Some(country::ExitCountry::parse("de").unwrap());
+                    group
+                }));
+            let batches = measurement_batches(groups.map(|round| MeasurementScope {
+                round,
+                allowed: &template.endpoints,
+                check_voice: false,
+            }));
+            let rounds = batches
+                .iter()
+                .map(|b| b.scope.round.clone())
+                .collect::<Vec<_>>();
+            let mut rows = rounds
+                .iter()
+                .map(|r| (r.group.clone(), samples.clone()))
+                .collect();
+            let mut calls = Vec::new();
+            measure_group_speeds(
+                &rounds,
+                &mut rows,
+                6,
+                |round, samples, budget| {
+                    measure_speeds_with(
+                        round,
+                        samples,
+                        When { turn: 0, now: NOW },
+                        budget,
+                        |_| true,
+                        |_| Ok(true),
+                        |endpoint| {
+                            calls.push((round.group.clone(), endpoint.to_owned()));
+                            Some(9.0)
+                        },
+                    )
+                },
+                NOW,
+            )
+            .unwrap();
+            let step = advance(
+                &initial(),
+                &Event::MeasuredTogether {
+                    at_ms: NOW,
+                    groups: batches
+                        .into_iter()
+                        .map(|batch| MeasuredTogether {
+                            measured: Measured {
+                                samples: rows.remove(&batch.scope.round.group).unwrap(),
+                                round: batch.scope.round,
+                            },
+                            aliases: batch.aliases,
+                        })
+                        .collect(),
+                },
+            )
+            .unwrap();
+            (calls, step.decisions)
+        };
+
+        let (one, _) = run(1, false);
+        assert_eq!(one.len(), 2);
+        let (hundred, decisions) = run(100, false);
+        assert_eq!(hundred, one);
+        assert_eq!(decisions.len(), 100);
+        assert!(decisions.values().all(|d| d == &decisions["group-0"]));
+        let (mixed, decisions) = run(100, true);
+        assert_eq!(mixed.len(), 2 * one.len());
+        assert_eq!(
+            mixed.iter().filter(|(group, _)| group == "country").count(),
+            one.len()
+        );
+        assert_eq!(decisions.len(), 101);
+    }
+
+    #[test]
     fn direct_recovery_rechecks_pending_speed_within_budget() {
         let (mut group, mut rows) = scope("main");
         group.pending_candidate = Some("alternative".into());
