@@ -471,6 +471,22 @@
     #site-diagnosis .site-fine { margin-top:8px; color:var(--muted); font-size:13px; }
     #site-diagnosis .site-problem { margin-top:12px; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
     #site-diagnosis .site-problem strong { display:block; font-size:14px; color:#e8c07a; }
+    .site-way { margin:12px 0 0; padding:14px 12px; border:1px solid var(--line); border-radius:12px; }
+    .site-way-track { display:grid; grid-template-columns: minmax(0,4.5rem) minmax(0,1fr) minmax(0,4.5rem); align-items:center; text-align:center; }
+    .site-way-track.via { grid-template-columns:minmax(0,4.5rem) minmax(0,var(--first,1fr)) minmax(0,max-content) minmax(0,var(--second,1fr)) minmax(0,4.5rem); }
+    .site-way-end,.site-way-server { font-size:13px; font-weight:600; overflow-wrap:anywhere; }
+    .site-way-server { padding:5px 8px; max-width:9rem; border:1px solid var(--line); border-radius:8px; }
+    .site-way-leg { display:flex; align-items:center; justify-content:center; gap:4px; font-size:12px; white-space:nowrap; color:var(--muted); }
+    .site-way-leg::before,.site-way-leg::after { content:""; flex:1; height:1px; background:var(--line); }
+    .site-way-total { margin:8px 0 0; text-align:center; font-size:13px; }
+    .site-way-note { margin:6px 0 0; text-align:center; color:var(--muted); font-size:12px; }
+    @media (max-width:560px) {
+      .site-way-track { grid-template-columns:2rem minmax(0,1fr) 2rem; }
+      .site-way-track.via { grid-template-columns:2rem minmax(0,var(--first,1fr)) minmax(0,5rem) minmax(0,var(--second,1fr)) 2rem; }
+      .site-way-leg { flex-direction:column; white-space:normal; }
+      .site-way-leg::before { flex:none; width:100%; }
+      .site-way-leg::after { display:none; }
+    }
     #site-diagnosis dl { display:grid; grid-template-columns:minmax(0,160px) minmax(0,1fr); gap:6px 14px; margin:14px 0; font-size:13px; line-height:1.5; }
     #site-diagnosis dt { color:var(--muted); }
     #site-diagnosis dd { margin:0; overflow-wrap:anywhere; }
@@ -3327,9 +3343,46 @@ const siteDiagnosis=document.getElementById("site-diagnosis"), siteWhy=document.
 function hideDiagnosis(){siteDiagnosis.hidden=true;siteDiagnosis.replaceChildren();siteWhy.disabled=false;}
 function siteNode(tag,text,className){const node=document.createElement(tag);node.textContent=text;if(className)node.className=className;return node;}
 function siteSpeed(value){return value==null?"—":value.toFixed(value<10?1:0).replace(".",",")+" Мбит/с";}
+// Move toward the shorter leg, by at most 15% of the space shared by the legs.
+function siteWayShare(connect, remaining){
+  if(connect==null||remaining==null||connect+remaining===0)return 50;
+  return Math.max(35,Math.min(65,100*connect/(connect+remaining)));
+}
+function siteWayPicture(picture,host){
+  const figure=siteNode("figure","","site-way"),server=picture.server;
+  const track=siteNode("div","",server?"site-way-track via":"site-way-track");
+  const timing=ms=>ms==null?"":ms+" мс";
+  const leg=text=>siteNode("span",text,"site-way-leg");
+  track.append(siteNode("span","Вы","site-way-end"));
+  if(server){
+    const share=siteWayShare(server.connectMs,server.approximateRemainingMs);
+    track.style.setProperty("--first",share+"fr");
+    track.style.setProperty("--second",(100-share)+"fr");
+    track.append(leg(timing(server.connectMs)),siteNode("span",server.label,"site-way-server"),
+      leg(server.approximateRemainingMs==null?"":"около "+timing(server.approximateRemainingMs)));
+  }else{
+    track.append(leg(timing(picture.firstByteMs)));
+  }
+  track.append(siteNode("span","сайт","site-way-end"));
+  track.lastChild.title=host;
+  figure.append(track);
+  const speed=picture.downloadMbps==null?"":new Intl.NumberFormat("ru-RU",{maximumSignificantDigits:3})
+    .format(picture.downloadMbps)+" Мбит/с";
+  const totals=[timing(picture.firstByteMs),speed].filter(Boolean);
+  if(totals.length)figure.append(siteNode("figcaption","Весь путь: "+totals.join(" · "),"site-way-total"));
+  const notes=[
+    server?.connectMs!=null?"До сервера — отдельное TCP-подключение.":"",
+    picture.firstByteMs!=null?"Весь путь — до первого байта ответа.":"",
+    server?.approximateRemainingMs!=null?"Вторая часть — разница этих замеров.":"",
+    speed?"Скорость — по загрузке ответа сайта.":""
+  ].filter(Boolean);
+  if(notes.length)figure.append(siteNode("p",notes.join(" "),"site-way-note"));
+  return figure;
+}
 // All sentences come from the client, so every device tells the same story.
 function diagnosisNodes(found){
   const nodes=[siteNode("h3",found.title)];
+  if(found.routePicture)nodes.push(siteWayPicture(found.routePicture,found.host));
   if(!found.problems.length)nodes.push(siteNode("p","Проблем не видно.","site-fine"));
   for(const problem of found.problems){
     const box=siteNode("div","","site-problem");
@@ -3381,6 +3434,7 @@ async function querySite(action){
  siteActions.hidden=true;hideDiagnosis();
  showSiteAnswer("",siteSaving?"Применяем правило…":"Проверяем правила…");
  try{const r=await request("/api/site-rule",{address,action});if(epoch!==siteEpoch)return;showSite(r);
+ if(action==="check")void explainSite();
  if(siteSaving&&document.getElementById("site-saved").open)await loadSiteList();
  }catch(e){if(epoch===siteEpoch){
   // A refused change leaves the old rule in force: keep the answer and its buttons.

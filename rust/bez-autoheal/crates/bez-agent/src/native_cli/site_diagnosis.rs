@@ -110,7 +110,7 @@ fn open(host: &str, proxy: SocketAddr) -> Option<Opened> {
             "--output",
             "/dev/null",
             "--write-out",
-            "%{http_code} %{time_starttransfer}",
+            "%{http_code} %{time_starttransfer} %{size_download} %{speed_download}",
             &format!("https://{host}/"),
         ],
         None,
@@ -122,15 +122,76 @@ fn open(host: &str, proxy: SocketAddr) -> Option<Opened> {
 fn opened(exit: i32, written: &str) -> Opened {
     let mut words = written.split_whitespace();
     let code = words.next().and_then(|word| word.parse().ok());
-    let seconds = words.next().and_then(|word| word.parse::<f64>().ok());
+    let positive = |word: &str| {
+        word.parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && *value > 0.0)
+    };
+    let seconds = words.next().and_then(positive);
+    let bytes = words.next().and_then(positive);
+    let bytes_per_second = words.next().and_then(positive);
     Opened {
         code: code.filter(|code| *code != 0),
         exit,
-        first_byte_ms: seconds
-            .filter(|value| *value > 0.0)
-            .map(|value| (value * 1000.0).round() as u64),
+        first_byte_ms: seconds.map(|value| (value * 1000.0).round() as u64),
+        download_mbps: bytes_per_second
+            .filter(|_| exit == 0 && bytes.is_some())
+            .map(|value| value * 8.0 / 1_000_000.0),
     }
 }
+/// Only measure an unambiguous single TCP entry. A TCP socket to a QUIC
+/// server (or to one of several configured entry addresses) proves nothing.
+fn tcp_entry(outbound: &Value) -> Option<(&str, u16)> {
+    let protocol = outbound["protocol"].as_str()?;
+    let stream = &outbound["streamSettings"];
+    if !matches!(
+        stream["network"].as_str().unwrap_or("tcp"),
+        "tcp" | "raw" | "ws" | "grpc" | "httpupgrade" | "xhttp" | "splithttp"
+    ) || stream["tlsSettings"]["alpn"]
+        .as_array()
+        .is_some_and(|alpn| alpn.iter().any(|name| name == "h3"))
+        || !outbound["proxySettings"].is_null()
+        || !stream["sockopt"]["dialerProxy"].is_null()
+        || !stream["xhttpSettings"]["downloadSettings"].is_null()
+        || !stream["splithttpSettings"]["downloadSettings"].is_null()
+    {
+        return None;
+    }
+    let key = match protocol {
+        "vless" | "vmess" => "vnext",
+        "trojan" | "shadowsocks" => "servers",
+        _ => return None,
+    };
+    let [entry] = outbound["settings"][key].as_array()?.as_slice() else {
+        return None;
+    };
+    let address = entry["address"].as_str()?;
+    let port = u16::try_from(entry["port"].as_u64()?).ok()?;
+    (!address.is_empty() && port != 0).then_some((address, port))
+}
+
+fn connect_ms((host, port): (&str, u16)) -> Option<u64> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let elapsed = runtime.block_on(async {
+        // Resolve first; time only the TCP connection to the resolved entry.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let addr = tokio::net::lookup_host((host, port)).await.ok()?.next()?;
+            let start = Instant::now();
+            let _stream = tokio::net::TcpStream::connect(addr).await.ok()?;
+            Some(start.elapsed().as_millis() as u64)
+        })
+        .await
+        .ok()
+        .flatten()
+    });
+    // Do not wait for an OS DNS lookup that outlives the async timeout.
+    runtime.shutdown_background();
+    elapsed
+}
+
 /// A server too slow to finish the test within its time has a speed all the
 /// same: what did arrive, divided by the time it took.
 fn speed_of(measured: &Value) -> Option<f64> {
@@ -254,15 +315,33 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
             .map(|exit| exit.country)
     };
     let through_vpn = facts.active.is_some();
+    let outbound = config["outbounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| facts.active.as_deref().is_some_and(|id| row["tag"] == id));
+    facts.server_protocol = outbound
+        .and_then(|row| row["protocol"].as_str())
+        .map(str::to_uppercase);
+    let entry = outbound.filter(|_| !facts.router.leads).and_then(tcp_entry);
     std::thread::scope(|scope| {
         let site = scope.spawn(|| open(host.as_str(), common));
+        let connect = scope.spawn(|| connect_ms(entry?));
         let inside = scope.spawn(|| through_vpn.then(|| country(common, host.as_str()))?);
         let outside = scope.spawn(|| country(own?, "1.1.1.1"));
         facts.opened = site.join().ok().flatten();
+        facts.server_connect_ms = connect.join().ok().flatten();
         facts.seen_by_site = inside.join().ok().flatten();
         facts.seen_outside = outside.join().ok().flatten();
     });
-    // Alone and last: a download would slow the answers above down.
+    // Do not attribute the split to this entry if the engine switched routes.
+    if entry.is_some()
+        && by_groups
+        && autoheal::selected_route(root, target).ok().flatten() != facts.active
+    {
+        facts.server_connect_ms = None;
+    }
+    // Alone and last: a benchmark download would slow the answers above down.
     facts.speed_mbps = facts
         .active
         .as_deref()
@@ -406,15 +485,41 @@ mod tests {
     }
 
     #[test]
+    fn only_a_single_unchained_tcp_entry_is_measurable() {
+        let endpoint = json!({
+            "protocol":"vless", "settings":{"vnext":[{"address":"example.org","port":443}]},
+            "streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"alpn":["h2"]}}
+        });
+        assert_eq!(tcp_entry(&endpoint), Some(("example.org", 443)));
+        let mut quic = endpoint.clone();
+        quic["streamSettings"]["tlsSettings"]["alpn"] = json!(["h3"]);
+        assert_eq!(tcp_entry(&quic), None);
+        let mut chained = endpoint.clone();
+        chained["streamSettings"]["sockopt"]["dialerProxy"] = json!("upstream");
+        assert_eq!(tcp_entry(&chained), None);
+        let mut multiple = endpoint;
+        multiple["settings"]["vnext"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"address":"example.net","port":443}));
+        assert_eq!(tcp_entry(&multiple), None);
+    }
+
+    #[test]
     fn a_reply_that_never_came_has_no_code() {
         assert_eq!(
             opened(28, "000 0.000000"),
             Opened {
                 code: None,
                 exit: 28,
-                first_byte_ms: None
+                first_byte_ms: None,
+                download_mbps: None,
             }
         );
-        assert_eq!(opened(0, "200 0.4804").first_byte_ms, Some(480));
+        let reply = opened(0, "200 0.4804 987654 1412500");
+        assert_eq!(reply.first_byte_ms, Some(480));
+        assert_eq!(reply.download_mbps, Some(11.3));
+        assert_eq!(opened(0, "204 0.4804 0 0").download_mbps, None);
+        assert_eq!(opened(28, "200 0.4804 123 456").download_mbps, None);
     }
 }
