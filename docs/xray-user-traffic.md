@@ -117,16 +117,12 @@ BEZ_TRAFFIC_TEST_DATABASE_URL='postgresql://fixture@localhost/fixture' \
 
 ## Read-only audit and coordinator rollout
 
-No production configuration, process, or subscription was changed. Two
-existing exits already serve StatsService on loopback with level-0 counters;
-live RPCs returned user counters. The remaining audited exit, the native
-relay, and both Xray processes on the containerized relay host had no stats
-or StatsService. The inspected provisioned users already had emails matching
-their panel logins at level 0 at the time of the audit. After membership
-reconciliation, verify expected `login#key_id` identities as well. Runtime relay outbound credentials were
-compared with the exit inbound credentials and the panel client inventory.
-Keep the actual per-process inventory, transport aliases, and account IDs
-in protected operations config, not the public PR.
+This is a generic rollout checklist, not a record of any production audit.
+Keep deployment findings, per-process inventories, transport aliases, and
+account IDs in the operator's private rollout notes and protected config.
+Before enrollment, verify the expected `login#key_id` identities after
+membership reconciliation and compare runtime relay outbound credentials
+with the receiving exit credentials and panel client inventory.
 
 1. Deploy the panel schema. PR 60 owns membership; collection shares its email
    formatter and does not change membership reconciliation or HandlerService updates. Do not have a sync/deploy writer
