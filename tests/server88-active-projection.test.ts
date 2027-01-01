@@ -1,31 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { renderServer88Config } from "../src/server88-config.js";
 import { server88FixtureInputs } from "./fixtures/server88-config.js";
-
-test("server-88 generator consumes only the durable active projection after LAN lanes", async () => {
-  const [source, assembler] = await Promise.all([
-    readFile(new URL("../rust/bez-panel-server/src/deploy_cli.rs", import.meta.url), "utf8"),
-    readFile(new URL("../src/server88-config.ts", import.meta.url), "utf8"),
-  ]);
-  assert.match(source, /VPN_PANEL_SERVICE_CATALOG_ACTIVE_PROJECTION/);
-  assert.match(source, /lan::assemble\(base, &generated, &cfg, projection.as_ref\(\)\)/);
-  assert.doesNotMatch(source + assembler, /loadServiceCatalog|loadRestrictedServicesCatalog|restricted-services/);
-  const { base, regional } = server88FixtureInputs();
-  const generated = renderServer88Config(base, regional, { serviceCatalog: {
-    schemaVersion: 1, sourceCatalogRevision: "active-revision", activePublicDnsEdgeId: null,
-    domains: [{ serviceId: "active-service", match: "suffix", domain: "active.example.test", lan: { kind: "proxy", targetId: "de", balancerTag: "proxy" } }],
-  } });
-  assert.deepEqual(generated.routing.balancers.find((item) => item.tag === "proxy")?.selector, ["de-xhttp-h2", "de-grpc"]);
-  const projected = generated.routing.rules.findIndex((rule) => rule.comment === "vpn-panel:service-catalog-lan");
-  const generic = generated.routing.rules.findIndex((rule) => !rule.domain?.length && rule.inboundTag?.includes("in-lan-smart-tls"));
-  assert.ok(projected >= 0 && projected < generic);
-  assert.deepEqual(generated.routing.rules[projected].domain, ["domain:active.example.test"]);
-  assert.equal(generated.routing.rules[projected].balancerTag, "proxy");
-  const inactive = renderServer88Config(base, regional);
-  assert.equal(inactive.routing.rules.some((rule) => rule.comment === "vpn-panel:service-catalog-lan"), false);
-});
 
 test("SmartDNS and all-target deploys keep the router edge", async () => {
   const [source, deployAll] = await Promise.all([

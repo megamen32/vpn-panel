@@ -207,3 +207,5 @@ pub fn router(asset_root: PathBuf, public_base_url: &str) -> Result<Router, Inva
 }
 
 pub mod relay_policy;
+#[cfg(all(unix, feature = "subscription-pg-sqlx"))]
+pub mod xray_sync;

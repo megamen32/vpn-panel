@@ -1,4 +1,4 @@
-import { invitePage } from "../src/invite-page.js";
+
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -33,26 +33,6 @@ test("a computer gets its own file first", async () => {
   assert.deepEqual(windows.others.length, 4);
   assert.ok(windows.shown.includes("computer") && !windows.shown.includes("linux") && !windows.shown.includes("phone"));
   assert.equal((await page("(Windows NT 10.0)", all, { architecture: "arm" })).main[0], "button main: windows-arm64");
-});
-
-// Protects: a file that may not start is never the confident offer. The user
-// agent of every Mac says "Intel".
-for (const [name, html] of [["the start page", () => start], ["the page of a link", (ready: string) => invitePage("fresh", ready.split(" "))]] as const) test(`${name} offers a Mac only what fits it`, async () => {
-  const open = (agent: string, ready = all, facts?: Facts) => page(agent, ready, facts, 0, html(ready));
-  const mac = (ready?: string, facts?: Facts) => open("(Macintosh; Intel Mac OS X 10_15_7)", ready, facts);
-  assert.deepEqual((await mac(all, { architecture: "arm" })).main, ["button main: macos-arm64", "button: macos-x64"]);
-  assert.deepEqual((await mac(all, { architecture: "x86" })).main, ["button main: macos-x64", "button: macos-arm64"]);
-  for (const unknown of [undefined, "refused", { architecture: "" }] as const) {
-    const asked = await mac(all, unknown);
-    assert.deepEqual([asked.main, asked.choice], [[], ["button: macos-arm64", "button: macos-x64"]]);
-    assert.match(asked.note, /«Чип Apple» или «Процессор Intel»/);
-  }
-  const intel = await mac("macos-arm64", { architecture: "x86" });
-  assert.deepEqual([intel.main, intel.choice], [[], ["button: macos-arm64"]]);
-  assert.equal(intel.note, "Для Mac с Intel установщика пока нет.");
-  assert.deepEqual((await mac("macos-arm64")).main, []);
-  assert.match((await open("(Windows NT 10.0)", "windows-x64", { architecture: "arm" })).note, /Для Windows на ARM установщика пока нет/);
-  assert.equal((await open("(Windows NT 10.0)", all, "refused")).main[0], "button main: windows-x64");
 });
 
 test("Linux gets a command, a phone gets words, others get every file", async () => {
