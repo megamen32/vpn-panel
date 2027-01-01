@@ -1,6 +1,7 @@
 name: rust-autoheal
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -27,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: bez-rust-autoheal-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -36,7 +37,7 @@ env:
 
 jobs:
   check:
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || vars.INTEGRATION_CI == 'off') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -90,7 +91,7 @@ jobs:
   # The panel links the client's crates, so a new crate there can leave this
   # lock file behind. Its pages are asked over HTTP with a temporary database.
   panel:
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || vars.INTEGRATION_CI == 'off') }}
     # The system of the server that runs it: a program built on a newer one
     # asks for a newer C library and does not start there.
     runs-on: ubuntu-22.04

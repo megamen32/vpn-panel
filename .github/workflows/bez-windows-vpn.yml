@@ -1,6 +1,7 @@
 name: Bez full VPN on Windows
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths:

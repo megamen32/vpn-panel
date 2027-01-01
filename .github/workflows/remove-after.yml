@@ -4,6 +4,7 @@ name: Remove after
 # after the date this turns red: on every pull request, and once a week on main,
 # so that a quiet month does not hide it. See AGENTS.md.
 on:
+  workflow_call:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, closed]
@@ -15,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: remove-after-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -1,6 +1,7 @@
 name: Bez native macOS
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -105,7 +106,7 @@ jobs:
 
   # A computer of its own: the check starts from a Mac without BezVPN.
   update:
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || vars.INTEGRATION_CI == 'off') }}
     name: update from ${{ matrix.from }} on ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
