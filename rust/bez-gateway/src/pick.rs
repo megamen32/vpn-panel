@@ -4,6 +4,7 @@
 //! that answers every other time passes both, and a slow but even one wins the
 //! second. Here losses decide first, then the time, and a good server is kept:
 //! sites see a steady address.
+use crate::gain::{time_worth_moving, ANSWER_NOISE_MS, KEPT_ADDRESS_GAIN};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -18,8 +19,6 @@ pub struct Health {
 const ORDINARY_LOSS: u64 = 15;
 /// How many percent fewer losses are worth a new address.
 const LOSS_GAIN: u64 = 10;
-/// The same threshold that the clients have for a kept address.
-const TIMES_FASTER: u64 = 3;
 /// Fewer probes than this say nothing.
 const ENOUGH: u64 = 3;
 
@@ -68,7 +67,12 @@ pub fn pick<'a>(
         known(tag).is_none_or(|old| {
             old.lost < old.probes
                 && old.loss() < new.loss() + LOSS_GAIN
-                && old.average_ms < new.average_ms.max(1) * TIMES_FASTER
+                && !time_worth_moving(
+                    old.average_ms as f64,
+                    new.average_ms.max(1) as f64,
+                    ANSWER_NOISE_MS,
+                    Some(KEPT_ADDRESS_GAIN),
+                )
         })
     });
     (!stays && current != Some(best)).then_some(best)

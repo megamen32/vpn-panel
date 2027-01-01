@@ -22,6 +22,8 @@ impl Home {
 pub struct Settings {
     /// `https://panel/sub/TOKEN` without the format at the end.
     pub subscription: String,
+    #[serde(default)]
+    pub dns_answer: Option<Ipv4Addr>,
     #[serde(default = "resolvers")]
     pub resolvers: Vec<Ipv4Addr>,
     #[serde(default = "servers")]
@@ -165,7 +167,10 @@ fn get(url: &str, host: &str, port: &str, address: Option<Ipv4Addr>) -> Result<V
     if output.status.success() {
         Ok(output.stdout)
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        Err(format!(
+            "subscription download failed (curl {})",
+            output.status
+        ))
     }
 }
 
