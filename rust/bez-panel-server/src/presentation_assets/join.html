@@ -49,6 +49,11 @@ img{display:block;width:180px;height:180px;background:#fff;border-radius:10px;pa
 </section>
 <section id="phone" hidden>
 <h2>Телефон</h2>
+<div id="android" hidden>
+<p>Если BezVPN уже установлен, откройте приглашение в нём и подтвердите вход. Если браузер не открывает приложение, скопируйте адрес этой страницы в «Подписки» в BezVPN.</p>
+<a class="button main" id="open-android">Открыть в BezVPN</a>
+<p class="muted">V2Box и Happ получают только серверы, без настроек приглашения.</p>
+</div>
 <ol>
 <li>Поставьте из магазина приложений V2Box или Happ.</li>
 <li>Вернитесь сюда и нажмите кнопку.</li>
@@ -107,6 +112,10 @@ __CHOOSE__  function computer(architecture) {
   }
   if (phone) {
     show("phone");
+    if (/Android/.test(agent)) {
+      byId("open-android").href = "intent://join?link=" + encodeURIComponent(here) + "#Intent;scheme=bezvpn;package=com.bezrabotnyi.mobile;end";
+      show("android");
+    }
   } else {
     if (system === "windows" || system === "macos") withProcessor(computer);
     if (system === "linux" || system === "other") { byId("linux-command").textContent = "curl -fsSL " + here + "/linux | sh"; show("linux"); }

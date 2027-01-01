@@ -1,6 +1,17 @@
 //! One change of the client at a time, also between its programs.
 use super::*;
 
+#[derive(Debug)]
+pub(crate) struct RuntimeBusy;
+
+impl std::fmt::Display for RuntimeBusy {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("another BezVPN operation owns the runtime lock")
+    }
+}
+
+impl std::error::Error for RuntimeBusy {}
+
 pub(crate) struct RuntimeLock {
     pub(super) _file: File,
 }
@@ -11,9 +22,7 @@ impl RuntimeLock {
     pub(super) fn try_acquire(root: &Path) -> Result<Option<Self>> {
         match Self::acquire_with_timeout(root, Duration::ZERO) {
             Ok(lock) => Ok(Some(lock)),
-            Err(error) if error.to_string() == "another BezVPN operation owns the runtime lock" => {
-                Ok(None)
-            }
+            Err(error) if error.is::<RuntimeBusy>() => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -72,6 +81,9 @@ impl RuntimeLock {
                     {
                         std::thread::sleep(Duration::from_millis(30))
                     }
+                    Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => {
+                        return Err(RuntimeBusy.into())
+                    }
                     Err(error) => return Err(format!("BezVPN runtime lock: {error}").into()),
                 }
             }
@@ -102,8 +114,14 @@ impl RuntimeLock {
                 if unsafe { flock(file.as_raw_fd(), 2 | 4) } == 0 {
                     break;
                 }
+                let error = std::io::Error::last_os_error();
+                match error.kind() {
+                    std::io::ErrorKind::Interrupted => continue,
+                    std::io::ErrorKind::WouldBlock => {}
+                    _ => return Err(error.into()),
+                }
                 if Instant::now() >= deadline {
-                    return Err("another BezVPN operation owns the runtime lock".into());
+                    return Err(RuntimeBusy.into());
                 }
                 std::thread::sleep(Duration::from_millis(30));
             }

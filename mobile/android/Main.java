@@ -18,6 +18,8 @@ public final class Main extends Activity {
     private String saving;
     /** The site where the person signs in now. It sends them back to the page. */
     private String signIn;
+    /** Kept until the local page loads, including while the client is starting. */
+    private String pendingInvitation;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -36,7 +38,24 @@ public final class Main extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && saved == null)
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFY);
         page.addJavascriptInterface(new Files(), "BezApplication");
+        pendingInvitation = invitation(getIntent());
         open();
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String link = invitation(intent);
+        if (link != null) {
+            pendingInvitation = link;
+            open();
+        }
+    }
+    private static String invitation(Intent intent) {
+        Uri address = intent.getData();
+        if (!Intent.ACTION_VIEW.equals(intent.getAction()) || address == null
+                || !"bezvpn".equals(address.getScheme()) || !"join".equals(address.getEncodedAuthority())
+                || !(address.getPath() == null || address.getPath().isEmpty()) || address.getFragment() != null) return null;
+        String link = address.getQueryParameter("link");
+        return link == null || link.isEmpty() || link.length() > 2048 ? null : link;
     }
     /** Since Android 15 a window lies under the clock, the buttons and the keyboard. */
     private void keepClear(WindowInsets insets) {
@@ -168,7 +187,17 @@ public final class Main extends Activity {
             view.postDelayed(Main.this::open, 300);
         }
         @Override public void onPageFinished(WebView view, String address) {
-            if (address.startsWith(Client.ADDRESS)) view.clearHistory();
+            if (!own(address) || !own(view.getUrl())) return;
+            view.clearHistory();
+            String link = pendingInvitation;
+            if (link == null) return;
+            // Deliver only to the initialized local page, never to the site
+            // itself. Retain the link if the first page failed during startup.
+            view.evaluateJavascript("location.origin === '" + Client.ADDRESS
+                + "' && typeof androidInvitation === 'function' && androidInvitation("
+                + org.json.JSONObject.quote(link) + ")", accepted -> {
+                    if ("true".equals(accepted) && link == pendingInvitation) pendingInvitation = null;
+                });
         }
     }
     private final class Dialogs extends WebChromeClient {

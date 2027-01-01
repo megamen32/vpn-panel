@@ -53,11 +53,14 @@ The parts of the client that only Android needs are
 
 ## Build on Linux x86_64
 
-You need JDK 17, Rust 1.82.0 with the target `aarch64-linux-android`, and the
-Android SDK with `platforms;android-35`, `build-tools;35.0.0` and
-`ndk;27.2.12479018`. The rest is downloaded and compared with `dependencies.sh`.
+You need JDK 17, Rust 1.82.0 with the targets `aarch64-linux-android`
+(phone) and `x86_64-linux-android` (x64 emulator), and the Android SDK with
+`platforms;android-35`, `build-tools;35.0.0` and `ndk;27.2.12479018`.
+Install only the target for the architecture you build. The rest is downloaded
+and compared with `dependencies.sh`.
 
     ANDROID_HOME=/opt/android BEZ_RELEASE_VERSION=1.6.0 ./build.sh /tmp/out
+    ANDROID_HOME=/opt/android BEZ_MOBILE_ARCH=x64 BEZ_RELEASE_VERSION=1.6.0 ./build.sh /tmp/out
 
 | Variable | Meaning |
 | --- | --- |
@@ -88,6 +91,13 @@ people.
 
 Use an isolated emulator, the `x64` build and the default **test** signing key.
 Build two APKs with increasing `BEZ_RELEASE_VERSION` (or `BEZ_VERSION_CODE`).
+The output name contains the release version and architecture. If changing
+only `BEZ_VERSION_CODE`, use separate output directories so the second build
+does not overwrite the first:
+
+    ANDROID_HOME=/opt/android BEZ_MOBILE_ARCH=x64 BEZ_RELEASE_VERSION=1.6.0 BEZ_VERSION_CODE=1060000 ./build.sh /tmp/bez-old
+    ANDROID_HOME=/opt/android BEZ_MOBILE_ARCH=x64 BEZ_RELEASE_VERSION=1.6.0 BEZ_VERSION_CODE=1060001 ./build.sh /tmp/bez-new
+
 Install the lower version, import an emulator test subscription, change a
 setting and connect the VPN. To confirm that the HTTPS probe did not go
 direct, use Full routing and check the test exit's access log for the probe
