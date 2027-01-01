@@ -18,7 +18,7 @@ use tokio::{io::AsyncWriteExt, process::Command};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fleet {
-    targets: BTreeMap<String, Target>,
+    targets: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -87,31 +87,43 @@ pub fn configured() -> bool {
     env::var_os("VPN_PANEL_XRAY_SYNC_CONFIG").is_some()
 }
 
+fn selected_targets(bytes: &[u8], only: Option<&str>) -> Result<Vec<(String, Target)>> {
+    let fleet: Fleet = serde_json::from_slice(bytes).map_err(|_| "invalid Xray sync inventory")?;
+    if fleet.targets.is_empty() || only.is_some_and(|id| !fleet.targets.contains_key(id)) {
+        return Err("Xray sync target not configured");
+    }
+    fleet
+        .targets
+        .into_iter()
+        .filter(|(id, _)| only.is_none_or(|selected| selected == id))
+        .map(|(id, raw)| {
+            let target: Target =
+                serde_json::from_value(raw).map_err(|_| "invalid Xray sync target")?;
+            if target.inbounds.is_empty()
+                || target.inbounds.iter().any(|(tag, rule)| {
+                    tag.is_empty() || rule.endpoints.is_empty() || rule.endpoints.contains("")
+                })
+                || !target.config.path.is_absolute()
+                || !target.config.xray.is_absolute()
+                || target
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.host.is_empty() || !r.worker.starts_with('/'))
+            {
+                return Err("invalid Xray sync target");
+            }
+            Ok((id, target))
+        })
+        .collect()
+}
+
 pub async fn reconcile(db: &PgPool, only: Option<&str>, apply: bool) -> Result<()> {
     let path =
         env::var_os("VPN_PANEL_XRAY_SYNC_CONFIG").ok_or("Xray sync inventory not configured")?;
     let bytes = tokio::fs::read(path)
         .await
         .map_err(|_| "cannot read Xray sync inventory")?;
-    let fleet: Fleet = serde_json::from_slice(&bytes).map_err(|_| "invalid Xray sync inventory")?;
-    if fleet.targets.is_empty() || only.is_some_and(|id| !fleet.targets.contains_key(id)) {
-        return Err("Xray sync target not configured");
-    }
-    for target in fleet.targets.values() {
-        if target.inbounds.is_empty()
-            || target.inbounds.iter().any(|(tag, rule)| {
-                tag.is_empty() || rule.endpoints.is_empty() || rule.endpoints.contains("")
-            })
-            || !target.config.path.is_absolute()
-            || !target.config.xray.is_absolute()
-            || target
-                .remote
-                .as_ref()
-                .is_some_and(|r| r.host.is_empty() || !r.worker.starts_with('/'))
-        {
-            return Err("invalid Xray sync target");
-        }
-    }
+    let targets = selected_targets(&bytes, only)?;
 
     // One writer per fleet, including HTTP syncs. Read after acquiring the
     // lock so a delayed invocation never overwrites a newer membership snapshot.
@@ -131,10 +143,7 @@ pub async fn reconcile(db: &PgPool, only: Option<&str>, apply: bool) -> Result<(
     let snapshot = snapshot(&mut tx).await?;
 
     let mut failed = false;
-    for (index, (id, target)) in fleet.targets.into_iter().enumerate() {
-        if only.is_some_and(|only| only != id) {
-            continue;
-        }
+    for (index, (_id, target)) in targets.into_iter().enumerate() {
         let want = plan::desired(&target.inbounds, &snapshot)?;
         if !apply {
             println!(
@@ -232,5 +241,32 @@ async fn execute(remote: Option<Remote>, job: Job) -> Result<&'static str> {
         b"updated\n" => Ok("updated"),
         b"unchanged\n" => Ok("unchanged"),
         _ => Err("missing remote Xray worker receipt"),
+    }
+}
+
+#[cfg(test)]
+mod selected_target_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn selected_target_ignores_invalid_unselected_inventory_entries() {
+        let good = json!({
+            "config": {"path": "/tmp/xray.json", "xray": "/usr/bin/xray"},
+            "inbounds": {"in": {"endpoints": ["endpoint"]}}
+        });
+        let bad = json!({
+            "config": {"path": "relative", "xray": "/usr/bin/xray"},
+            "inbounds": {}
+        });
+        let bytes = serde_json::to_vec(&json!({"targets":{"good":good,"bad":bad}})).unwrap();
+        assert_eq!(selected_targets(&bytes, Some("good")).unwrap().len(), 1);
+        assert!(selected_targets(&bytes, Some("bad")).is_err());
+        assert!(selected_targets(&bytes, None).is_err());
+        assert!(selected_targets(&bytes, Some("missing")).is_err());
+        let malformed =
+            serde_json::to_vec(&json!({"targets":{"good":good,"bad":"not a target"}})).unwrap();
+        assert_eq!(selected_targets(&malformed, Some("good")).unwrap().len(), 1);
+        assert!(selected_targets(&malformed, None).is_err());
     }
 }

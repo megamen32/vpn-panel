@@ -11,13 +11,27 @@ use serde_json::Value;
 fn vps_page_renderer_parity() {
     use sha2::{Digest, Sha256};
     let cases: Vec<Value> = serde_json::from_str(include_str!("vps_page/fixtures.json")).unwrap();
-    for case in cases {
-        assert_eq!(
-            hex::encode(Sha256::digest(render(&case["input"]))),
-            case["sha256"]
-        );
-    }
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|case| hex::encode(Sha256::digest(render(&case["input"]))))
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|case| case["sha256"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(actual, expected);
 }
+#[test]
+fn sync_button_reports_rejected_requests_without_reloading() {
+    let html = xray_html(&json!({"running": true, "version": "fixture"}), "fixture");
+    let button = html
+        .lines()
+        .find(|line| line.contains("/api/admin/vps/xray/sync-clients"))
+        .unwrap();
+    assert!(button.contains(".catch("), "{button}");
+    assert!(button.contains("alert("), "{button}");
+}
+
 use bez_panel_server::presentation::{admin_page, html_text as escape};
 
 fn string(v: &Value) -> &str {
@@ -342,7 +356,7 @@ fn xray_html(v: &Value, label: &str) -> String {
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         {toggle}
         <div style="width:1px;height:24px;background:var(--border);margin:0 4px"></div>
-        <button class="btn btn-secondary btn-sm" onclick="postJson('/api/admin/vps/xray/sync-clients'+vpsQ(),{{}}).then(r=>{{if(r.ok){{showToast('Xray membership synchronized')}}else{{alert('Error: '+(r.error||JSON.stringify(r)))}}}}).then(()=>setTimeout(()=>location.reload(),2000))">Sync clients</button>
+        <button class="btn btn-secondary btn-sm" onclick="postJson('/api/admin/vps/xray/sync-clients'+vpsQ(),{{}}).then(r=>{{if(r.ok){{showToast('Xray membership synchronized');setTimeout(()=>location.reload(),2000)}}else{{alert('Error: '+(r.error||JSON.stringify(r)))}}}}).catch(e=>alert('Error: '+e.message))">Sync clients</button>
         <button class="btn btn-primary btn-sm" data-node="{label}" onclick="deployServer(this)">Deploy All Endpoints</button>
         <button class="btn btn-secondary btn-sm" onclick="checkXrayUpdate()">Check update</button>
         <button class="btn btn-ghost btn-sm" onclick="loadXrayConfig()">Config</button>
