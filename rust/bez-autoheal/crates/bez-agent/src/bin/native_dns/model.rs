@@ -270,10 +270,11 @@ impl HostsPolicy {
         if policy.schema != "bez.native-hosts-policy.v1"
             || uid == 0
             || policy.owner_uid != uid
-            || policy.edges.len() != 3
-            || ["vpn2", "vusa", "fin"]
-                .iter()
-                .any(|key| !policy.edges.contains_key(*key))
+            || (policy.edges.len() > 3
+                || policy
+                    .edges
+                    .keys()
+                    .any(|key| !["vpn2", "vusa", "fin"].contains(&key.as_str())))
             || policy.edges.values().any(|ip| {
                 ip.is_unspecified()
                     || ip.is_private()

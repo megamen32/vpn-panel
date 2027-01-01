@@ -8,7 +8,9 @@ use crate::model::{
     conditional_hosts_rollback, has_localhost_mapping, hosts_probe_decision, restore_managed_hosts,
     split_managed_hosts, HostsPolicy, HostsProbeDecision, PendingHosts, HOSTS_BEGIN, HOSTS_END,
 };
-use bez_platform::policy::hosts::{hosts_plan, render_hosts_block, HostsInput};
+use bez_platform::policy::hosts::{
+    hosts_address_from_subscription, hosts_plan, render_hosts_block, HostsInput,
+};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -38,12 +40,14 @@ impl Context {
             String::new()
         } else {
             self.cancellation()?;
-            let policy = self.hosts_policy()?;
-            let ip = policy.edges.get(target).ok_or("Unpinned hosts edge")?;
-            if ip.to_string().starts_with("192.0.2.") {
-                return Err("В этой сборке адреса серверов для hosts не заданы".into());
-            }
-            let ip = ip.to_string();
+            // The installed policy only binds the owner. The address must come
+            // from the current panel/subscription configuration, never from the
+            // public build-time infrastructure example.
+            self.hosts_policy()?;
+            let subscription = read_json(&support("config.json"))?;
+            let ip = hosts_address_from_subscription(&subscription, target)
+                .map_err(|error| error.to_string())?
+                .to_string();
             let resolve = format!("chatgpt.com:443:{ip}");
             let output = try_run_guarded(
                 "/usr/bin/curl",

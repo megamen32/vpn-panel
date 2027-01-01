@@ -41,31 +41,57 @@ fn valid_plist(plist: &Value) -> bool {
         && plist.get("ProgramArguments") == Some(&json!([ENGINE, "run", "-c", CONFIG]))
 }
 impl Context {
+    fn migration_snapshot(&self) -> Result<Pending> {
+        let snapshot: Pending = serde_json::from_value(read_json(&support(PAUSED))?)
+            .map_err(|_| "Invalid legacy VPN migration record")?;
+        if snapshot.schema != "bez.native-fallback.pending.v1"
+            || snapshot.owner_uid != self.uid
+            || !snapshot.was_running
+            || snapshot.removing
+            || !snapshot.before_plist.as_ref().is_some_and(valid_plist)
+        {
+            return Err("Invalid or unbound legacy VPN migration record".into());
+        }
+        validate_fallback_config(
+            snapshot
+                .before_config
+                .as_ref()
+                .ok_or("Missing legacy VPN configuration")?,
+        )?;
+        Ok(snapshot)
+    }
+
     pub(super) fn pause_legacy_vpn(&self) -> Result<()> {
         self.cancellation()?;
-        if exists(&support(PAUSED)) || !self.fallback_running()? {
-            return Err("No running legacy VPN to pause for migration".into());
-        }
         trusted(Path::new(ENGINE), false)?;
-        let config = read_json(Path::new(CONFIG))?;
-        validate_fallback_config(&config)?;
-        let plist = read_plist(&daemon(VPN))?;
-        if !valid_plist(&plist) {
-            return Err("Unrecognized legacy VPN service".into());
+        if exists(&support(PAUSED)) {
+            // Resume after an interruption on either side of stopping launchd.
+            // Keep the original snapshot even if live files are partly gone.
+            self.migration_snapshot()?;
+        } else {
+            if !self.fallback_running()? {
+                return Err("No running legacy VPN to pause for migration".into());
+            }
+            let config = read_json(Path::new(CONFIG))?;
+            validate_fallback_config(&config)?;
+            let plist = read_plist(&daemon(VPN))?;
+            if !valid_plist(&plist) {
+                return Err("Unrecognized legacy VPN service".into());
+            }
+            let snapshot = Pending {
+                schema: "bez.native-fallback.pending.v1".into(),
+                owner_uid: self.uid,
+                removing: false,
+                was_running: true,
+                before_config: Some(config),
+                before_plist: Some(plist),
+            };
+            save(
+                &support(PAUSED),
+                &serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?,
+                0o600,
+            )?;
         }
-        let snapshot = Pending {
-            schema: "bez.native-fallback.pending.v1".into(),
-            owner_uid: self.uid,
-            removing: false,
-            was_running: true,
-            before_config: Some(config),
-            before_plist: Some(plist),
-        };
-        save(
-            &support(PAUSED),
-            &serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?,
-            0o600,
-        )?;
         if let Err(error) = self.stop_fallback_runtime() {
             return match self.restore_legacy_vpn() {
                 Ok(()) => Err(error),
@@ -82,42 +108,37 @@ impl Context {
             return Err("No proven legacy VPN migration to roll back".into());
         }
         trusted(Path::new(ENGINE), false)?;
-        let snapshot: Pending = serde_json::from_value(read_json(&path)?)
-            .map_err(|_| "Invalid legacy VPN migration record")?;
-        if !snapshot.was_running || snapshot.removing || snapshot.owner_uid != self.uid {
-            return Err("Unbound legacy VPN migration record".into());
-        }
+        let snapshot = self.migration_snapshot()?;
         self.fallback_journal(&snapshot)?;
-        remove(&path)?;
-        self.recover_fallback()
+        self.recover_fallback()?;
+        remove(&path)
     }
 
     pub(super) fn fallback_off(&self) -> Result<()> {
-        remove(&support(PAUSED))?;
         if self.stop_requested() {
             // Emergency shutdown cannot depend on a working journal or the
             // ability to register a guardian. Stop the fixed service first.
             self.stop_fallback_runtime()?;
             remove(&support(PENDING))?;
-            return self.stop_idle_watch();
-        }
-        if !exists(&daemon(VPN))
-            && !exists(Path::new(CONFIG))
-            && !exists(&support(OWNER))
-            && !loaded(VPN)?
+            self.stop_idle_watch()?;
+        } else if exists(&daemon(VPN))
+            || exists(Path::new(CONFIG))
+            || exists(&support(OWNER))
+            || loaded(VPN)?
         {
-            return Ok(());
+            let pending = Pending {
+                schema: "bez.native-fallback.pending.v1".into(),
+                owner_uid: self.uid,
+                removing: true,
+                was_running: false,
+                before_config: None,
+                before_plist: None,
+            };
+            self.fallback_journal(&pending)?;
+            self.recover_fallback()?;
         }
-        let pending = Pending {
-            schema: "bez.native-fallback.pending.v1".into(),
-            owner_uid: self.uid,
-            removing: true,
-            was_running: false,
-            before_config: None,
-            before_plist: None,
-        };
-        self.fallback_journal(&pending)?;
-        self.recover_fallback()
+        // A failed cleanup still needs this snapshot for rollback or retry.
+        remove(&support(PAUSED))
     }
     fn fallback_journal(&self, pending: &Pending) -> Result<()> {
         let bytes = serde_json::to_vec(pending).map_err(|e| e.to_string())?;

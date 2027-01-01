@@ -198,8 +198,7 @@ mod tests {
     #[test]
     fn catalog_round_trip_and_exact_lookup_keep_inventory_separate_from_observations() {
         let catalog = fixture();
-        // Golden digest emitted by the TypeScript server catalog builder.
-        // Shared contract: tests/bez-route-catalog-golden.test.ts.
+        // Golden digest once emitted by the retired TypeScript catalog builder.
         assert_eq!(
             catalog.revision,
             "a6b6cec1b63e0ff0f79bfb2807679cba2dd04c16bbc4ffdf2454972c3585062f"

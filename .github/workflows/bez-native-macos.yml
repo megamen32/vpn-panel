@@ -7,7 +7,6 @@ on:
       - "rust/bez-autoheal/**"
       - "config/**"
       - "src/bez-version.ts"
-      - "src/macos-*.ts"
       - "scripts/build-desktop-installers.mjs"
       - "scripts/build-native-runtime.mjs"
       - "scripts/test-macos-*.sh"
@@ -16,13 +15,13 @@ on:
       - "scripts/fetch-macos-legacy-component.sh"
       - "scripts/fixtures/installer-site.mjs"
       - "scripts/fixtures/mac-computer.sh"
-      - "scripts/desktop/dependencies.json"
+      - "scripts/desktop/**"
       - ".github/workflows/bez-native-macos.yml"
   pull_request:
     branches: [main]
     paths:
       - "scripts/macos-bundle/**"
-      - "src/macos-privileges.ts"
+      - "scripts/desktop/**"
       - "scripts/build-desktop-installers.mjs"
       - "scripts/test-macos-package.sh"
       - "scripts/fixtures/mac-computer.sh"
@@ -36,8 +35,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: bez-native-macos-${{ github.ref }}
-  cancel-in-progress: false
+  group: bez-native-macos-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -45,7 +44,7 @@ env:
 
 jobs:
   package:
-    if: ${{ github.event.repository.private == false && github.event_name != 'pull_request' }}
+    if: ${{ github.event.repository.private == false }}
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -95,12 +94,21 @@ jobs:
         timeout-minutes: 15
         run: scripts/test-macos-package.sh "$(ls "$RUNNER_TEMP"/installers/*/*.pkg)"
 
+      - name: Keep the tested package revision
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bezvpn-package-receipt-${{ matrix.platform }}
+          path: ${{ runner.temp }}/installers/*/*.pkg.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Lay the files out for a release
         if: github.event_name != 'pull_request'
         run: |
           mkdir -p "$RUNNER_TEMP"/release/{parts,installer}
           cp "$RUNNER_TEMP/installers/.build-${{ matrix.platform }}/payload/Library/Application Support/BezVPN/runtime"/* "$RUNNER_TEMP/release/parts/"
-          scripts/fetch-macos-legacy-component.sh "\${{ matrix.platform }}" "$RUNNER_TEMP/release/parts"
+          scripts/fetch-macos-legacy-component.sh "${{ matrix.platform }}" "$RUNNER_TEMP/release/parts"
           cp "$RUNNER_TEMP"/installers/*/*.pkg "$RUNNER_TEMP"/installers/*/*.pkg.json "$RUNNER_TEMP/release/installer/"
 
       # Taken by `bez-release`: exactly what this check has just installed.

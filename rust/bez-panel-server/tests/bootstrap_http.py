@@ -17,6 +17,15 @@ insert into smart_dns_clients(account_id,client_id) values(1,'Test_DNS');
 insert into vpn_clients(account_id,xray_uuid) values(1,gen_random_uuid());
 insert into subscription_tokens(client_id,token) values(1,'demo-token');
 """],check=True)
+# The sync reads each client's memberships under the endpoint kinds the catalog really stores.
+subprocess.run(['psql','-Xq','-v','ON_ERROR_STOP=1','-c',"""
+insert into endpoints(id,label,kind,address,port,profile_id)
+ select kind,kind,kind,'sync.invalid',443,'sync' from unnest(array['vless','vless-reality','vless-ws','vless-xhttp','vless-grpc','hysteria2']) kind;
+insert into client_profiles(client_id,endpoint_id) select c.id,e.id from vpn_clients c, endpoints e where e.profile_id='sync';
+"""],check=True)
+snapshot=json.loads(subprocess.check_output(['psql','-XAtq','-v','ON_ERROR_STOP=1','-f',str(Path(__file__).resolve().parents[1]/'src/xray_sync/snapshot.sql')],text=True))
+assert [client['endpoints'] for client in snapshot['clients']]==[['vless','vless-grpc','vless-reality','vless-ws','vless-xhttp']],snapshot
+subprocess.run(['psql','-Xqc',"delete from endpoints where profile_id='sync'"],check=True)
 url=f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'],safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 version='1.4.0'
 release=root/version

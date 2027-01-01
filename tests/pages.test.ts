@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatBytes, formatUptime } from "../src/pages.js";
 
 // Re-implement the local functions since they're not exported, test the logic
 
@@ -103,85 +102,4 @@ test("formatTimeAgo handles various time differences", () => {
   // Test with 3 days ago
   const threeDaysAgo = new Date(Date.now() - 3 * 86400000).toISOString();
   assert.equal(formatTimeAgo(threeDaysAgo), "3d ago");
-});
-
-test("loginPage renders admin and user variants", async () => {
-  const { loginPage } = await import("../src/pages.js");
-
-  const adminHtml = loginPage("admin");
-  assert.ok(adminHtml.includes("BezVPN Admin"));
-  assert.ok(adminHtml.includes("/api/admin/login"));
-
-  const userHtml = loginPage("user");
-  assert.ok(userHtml.includes("BezVPN"));
-  assert.ok(userHtml.includes("/api/user/login"));
-
-  const errorHtml = loginPage("admin", "bad credentials");
-  assert.ok(errorHtml.includes("bad credentials"));
-});
-
-test("loginPage with error message includes error tag", async () => {
-  const { loginPage } = await import("../src/pages.js");
-  const html = loginPage("admin", "Invalid password");
-  assert.ok(html.includes("tag-error"));
-  assert.ok(html.includes("Invalid password"));
-});
-
-test("vpsPage renders disconnected state with VPS list", async () => {
-  const { vpsPage } = await import("../src/pages.js");
-  const html = vpsPage({
-    connected: false,
-    error: "Test error",
-    vpsList: [
-      { id: "de", host: "vpn1.example.com", label: "Germany" },
-      { id: "ru", host: "vpn2.example.com", label: "Russia" },
-    ],
-    activeVpsId: "de",
-  });
-
-  assert.ok(html.includes("VPS Not Connected"));
-  assert.ok(html.includes("Test error"));
-  assert.ok(html.includes("Germany"));
-  assert.ok(html.includes("Russia"));
-});
-
-test("vpsPage renders connected state", async () => {
-  const { vpsPage } = await import("../src/pages.js");
-  const html = vpsPage({
-    connected: true,
-    system: {
-      hostname: "vpn1",
-      os: "Ubuntu 22.04",
-      uptime_seconds: 86400,
-      cpu_count: 2,
-      cpu_model: "Intel Xeon",
-      cpu_load_1m: 0.5,
-      cpu_load_5m: 0.4,
-      cpu_load_15m: 0.3,
-      mem_total_mb: 4000,
-      mem_used_mb: 2000,
-      mem_available_mb: 2000,
-      disk_total_gb: 50,
-      disk_used_gb: 25,
-      disk_available_gb: 25,
-      disk_use_percent: 50,
-    },
-    xray: {
-      running: true,
-      pid: 1234,
-      memory_mb: 30,
-      cpu_time: "0:05:00",
-      uptime: "2h",
-      version: "26.5.9",
-    },
-    userTraffic: [],
-    inboundTraffic: [],
-    vpsLabel: "Germany VPS",
-  });
-
-  assert.ok(html.includes("Germany VPS"));
-  assert.ok(html.includes("Ubuntu 22.04"));
-  assert.ok(html.includes("1d 0h"));
-  assert.ok(html.includes("Running"));
-  assert.ok(html.includes("26.5.9"));
 });

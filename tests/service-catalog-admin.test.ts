@@ -1,6 +1,6 @@
+type ServiceCatalog = any;
 import { readFile, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
-import type { ServiceCatalog } from "../src/service-catalog.js";
 
 const catalog: ServiceCatalog = {
   schemaVersion: 2,

@@ -49,7 +49,6 @@ The parts of the client that only Android needs are
 
 ## Known limits
 
-- There are no updates from the page yet: install the new file over the old one.
 - Subscriptions with TUIC servers work without those servers, Xray has no TUIC.
 
 ## Build on Linux x86_64
@@ -84,3 +83,36 @@ people.
       --new-signer --ks android-release.keystore
     apksigner sign --ks test.keystore --next-signer --ks android-release.keystore \
       --lineage lineage --rotation-min-sdk-version 28 BezVPN.apk
+
+## Reboot and update smoke test (Android 15 emulator)
+
+Use an isolated emulator, the `x64` build and the default **test** signing key.
+Build two APKs with increasing `BEZ_RELEASE_VERSION` (or `BEZ_VERSION_CODE`).
+Install the lower version, import an emulator test subscription, change a
+setting and connect the VPN. To confirm that the HTTPS probe did not go
+direct, use Full routing and check the test exit's access log for the probe
+host. Do not use a physical device.
+
+1. With Android's Always-on VPN off, run the reboot check below in `normal`
+   mode. The test only dismisses the swipe lock: it does not open BezVPN.
+2. In Android **Settings → Network & internet → VPN → BezVPN**, enable
+   **Always-on VPN**, then repeat in `always-on` mode. Both runs must report
+   the new boot count, the active BezVPN and an HTTPS 2xx.
+3. Put the higher version in the emulator's Downloads. In BezVPN go to
+   **Расширенные → Приложение → Установить обновление из APK**. Allow installs
+   from this source in Android if asked, select the APK and confirm
+   **Update** in Android's installer. Do not use `adb install` for this step.
+   Confirm that the installed version increased, the changed setting and
+   subscription are still there, and the VPN can carry the same HTTPS probe.
+
+For the reboot check, push the x64 `curl` built by `build-curl.sh` and a test
+CA bundle to `/data/local/tmp` (`chmod 755` the curl). The probe runs as the
+emulator shell UID, outside the BezVPN app:
+
+    mobile/check-emulator-reboot.sh emulator-5554 normal \
+      /data/local/tmp/bez-smoke-curl /data/local/tmp/bez-smoke-ca.pem https://example.com
+
+Updates from the page are user-confirmed APK installs, not desktop-style
+automatic component updates. Android enforces signing identity; the update
+APK must be signed with the same key as the installed app. A test build
+cannot update a release build.

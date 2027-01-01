@@ -248,8 +248,10 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
     )?;
     if stopped {
         context.stop_idle_watch()?;
-        if matches!(action.as_str(), "on" | "service-on" | "vpn-on" | "vpn-pause")
-            || (action.starts_with("hosts-") && action != "hosts-off")
+        if matches!(
+            action.as_str(),
+            "on" | "service-on" | "vpn-on" | "vpn-pause"
+        ) || (action.starts_with("hosts-") && action != "hosts-off")
         {
             return Err("Manual STOP latch blocks Smart DNS activation".into());
         }
@@ -299,8 +301,10 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
         if let Err(error) = cleanup {
             return Err(format!("STOP cleanup failed: {error}"));
         }
-        if matches!(action.as_str(), "on" | "service-on" | "vpn-on" | "vpn-pause")
-            || (action.starts_with("hosts-") && action != "hosts-off")
+        if matches!(
+            action.as_str(),
+            "on" | "service-on" | "vpn-on" | "vpn-pause"
+        ) || (action.starts_with("hosts-") && action != "hosts-off")
         {
             return Err("Smart DNS activation cancelled by STOP".into());
         }

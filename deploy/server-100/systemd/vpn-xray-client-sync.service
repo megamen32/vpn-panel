@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile VPN users on configured Xray inbounds
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=vpnuser
+EnvironmentFile=/home/vpnuser/apps/vpn-panel/.env
+ExecStart=/usr/local/lib/vpn-panel/bez-xray-sync --apply
+TimeoutStartSec=10min
+UMask=0077
