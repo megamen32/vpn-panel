@@ -33,3 +33,7 @@ test("the measurements of a tag belong to the main route or to its group", () =>
   assert.equal(pathGroup({}, "bez-ai-us").id, "ai");
   assert.equal(pathGroup({}, "bez-user-video").id, "video");
 });
+test("a block that moved to another section is still kept fresh there", () => {
+  assert.match(page, /\["settings","advanced"\]\.includes\(activePage\)[^\n]*renewDesktopState\(\)/);
+  assert.match(page, /activePage === "path"[^\n]*refreshGroupExits\(\)/);
+});
