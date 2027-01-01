@@ -1,12 +1,13 @@
 """pg_virtualenv python3 tests/engine_control_http.py target/debug/bez-panel-server"""
 from concurrent.futures import ThreadPoolExecutor
-import time
+import fcntl
 import http.client
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from urllib.parse import quote
 
 
@@ -28,10 +29,11 @@ def post(action, body=None, status=200, sid="admin"):
     return json.loads(data)
 
 
-env = os.environ
-assert "pg_virtualenv." in env["PGSYSCONFDIR"] and "regress" in sql("show cluster_name")
+assert "pg_virtualenv." in os.environ["PGSYSCONFDIR"] and "regress" in sql("show cluster_name")
 from http_fixture import setup_engine
 setup_engine(sql)
+env = os.environ.copy()
+env.pop("VPN_PANEL_XRAY_SYNC_CONFIG", None)
 db = f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'], safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 root = Path(env["PGSYSCONFDIR"])
 secure = root / "secure.json"
@@ -43,6 +45,8 @@ policy = root / "policy.json"
 policy.write_text('{"rules":[]}')
 ssh = root / "ssh"
 ssh.write_text("""#!/usr/bin/python3
+import fcntl
+import shlex
 import sys
 from pathlib import Path
 import time
@@ -87,6 +91,27 @@ elif command.startswith("cp "):
     (root / "backup").write_bytes((root / "current").read_bytes())
 elif command.startswith("mv "):
     paths[0].rename(root / "current")
+elif command.startswith("umask "):
+    words = shlex.split(command)
+    assert len(words) == 10 and words[:9] == [
+        "umask", "077;", "flock", "-x", "-w", "10",
+        "/usr/local/etc/xray/config.json.clients.lock", "sh", "-c"]
+    copy, move = words[-1].split(" && ")
+    assert copy == "cp /usr/local/etc/xray/config.json /usr/local/etc/xray/config.json.bak"
+    op, pending, dest = shlex.split(move)
+    assert op == "mv" and dest == "/usr/local/etc/xray/config.json"
+    with (root / Path(words[6]).name).open("a") as lock:
+        # Simulate the flock timeout without a ten-second wait.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(1)
+        if (root / "fail-cp").exists():
+            sys.exit(1)
+        (root / "backup").write_bytes((root / "current").read_bytes())
+        if (root / "fail-mv").exists():
+            sys.exit(1)
+        (root / Path(pending).name).rename(root / "current")
 elif command.startswith("systemctl "):
     print("inactive" if "stop" in command else "active")
 elif "--reset" not in command:
@@ -128,6 +153,16 @@ with subprocess.Popen([sys.argv[1], ".", "0", "https://example.org"], stdout=sub
         assert post("config", {"config": payload}) == {"ok": True}
         assert current.read_text() == payload and "restart" not in trace.read_text()
         assert post("sync-clients", status=503) == {"error": "Xray sync inventory not configured"}
+        # The membership worker owns this sidecar until it finishes promotion.
+        # A concurrent admin save may stage and validate, but cannot commit.
+        with (root / "config.json.clients.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            changed = {"config": payload.replace("custom", "while-syncing")}
+            assert post("config", changed, status=500)["ok"] is False
+            assert current.read_text() == payload
+            assert not list(root.glob("config.pending*.json"))
+        assert post("config", changed) == {"ok": True}
+        assert current.read_text() == changed["config"]
         # Pause A after checking its bytes, then B after writing but before validation.
         def wait_for(point):
             for _ in range(400):

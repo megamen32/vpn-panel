@@ -18,7 +18,7 @@ use tokio::{io::AsyncWriteExt, process::Command};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fleet {
-    targets: BTreeMap<String, Target>,
+    targets: BTreeMap<String, Box<serde_json::value::RawValue>>,
 }
 
 #[derive(Deserialize)]
@@ -87,31 +87,79 @@ pub fn configured() -> bool {
     env::var_os("VPN_PANEL_XRAY_SYNC_CONFIG").is_some()
 }
 
+// Only deserialize and validate inventory entries that this operation can use.
+fn selected_targets(bytes: &[u8], only: Option<&str>) -> Result<Vec<(usize, Target)>> {
+    let fleet: Fleet = serde_json::from_slice(bytes).map_err(|_| "invalid Xray sync inventory")?;
+    if fleet.targets.is_empty() || only.is_some_and(|id| !fleet.targets.contains_key(id)) {
+        return Err("Xray sync target not configured");
+    }
+    fleet
+        .targets
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (id, _))| only.is_none_or(|only| only == id))
+        .map(|(index, (_, raw))| {
+            let target: Target =
+                serde_json::from_str(raw.get()).map_err(|_| "invalid Xray sync inventory")?;
+            if target.inbounds.is_empty()
+                || target.inbounds.iter().any(|(tag, rule)| {
+                    tag.is_empty() || rule.endpoints.is_empty() || rule.endpoints.contains("")
+                })
+                || !target.config.path.is_absolute()
+                || !target.config.xray.is_absolute()
+                || target
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.host.is_empty() || !r.worker.starts_with('/'))
+            {
+                return Err("invalid Xray sync target");
+            }
+            Ok((index + 1, target))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targeted_sync_validates_only_the_requested_entry() {
+        let good = serde_json::json!({
+            "config": {"path": "/xray/config.json", "xray": "/bin/xray"},
+            "inbounds": {"test": {"endpoints": ["test"]}}
+        });
+        for bad in [
+            serde_json::json!(false),
+            serde_json::json!({
+                "config": {"path": "relative.json", "xray": "/bin/xray"},
+                "inbounds": {}
+            }),
+        ] {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "targets": {"bad": bad, "good": good}
+            }))
+            .unwrap();
+            assert!(selected_targets(&bytes, None).is_err());
+            assert!(selected_targets(&bytes, Some("bad")).is_err());
+            assert_eq!(
+                selected_targets(&bytes, Some("missing")).err(),
+                Some("Xray sync target not configured")
+            );
+            let selected = selected_targets(&bytes, Some("good")).unwrap();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].0, 2);
+        }
+    }
+}
+
 pub async fn reconcile(db: &PgPool, only: Option<&str>, apply: bool) -> Result<()> {
     let path =
         env::var_os("VPN_PANEL_XRAY_SYNC_CONFIG").ok_or("Xray sync inventory not configured")?;
     let bytes = tokio::fs::read(path)
         .await
         .map_err(|_| "cannot read Xray sync inventory")?;
-    let fleet: Fleet = serde_json::from_slice(&bytes).map_err(|_| "invalid Xray sync inventory")?;
-    if fleet.targets.is_empty() || only.is_some_and(|id| !fleet.targets.contains_key(id)) {
-        return Err("Xray sync target not configured");
-    }
-    for target in fleet.targets.values() {
-        if target.inbounds.is_empty()
-            || target.inbounds.iter().any(|(tag, rule)| {
-                tag.is_empty() || rule.endpoints.is_empty() || rule.endpoints.contains("")
-            })
-            || !target.config.path.is_absolute()
-            || !target.config.xray.is_absolute()
-            || target
-                .remote
-                .as_ref()
-                .is_some_and(|r| r.host.is_empty() || !r.worker.starts_with('/'))
-        {
-            return Err("invalid Xray sync target");
-        }
-    }
+    let targets = selected_targets(&bytes, only)?;
 
     // One writer per fleet, including HTTP syncs. Read after acquiring the
     // lock so a delayed invocation never overwrites a newer membership snapshot.
@@ -131,15 +179,11 @@ pub async fn reconcile(db: &PgPool, only: Option<&str>, apply: bool) -> Result<(
     let snapshot = snapshot(&mut tx).await?;
 
     let mut failed = false;
-    for (index, (id, target)) in fleet.targets.into_iter().enumerate() {
-        if only.is_some_and(|only| only != id) {
-            continue;
-        }
+    for (index, target) in targets {
         let want = plan::desired(&target.inbounds, &snapshot)?;
         if !apply {
             println!(
-                "Xray target {}: {} mapped inbounds; --apply to reconcile",
-                index + 1,
+                "Xray target {index}: {} mapped inbounds; --apply to reconcile",
                 want.len()
             );
             continue;
@@ -150,9 +194,9 @@ pub async fn reconcile(db: &PgPool, only: Option<&str>, apply: bool) -> Result<(
             owned: snapshot.owned.clone(),
         };
         match execute(target.remote, job).await {
-            Ok(receipt) => println!("Xray target {}: {receipt}", index + 1),
+            Ok(receipt) => println!("Xray target {index}: {receipt}"),
             Err(error) => {
-                eprintln!("Xray target {}: {error}", index + 1);
+                eprintln!("Xray target {index}: {error}");
                 failed = true;
             }
         }

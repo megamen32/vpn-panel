@@ -48,15 +48,27 @@ pub(super) fn desired(
     inbounds: &BTreeMap<String, Inbound>,
     snapshot: &Snapshot,
 ) -> Result<Membership> {
-    inbounds.iter().map(|(tag, rule)| {
-        if tag.is_empty() || rule.endpoints.is_empty() {
-            return Err("inbound tag and endpoint mapping required");
-        }
-        let users = snapshot.clients.iter().filter(|client| !rule.endpoints.is_disjoint(&client.endpoints))
-            .map(|client| json!({"id":client.id,"email":client.login,"flow":flow_value(&rule.flow)}))
-            .collect();
-        Ok((tag.clone(), users))
-    }).collect()
+    inbounds
+        .iter()
+        .map(|(tag, rule)| {
+            if tag.is_empty() || rule.endpoints.is_empty() {
+                return Err("inbound tag and endpoint mapping required");
+            }
+            let users = snapshot
+                .clients
+                .iter()
+                .filter(|client| !rule.endpoints.is_disjoint(&client.endpoints))
+                .map(|client| {
+                    json!({
+                        "id":client.id,
+                        "email":format!("bez-panel:{}:{}", client.login, canonical(&client.id)),
+                        "flow":flow_value(&rule.flow)
+                    })
+                })
+                .collect();
+            Ok((tag.clone(), users))
+        })
+        .collect()
 }
 
 // Xray normalizes UUIDs and also accepts short custom IDs. Only canonical
@@ -198,6 +210,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn case_colliding_logins_can_share_an_inbound() {
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "owned": ["alice-1","alice-2"],
+            "clients": [
+                {"id":"alice-1","login":"Alice","endpoints":["endpoint"]},
+                {"id":"alice-2","login":"alice","endpoints":["endpoint"]}
+            ]
+        }))
+        .unwrap();
+        let routes = serde_json::from_value(json!({"in":{"endpoints":["endpoint"]}})).unwrap();
+        let want = desired(&routes, &snapshot).unwrap();
+        let old = json!({"id":"alice-1","email":"Alice"});
+        let config =
+            json!({"inbounds":[{"tag":"in","protocol":"vless","settings":{"clients":[old]}}]});
+        let next = candidate(config, &want, &snapshot.owned).unwrap();
+        assert_eq!(
+            next["inbounds"][0]["settings"]["clients"],
+            json!(want["in"])
+        );
+        let changes = delta(&[old], &want["in"], &snapshot.owned).unwrap();
+        assert_eq!(changes.remove, ["Alice"]);
+        assert_eq!(changes.add, want["in"]);
+    }
+
+    #[test]
     fn assignment_aliases_disabled_deleted_and_service_users() {
         let snapshot: Snapshot = serde_json::from_value(json!({
             "owned": ["active","disabled","deleted"],
@@ -241,7 +278,7 @@ mod tests {
         assert_eq!(changes.remove, ["off", "gone"]);
         assert_eq!(changes.add, want["in-a"]);
         assert!(delta(
-            &[json!({"id":"other","email":"ACTIVE"})],
+            &[json!({"id":"other","email":email(&want["in-a"][0]).to_ascii_uppercase()})],
             &want["in-a"],
             &snapshot.owned
         )

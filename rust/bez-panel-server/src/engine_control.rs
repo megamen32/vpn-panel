@@ -70,14 +70,14 @@ async fn stage_and_promote(target: &Target, config: &str, pending: &str) -> Resu
     if !output.contains("Configuration OK") {
         return Err(output.trim().into());
     }
+    // The local/SSH sync worker holds this same sidecar lock from read
+    // through promotion and live apply. Don't split this into two SSH calls.
+    const ACTIVE: &str = "/usr/local/etc/xray/config.json";
     exec(
         target,
-        "cp /usr/local/etc/xray/config.json /usr/local/etc/xray/config.json.bak",
-    )
-    .await?;
-    exec(
-        target,
-        &format!("mv {pending} /usr/local/etc/xray/config.json"),
+        &format!(
+            "umask 077; flock -x -w 10 {ACTIVE}.clients.lock sh -c 'cp {ACTIVE} {ACTIVE}.bak && mv {pending} {ACTIVE}'"
+        ),
     )
     .await?;
     Ok(())
