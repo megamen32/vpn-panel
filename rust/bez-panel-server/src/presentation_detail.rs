@@ -252,6 +252,64 @@ fn diagnostics(v: &Value, api: &str) -> String {
         r#"<section class="card"><h3>BezVPN diagnostics and support</h3>{devices}{reports}<h4>Remote support</h4><p>Requires local consent from the device owner.</p>{sessions}</section>"#
     )
 }
+fn traffic(v: &Value) -> String {
+    let message = match v["state"].as_str() {
+        Some("error") => "Traffic collection unavailable.",
+        Some("off") | None if v.is_null() || v["state"] == "off" => {
+            "Traffic collection is not enabled."
+        }
+        _ => "",
+    };
+    let unavailable = v["unavailable"].as_u64().unwrap_or_default();
+    let sampled = v["sampled"].as_u64().unwrap_or_default();
+    let coverage = if unavailable > 0 {
+        format!("<p>{unavailable} configured Xray source(s) have no current response. Totals may be incomplete.</p>")
+    } else {
+        String::new()
+    };
+    let mixed = if v["mixed"] == true {
+        "<p>A shared relay key is excluded at the exit to prevent double counting. Direct traffic using that key is not included.</p>"
+    } else {
+        ""
+    };
+    let gap = if v["gap"] == true {
+        "<p>A counter restart or reset may have left unmeasured traffic in this period.</p>"
+    } else {
+        ""
+    };
+    let period = |title: &str, history: &str, up: &str, down: &str| {
+        if (sampled == 0 || unavailable > 0 || v["mixed"] == true) && v[history] != true {
+            format!("<p>{title}: no measured volume available.</p>")
+        } else {
+            format!(
+                "<p>{title}: sent {} B · received {} B</p>",
+                text(v, up),
+                text(v, down)
+            )
+        }
+    };
+    let totals = [
+        period("Today", "todayHistory", "todayUp", "todayDown"),
+        period("Last 30 calendar days", "history", "monthUp", "monthDown"),
+    ]
+    .concat();
+    let updated = if sampled > 0 {
+        format!(
+            "<p>First sample: {} · latest update: {} (Moscow time)</p>",
+            text(v, "initial"),
+            text(v, "updated")
+        )
+    } else {
+        String::new()
+    };
+    let content = if message.is_empty() {
+        format!("{coverage}{mixed}{gap}{totals}{updated}")
+    } else {
+        format!("<p>{message}</p>")
+    };
+    format!(r#"<section class="card"><h3>Xray traffic</h3>{content}</section>"#)
+}
+
 pub fn detail(
     base: &str,
     user: &User,
@@ -300,7 +358,7 @@ pub fn detail(
     <label><input type="checkbox" name="enabled" value="true" {}> Enabled</label><h4>Endpoints</h4>{choices}<button class="btn btn-primary">Save changes</button><span id="edit-state"></span></form>
     <p>Endpoint scope: {}</p>{}{}{}</section>
     <section class="card"><h3>Subscription and setup</h3>{}{imports}{}<div id="individual-links"></div></section>
-    {}<section class="card"><h3>Happ</h3>{}</section>{}
+    {}<section class="card"><h3>Happ</h3>{}</section>{}{}
     <section class="card">{}{}</section></div>{}<script>{}</script>"#,
         if u["enabled"] == true { "checked" } else { "" },
         text(u, "endpoint_scope"),
@@ -316,10 +374,31 @@ pub fn detail(
         dns(u, &api, base, data["dnsHost"].as_str().unwrap_or_default()),
         happ(data, &api, provider),
         diagnostics(data, &api),
+        traffic(&data["traffic"]),
         action("/rotate-token", "Rotate subscription"),
         action("", "Delete account"),
         include_str!("presentation_assets/account-qr-modal.html"),
         include_str!("presentation_assets/user-detail.js")
     );
     crate::presentation::admin_page("VPN user", "/admin", &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn traffic_card_reports_unavailable_without_inventing_zero() {
+        let v = json!({"sampled":1, "unavailable":1, "history":true, "todayHistory":false,
+            "todayUp":"0", "todayDown":"0", "monthUp":"18", "monthDown":"20",
+            "initial":"2026-12-30 20:00:00", "updated":"2026-12-31 16:00:00"});
+        let html = traffic(&v);
+        assert!(html.contains("no current response"));
+        assert!(html.contains("Today: no measured volume available"));
+        assert!(html.contains("sent 18 B · received 20 B"));
+        assert!(html.contains("2026-12-31 16:00:00"));
+        assert!(traffic(&json!({"sampled":1, "mixed":true}))
+            .contains("Direct traffic using that key is not included"));
+    }
 }

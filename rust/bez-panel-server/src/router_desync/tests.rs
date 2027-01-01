@@ -36,6 +36,7 @@ async fn disposable_http() {
         .await
         .unwrap();
     let store = Store {
+        traffic: Default::default(),
         checks: Default::default(),
         probe: Default::default(),
         base: "http://localhost".into(),
