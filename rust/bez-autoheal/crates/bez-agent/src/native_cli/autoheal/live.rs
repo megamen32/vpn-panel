@@ -8,7 +8,9 @@ use super::speed::{
     vpn_throughput_candidate,
 };
 use super::*;
+use bez_core::control::MeasuredTogether;
 use bez_core::policy::home_gateway::TAG as HOME_GATEWAY;
+use bez_core::route_choice::{measurement_batches, MeasurementScope};
 use bez_probes::SocksProbeExecutor;
 use std::sync::{Mutex, OnceLock};
 
@@ -100,11 +102,11 @@ pub(in crate::native_cli) fn block_on<F: std::future::Future>(future: F) -> Resu
         .build()?
         .block_on(future))
 }
-struct Effects<'a> {
-    root: &'a Path,
-    ctx: &'a Context,
-    manual: bool,
-    guard: &'a dyn Fn() -> bool,
+pub(super) struct Effects<'a> {
+    pub(super) root: &'a Path,
+    pub(super) ctx: &'a Context,
+    pub(super) manual: bool,
+    pub(super) guard: &'a dyn Fn() -> bool,
 }
 impl SelectionEffects for Effects<'_> {
     fn admitted(&mut self) -> bool {
@@ -459,9 +461,11 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
             "В конфигурации нет независимых проверок активных групп",
         ));
     }
-    let selected = (0..names.len().min(MAX_GROUPS))
-        .map(|offset| names[(memory.turn + offset) % names.len()].clone())
-        .collect::<Vec<_>>();
+    let selected = names
+        .iter()
+        .cycle()
+        .skip(memory.turn % names.len())
+        .take(names.len());
     let mut groups = Vec::new();
     let mut at_router = 0;
     let mut decisions = picked_decisions(&ctx);
@@ -471,7 +475,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
             crate::network_hints::read(&root).kinds,
         )
     });
-    for group in selected {
+    for group in selected.cloned() {
         if started.elapsed() > Duration::from_secs(20) {
             break;
         }
@@ -504,7 +508,11 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
                     vote.or(favorite),
                     memory.turn,
                 ) {
-                    Ok(scope) => groups.push(scope),
+                    Ok(round) => groups.push(MeasurementScope {
+                        check_voice: checks_voice(&ctx, &round),
+                        allowed: &ctx.groups[&round.group],
+                        round,
+                    }),
                     Err(error) => {
                         decisions.insert(
                             group,
@@ -521,6 +529,23 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
             }
         }
     }
+    let batches = measurement_batches(groups)
+        .into_iter()
+        .take(MAX_GROUPS)
+        .collect::<Vec<_>>();
+    let groups = batches
+        .iter()
+        .map(|batch| batch.scope.round.clone())
+        .collect::<Vec<_>>();
+    let scopes = batches
+        .iter()
+        .flat_map(|batch| {
+            let round = &batch.scope.round;
+            std::iter::once(&round.group)
+                .chain(&batch.aliases)
+                .map(move |name| (name, round))
+        })
+        .collect::<BTreeMap<_, _>>();
     let egress_observations = measured_egress(&root, &ctx, &groups, deadline);
     let measurements = probe_queries(&ctx, &groups, &egress_observations)?;
     let mut grouped = BTreeMap::new();
@@ -548,9 +573,14 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         },
         now_ms(),
     )?;
-    let checks = groups
+    let checks = scopes
         .iter()
-        .flat_map(|group| grouped[&group.group].iter().cloned())
+        .flat_map(|(&name, &scope)| {
+            grouped[&scope.group].iter().map(move |sample| Sample {
+                group: name.clone(),
+                ..sample.clone()
+            })
+        })
         .collect::<Vec<_>>();
     memory.turn = memory.turn.wrapping_add(1);
     if !context(&root, manual).is_ok_and(|value| value.identity == ctx.identity) {
@@ -562,16 +592,41 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     let mut changed = 0;
     let mut rollback_error = None;
     if !groups.is_empty() {
-        let measured = groups
+        let measured = batches
             .iter()
-            .map(|group| Measured {
-                round: group.clone(),
-                samples: grouped[&group.group].clone(),
+            .filter_map(|batch| {
+                let round = &batch.scope.round;
+                // Keep sharing probes, but never let the background reducer
+                // choose for the fast loop's group, even when it is an alias.
+                let mut names =
+                    std::iter::once(&round.group)
+                        .chain(&batch.aliases)
+                        .filter(|&name| {
+                            if manual || !super::failover::owns(&ctx, name, &round.policy) {
+                                return true;
+                            }
+                            decisions.insert(
+                                name.clone(),
+                                json!({"active":round.active,"status":"hold"}),
+                            );
+                            false
+                        });
+                let group = names.next()?.clone();
+                Some(MeasuredTogether {
+                    measured: Measured {
+                        round: GroupRound {
+                            group,
+                            ..round.clone()
+                        },
+                        samples: grouped[&round.group].clone(),
+                    },
+                    aliases: names.cloned().collect(),
+                })
             })
             .collect();
         let step = memory.decisions.advance(
             &root,
-            &Event::Measured {
+            &Event::MeasuredTogether {
                 at_ms: now_ms(),
                 groups: measured,
             },
@@ -579,9 +634,10 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         for (group, decision) in &step.decisions {
             decisions.insert(group.clone(), json!(decision));
         }
+        let mut preflights = BTreeMap::new();
         for switch in step.switches {
             let Switch { group, target, .. } = switch.clone();
-            let Some(scope) = groups.iter().find(|value| value.group == group) else {
+            let Some(&scope) = scopes.get(&group) else {
                 continue;
             };
             if changed >= 2 || Instant::now() + Duration::from_secs(30) >= deadline || !guard() {
@@ -594,13 +650,21 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
                 decisions[&group]["status"] = json!("deferred");
                 continue;
             }
-            let executor = SocksProbeExecutor::new(ctx.nodes.clone())?;
-            let preflight = grouped[&group]
+            let key = (&scope.group, target.clone());
+            let admitted = grouped[&scope.group]
                 .iter()
                 .find(|row| row.endpoint == target)
-                .is_some_and(|row| candidate_admitted(row, &scope.policy, now_ms()))
-                && refresh_service_admission(&root, &ctx, &scope.policy, &target)?
-                && witness(&executor, &target, &scope.policy);
+                .is_some_and(|row| candidate_admitted(row, &scope.policy, now_ms()));
+            let preflight = if let Some(&passed) = preflights.get(&key) {
+                admitted && passed
+            } else {
+                let executor = SocksProbeExecutor::new(ctx.nodes.clone())?;
+                let passed = admitted
+                    && refresh_service_admission(&root, &ctx, &scope.policy, &target)?
+                    && witness(&executor, &target, &scope.policy);
+                preflights.insert(key, passed);
+                passed
+            };
             let result = {
                 let _lock = RuntimeLock::acquire(&root)?;
                 let mut effects = Effects {
@@ -656,10 +720,10 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
         0,
     )?;
     let mut degraded = false;
-    let mut limited = names.len() > groups.len() + at_router;
-    for group in &groups {
+    let mut limited = names.len() > scopes.len() + at_router;
+    for (&name, &group) in &scopes {
         let active = decisions
-            .get(&group.group)
+            .get(name)
             .and_then(|decision| decision["active"].as_str());
         match active.and_then(|active| {
             grouped[&group.group]
@@ -673,7 +737,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
                         && egress_admitted(row, &group.policy, now_ms())
                         && quality(row, &group.policy) == Quality::Pass
                 });
-                if let Some(decision) = decisions.get_mut(&group.group) {
+                if let Some(decision) = decisions.get_mut(name) {
                     if group.policy.egress_guard.is_some() {
                         let admitted = egress_admitted(sample, &group.policy, now_ms());
                         decision["admission"] = json!(if admitted { "allowed" } else { "blocked" });
@@ -723,7 +787,7 @@ pub(super) fn step(round: &Value, manual: bool, guard: &dyn Fn() -> bool) -> Res
     Ok(
         json!({"status":status,"detail":"Проверены независимые маршруты активных групп","managedBy":"rust",
         "checks":checks,"decisions":decisions,"network":ctx.network,"configRevision":ctx.identity.config_revision,
-        "changedGroups":changed,"deferredGroups":names.len().saturating_sub(groups.len()),
+        "changedGroups":changed,"deferredGroups":names.len().saturating_sub(scopes.len() + at_router),
         "lastRollbackError":rollback_error,"egressGuard":egress_guard_state,"running":false,"healing":false,"finishedAtUnixMs":now_ms(),
         "speedBudget":{"accountedMiB":budget.attempts.len(),"nextSlotAtUnixMs":budget.next_slot_at.map(|value|value*1000.0),
             "limitMiBPerHour":ctx.settings.speed_limit_mib_per_hour}}),

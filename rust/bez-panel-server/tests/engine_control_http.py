@@ -32,6 +32,9 @@ env = os.environ
 assert "pg_virtualenv." in env["PGSYSCONFDIR"] and "regress" in sql("show cluster_name")
 from http_fixture import setup_engine
 setup_engine(sql)
+env = env.copy()
+# This fixture asserts the unconfigured 503, regardless of the invoking shell.
+env.pop("VPN_PANEL_XRAY_SYNC_CONFIG", None)
 db = f"postgres://{env['PGUSER']}:{quote(env['PGPASSWORD'], safe='')}@127.0.0.1:{env['PGPORT']}/postgres"
 root = Path(env["PGSYSCONFDIR"])
 secure = root / "secure.json"
@@ -83,10 +86,15 @@ elif "run -test" in command:
     print("invalid" if (root / "invalid").exists() else "Configuration OK")
 elif command.startswith("rm "):
     paths[0].unlink(missing_ok=True)
-elif command.startswith("cp "):
+elif command.startswith("flock "):
+    assert command.startswith("flock -x -w 10 /usr/local/etc/xray/config.json.lock sh -c 'cp ")
+    if (root / "fail-cp").exists():
+        sys.exit(1)
     (root / "backup").write_bytes((root / "current").read_bytes())
-elif command.startswith("mv "):
-    paths[0].rename(root / "current")
+    if (root / "fail-mv").exists():
+        sys.exit(1)
+    pending = next(root / Path(arg).name for arg in command.split() if "/config.pending." in arg)
+    pending.rename(root / "current")
 elif command.startswith("systemctl "):
     print("inactive" if "stop" in command else "active")
 elif "--reset" not in command:

@@ -70,14 +70,11 @@ async fn stage_and_promote(target: &Target, config: &str, pending: &str) -> Resu
     if !output.contains("Configuration OK") {
         return Err(output.trim().into());
     }
+    // The target-local sync worker holds this same lock from read through
+    // promotion. One SSH command keeps the backup and rename under the lock.
     exec(
         target,
-        "cp /usr/local/etc/xray/config.json /usr/local/etc/xray/config.json.bak",
-    )
-    .await?;
-    exec(
-        target,
-        &format!("mv {pending} /usr/local/etc/xray/config.json"),
+        &format!("flock -x -w 10 /usr/local/etc/xray/config.json.lock sh -c 'cp /usr/local/etc/xray/config.json /usr/local/etc/xray/config.json.bak && mv {pending} /usr/local/etc/xray/config.json'"),
     )
     .await?;
     Ok(())
@@ -138,6 +135,12 @@ async fn handle(store: Store, req: Request, action: Action) -> Response {
                 Err(error) => json!({"ok":false,"error":error}),
             })
             .into_response();
+        }
+        Reset if super::traffic_collect::protects(&store.traffic, &target.id) => {
+            return failure(
+                StatusCode::CONFLICT,
+                "Counter reset would discard uncollected user traffic",
+            );
         }
         Reset => return Json(json!({"ok":exec(&target,RESET).await.is_ok()})).into_response(),
         Config => {

@@ -21,6 +21,7 @@ pub mod restricted_probe;
 mod restricted_probe_tests;
 pub mod session_admission;
 pub mod subscription_clash;
+pub mod subscription_gift;
 pub mod subscription_happ_quality;
 pub mod subscription_happ_text;
 pub mod subscription_hysteria2;
@@ -207,5 +208,11 @@ pub fn router(asset_root: PathBuf, public_base_url: &str) -> Result<Router, Inva
 }
 
 pub mod relay_policy;
+pub mod traffic_stats;
 #[cfg(all(unix, feature = "subscription-pg-sqlx"))]
 pub mod xray_sync;
+
+/// The level-zero identity provisioned for a panel-managed access key.
+pub fn xray_user_email(login: &str, key_id: i64) -> String {
+    format!("{login}#{key_id}")
+}

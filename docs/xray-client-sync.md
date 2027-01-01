@@ -69,18 +69,23 @@ Omit `remote` for local execution. For remote targets install the same
 and permissions to validate, back up and replace the active JSON file.
 The worker receives membership on stdin, not via a process argument or log.
 The config must be a regular, single active JSON file (not a symlink or an
-Xray config directory); do not run the initial rollout concurrently with a
-separate config deploy or edit. The service account needs the certificate and
-asset access required by `xray run -test` as well as file replacement access.
+Xray config directory). The worker and panel's Xray config save coordinate
+through a sibling `<file>.lock` using `flock`; both require permission to
+open that lock. Other deploys or manual editors must take the same lock, or
+run separately. The service account needs the certificate and asset access
+required by `xray run -test` as well as file replacement access.
 
 When the config declares HandlerService, set `api` to its loopback socket.
 The reconciler requires `xray api inbounduser` for readback, applies only the
 difference via `adu`/`rmu`, and never falls back to a restart on API failure.
 Revocation denies new VLESS sessions; Xray does not terminate streams that
 were already authenticated. API-managed clients need a unique nonempty
-email so Xray can remove them. Provision service accounts with emails distinct
-from panel logins. If a target has no HandlerService, omit `api` and use an
-explicit restart command array (for example `["/usr/bin/systemctl", "restart",
+email so Xray can remove them. The reconciler labels panel users with their
+login and stable database client ID (`login#ID`), not their secret Xray UUID.
+This makes case-insensitive login collisions distinct; existing panel labels
+and traffic-stat names change on the first reconciliation. Provision service
+accounts with distinct emails; collisions with service accounts fail closed.
+If a target has no HandlerService, omit `api` and use an explicit restart command array (for example `["/usr/bin/systemctl", "restart",
 "xray.service"]`) that succeeds only on a successful restart. A failed
 restart is recorded for retry even if the config already matches.
 

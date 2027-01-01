@@ -1,11 +1,10 @@
 use super::*;
 #[test]
-fn traffic_keeps_first_order_and_last_counter() {
+fn traffic_keeps_first_order() {
     let data = r#"{"stat":[
-            {"name":"user>>>z>>>traffic>>>uplink","value":"1"},
+            {"name":"user>>>z>>>traffic>>>uplink","value":"42"},
             {"name":"user>>>a>>>traffic>>>downlink"},
-            {"name":"inbound>>>api>>>traffic>>>uplink","value":33},
-            {"name":"user>>>z>>>traffic>>>uplink","value":"42bytes"}
+            {"name":"inbound>>>api>>>traffic>>>uplink","value":33}
         ]}"#;
     assert_eq!(
         serde_json::to_value(users(data).unwrap()).unwrap(),
@@ -16,11 +15,11 @@ fn traffic_keeps_first_order_and_last_counter() {
     );
 }
 #[test]
-fn stats_bad_json_and_missing_names_differ() {
-    assert!(users("oops").unwrap().is_empty());
+fn stats_rejects_bad_json_and_missing_names() {
+    assert!(users("oops").is_err());
     assert!(users(r#"{"stat":[{}]}"#).is_err());
     assert_eq!(
-        inbounds(r#"{"stat":[{"name":"inbound>>>a>>>b>>>traffic>>>downlink","value":"0x10"}]}"#)
+        inbounds(r#"{"stat":[{"name":"inbound>>>a>>>b>>>traffic>>>downlink","value":"16"}]}"#)
             .unwrap()[0]
             .downlink_bytes,
         16

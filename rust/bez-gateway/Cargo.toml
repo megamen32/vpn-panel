@@ -1,10 +1,11 @@
 [package]
 name = "bez-gateway"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.82"
-description = "Home DNS gateway for NanoKVM: one Xray, supervised and kept up to date"
+description = "Home DNS gateway for Linux devices: one Xray, supervised and kept up to date"
+publish = false
 
 [dependencies]
 base64 = "0.22.1"

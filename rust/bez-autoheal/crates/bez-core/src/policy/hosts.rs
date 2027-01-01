@@ -148,6 +148,22 @@ fn is_documentation_ipv4(address: Ipv4Addr) -> bool {
     address.octets()[0..3] == [192, 0, 2]
 }
 
+/// Accept only globally routable unicast addresses for a subscription edge.
+pub fn is_public_hosts_ipv4(address: Ipv4Addr) -> bool {
+    !address.is_private()
+        && !address.is_loopback()
+        && !address.is_link_local()
+        && !address.is_documentation()
+        && !matches!(
+            address.octets(),
+            [0 | 224..=255, ..]
+                | [100, 64..=127, ..]
+                | [192, 0, 0, 0..=8 | 11..=255]
+                | [192, 88, 99, _]
+                | [198, 18..=19, ..]
+        )
+}
+
 fn edge_tag_matches(edge: HostsEdge, tag: &str) -> bool {
     let tag = tag.to_ascii_lowercase();
     let parts = tag.split(['-', '_', '.']).collect::<Vec<_>>();
@@ -177,39 +193,20 @@ fn subscription_server_address(outbound: &Value) -> Option<&str> {
         .or_else(|| outbound.get("server").and_then(Value::as_str))
 }
 
-/// Resolve the hosts edge from the endpoint addresses delivered in a subscription.
-/// Build-time infrastructure is deliberately not consulted here.
-pub fn hosts_address_from_subscription(
-    config: &Value,
-    edge: &str,
-) -> Result<Ipv4Addr, HostsPlanError> {
-    let edge = HostsEdge::parse(edge)?;
-    let address = config
+/// Read endpoint addresses for the selected edge in subscription order.
+pub fn hosts_subscription_servers(config: &Value, edge: HostsEdge) -> impl Iterator<Item = &str> {
+    config
         .get("outbounds")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|outbound| {
+        .filter(move |outbound| {
             outbound
                 .get("tag")
                 .and_then(Value::as_str)
                 .is_some_and(|tag| edge_tag_matches(edge, tag))
         })
         .filter_map(subscription_server_address)
-        .find_map(|value| {
-            let address = value.parse::<Ipv4Addr>().ok()?;
-            (!address.is_unspecified()
-                && !address.is_private()
-                && !address.is_loopback()
-                && !address.is_link_local()
-                && !address.is_multicast()
-                && !address.is_broadcast()
-                && !is_documentation_ipv4(address))
-            .then_some(address)
-        });
-    address.ok_or_else(|| HostsPlanError::NoSubscriptionAddress {
-        edge: edge.as_str().to_owned(),
-    })
 }
 
 pub fn hosts_plan(input: HostsInput) -> HostsPlan {
@@ -269,34 +266,21 @@ mod tests {
             ]
         });
 
-        let address = hosts_address_from_subscription(&config, "vpn2").unwrap();
-        let block = render_hosts_block(
-            &hosts_plan(HostsInput {
-                edge: HostsEdge::Vpn2,
-                address,
-            }),
-            HOSTS_BLOCK_BEGIN,
-            HOSTS_BLOCK_END,
-        )
-        .unwrap();
-
-        assert!(block.contains("198.51.100.42\tchatgpt.com"));
-        assert!(!block.contains("192.0.2."));
+        assert_eq!(
+            hosts_subscription_servers(&config, HostsEdge::Vpn2).collect::<Vec<_>>(),
+            ["198.51.100.42"]
+        );
     }
 
     #[test]
     fn documentation_address_is_never_accepted_for_hosts() {
-        let config = json!({
-            "outbounds": [
-                {"tag": "de-direct", "protocol": "vless",
-                 "settings": {"vnext": [{"address": "192.0.2.42"}]}}
-            ]
-        });
-
-        assert!(matches!(
-            hosts_address_from_subscription(&config, "vpn2"),
-            Err(HostsPlanError::NoSubscriptionAddress { .. })
-        ));
+        assert!(![
+            Ipv4Addr::new(192, 0, 2, 42),
+            Ipv4Addr::new(198, 51, 100, 42),
+            Ipv4Addr::new(203, 0, 113, 42),
+        ]
+        .into_iter()
+        .any(is_public_hosts_ipv4));
         assert!(matches!(
             HostsInput::parse("vpn2", "192.0.2.42"),
             Err(HostsPlanError::PlaceholderIpv4Address { .. })

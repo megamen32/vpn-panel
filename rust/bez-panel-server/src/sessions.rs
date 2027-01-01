@@ -66,6 +66,8 @@ mod subscriptions;
 mod telemetry;
 #[path = "test_plan.rs"]
 pub(crate) mod test_plan;
+#[path = "traffic_collect.rs"]
+mod traffic_collect;
 mod vps_io;
 mod vps_page;
 #[path = "vps_registry.rs"]
@@ -83,6 +85,7 @@ struct Store {
     mac_key: Option<Arc<str>>,
     policy: Arc<std::path::PathBuf>,
     db: PgPool,
+    traffic: traffic_collect::Sources,
     health_key: Option<Arc<str>>,
     workers: Arc<Semaphore>,
 }
@@ -153,6 +156,7 @@ pub async fn configure(
             .map(Arc::from),
         policy: router_desync::policy_path(),
         db,
+        traffic: traffic_collect::load().await,
         health_key: std::env::var("VPN_PANEL_HEALTH_API_KEY")
             .ok()
             .filter(|s| !s.is_empty())
@@ -160,6 +164,7 @@ pub async fn configure(
         workers: Arc::new(Semaphore::new(4)),
     };
     startup::initialize(&store).await?;
+    traffic_collect::start(store.db.clone(), store.traffic.clone());
     if let Err(error) = telemetry_tables(&store.db).await {
         // Without them telemetry answers 503. Subscriptions do not need them.
         eprintln!("telemetry tables are not ready: {error}");

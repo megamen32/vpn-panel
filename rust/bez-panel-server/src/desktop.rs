@@ -114,6 +114,33 @@ fn regional(tag: &str, cc: &str) -> bool {
         || tag.starts_with(&format!("smart-{cc}-"))
         || tag.starts_with(&format!("full-{cc}-"))
 }
+fn smart_main_selector<'a>(de: &[&'a str], candidates: &[(&'a str, bool)]) -> Vec<&'a str> {
+    let mut selector = de
+        .iter()
+        .copied()
+        .filter(|tag| *tag != "block")
+        .collect::<Vec<_>>();
+    // Xray matches selector entries as prefixes, not as exact outbound tags.
+    // Keep the legacy regional entries, but do not use a new public prefix
+    // that would also admit an otherwise excluded outbound.
+    selector.extend(
+        candidates
+            .iter()
+            .filter(|(tag, public)| {
+                *public
+                    && !de.contains(tag)
+                    && !candidates.iter().any(|(other, public)| {
+                        !public && !de.contains(other) && other.starts_with(*tag)
+                    })
+            })
+            .map(|(tag, _)| *tag),
+    );
+    if selector.is_empty() {
+        selector.push("block");
+    }
+    selector
+}
+
 fn balancer(tag: &str, items: &[&str], prefer: Option<&str>) -> Value {
     json!({"tag":tag,"selector":items,"fallbackTag":prefer.filter(|s|items.contains(s)).unwrap_or(items[0]),"strategy":{"type":"leastPing"}})
 }
@@ -210,7 +237,12 @@ fn config(
     let mut ips = Vec::new();
     let mut balancers = Vec::new();
     if smart {
-        balancers.push(balancer("bez-de", &de, Some("de-httpupgrade")));
+        let candidates = pairs
+            .iter()
+            .map(|(e, _)| (e.id.as_str(), e.config["public_catalog"] != false))
+            .collect::<Vec<_>>();
+        let selector = smart_main_selector(&de, &candidates);
+        balancers.push(balancer("bez-de", &selector, Some("de-httpupgrade")));
     }
     for g in &groups {
         let id = g["id"].as_str()?;
@@ -512,4 +544,24 @@ async fn read(
         .ok_or(UNAVAILABLE)?
     };
     Ok(([("x-bez-route-catalog-revision", revision)], Json(doc)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::smart_main_selector;
+
+    #[test]
+    fn smart_auto_excludes_public_prefixes_that_also_match_non_public_exits() {
+        let routes = [
+            ("de-near", false),
+            ("us-cdn", true),
+            ("us-cdn-private", false),
+            ("us-other", true),
+        ];
+        assert_eq!(
+            smart_main_selector(&["de-near"], &routes),
+            ["de-near", "us-other"]
+        );
+        assert_eq!(smart_main_selector(&["block"], &routes[1..3]), ["block"]);
+    }
 }

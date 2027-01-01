@@ -73,15 +73,17 @@ pub(super) async fn detail(
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["account_id"] == wanted))
         .ok_or(StatusCode::NOT_FOUND)?;
-    let (endpoints, details, provider) = tokio::join!(
+    let (endpoints, details, provider, traffic) = tokio::join!(
         routes(&s),
         sqlx::query_scalar::<_, String>(include_str!("user_detail.sql"))
             .bind(id)
             .fetch_one(&s.db),
-        happ_admin::provider()
+        happ_admin::provider(),
+        traffic_collect::detail(&s, id)
     );
     let mut data: Value =
         serde_json::from_str(&details.map_err(|_| UNAVAILABLE)?).map_err(|_| UNAVAILABLE)?;
+    data["traffic"] = traffic;
     data["dnsHost"] = s.site.dns_host.as_str().into();
     let html = bez_panel_server::presentation_dashboard::detail(
         &s.base,

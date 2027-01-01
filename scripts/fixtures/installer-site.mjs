@@ -15,7 +15,8 @@ export async function startInstallerFixture(config) {
   const profile = {
     log: {loglevel: 'warning'},
     inbounds: [
-      {tag: 'socks', listen: '127.0.0.1', port: 10808, protocol: 'socks', settings: {auth: 'noauth'}},
+      // The native macOS TUN requires the same loopback tag as the panel profile.
+      {tag: 'socks-in', listen: '127.0.0.1', port: 10808, protocol: 'socks', settings: {auth: 'noauth'}},
       {tag: 'http', listen: '127.0.0.1', port: 10809, protocol: 'http', settings: {}},
       {tag: 'bez-api', listen: '127.0.0.1', port: 28111, protocol: 'dokodemo-door', settings: {address: '127.0.0.1'}},
     ],

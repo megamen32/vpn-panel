@@ -3,19 +3,19 @@
 //! a running legacy full VPN or an unfinished recovery journal. Keep the
 //! restart path for rollback if switching that Mac to native Xray fails.
 use super::{
-    daemon, exists, loaded, read_json, read_plist, read_text, remove, run, save, save_plist,
-    service, support, trusted, try_run, Context, Result, ENGINE, MAX_BYTES,
+    daemon, exists, loaded, read_json, read_plist, remove, run, save, save_plist, service, support,
+    trusted, try_run, Context, Result, ENGINE, MAX_BYTES,
 };
-use crate::model::{fallback_config, validate_fallback_config, HealthSettings};
+use crate::model::{validate_fallback_config, HealthSettings};
 use bez_platform::adapters::macos_xray::TUNNEL_SERVICE as VPN;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
 const CONFIG: &str = "/Library/Application Support/BezVPN/vpn-tun.json";
 const PENDING: &str = "native-fallback-pending.json";
+const PAUSED: &str = "native-fallback-migration.json";
 const OWNER: &str = "native-fallback-owner.json";
 
 #[derive(Serialize, Deserialize)]
@@ -41,129 +41,104 @@ fn valid_plist(plist: &Value) -> bool {
         && plist.get("ProgramArguments") == Some(&json!([ENGINE, "run", "-c", CONFIG]))
 }
 impl Context {
-    pub(super) fn fallback_on(&self, port: u16) -> Result<()> {
+    fn migration_snapshot(&self) -> Result<Pending> {
+        let snapshot: Pending = serde_json::from_value(read_json(&support(PAUSED))?)
+            .map_err(|_| "Invalid legacy VPN migration record")?;
+        if snapshot.schema != "bez.native-fallback.pending.v1"
+            || snapshot.owner_uid != self.uid
+            || !snapshot.was_running
+            || snapshot.removing
+            || !snapshot.before_plist.as_ref().is_some_and(valid_plist)
+        {
+            return Err("Invalid or unbound legacy VPN migration record".into());
+        }
+        validate_fallback_config(
+            snapshot
+                .before_config
+                .as_ref()
+                .ok_or("Missing legacy VPN configuration")?,
+        )?;
+        Ok(snapshot)
+    }
+
+    pub(super) fn pause_legacy_vpn(&self) -> Result<()> {
         self.cancellation()?;
         trusted(Path::new(ENGINE), false)?;
-        let config = fallback_config(&read_text(&support("tun-template.json"))?, port)?;
-        TcpStream::connect_timeout(
-            &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-            Duration::from_secs(2),
-        )
-        .map_err(|_| "Local Xray SOCKS listener is unavailable")?;
-        let was_loaded = loaded(VPN)?;
-        let was_running = self.fallback_running()?;
-        let before_config = if exists(Path::new(CONFIG)) {
-            Some(read_json(Path::new(CONFIG))?)
+        if exists(&support(PAUSED)) {
+            // Resume after an interruption on either side of stopping launchd.
+            // Keep the original snapshot even if live files are partly gone.
+            self.migration_snapshot()?;
         } else {
-            None
-        };
-        let before_plist = if exists(&daemon(VPN)) {
-            Some(read_plist(&daemon(VPN))?)
-        } else {
-            None
-        };
-        if let Some(previous) = &before_config {
-            validate_fallback_config(previous)?;
-        }
-        if before_plist
-            .as_ref()
-            .is_some_and(|plist| !valid_plist(plist))
-            || (was_loaded && (before_config.is_none() || before_plist.is_none()))
-        {
-            return Err("Existing fallback VPN state is incomplete or unrecognized".into());
-        }
-        if before_config.as_ref() == Some(&config) && was_running {
-            self.install_watch(true, &HealthSettings::default())?;
-            self.fallback_mark_owned()?;
-            return self.cancellation();
-        }
-        let check_path = support("native-fallback-check.json");
-        save(
-            &check_path,
-            &serde_json::to_vec(&config).map_err(|e| e.to_string())?,
-            0o600,
-        )?;
-        let checked = run(
-            ENGINE,
-            &[
-                "check",
-                "-c",
-                check_path.to_str().ok_or("Invalid fallback check path")?,
-            ],
-            None,
-            Duration::from_secs(8),
-        );
-        remove(&check_path)?;
-        checked?;
-        let pending = Pending {
-            schema: "bez.native-fallback.pending.v1".into(),
-            owner_uid: self.uid,
-            removing: false,
-            was_running,
-            before_config,
-            before_plist,
-        };
-        self.fallback_journal(&pending)?;
-        let changed = (|| {
-            self.cancellation()?;
-            self.stop_fallback_runtime()?;
+            if !self.fallback_running()? {
+                return Err("No running legacy VPN to pause for migration".into());
+            }
+            let config = read_json(Path::new(CONFIG))?;
+            validate_fallback_config(&config)?;
+            let plist = read_plist(&daemon(VPN))?;
+            if !valid_plist(&plist) {
+                return Err("Unrecognized legacy VPN service".into());
+            }
+            let snapshot = Pending {
+                schema: "bez.native-fallback.pending.v1".into(),
+                owner_uid: self.uid,
+                removing: false,
+                was_running: true,
+                before_config: Some(config),
+                before_plist: Some(plist),
+            };
             save(
-                Path::new(CONFIG),
-                &serde_json::to_vec(&config).map_err(|e| e.to_string())?,
+                &support(PAUSED),
+                &serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?,
                 0o600,
             )?;
-            save_plist(
-                &daemon(VPN),
-                &json!({
-                    "Label": VPN, "ProgramArguments": [ENGINE, "run", "-c", CONFIG],
-                    "RunAtLoad": true, "KeepAlive": false,
-                    "StandardOutPath": "/Library/Logs/BezVPN-tun.log",
-                    "StandardErrorPath": "/Library/Logs/BezVPN-tun.log"
-                }),
-            )?;
-            self.start_fallback_runtime(false)?;
-            self.cancellation()?;
-            if read_json(Path::new(CONFIG))? != config || !self.fallback_running()? {
-                return Err("Fallback VPN readback failed".into());
-            }
-            self.fallback_mark_owned()?;
-            remove(&support(PENDING))?;
-            remove(&support("native-fallback-last-error"))?;
-            Ok(())
-        })();
-        if let Err(error) = changed {
-            if let Err(rollback) = self.recover_fallback() {
-                return Err(format!("{error}; fallback rollback pending: {rollback}"));
-            }
-            return Err(error);
+        }
+        if let Err(error) = self.stop_fallback_runtime() {
+            return match self.restore_legacy_vpn() {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(format!("{error}; legacy VPN rollback failed: {rollback}")),
+            };
         }
         Ok(())
     }
+
+    pub(super) fn restore_legacy_vpn(&self) -> Result<()> {
+        self.cancellation()?;
+        let path = support(PAUSED);
+        if !exists(&path) {
+            return Err("No proven legacy VPN migration to roll back".into());
+        }
+        trusted(Path::new(ENGINE), false)?;
+        let snapshot = self.migration_snapshot()?;
+        self.fallback_journal(&snapshot)?;
+        self.recover_fallback()?;
+        remove(&path)
+    }
+
     pub(super) fn fallback_off(&self) -> Result<()> {
         if self.stop_requested() {
             // Emergency shutdown cannot depend on a working journal or the
             // ability to register a guardian. Stop the fixed service first.
             self.stop_fallback_runtime()?;
             remove(&support(PENDING))?;
-            return self.stop_idle_watch();
-        }
-        if !exists(&daemon(VPN))
-            && !exists(Path::new(CONFIG))
-            && !exists(&support(OWNER))
-            && !loaded(VPN)?
+            self.stop_idle_watch()?;
+        } else if exists(&daemon(VPN))
+            || exists(Path::new(CONFIG))
+            || exists(&support(OWNER))
+            || loaded(VPN)?
         {
-            return Ok(());
+            let pending = Pending {
+                schema: "bez.native-fallback.pending.v1".into(),
+                owner_uid: self.uid,
+                removing: true,
+                was_running: false,
+                before_config: None,
+                before_plist: None,
+            };
+            self.fallback_journal(&pending)?;
+            self.recover_fallback()?;
         }
-        let pending = Pending {
-            schema: "bez.native-fallback.pending.v1".into(),
-            owner_uid: self.uid,
-            removing: true,
-            was_running: false,
-            before_config: None,
-            before_plist: None,
-        };
-        self.fallback_journal(&pending)?;
-        self.recover_fallback()
+        // A failed cleanup still needs this snapshot for rollback or retry.
+        remove(&support(PAUSED))
     }
     fn fallback_journal(&self, pending: &Pending) -> Result<()> {
         let bytes = serde_json::to_vec(pending).map_err(|e| e.to_string())?;
@@ -211,7 +186,8 @@ impl Context {
                 save_plist(&daemon(VPN), &plist)?;
             }
             if pending.was_running {
-                self.start_fallback_runtime(true)?;
+                trusted(Path::new(ENGINE), false)?;
+                self.start_fallback_runtime()?;
                 self.fallback_mark_owned()?;
             }
         }
@@ -281,7 +257,7 @@ impl Context {
         remove(Path::new(CONFIG))?;
         remove(&support(OWNER))
     }
-    fn start_fallback_runtime(&self, restoring: bool) -> Result<()> {
+    fn start_fallback_runtime(&self) -> Result<()> {
         run(
             "/bin/launchctl",
             &["enable", &service(VPN)],
@@ -302,11 +278,7 @@ impl Context {
             if self.fallback_running()? {
                 return Ok(());
             }
-            if restoring {
-                std::thread::sleep(Duration::from_millis(250));
-            } else {
-                self.pause(Duration::from_millis(250))?;
-            }
+            std::thread::sleep(Duration::from_millis(250));
         }
         Err("Fallback VPN process did not start".into())
     }

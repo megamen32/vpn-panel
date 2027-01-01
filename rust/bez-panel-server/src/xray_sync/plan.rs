@@ -8,6 +8,7 @@ pub(super) type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Deserialize, Serialize)]
 pub(super) struct Client {
     pub id: String,
+    pub key: i64,
     pub login: String,
     pub endpoints: BTreeSet<String>,
 }
@@ -53,7 +54,7 @@ pub(super) fn desired(
             return Err("inbound tag and endpoint mapping required");
         }
         let users = snapshot.clients.iter().filter(|client| !rule.endpoints.is_disjoint(&client.endpoints))
-            .map(|client| json!({"id":client.id,"email":client.login,"flow":flow_value(&rule.flow)}))
+            .map(|client| json!({"id":client.id,"email":crate::xray_user_email(&client.login, client.key),"flow":flow_value(&rule.flow)}))
             .collect();
         Ok((tag.clone(), users))
     }).collect()
@@ -198,10 +199,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn logins_differing_only_in_case_remain_distinct_without_exposing_credentials() {
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "owned": ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+            "clients": [
+                {"key": 1, "id":"00000000-0000-4000-8000-000000000001","login":"Alice","endpoints":["endpoint"]},
+                {"key": 2, "id":"00000000-0000-4000-8000-000000000002","login":"alice","endpoints":["endpoint"]}
+            ]
+        })).unwrap();
+        let routes = serde_json::from_value(json!({"in":{"endpoints":["endpoint"]}})).unwrap();
+        let want = desired(&routes, &snapshot).unwrap();
+        let users = &want["in"];
+        assert_ne!(
+            email(&users[0]).to_ascii_lowercase(),
+            email(&users[1]).to_ascii_lowercase()
+        );
+        for user in users {
+            assert!(!email(user).contains(user["id"].as_str().unwrap()));
+        }
+        let config =
+            json!({"inbounds":[{"tag":"in","protocol":"vless","settings":{"clients":[]}}]});
+        assert!(candidate(config, &want, &snapshot.owned).is_ok());
+        assert_eq!(delta(&[], users, &snapshot.owned).unwrap().add.len(), 2);
+    }
+
+    #[test]
     fn assignment_aliases_disabled_deleted_and_service_users() {
         let snapshot: Snapshot = serde_json::from_value(json!({
             "owned": ["active","disabled","deleted"],
-            "clients": [{"id":"active","login":"active","endpoints":["endpoint-a","alias-a"]}]
+            "clients": [{"id":"active","key":1,"login":"active","endpoints":["endpoint-a","alias-a"]}]
         }))
         .unwrap();
         let routes = serde_json::from_value(json!({
@@ -241,7 +267,7 @@ mod tests {
         assert_eq!(changes.remove, ["off", "gone"]);
         assert_eq!(changes.add, want["in-a"]);
         assert!(delta(
-            &[json!({"id":"other","email":"ACTIVE"})],
+            &[json!({"id":"other","email":"ACTIVE#1"})],
             &want["in-a"],
             &snapshot.owned
         )

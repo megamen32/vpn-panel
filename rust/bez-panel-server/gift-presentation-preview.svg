@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="350" viewBox="0 0 900 350" role="img" aria-labelledby="title">
+  <title id="title">Макет праздничного приветствия в Happ и на странице устройства</title>
+  <rect width="900" height="350" rx="24" fill="#141b2d"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="36" y="46" font-size="24" fill="#fff">Праздничное приветствие BezVPN</text>
+    <rect x="36" y="72" width="398" height="223" rx="18" fill="#222c43"/>
+    <rect x="466" y="72" width="398" height="223" rx="18" fill="#143f39" stroke="#77d6b3"/>
+    <g fill="#a9c8ec" font-size="14" font-weight="600">
+      <text x="58" y="109">HAPP · НАЗВАНИЕ И ОБЪЯВЛЕНИЕ</text>
+      <text x="490" y="109" fill="#a7e4ca">BEZVPN · СТРАНИЦА УСТРОЙСТВА</text>
+    </g>
+    <g fill="#fff" font-weight="650">
+      <text x="58" y="149" font-size="22">🎄 BezVPN</text>
+      <text x="58" y="187" font-size="19">С Новым годом, Гость!</text>
+      <text x="490" y="152" font-size="24">С Новым годом, Гость!</text>
+    </g>
+    <g fill="#dbe7f6" font-size="15">
+      <text x="58" y="218">Откройте страницу устройства,</text>
+      <text x="58" y="241">чтобы проверить связь.</text>
+      <text x="58" y="272">— Тестовая подпись</text>
+      <text x="490" y="190" fill="#a7e4ca" font-weight="600">ПОДСКАЗКА ДНЯ</text>
+      <text x="490" y="218">Откройте страницу устройства,</text>
+      <text x="490" y="241">чтобы проверить связь.</text>
+      <text x="490" y="272">— Тестовая подпись</text>
+    </g>
+    <text x="36" y="325" font-size="13" fill="#a9c8ec">Иллюстрация на тестовых данных; не снимок Happ или платы.</text>
+  </g>
+</svg>

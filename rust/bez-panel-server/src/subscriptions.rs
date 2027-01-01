@@ -27,7 +27,7 @@ use bez_domain::account_endpoint_scope::{
     eligible, health_bucket, AccountScope, Grade, HealthEvidence,
 };
 use bez_panel_server::{
-    subscription_happ_text::happ_text_body, subscription_hysteria2::*,
+    subscription_gift, subscription_happ_text::happ_text_body, subscription_hysteria2::*,
     subscription_plain::plain_body, subscription_v2ray::v2ray_body, subscription_vless::*,
 };
 use bez_platform::routing::{compile_vpn_routing_rules, RoutingRule, RoutingTarget};
@@ -327,9 +327,9 @@ async fn text(
     } else {
         None
     };
-    let row=sqlx::query_as::<_,(i64,i64,String,String,String,bool,bool,i64,i32,i32)>("UPDATE subscription_tokens s SET last_used_at=now() FROM vpn_clients v JOIN accounts a ON a.id=v.account_id WHERE s.token=$1 AND s.client_id=v.id AND s.enabled AND v.enabled AND a.enabled RETURNING a.id,v.id,v.xray_uuid::text,a.login,a.display_name,a.endpoint_scope='working',a.routing_enabled AND a.role='user',floor(extract(epoch FROM now())*1000)::bigint,extract(dow FROM now() at time zone 'Europe/Moscow')::int,extract(hour FROM now() at time zone 'Europe/Moscow')::int")
+    let row=sqlx::query_as::<_,(i64,i64,String,String,String,bool,bool,i64,i32,i32,Option<String>)>("UPDATE subscription_tokens s SET last_used_at=now() FROM vpn_clients v JOIN accounts a ON a.id=v.account_id WHERE s.token=$1 AND s.client_id=v.id AND s.enabled AND v.enabled AND a.enabled RETURNING a.id,v.id,v.xray_uuid::text,a.login,a.display_name,a.endpoint_scope='working',a.routing_enabled AND a.role='user',floor(extract(epoch FROM now())*1000)::bigint,extract(dow FROM now() at time zone 'Europe/Moscow')::int,extract(hour FROM now() at time zone 'Europe/Moscow')::int,a.subscription_gift::text")
         .bind(token).fetch_optional(&c.store.db).await.map_err(|_|UNAVAILABLE)?;
-    let Some((id, client, uuid, login, name, working, enabled, now, day, hour)) = row else {
+    let Some((id, client, uuid, login, name, working, enabled, now, day, hour, gift)) = row else {
         return Ok(if mode.is_some() || xray || happ {
             (
                 StatusCode::NOT_FOUND,
@@ -410,17 +410,24 @@ async fn text(
         hour,
         rand::random(),
     );
+    let presentation =
+        subscription_gift::headers(gift.as_deref(), now, &message, format == Some("plain"));
     let mut response = (
         [
-            ("profile-title", "BezVPN"),
+            ("profile-title", presentation.title.as_ref()),
             ("profile-update-interval", "1"),
             ("routing-enable", if enabled { "1" } else { "0" }),
             ("providerid", &c.secure.happ.provider_code),
-            ("announce", &message),
+            ("announce", presentation.announce.as_ref()),
         ],
         body,
     )
         .into_response();
+    if let Some(value) = presentation.board {
+        response
+            .headers_mut()
+            .insert("bez-gift-v1", value.parse().map_err(|_| UNAVAILABLE)?);
+    }
     if let Some(value) = route {
         response
             .headers_mut()

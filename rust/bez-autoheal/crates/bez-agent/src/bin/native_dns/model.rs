@@ -434,30 +434,24 @@ pub fn validate_fallback_config(config: &Value) -> Result<u16, String> {
     }
     Ok(port)
 }
-pub fn fallback_config(template: &str, port: u16) -> Result<Value, String> {
-    if template.matches("__SOCKS_PORT__").count() != 1 || port < 1024 || port == DNS_PORT {
-        return Err("Invalid fallback VPN port or template placeholder".into());
-    }
-    let config: Value =
-        serde_json::from_str(&template.replace("__SOCKS_PORT__", &port.to_string()))
-            .map_err(|_| "Invalid installed fallback VPN JSON")?;
-    if validate_fallback_config(&config)? != port {
-        return Err("Fallback VPN SOCKS binding mismatch".into());
-    }
-    Ok(config)
-}
-
 #[cfg(test)]
 mod fallback_tests {
     use super::*;
+    use serde_json::json;
     #[test]
-    fn fallback_template_only_accepts_a_bounded_loopback_socks_binding() {
-        let template = r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"type":"socks","tag":"bez-xray","server":"127.0.0.1","server_port":__SOCKS_PORT__}]}"#;
-        let config = fallback_config(template, 28108).unwrap();
-        assert_eq!(config["outbounds"][0]["server_port"], 28108);
-        assert!(fallback_config(template, 80).is_err());
-        assert!(fallback_config(template, DNS_PORT).is_err());
-        assert!(fallback_config(&template.replace("127.0.0.1", "remote.invalid"), 28108).is_err());
-        assert!(fallback_config(&template.replace("__SOCKS_PORT__", "28108"), 28108).is_err());
+    fn legacy_snapshot_requires_a_bounded_loopback_socks_binding() {
+        let config = json!({
+            "inbounds": [{"type":"tun","tag":"tun-in"}],
+            "outbounds": [{"type":"socks","tag":"bez-xray","server":"127.0.0.1","server_port":28108}]
+        });
+        assert_eq!(validate_fallback_config(&config).unwrap(), 28108);
+        for invalid in [json!(80), json!(DNS_PORT)] {
+            let mut config = config.clone();
+            config["outbounds"][0]["server_port"] = invalid;
+            assert!(validate_fallback_config(&config).is_err());
+        }
+        let mut config = config;
+        config["outbounds"][0]["server"] = json!("remote.invalid");
+        assert!(validate_fallback_config(&config).is_err());
     }
 }

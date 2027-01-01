@@ -1,6 +1,7 @@
 name: Bez native Linux
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -37,7 +38,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: bez-native-linux-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -46,7 +47,7 @@ env:
 
 jobs:
   native:
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || vars.INTEGRATION_CI == 'off') }}
     name: ${{ matrix.platform }}
     # The older system on purpose: its C library is the oldest one supported.
     runs-on: ${{ matrix.runner }}

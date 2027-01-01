@@ -1,6 +1,7 @@
 name: Bez Android
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -19,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: bez-android-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -28,7 +29,7 @@ env:
 
 jobs:
   application:
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || vars.INTEGRATION_CI == 'off') }}
     name: android-${{ matrix.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30

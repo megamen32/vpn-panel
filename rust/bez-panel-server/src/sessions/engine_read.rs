@@ -2,7 +2,7 @@
 #[path = "engine_read/tests.rs"]
 mod tests;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[derive(Serialize)]
 pub(super) struct Status {
@@ -113,51 +113,16 @@ fn parse_status(running: bool, pid: Option<u32>, ps: &str) -> Status {
 }
 
 fn traffic(output: &str, prefix: &str) -> Result<Vec<(String, [i64; 2])>, String> {
-    let data: Value = serde_json::from_str(output).unwrap_or_default();
-    let Some(stats) = data["stat"].as_array() else {
-        return Ok(vec![]);
-    };
-    if stats.iter().any(Value::is_null) {
-        return Ok(vec![]);
-    }
-    let mut positions = std::collections::HashMap::new();
-    let mut rows: Vec<(String, [i64; 2])> = vec![];
-    for stat in stats {
-        let name = stat["name"]
-            .as_str()
-            .ok_or_else(|| match stat.get("name") {
-                None => "Cannot read properties of undefined (reading 'match')",
-                Some(Value::Null) => "Cannot read properties of null (reading 'match')",
-                _ => "stat.name.match is not a function",
-            })?;
-        let Some((id, direction)) = name
-            .strip_prefix(prefix)
-            .and_then(|s| s.rsplit_once(">>>traffic>>>"))
-        else {
-            continue;
-        };
-        if id.is_empty() || id.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
-            continue;
-        }
-        let column = match direction {
-            "uplink" => 0,
-            "downlink" => 1,
-            _ => continue,
-        };
-        let index = *positions.entry(id).or_insert_with(|| {
-            rows.push((id.into(), [0, 0]));
-            rows.len() - 1
-        });
-        let value = &stat["value"];
-        rows[index].1[column] = value
-            .as_i64()
-            .or_else(|| integer(value.as_str()?))
-            .unwrap_or(0);
-    }
-    Ok(rows)
+    bez_panel_server::traffic_stats::parse(output, prefix)
+        .map(|rows| {
+            rows.into_iter()
+                .map(|(id, pair)| (id, pair.map(Option::unwrap_or_default)))
+                .collect()
+        })
+        .map_err(str::to_owned)
 }
 fn users(output: &str) -> Result<Vec<UserTraffic>, String> {
-    Ok(traffic(output, "user>>>")?
+    Ok(traffic(output, bez_panel_server::traffic_stats::USERS)?
         .into_iter()
         .map(|(email, [uplink_bytes, downlink_bytes])| UserTraffic {
             email,
@@ -168,7 +133,7 @@ fn users(output: &str) -> Result<Vec<UserTraffic>, String> {
         .collect())
 }
 fn inbounds(output: &str) -> Result<Vec<InboundTraffic>, String> {
-    Ok(traffic(output, "inbound>>>")?
+    Ok(traffic(output, bez_panel_server::traffic_stats::INBOUNDS)?
         .into_iter()
         .map(|(tag, [uplink_bytes, downlink_bytes])| InboundTraffic {
             tag,
@@ -239,12 +204,15 @@ pub(super) async fn status(target: &Target, engine: Engine) -> Result<Status, St
 async fn stats(target: &Target) -> Result<String, String> {
     match ssh_exec(
         target,
-        "/usr/local/bin/xray api statsquery --server=127.0.0.1:10085 2>/dev/null",
+        &format!(
+            "{} 2>/dev/null",
+            bez_panel_server::traffic_stats::query("/usr/local/bin/xray", 10085, false)
+        ),
         10_000,
     )
     .await
     {
-        Err(e) if vps_io::is_command_error(&e) => Ok(String::new()),
+        Err(e) if vps_io::is_command_error(&e) => Ok("{}".into()),
         result => result,
     }
 }

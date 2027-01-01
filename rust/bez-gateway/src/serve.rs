@@ -1,6 +1,6 @@
 use crate::device::{ask, download, lan, local, read, say, write, Failure, Home, Settings, Stored};
 use crate::kvm;
-use bez_gateway::compose::{compose, country, sample, Composed, Options};
+use bez_gateway::compose::{compose, country, dns_answer, sample, Composed, Options};
 use bez_gateway::pick::{groups, healths, pick};
 use bez_gateway::step::{fetched, step, Action, Model, Seen, Timing};
 use serde_json::Value;
@@ -14,12 +14,13 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_secs(5);
 const ORDINARY: &str = "ya.ru";
 const CHECK: &str = "www.gstatic.com";
-const LOG: &str = "/tmp/bez-gateway.log";
+const LOG: &str = "xray.log";
 const LOG_LIMIT: u64 = 1 << 20;
 
 fn options(settings: &Settings, lan: Ipv4Addr, resolver: Ipv4Addr) -> Options {
     Options {
         servers: settings.servers,
+        dns_answer: settings.dns_answer.unwrap_or(lan),
         ..Options::new(lan, resolver)
     }
 }
@@ -40,18 +41,15 @@ pub fn build(
 }
 
 pub fn check(home: &Home, config: &str) -> Result<(), Failure> {
-    let output = xray(home, &["run", "-test", "-c", config], "60MiB")
-        .output()
+    let status = xray(home, &["run", "-test", "-c", config], "60MiB")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
         .map_err(say("xray"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    // Xray names the broken part on the last lines; it does not print keys.
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    Err(format!(
-        "Xray refused the configuration: {}",
-        text.trim().lines().last().unwrap_or("")
-    ))
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("Xray refused the configuration ({status})"))
 }
 
 fn xray(home: &Home, arguments: &[&str], memory: &str) -> Command {
@@ -91,7 +89,7 @@ impl Engine<'_> {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(LOG)
+            .open(self.home.file(LOG))
             .map_err(say(LOG))?;
         let copy = log.try_clone().map_err(say(LOG))?;
         let mut command = xray(self.home, &["run", "-c", "config.json"], &self.memory);
@@ -130,10 +128,10 @@ impl Engine<'_> {
         }
         Ok(())
     }
-    fn answers(&mut self, lan: Ipv4Addr, host: &str, within: Duration) -> bool {
+    fn answers(&mut self, lan: Ipv4Addr, host: &str, answer: Ipv4Addr, within: Duration) -> bool {
         let begun = Instant::now();
         while begun.elapsed() < within && self.running() {
-            if ask(lan, host) == Some(lan) {
+            if ask(lan, host) == Some(answer) {
                 return true;
             }
             sleep(Duration::from_millis(500));
@@ -149,10 +147,11 @@ impl Engine<'_> {
             return Ok(());
         }
         let host = sample(fresh).ok_or("no site to check")?;
+        let answer = dns_answer(fresh).ok_or("no DNS answer to check")?;
         write(&next, fresh)?;
         check(self.home, "config.next.json")?;
         std::fs::rename(&next, &active).map_err(say("config.json"))?;
-        if self.start().is_ok() && self.answers(lan, &host, Duration::from_secs(40)) {
+        if self.start().is_ok() && self.answers(lan, &host, answer, Duration::from_secs(40)) {
             return Ok(());
         }
         if let Some(before) = before {
@@ -211,9 +210,10 @@ fn self_metrics(listen: &str) -> Option<BTreeMap<String, bez_gateway::pick::Heal
         .map(|report| healths(&report))
 }
 
-fn trim_log() {
-    if std::fs::metadata(LOG).is_ok_and(|m| m.len() > LOG_LIMIT) {
-        let _ = std::fs::File::create(LOG);
+fn trim_log(home: &Home) {
+    let path = home.file(LOG);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT) {
+        let _ = std::fs::File::create(path);
     }
 }
 
@@ -225,6 +225,7 @@ fn bootstrap(home: &Home) -> Result<(Settings, kvm::Outcomes), Failure> {
     }
     let seed = Settings {
         subscription: String::new(),
+        dns_answer: None,
         resolvers: crate::device::resolvers(),
         servers: 10,
         xray_memory: "28MiB".into(),
@@ -321,7 +322,10 @@ pub fn run(home: &Home) -> Result<(), Failure> {
         let address = lan();
         let running = engine.running();
         let probe = address.filter(|a| running && model.lan == Some(*a));
-        let local = probe.and_then(|a| Some(ask(a, &sample(&active)?) == Some(a)));
+        let local = probe.and_then(|a| {
+            let answer = dns_answer(&active)?;
+            Some(ask(a, &sample(&active)?) == Some(answer))
+        });
         let upstream = probe
             .filter(|_| local == Some(true))
             .map(|a| ask(a, ORDINARY).is_some());
@@ -384,12 +388,13 @@ pub fn run(home: &Home) -> Result<(), Failure> {
                 };
                 let fresh = kvm::changed(change, &stored, &settings)?;
                 let made = build(&settings, &fresh, address, model.resolver, true)?;
+                let expected_answer = dns_answer(&made.config).ok_or("no DNS answer to check")?;
                 let old = active.clone();
                 engine.adopt(&made.config, address)?;
                 let accepted = || {
                     if let Some((host, proxy)) = expected {
                         let response = (0..3).find_map(|_| ask(address, &host));
-                        if !response.is_some_and(|resolved| (resolved == address) == proxy) {
+                        if !response.is_some_and(|resolved| (resolved == expected_answer) == proxy) {
                             return Err("DNS did not confirm the requested site rule".into());
                         }
                     }
@@ -435,7 +440,7 @@ pub fn run(home: &Home) -> Result<(), Failure> {
                 &stored.site_rules,
             );
         }
-        trim_log();
+        trim_log(home);
         sleep(TICK);
     }
 }
@@ -458,12 +463,13 @@ pub fn status(home: &Home) -> Result<(), Failure> {
 
 /// Asks the gateway the way a home device would, down to a real site.
 pub fn health(home: &Home) -> Result<String, Failure> {
-    let lan = lan().ok_or("Нет домашней сети: проверьте кабель.")?;
+    let lan = lan().ok_or("Нет домашней сети: проверьте сеть устройства.")?;
     let config: Value = read(&home.file("config.json"))?;
     let site = sample(&config).ok_or("Список сайтов пуст.")?;
+    let answer = dns_answer(&config).ok_or("Не задан DNS-ответ для списка сайтов.")?;
     // One lost packet is not a verdict.
     let ask = |host: &str| (0..3).find_map(|_| ask(lan, host));
-    if ask(&site) != Some(lan) {
+    if ask(&site) != Some(answer) {
         return Err(format!("Не работает: {lan} не отвечает на запросы DNS."));
     }
     if ask(ORDINARY).is_none() {
@@ -474,10 +480,10 @@ pub fn health(home: &Home) -> Result<String, Failure> {
         .as_array()
         .map_or(0, Vec::len);
     // Google's check page is tiny; when it is not listed, any listed site will do.
-    let listed = ask(CHECK) == Some(lan);
+    let listed = ask(CHECK) == Some(answer);
     let host = if listed { CHECK } else { &site };
     let output = Command::new("curl")
-        .args(["-q", "-sS", "-o", "/dev/null", "-m", "20"])
+        .args(["-q", "-sS", "-o", "/dev/null", "--noproxy", "*", "-m", "20"])
         .args(["--resolve", &format!("{host}:443:{lan}")])
         .arg(format!("https://{host}/generate_204"))
         .output()
@@ -486,6 +492,6 @@ pub fn health(home: &Home) -> Result<String, Failure> {
         return Err("DNS работает, но ни один сервер VPN не ответил.".into());
     }
     Ok(format!(
-        "Работает. Сайтов в списке: {count}, серверов: {servers}.\nВ роутере укажите DNS-сервер {lan}."
+        "Работает. Сайтов в списке: {count}, серверов: {servers}.\nАдрес шлюза DNS: {lan}."
     ))
 }

@@ -16,6 +16,7 @@ on:
       - "config/**"
       - "scripts/**"
       - ".github/workflows/build-haos-addon.yaml"
+      - ".github/actions/validate-haos/**"
   pull_request:
     branches: [main]
     paths:
@@ -27,6 +28,7 @@ on:
       - "config/**"
       - "scripts/**"
       - ".github/workflows/build-haos-addon.yaml"
+      - ".github/actions/validate-haos/**"
   workflow_dispatch:
     inputs:
       publish:
@@ -50,11 +52,11 @@ env:
 jobs:
   build:
     name: Validate aarch64 image
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || vars.INTEGRATION_CI == 'off') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.validation.outputs.version }}
     steps:
       - name: Check out public source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,42 +67,9 @@ jobs:
         if: ${{ inputs.publish }}
         run: test "$GITHUB_REF" = refs/heads/main
 
-      - name: Read and validate add-on version
-        id: version
-        shell: bash
-        run: |
-          version="$(sed -n 's/^version: *"\([^"]*\)".*/\1/p' "${APP_PATH}/config.yaml")"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
-            echo "Invalid or missing add-on version" >&2
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Verify the generated LAN Telegram policy
-        run: python3 scripts/render-telegram-lan-policy.py --check
-
-      - name: Stage the exact shared autoheal source
-        run: python3 scripts/stage-infrastructure-planner.py --revision "$GITHUB_SHA" --output "${APP_PATH}/shared-autoheal"
-
-      - name: Build without registry credentials or publication
-        uses: home-assistant/builder/actions/build-image@4de35182ce1e329181bffcbcc84d33db5e2c7e10 # 2026.06.0
-        with:
-          arch: aarch64
-          container-registry-password: ""
-          context: ./${{ env.APP_PATH }}
-          image: ${{ env.REGISTRY_PREFIX }}/aarch64-${{ env.IMAGE_NAME }}
-          image-tags: ci-${{ github.sha }}
-          version: ${{ steps.version.outputs.version }}
-          labels: |
-            io.hass.type=app
-            io.hass.name=VPN Panel Smart Edge
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          # Do not import the deployed latest image as a build cache.
-          cache-image-tag: public-ci
-          cache-gha-scope: smart-edge-public
-          cosign: "false"
-          push: "false"
+      - name: Validate the image without publication
+        id: validation
+        uses: ./.github/actions/validate-haos
 
   publish:
     name: Publish explicitly requested HAOS release

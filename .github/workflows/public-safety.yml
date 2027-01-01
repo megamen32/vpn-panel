@@ -3,6 +3,7 @@ name: Public safety
 # Everything here is public for good, so keys and private addresses are stopped
 # before they reach main. See scripts/check-public-safety.py.
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -17,7 +18,7 @@ env:
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: public-safety-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -36,6 +37,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ env.HEAD }}
+
+      - name: Use the batch's main ancestor, not the previous disposable branch
+        if: github.ref == 'refs/heads/integration'
+        run: |
+          base=$(git merge-base HEAD origin/main)
+          test -n "$base"
+          echo "BASE=$base" >> "$GITHUB_ENV"
 
       - name: Look for private addresses
         run: python3 scripts/check-public-safety.py --base "$BASE" --head "$HEAD"

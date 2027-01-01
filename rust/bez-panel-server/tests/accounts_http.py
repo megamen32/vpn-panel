@@ -1,6 +1,5 @@
 """pg_virtualenv python3 tests/accounts_http.py target/release/bez-panel-server"""
 import http.client
-import base64
 import json
 import os
 from pathlib import Path
@@ -12,8 +11,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from threading import Thread
 from urllib.parse import quote
 from runtime_matrix import check_routes, internal_address
-
-
+from gift_http import check_subscription_gift
 def sql(query):
     return subprocess.check_output(['psql','-XAtq','-v','ON_ERROR_STOP=1','-c',query],text=True).strip()
 
@@ -29,7 +27,6 @@ def call(path, data=None, method=None, cookie='root', expected=200,key=''):
     c.close()
     assert r.status==expected, (path,r.status,expected)
     return json.loads(result) if result and expected==200 else r.getheader('Location')
-
 
 env=os.environ
 assert 'pg_virtualenv.' in env['PGSYSCONFDIR'] and 'regress' in sql('show cluster_name')
@@ -83,13 +80,15 @@ exported=json.loads(subprocess.check_output(export))
 assert subprocess.check_output(export+['--revision'],text=True).strip()==exported['revision']
 secure.write_text(json.dumps(dict(nodes=[dict(id='active',label='a',kind='vless',address='example.org',port=443,profiles=['a'])],vps=dict(host='Legacy.invalid'),defaults=dict(flow='vision',sni='example.org',fingerprint='chrome'),happ=dict(provider_code='fixture'))))
 secure.chmod(0o600)
-def subscription(token,fmt,device='first',expected=200):
+def subscription(token,fmt,device='first',expected=200,*,gift=False):
     c=http.client.HTTPConnection(address,timeout=15)
     c.request('GET','/sub/'+token+'/'+fmt,headers={'hwid':device})
     r=c.getresponse()
     b=r.read()
     c.close()
     assert r.status==expected,(fmt,r.status)
+    if gift:
+        return b, dict(r.getheaders())
     if expected==200 and not fmt.startswith(('sing-box','clash','xray-json')):
         assert r.getheader('providerid')=='fixture' and r.getheader('profile-title')=='BezVPN'
         assert r.getheader('announce').startswith('base64:')
@@ -423,9 +422,7 @@ exit 7
         subscription('missing','plain',expected=404)
         plain,route=subscription(token,'plain')
         assert plain.startswith(b'hy2://') and b'\nvless://' in plain and plain.endswith(b'\n')
-        assert route.startswith('happ://routing/onadd/')
-        assert base64.b64decode(subscription(token,'v2ray','second')[0])==plain
-        assert subscription(token,'happ')[0]==route.encode()+b'\n'+plain
+        check_subscription_gift(sql, subscription, token, plain, route)
         assert sql('select hwid from happ_hwids')=='first'
         sql("""update endpoints set config='{"public_catalog":true}' where id='active'""")
         call('user/links',expected=401)

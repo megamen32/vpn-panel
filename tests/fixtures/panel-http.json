@@ -8244,7 +8244,12 @@
        "full-de-relay",
        "smart-de-relay-mobile",
        "de-grpc",
-       "fi-direct"
+       "fi-direct",
+       "us-hysteria2",
+       "us-reality",
+       "us-cdn",
+       "smart-us-relay",
+       "full-us-relay"
       ],
       "fallbackTag": "de-httpupgrade",
       "strategy": {
@@ -15823,7 +15828,9 @@
        "de-cdn",
        "full-de-relay",
        "smart-de-relay-mobile",
-       "de-grpc"
+       "de-grpc",
+       "us-cdn",
+       "smart-us-relay"
       ],
       "fallbackTag": "de-httpupgrade",
       "strategy": {
