@@ -1,6 +1,7 @@
 package com.bezrabotnyi.mobile;
 
 import android.app.*;
+import android.content.Context;
 import android.content.Intent;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
@@ -14,6 +15,7 @@ import java.util.concurrent.*;
 /** Keeps the client running and does for it what only an application may do. */
 public final class Tunnel extends VpnService {
     static final String PAGE = "page";
+    static final String RESTORE = "restore";
     private static final String OFF = "off";
     private static final String CHANNEL = "route";
     /** The window that can show the question of Android; it lives in this same process. */
@@ -50,14 +52,19 @@ public final class Tunnel extends VpnService {
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         String action = intent == null ? null : intent.getAction();
         if (OFF.equals(action)) work.execute(() -> Client.press("off", null));
-        else if (SERVICE_INTERFACE.equals(action)) {
-            show("Подключаемся…");
-            connect();
-        } else if (wanted()) connect();
+        else if (SERVICE_INTERFACE.equals(action) || RESTORE.equals(action) || wanted()) {
+            if (tunnel == null) show("Подключаемся…");
+            // Always-on is Android's request, even without our saved marker.
+            if (SERVICE_INTERFACE.equals(action) || wanted()) connect();
+            else if (tunnel == null) hide();
+        }
         return START_STICKY;
     }
+    static boolean requested(Context context) {
+        return new File(Client.folder(context), "full-tunnel").isFile();
+    }
     private boolean wanted() {
-        return tunnel == null && new File(Client.folder(this), "full-tunnel").exists();
+        return tunnel == null && requested(this);
     }
     private void connect() {
         work.execute(() -> {

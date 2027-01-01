@@ -224,15 +224,30 @@ pub fn execute(args: &[String]) -> Result<String> {
                     eprintln!("BezVPN: policy refresh failed: {error}");
                 }
             }
-            let result=upgrade();
-            // Preserve a failed explicit request for a later checked retry.
-            if result.is_ok()&&request.exists(){fs::remove_file(request)?;}
-            result
+            complete_scheduled_update(&request, upgrade())
         }
         ["runtime"|"web"|"tray"|"upgrade"|"auto-update"|"remove",..]=>Err(native_cli::reference::WRONG_WORDS.into()),
         _=>Err("usage: bezvpn runtime identity|verify [DIR]|install DIR --expected COMMIT|recover; bezvpn tray start|stop|status; bezvpn auto-update on|off|status|check|now".into())
     }
 }
+fn complete_scheduled_update(request: &Path, result: Result<String>) -> Result<String> {
+    match result {
+        Err(error) if error.is::<native_cli::RuntimeBusy>() => {
+            Ok("BezVPN: обновление отложено, выполняется другая операция\n".into())
+        }
+        Ok(done) => {
+            // An explicit request stays queued until the update actually runs.
+            match fs::remove_file(request) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            Ok(done)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The icon goes last: this command may have been started from it.
 fn stop_desktop() -> Result<()> {
     #[cfg(not(windows))]

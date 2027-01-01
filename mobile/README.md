@@ -49,16 +49,18 @@ The parts of the client that only Android needs are
 
 ## Known limits
 
-- There are no updates from the page yet: install the new file over the old one.
 - Subscriptions with TUIC servers work without those servers, Xray has no TUIC.
 
 ## Build on Linux x86_64
 
-You need JDK 17, Rust 1.82.0 with the target `aarch64-linux-android`, and the
-Android SDK with `platforms;android-35`, `build-tools;35.0.0` and
-`ndk;27.2.12479018`. The rest is downloaded and compared with `dependencies.sh`.
+You need JDK 17, Rust 1.82.0 with the targets `aarch64-linux-android`
+(phone) and `x86_64-linux-android` (x64 emulator), and the Android SDK with
+`platforms;android-35`, `build-tools;35.0.0` and `ndk;27.2.12479018`.
+Install only the target for the architecture you build. The rest is downloaded
+and compared with `dependencies.sh`.
 
     ANDROID_HOME=/opt/android BEZ_RELEASE_VERSION=1.6.0 ./build.sh /tmp/out
+    ANDROID_HOME=/opt/android BEZ_MOBILE_ARCH=x64 BEZ_RELEASE_VERSION=1.6.0 ./build.sh /tmp/out
 
 | Variable | Meaning |
 | --- | --- |
@@ -84,3 +86,43 @@ people.
       --new-signer --ks android-release.keystore
     apksigner sign --ks test.keystore --next-signer --ks android-release.keystore \
       --lineage lineage --rotation-min-sdk-version 28 BezVPN.apk
+
+## Reboot and update smoke test (Android 15 emulator)
+
+Use an isolated emulator, the `x64` build and the default **test** signing key.
+Build two APKs with increasing `BEZ_RELEASE_VERSION` (or `BEZ_VERSION_CODE`).
+The output name contains the release version and architecture. If changing
+only `BEZ_VERSION_CODE`, use separate output directories so the second build
+does not overwrite the first:
+
+    ANDROID_HOME=/opt/android BEZ_MOBILE_ARCH=x64 BEZ_RELEASE_VERSION=1.6.0 BEZ_VERSION_CODE=1060000 ./build.sh /tmp/bez-old
+    ANDROID_HOME=/opt/android BEZ_MOBILE_ARCH=x64 BEZ_RELEASE_VERSION=1.6.0 BEZ_VERSION_CODE=1060001 ./build.sh /tmp/bez-new
+
+Install the lower version, import an emulator test subscription, change a
+setting and connect the VPN. To confirm that the HTTPS probe did not go
+direct, use Full routing and check the test exit's access log for the probe
+host. Do not use a physical device.
+
+1. With Android's Always-on VPN off, run the reboot check below in `normal`
+   mode. The test only dismisses the swipe lock: it does not open BezVPN.
+2. In Android **Settings → Network & internet → VPN → BezVPN**, enable
+   **Always-on VPN**, then repeat in `always-on` mode. Both runs must report
+   the new boot count, the active BezVPN and an HTTPS 2xx.
+3. Put the higher version in the emulator's Downloads. In BezVPN go to
+   **Расширенные → Приложение → Установить обновление из APK**. Allow installs
+   from this source in Android if asked, select the APK and confirm
+   **Update** in Android's installer. Do not use `adb install` for this step.
+   Confirm that the installed version increased, the changed setting and
+   subscription are still there, and the VPN can carry the same HTTPS probe.
+
+For the reboot check, push the x64 `curl` built by `build-curl.sh` and a test
+CA bundle to `/data/local/tmp` (`chmod 755` the curl). The probe runs as the
+emulator shell UID, outside the BezVPN app:
+
+    mobile/check-emulator-reboot.sh emulator-5554 normal \
+      /data/local/tmp/bez-smoke-curl /data/local/tmp/bez-smoke-ca.pem https://example.com
+
+Updates from the page are user-confirmed APK installs, not desktop-style
+automatic component updates. Android enforces signing identity; the update
+APK must be signed with the same key as the installed app. A test build
+cannot update a release build.

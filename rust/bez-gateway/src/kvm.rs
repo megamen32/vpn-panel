@@ -302,6 +302,23 @@ pub fn consume(
     outcomes.insert(id, (now(), success));
 }
 
+fn private_lan_cidr(address: Ipv4Addr, mask: u32) -> Option<String> {
+    let private_bits = match address.octets() {
+        [10, ..] => 8,
+        [172, 16..=31, ..] => 12,
+        [192, 168, ..] => 16,
+        _ => return None,
+    };
+    let bits = mask.leading_ones();
+    // Require a contiguous mask whose full range stays inside the same
+    // RFC 1918 block as the interface address.
+    if bits < private_bits || mask.count_ones() != bits {
+        return None;
+    }
+    let base = Ipv4Addr::from(u32::from(address) & mask);
+    Some(format!("{base}/{bits}"))
+}
+
 /// Do not guess /24 or accept requests from all private networks. Use the
 /// mask of the actual interface holding the gateway's LAN address.
 pub fn lan_prefix(address: Ipv4Addr) -> Option<String> {
@@ -331,19 +348,9 @@ pub fn lan_prefix(address: Ipv4Addr) -> Option<String> {
             if Ipv4Addr::from(ip(item.ifa_addr)) != address {
                 continue;
             }
-            let mask = ip(item.ifa_netmask);
-            let bits = mask.leading_ones();
-            if bits != 0 && mask.count_ones() == bits {
-                let base = u32::from(address) & mask;
-                let end = base | !mask;
-                // Refuse a subnet large enough to admit public source IPs.
-                if Ipv4Addr::from(base).is_private()
-                    && Ipv4Addr::from(end).is_private()
-                    && (bits >= 16 || address.octets()[0] == 10 && bits >= 8)
-                {
-                    prefix = Some(format!("{}/{bits}", Ipv4Addr::from(base)));
-                    break;
-                }
+            if let Some(cidr) = private_lan_cidr(address, ip(item.ifa_netmask)) {
+                prefix = Some(cidr);
+                break;
             }
         }
         libc::freeifaddrs(list);
@@ -460,6 +467,26 @@ pub fn status(home: &Home) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telegram_cidr_stays_in_the_interfaces_private_block() {
+        let cidr = |base: [u8; 4], bits| Some(format!("{}/{bits}", Ipv4Addr::from(base)));
+        let cases = [
+            ([10, 4, 3, 2], 0xff00_0000, cidr([10, 0, 0, 0], 8)),
+            ([172, 31, 4, 5], 0xfff0_0000, cidr([172, 16, 0, 0], 12)),
+            ([192, 168, 4, 5], 0xffff_0000, cidr([192, 168, 0, 0], 16)),
+            ([172, 20, 4, 5], 0xffff_ff00, cidr([172, 20, 4, 0], 24)),
+            ([10, 4, 3, 2], 0xfe00_0000, None),
+            ([172, 31, 4, 5], 0xffe0_0000, None),
+            ([192, 168, 4, 5], 0xfffe_0000, None),
+            ([172, 32, 4, 5], 0xffff_ff00, None),
+            ([172, 16, 4, 5], 0xfff0_ff00, None),
+        ];
+        for (address, mask, expected) in cases {
+            assert_eq!(private_lan_cidr(address.into(), mask), expected);
+        }
+    }
+
     #[test]
     fn domain_is_data() {
         assert_eq!(domain(" Example.ORG. "), Some("example.org".into()));

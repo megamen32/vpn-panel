@@ -13,6 +13,7 @@ $installer=Join-Path $SourceRoot 'scripts/test-windows-native-installer.ps1'
 . (Import-Function $installer 'Get-InstallerAppRoot')
 . (Import-Function $installer 'Stop-InstallerOwnedProcesses')
 . (Import-Function $installer 'Restore-InstallerNetworkSnapshot')
+. (Import-Function $installer 'New-InstallerLoopbackHostsBlock')
 
 $app=Join-Path $Temporary 'app'
 [void][IO.Directory]::CreateDirectory((Join-Path $app 'runtime'))
@@ -64,11 +65,23 @@ Assert-True ($survivors[1].StartsWith('6199 not in the initial snapshot')) 'A pr
 
 # The network of the machine is given back exactly as it was.
 $hosts=Join-Path $Temporary 'hosts'
-[IO.File]::WriteAllText($hosts,"127.0.0.1 before`n")
+[IO.File]::WriteAllText($hosts,"127.0.0.1 unrelated # github.com`n")
 $before=[IO.File]::ReadAllBytes($hosts)
 $given=[Collections.Generic.List[string]]::new()
 $restoreValue={param($saved) $script:given.Add([string]$saved.name)}
-[IO.File]::WriteAllText($hosts,"127.0.0.1 after`n")
+$names=@('vpn.example.com','github.com')
+$block=New-InstallerLoopbackHostsBlock ([IO.File]::ReadAllText($hosts)) $names
+foreach($name in $names){
+ foreach($address in @('127.0.0.1','::1')){
+  Assert-True (($block -split '\r?\n') -ccontains "$address $name") 'The fixture and public updater fallback must both be confined to IPv4 and IPv6 loopback'
+ }
+}
+foreach($override in @("127.0.0.1 VPN.EXAMPLE.COM","::1 other GITHUB.COM.`t# alias")){
+ $refused=$false
+ try{[void](New-InstallerLoopbackHostsBlock $override $names)}catch{$refused=$true}
+ Assert-True $refused 'The fixture may not replace an existing hostname override'
+}
+[IO.File]::AppendAllText($hosts,$block)
 $changed=[IO.File]::ReadAllBytes($hosts)
 Assert-True ([Convert]::ToBase64String($before) -cne [Convert]::ToBase64String($changed)) 'The fixture did not change the hosts file'
 $snapshot=[ordered]@{hosts=$before;proxy=@([pscustomobject]@{name='ProxyEnable'},[pscustomobject]@{name='ProxyServer'});startup=[pscustomobject]@{name='BezVPN'}}
@@ -78,7 +91,7 @@ Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($hosts)) -ceq [Co
 Assert-True ($script:given.Count -eq 3) 'The proxy and the start with Windows of the machine were not given back'
 
 # A client that is still running keeps the isolation.
-[IO.File]::WriteAllText($hosts,"127.0.0.1 after`n")
+[IO.File]::WriteAllBytes($hosts,$changed)
 $script:given.Clear()
 $restored=Restore-InstallerNetworkSnapshot $snapshot $hosts $restoreValue $false
 Assert-True ($restored -eq $false) 'The isolation was given back while a client was running'

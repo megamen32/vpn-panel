@@ -180,9 +180,7 @@ pub(crate) fn reconcile_committing_under_runtime_lock(root: &Path) -> Result<Val
     reconcile_with(root, || {
         reconcile_inner(root, REUSE_MS, &|| match RuntimeLock::acquire(root) {
             Ok(lock) => Ok(Some(lock)),
-            Err(error) if error.to_string() == "another BezVPN operation owns the runtime lock" => {
-                Err(COMMIT_DEFERRED.into())
-            }
+            Err(error) if error.is::<RuntimeBusy>() => Err(COMMIT_DEFERRED.into()),
             Err(error) => Err(error),
         })
     })

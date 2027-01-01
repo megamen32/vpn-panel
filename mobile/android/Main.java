@@ -11,11 +11,15 @@ import android.webkit.*;
 /** One window with the page that every BezVPN shows. */
 public final class Main extends Activity {
     private static final int PERMIT = 1, FILE = 2, NOTIFY = 3, SAVE = 4;
+    private static final int APK_FILE = 5, APK_PERMISSION = 6;
+    private static final String APK_LINK = Client.ADDRESS + "/install-android-update";
     private WebView page;
     private ValueCallback<Uri[]> chosen;
     private String saving;
     /** The site where the person signs in now. It sends them back to the page. */
     private String signIn;
+    /** Kept until the local page loads, including while the client is starting. */
+    private String pendingInvitation;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -34,7 +38,24 @@ public final class Main extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && saved == null)
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFY);
         page.addJavascriptInterface(new Files(), "BezApplication");
+        pendingInvitation = invitation(getIntent());
         open();
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String link = invitation(intent);
+        if (link != null) {
+            pendingInvitation = link;
+            open();
+        }
+    }
+    private static String invitation(Intent intent) {
+        Uri address = intent.getData();
+        if (!Intent.ACTION_VIEW.equals(intent.getAction()) || address == null
+                || !"bezvpn".equals(address.getScheme()) || !"join".equals(address.getEncodedAuthority())
+                || !(address.getPath() == null || address.getPath().isEmpty()) || address.getFragment() != null) return null;
+        String link = address.getQueryParameter("link");
+        return link == null || link.isEmpty() || link.length() > 2048 ? null : link;
     }
     /** Since Android 15 a window lies under the clock, the buttons and the keyboard. */
     private void keepClear(WindowInsets insets) {
@@ -71,6 +92,9 @@ public final class Main extends Activity {
     @Override protected void onActivityResult(int id, int result, Intent data) {
         super.onActivityResult(id, result, data);
         if (id == PERMIT) Tunnel.permitted(result == RESULT_OK);
+        if (id == APK_PERMISSION && getPackageManager().canRequestPackageInstalls()) chooseUpdate();
+        if (id == APK_FILE && result == RESULT_OK && data != null && data.getData() != null)
+            installUpdate(data.getData());
         if (id == FILE && chosen != null) {
             chosen.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
             chosen = null;
@@ -79,6 +103,38 @@ public final class Main extends Activity {
             if (result == RESULT_OK && data != null && data.getData() != null) write(data.getData(), saving);
             saving = null;
         }
+    }
+    private void chooseUpdate() {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.fromParts("package", getPackageName(), null)), APK_PERMISSION);
+            return;
+        }
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,
+                new String[]{UpdateApk.TYPE, "application/octet-stream"}), APK_FILE);
+    }
+    private void installUpdate(Uri source) {
+        new Thread(() -> {
+            try {
+                Intent install = UpdateApk.stage(getApplicationContext(), source);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    try {
+                        startActivity(install);
+                    } catch (android.content.ActivityNotFoundException error) {
+                        updateError();
+                    }
+                });
+            } catch (java.io.IOException | SecurityException error) {
+                runOnUiThread(this::updateError);
+            }
+        }, "update-apk").start();
+    }
+    private void updateError() {
+        if (!isFinishing() && !isDestroyed())
+            android.widget.Toast.makeText(this, "Не удалось открыть APK. Выберите более новую сборку BezVPN.",
+                android.widget.Toast.LENGTH_LONG).show();
     }
     private void write(Uri place, String text) {
         try (java.io.OutputStream out = getContentResolver().openOutputStream(place, "wt")) {
@@ -106,6 +162,10 @@ public final class Main extends Activity {
     private final class Browser extends WebViewClient {
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri address = request.getUrl();
+            if (APK_LINK.equals(address.toString())) {
+                if (request.isForMainFrame() && request.hasGesture() && own(view.getUrl())) chooseUpdate();
+                return true;
+            }
             if (own(address.toString())) {
                 signIn = null;
                 return false;
@@ -127,7 +187,17 @@ public final class Main extends Activity {
             view.postDelayed(Main.this::open, 300);
         }
         @Override public void onPageFinished(WebView view, String address) {
-            if (address.startsWith(Client.ADDRESS)) view.clearHistory();
+            if (!own(address) || !own(view.getUrl())) return;
+            view.clearHistory();
+            String link = pendingInvitation;
+            if (link == null) return;
+            // Deliver only to the initialized local page, never to the site
+            // itself. Retain the link if the first page failed during startup.
+            view.evaluateJavascript("location.origin === '" + Client.ADDRESS
+                + "' && typeof androidInvitation === 'function' && androidInvitation("
+                + org.json.JSONObject.quote(link) + ")", accepted -> {
+                    if ("true".equals(accepted) && link == pendingInvitation) pendingInvitation = null;
+                });
         }
     }
     private final class Dialogs extends WebChromeClient {

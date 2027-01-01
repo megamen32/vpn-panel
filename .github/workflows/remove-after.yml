@@ -4,8 +4,10 @@ name: Remove after
 # after the date this turns red: on every pull request, and once a week on main,
 # so that a quiet month does not hide it. See AGENTS.md.
 on:
+  workflow_call:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, closed]
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
@@ -13,8 +15,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: remove-after-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   marks:
+    if: github.event.action != 'closed'
     name: No code past its date
     runs-on: ubuntu-24.04
     timeout-minutes: 5

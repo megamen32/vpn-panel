@@ -344,6 +344,46 @@ fn apply_voice(samples: &mut Vec<Sample>, states: &[Option<bool>], active: Optio
     });
 }
 
+pub(super) fn checks_voice(ctx: &Context, group: &GroupRound) -> bool {
+    #[cfg(unix)]
+    {
+        use bez_platform::policy::site_rules::{site_group_tag, SiteGroup};
+        if !group.policy.sticky {
+            return false;
+        }
+        let Some(site) = ctx.policy["sites"]["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| serde_json::from_value::<SiteGroup>(s.clone()).ok())
+            .find(|s| {
+                site_group_tag(s) == group.group
+                    && s.domains.iter().any(|d| d.as_str() == "claude.ai")
+            })
+        else {
+            return false;
+        };
+        let tag = if site.egress_guard.is_some() {
+            format!("{}{}", crate::native_cli::egress::GUARD_PREFIX, site.id)
+        } else {
+            group.group.clone()
+        };
+        ctx.config["routing"]["rules"]
+            .as_array()
+            .is_some_and(|rules| {
+                rules.iter().any(|r| {
+                    (r["ruleTag"] == "bez-voice-udp" || r["ruleTag"] == "bez-live-udp")
+                        && r["balancerTag"] == tag
+                })
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (ctx, group);
+        false
+    }
+}
+
 pub(super) fn measure_voice(
     root: &Path,
     ctx: &Context,
@@ -352,7 +392,6 @@ pub(super) fn measure_voice(
 ) {
     #[cfg(unix)]
     {
-        use bez_platform::policy::site_rules::{site_group_tag, SiteGroup};
         use std::io::{Read, Write};
         let live = crate::native_cli::optional_json(
             &root.join("voice-live.json"),
@@ -369,32 +408,7 @@ pub(super) fn measure_voice(
         if !group.policy.sticky || !ips.as_array().is_some_and(|a| !a.is_empty()) {
             return;
         }
-        let Some(site) = ctx.policy["sites"]["groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| serde_json::from_value::<SiteGroup>(s.clone()).ok())
-            .find(|s| {
-                site_group_tag(s) == group.group
-                    && s.domains.iter().any(|d| d.as_str() == "claude.ai")
-            })
-        else {
-            return;
-        };
-        let tag = if site.egress_guard.is_some() {
-            format!("{}{}", crate::native_cli::egress::GUARD_PREFIX, site.id)
-        } else {
-            group.group.clone()
-        };
-        if !ctx.config["routing"]["rules"]
-            .as_array()
-            .is_some_and(|rules| {
-                rules.iter().any(|r| {
-                    (r["ruleTag"] == "bez-voice-udp" || r["ruleTag"] == "bez-live-udp")
-                        && r["balancerTag"] == tag
-                })
-            })
-        {
+        if !checks_voice(ctx, group) {
             return;
         }
         let ports = samples

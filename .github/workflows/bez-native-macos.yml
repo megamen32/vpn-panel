@@ -1,13 +1,13 @@
 name: Bez native macOS
 
 on:
+  workflow_call:
   push:
     branches: [main]
     paths:
       - "rust/bez-autoheal/**"
       - "config/**"
       - "src/bez-version.ts"
-      - "src/macos-*.ts"
       - "scripts/build-desktop-installers.mjs"
       - "scripts/build-native-runtime.mjs"
       - "scripts/test-macos-*.sh"
@@ -15,7 +15,7 @@ on:
       - "scripts/build-macos-test-update.sh"
       - "scripts/fixtures/installer-site.mjs"
       - "scripts/fixtures/mac-computer.sh"
-      - "scripts/desktop/dependencies.json"
+      - "scripts/desktop/**"
       - ".github/workflows/bez-native-macos.yml"
   pull_request:
     branches: [main]
@@ -30,8 +30,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: bez-native-macos-${{ github.ref }}
-  cancel-in-progress: false
+  group: bez-native-macos-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -106,7 +106,7 @@ jobs:
 
   # A computer of its own: the check starts from a Mac without BezVPN.
   update:
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || vars.INTEGRATION_CI == 'off') }}
     name: update from ${{ matrix.from }} on ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60

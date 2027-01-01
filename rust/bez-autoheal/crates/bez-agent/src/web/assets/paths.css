@@ -1,0 +1,31 @@
+/* The status on top, the page «Путь» and the choice of what goes through the VPN. */
+#status .facts { display: none; }
+#paths .paths-head { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+.paths-purpose, .traffic { border: 0; padding: 0; margin: 14px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.paths-purpose legend { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.paths-purpose label, .traffic label { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 8px 13px; border: 1px solid var(--line); border-radius: 11px; background: var(--field); cursor: pointer; }
+.paths-purpose label:has(:checked), .traffic label:has(:checked) { background: var(--selected); border-color: var(--violet); }
+.traffic { display: grid; }
+.traffic small { display: block; color: var(--muted); }
+.paths-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 9px; }
+.path-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto; grid-template-areas: "name time pin" "words time pin" "bar time pin" "detail time pin"; gap: 3px 14px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--field); }
+.path-row.used { border-color: #92df80; }
+.path-row.silent { opacity: .7; }
+.path-name { grid-area: name; display: flex; gap: 9px; flex-wrap: wrap; align-items: baseline; overflow-wrap: anywhere; }
+.path-badge { color: var(--mint); font-size: 11px; font-weight: 700; }
+.path-words { grid-area: words; display: flex; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.path-dots { color: var(--mint); letter-spacing: 2px; }
+.path-bar { grid-area: bar; display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--surface); }
+.paths-wait { background: var(--violet); }
+.paths-load { background: #80cdb8; }
+.paths-load.unknown { opacity: .35; }
+.path-detail { grid-area: detail; color: var(--muted); }
+.path-time { grid-area: time; font-size: 22px; font-weight: 750; white-space: nowrap; }
+.path-pin { grid-area: pin; }
+.path-pin[aria-pressed="true"] { outline: 1px solid var(--violet-pale); }
+.paths-legend { color: var(--muted); font-size: 12px; }
+.paths-legend span { display: inline-block; width: 14px; height: 8px; border-radius: 3px; margin: 0 3px 0 8px; }
+@media (max-width: 560px) { .path-row { grid-template-columns: minmax(0,1fr) auto; grid-template-areas: "name time" "words words" "bar bar" "detail detail" "pin pin"; } }
+/* «+ Группа» beside the tabs does the same. */
+#site-groups #group-new { display: none; }
+.quality-more summary { cursor: pointer; margin: 14px 0; }

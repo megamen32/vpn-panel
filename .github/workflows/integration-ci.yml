@@ -1,0 +1,58 @@
+name: Standing integration CI
+
+on:
+  push:
+    branches: [integration]
+
+# The dispatcher owns this disposable branch; let the running receipt finish.
+concurrency:
+  group: project-integration-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  safety:
+    uses: ./.github/workflows/public-safety.yml
+  expiry:
+    uses: ./.github/workflows/remove-after.yml
+  android:
+    uses: ./.github/workflows/bez-android.yml
+  linux:
+    uses: ./.github/workflows/bez-native-linux.yml
+  macos:
+    uses: ./.github/workflows/bez-native-macos.yml
+  windows:
+    uses: ./.github/workflows/bez-native-windows.yml
+  autoheal:
+    uses: ./.github/workflows/bez-rust-autoheal.yml
+  windowsVpn:
+    uses: ./.github/workflows/bez-windows-vpn.yml
+  nanokvm:
+    uses: ./.github/workflows/bez-nanokvm-panel.yml
+  haos:
+    name: Validate aarch64 image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      APP_PATH: deploy/haos/transparent-smart-edge-addon
+      IMAGE_NAME: vpn-panel-haos-smart-edge
+      REGISTRY_PREFIX: ghcr.io/${{ github.repository_owner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/validate-haos
+
+  # Only the final shared check may write the tested-full tree receipt;
+  # every platform and safety lane above must have passed first.
+  checks:
+    needs: [safety, expiry, android, linux, macos, windows, autoheal, windowsVpn, nanokvm, haos]
+    uses: megamen32/agent-herder/.github/workflows/project-ci.yml@d9cc856cd15cb905b42fcb23c0e24bbd99bd7305
+    with:
+      node: '22'
+      runner: '"ubuntu-24.04"'
+      minutes: 20
+      short: bash scripts/check-public-ci.sh

@@ -5,27 +5,26 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, closed]
+    paths-ignore:
+      - 'AGENTS.md'
+      - 'README.md'
+      - 'docs/**/*.md'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   node:
     name: Node 22 tests and build
-    if: ${{ github.event.repository.private == false }}
+    if: ${{ github.event.repository.private == false && github.event.action != 'closed' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || vars.INTEGRATION_CI == 'off') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      CI: "true"
-      BEZ_PWSH: /usr/bin/pwsh
-      RUSTUP_TOOLCHAIN: 1.82.0
-      CARGO_BUILD_JOBS: "2"
-      BEZ_SOURCE_COMMIT: ${{ github.sha }}
     steps:
       - name: Check out public source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,28 +37,5 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Install shell fixture dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ripgrep
-
-      - name: Verify the PowerShell fixture runtime
-        run: test -x "$BEZ_PWSH"
-
-      - name: Set Cargo build directory
-        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/bez-rust-target" >> "$GITHUB_ENV"
-
-      - name: Build the shared engine for real adapter fixtures
-        run: |
-          rustup toolchain install 1.82.0 --profile minimal
-          cargo build --locked --manifest-path rust/bez-autoheal/Cargo.toml -p bez-plan
-          echo "BEZ_PLAN_TEST_BIN=$CARGO_TARGET_DIR/debug/bez-plan" >> "$GITHUB_ENV"
-
-      - name: Install locked dependencies
-        run: npm ci
-
-      - name: Run tests
-        run: npm test
-
-      - name: Build and typecheck
-        run: npm run build
+      - name: Run the public CI checks
+        run: bash scripts/check-public-ci.sh
