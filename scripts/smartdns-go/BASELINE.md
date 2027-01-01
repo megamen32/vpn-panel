@@ -1,6 +1,6 @@
 # Go SmartDNS replacement baseline
 
-Measured on `roomhacker-server-100`, 2026-12-31. Resolver source: public
+Measured on an isolated Linux test host, 2026-12-31. Resolver source: public
 [`main` at `849823515ddc00caa50b6bef8e18a5d47d2dbdbd`](https://github.com/megamen32/vpn-panel/tree/849823515ddc00caa50b6bef8e18a5d47d2dbdbd),
 built from `git archive`, not from the working tree or installed binary. The
 non-test Go sources and `go.mod` in the standalone and HAOS build trees matched
@@ -11,7 +11,7 @@ an HAOS image test, or a recommendation to switch the production backend.
 
 From the checkout containing `baseline.py`, with Linux `unshare`/`ip`/`taskset`,
 Python 3 with dnspython (measured with 3.10.12 / 2.1.0), GNU Make, and Go
-1.26.4 on `PATH` (`/usr/local/go/bin` on server-100):
+1.26.4 on `PATH` (`/usr/local/go/bin` on the test host):
 
 ```bash
 (
