@@ -141,14 +141,20 @@ with server('1.5.0') as proc:
         assert json.loads(call(again,data=mine))['settings']==dict(country='de',follow=settings['follow'])
         for wrong in [dict(follow='somebody'),dict(follow='0000-0000-0000'),dict(profile='custom'),dict(profile='smart',country='us'),dict(more=1)]:
             call(make+'self',data=wrong,status=400)
-        # A phone gets the subscription only after the button.
-        _,phone=invite()
+        # Browser clients keep their subscription links; the phone answer also
+        # preserves the ready settings without requiring a second redemption.
+        prepared=dict(profile='all',country='us',follow=settings['follow'])
+        _,phone=invite(prepared)
+        assert b'#Intent;scheme=bezvpn;package=com.bezrabotnyi.mobile;end' in call(phone)
         first,second=dict(device='phone-number-one-1'),dict(device='phone-number-two-2')
         call(phone+'/phone',data=first,origin='https://invalid.test',status=403)
         call(phone+'/phone',data={},status=400)
         for _ in range(2):
             got=json.loads(call(phone+'/phone',data=first))
-        assert got['link']=='https://example.org/sub/demo-token/plain' and got['v2box'].startswith('v2box://') and got['happ'].startswith('happ://')
+            assert got['settings']==prepared
+            assert got['link']=='https://example.org/sub/demo-token/plain' and got['v2box'].startswith('v2box://') and got['happ'].startswith('happ://')
+        _,plain_phone=invite()
+        assert 'settings' not in json.loads(call(plain_phone+'/phone',data=first))
         call(phone+'/phone',data=second,**gone)
         call(phone,data=mine,**gone)
         # Old and invented ones, and an account that is switched off.
