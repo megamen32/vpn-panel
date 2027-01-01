@@ -53,6 +53,8 @@ pub struct Opened {
     pub code: Option<u16>,
     pub exit: i32,
     pub first_byte_ms: Option<u64>,
+    /// Effective download rate of this site response, not a server benchmark.
+    pub download_mbps: Option<f64>,
 }
 
 /// What is known about a router above that has a VPN of its own.
@@ -83,6 +85,9 @@ pub struct Facts {
     /// The group accepts only some countries and no server is admitted now.
     pub closed: bool,
     pub opened: Option<Opened>,
+    /// A separate TCP connect to the selected server's entry address.
+    pub server_connect_ms: Option<u64>,
+    pub server_protocol: Option<String>,
     /// The country the site itself sees, and the one a neutral address sees
     /// through the same server.
     pub seen_by_site: Option<String>,
@@ -137,6 +142,68 @@ pub struct Diagnosis {
     pub problems: Vec<Problem>,
     pub path: Vec<Line>,
     pub servers: Vec<Rival>,
+    #[serde(rename = "routePicture", skip_serializing_if = "Option::is_none")]
+    pub route_picture: Option<RoutePicture>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutePicture {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<RouteServer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_byte_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_mbps: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteServer {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approximate_remaining_ms: Option<u64>,
+}
+
+fn route_picture(facts: &Facts) -> Option<RoutePicture> {
+    if !facts.running || facts.closed {
+        return None;
+    }
+    let first_byte_ms = facts.opened.and_then(|opened| opened.first_byte_ms);
+    let server = match facts.way {
+        Way::Direct => None,
+        Way::Vpn if facts.router.leads => Some(RouteServer {
+            label: "Домашний роутер".into(),
+            connect_ms: None,
+            approximate_remaining_ms: None,
+        }),
+        Way::Vpn if facts.active.is_some() => {
+            let name = facts
+                .active()
+                .and_then(|server| server.country.as_deref())
+                .map_or_else(|| "Сервер".into(), country);
+            let label = facts
+                .server_protocol
+                .as_ref()
+                .map_or_else(|| name.clone(), |protocol| format!("{name} · {protocol}"));
+            Some(RouteServer {
+                label,
+                connect_ms: facts.server_connect_ms,
+                approximate_remaining_ms: first_byte_ms
+                    .zip(facts.server_connect_ms)
+                    .and_then(|(whole, connect)| whole.checked_sub(connect))
+                    .filter(|remaining| *remaining > 0),
+            })
+        }
+        _ => return None,
+    };
+    Some(RoutePicture {
+        server,
+        first_byte_ms,
+        download_mbps: facts.opened.and_then(|opened| opened.download_mbps),
+    })
 }
 
 fn country(code: &str) -> String {
@@ -495,6 +562,7 @@ pub fn diagnose(facts: &Facts) -> Diagnosis {
         problems,
         path,
         servers,
+        route_picture: route_picture(facts),
     }
 }
 

@@ -30,6 +30,7 @@ fn healthy() -> Facts {
             code: Some(200),
             exit: 0,
             first_byte_ms: Some(480),
+            download_mbps: None,
         }),
         seen_by_site: Some("FI".into()),
         seen_outside: Some("FI".into()),
@@ -211,4 +212,67 @@ fn a_slow_server_without_a_better_one_says_so() {
     facts.servers[2].speed_mbps = Some(3.0);
     let told = diagnose(&facts);
     assert!(told.problems[0].detail.contains("по замерам нет"));
+}
+
+#[test]
+fn route_picture_splits_the_live_site_timing_and_keeps_direct_as_one_leg() {
+    let facts = Facts {
+        server_connect_ms: Some(48),
+        server_protocol: Some("VLESS".into()),
+        opened: Some(Opened {
+            first_byte_ms: Some(468),
+            download_mbps: Some(11.3),
+            ..Opened::default()
+        }),
+        ..healthy()
+    };
+    let picture = serde_json::to_value(diagnose(&facts)).unwrap();
+    assert_eq!(
+        picture["routePicture"],
+        serde_json::json!({
+            "server": {"label":"Финляндия · VLESS","connectMs":48,"approximateRemainingMs":420},
+            "firstByteMs":468, "downloadMbps":11.3
+        })
+    );
+    let direct = diagnose(&Facts {
+        way: Way::Direct,
+        ..facts
+    });
+    let picture = serde_json::to_value(direct).unwrap();
+    assert_eq!(
+        picture["routePicture"],
+        serde_json::json!({
+            "firstByteMs":468, "downloadMbps":11.3
+        })
+    );
+}
+
+#[test]
+fn route_picture_omits_missing_or_incomparable_numbers() {
+    let facts = Facts {
+        opened: None,
+        ..healthy()
+    };
+    let picture = serde_json::to_value(diagnose(&facts)).unwrap();
+    assert_eq!(
+        picture["routePicture"],
+        serde_json::json!({
+            "server":{"label":"Финляндия"}
+        })
+    );
+
+    let whole_only = diagnose(&healthy()).route_picture.unwrap();
+    assert_eq!(whole_only.first_byte_ms, Some(480));
+    assert_eq!(whole_only.server.unwrap().approximate_remaining_ms, None);
+    let inconsistent = Facts {
+        server_connect_ms: Some(500),
+        ..healthy()
+    };
+    let server = diagnose(&inconsistent)
+        .route_picture
+        .unwrap()
+        .server
+        .unwrap();
+    assert_eq!(server.connect_ms, Some(500));
+    assert_eq!(server.approximate_remaining_ms, None);
 }
