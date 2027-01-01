@@ -1,4 +1,61 @@
 /* paths:start */
+function preferredCountryCodes(group) {
+  return group?.preferredCountries ?? (group?.country && group.country !== "auto" ? [group.country] : []);
+}
+
+function preferredCountryLabels(group, options = []) {
+  return preferredCountryCodes(group).map(code =>
+    options.find(item => item.code === code)?.label || countryName(code.toUpperCase())).join(", ");
+}
+
+function countryChoiceFields(codes, previous) {
+  const country = codes.includes(previous?.country) ? previous.country : codes[0] || "auto";
+  return {
+    country,
+    // Preserve the single-country wire shape unless replacing an existing set.
+    ...(codes.length > 1 || Array.isArray(previous?.preferredCountries) ? {preferredCountries: codes} : {})
+  };
+}
+
+function countryChoices(options, selected) {
+  const labels = new Map(options.filter(({code}) => code !== "auto").map(({code,label}) => [code,label]));
+  return [...new Set([...selected, ...labels.keys()])].map(code => ({
+    code, label: labels.get(code) || countryName(code.toUpperCase()), checked: selected.includes(code)
+  })).sort((a,b) => Number(b.checked) - Number(a.checked) || a.label.localeCompare(b.label,"ru"));
+}
+
+function paintCountryChoices(id, choices) {
+  const list = groupEl(id);
+  const rows = choices.map(({code,label,checked}) => {
+    const row = document.createElement("label"), input = document.createElement("input");
+    input.type = "checkbox"; input.value = code; input.checked = checked;
+    row.append(input, " " + label);
+    return row;
+  });
+  list.replaceChildren(...rows);
+  list.scrollTop = 0;
+}
+
+function checkedCountryCodes(id) {
+  return [...groupEl(id).querySelectorAll("input:checked")].map(input => input.value);
+}
+
+function openCountryChoices(data, group) {
+  paintCountryChoices("group-country",countryChoices(data.countries,preferredCountryCodes(group)));
+  const guard = (data.guardCountryCodes || []).map(code => ({code,label:countryName(code)}));
+  paintCountryChoices("group-guard-countries",countryChoices(guard,group?.egressGuard?.denyCountries || []));
+  groupEl("group-guard-search").value = "";
+}
+
+groupEl("group-guard-search").addEventListener("input", event => {
+  const query = event.target.value.trim().toLocaleLowerCase("ru");
+  for (const row of groupEl("group-guard-countries").children) {
+    const input = row.firstElementChild;
+    row.hidden = !row.textContent.toLocaleLowerCase("ru").includes(query)
+      && !input.value.toLowerCase().includes(query);
+  }
+});
+
 // The page «Путь» and the choice of what goes through the VPN. Everything here
 // is read from the client's own state; the client decides, the page shows it.
 // `var` and functions only: the router above may call them before this line.
@@ -88,14 +145,14 @@ function renderPaths(data) {
   const rows = pathRows(data.endpoint.candidates, data.routeHistory?.ranking?.[tag], strategy);
   facts.longest = Math.max(1, ...rows.map(row => row.lastCheck?.reachable === false ? 0 : historyBalancedCost(row) || 0));
   const visible = pathVisible(rows, [facts.pinned, facts.active], pathsView.all);
-  const key = JSON.stringify([tag, names, facts, visible, rows.length, data.running, speedUnit(), strategy, id, own?.why]);
+  const key = JSON.stringify([tag, names, facts, visible, rows.length, data.running, speedUnit(), strategy, id, own?.why, preferredCountryCodes(saved)]);
   if (key === pathsView.key) return;
   pathsView.key = key;
   const shown = facts.pinned || facts.active;
   document.getElementById("paths-title").textContent = !tag ? "Замеров пока нет" : !data.running ? "BezVPN выключен" : shown
     ? (facts.pinned ? "Вы закрепили: " : "Сам выбрал: ") + friendlyEndpointName(data.endpoint, shown) : "Путь ещё выбирается";
-  const countries = saved && saved.country && saved.country !== "auto" ? "Желаемая страна: " + countryName(saved.country.toUpperCase()) + ". " : "";
-  document.getElementById("paths-why").textContent = (facts.pinned ? "BezVPN не меняет этот путь сам. " : PATH_PURPOSES[strategy] ? PATH_PURPOSES[strategy] + " " : "") + countries;
+  const countries = preferredCountryLabels(saved);
+  document.getElementById("paths-why").textContent = (facts.pinned ? "BezVPN не меняет этот путь сам. " : PATH_PURPOSES[strategy] ? PATH_PURPOSES[strategy] + " " : "") + (countries ? "Предпочтительные страны: " + countries + "." : "");
   document.getElementById("paths-edit").hidden = !saved;
   document.getElementById("paths-purpose").hidden = !tag || (id !== "main" && !saved);
   for (const input of document.querySelectorAll('input[name="paths-purpose"]')) input.checked = input.value === strategy;

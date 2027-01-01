@@ -19,7 +19,7 @@ const COUNTRIES: [&str; 4] = ["auto", "us", "de", "fi"];
 
 /// ISO 3166-1. Clients before 1.6.0 refuse the whole document when it names
 /// allowed countries, so "only these" travels as "none of the others".
-const WORLD: &str = "\
+pub const ISO_COUNTRY_CODES: &str = "\
     AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN \
     BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ \
     DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL \
@@ -31,7 +31,7 @@ const WORLD: &str = "\
     TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW";
 
 fn all_but(allowed: &[String], denied: &[String]) -> Vec<String> {
-    WORLD
+    ISO_COUNTRY_CODES
         .split_whitespace()
         .filter(|code| {
             let is = |list: &[String]| list.iter().any(|item| item == code);
@@ -68,6 +68,16 @@ fn inside(host: &SiteHost) -> bool {
 fn outgoing_group(group: &SiteGroup, public: impl Fn(&SiteHost) -> bool) -> SiteGroup {
     let mut group = group.clone();
     group.domains.retain(|host| public(host));
+    // Keep the published format readable by installed single-country clients.
+    if let Some(countries) = group.preferred_countries.take() {
+        let legacy = countries
+            .iter()
+            .find(|code| code.as_str() == group.country.as_str())
+            .or_else(|| countries.first());
+        group.country = legacy
+            .and_then(|code| SiteCountry::parse(code.as_str()).ok())
+            .unwrap_or_else(SiteCountry::auto);
+    }
     if !COUNTRIES.contains(&group.country.as_str()) {
         group.country = SiteCountry::auto();
     }

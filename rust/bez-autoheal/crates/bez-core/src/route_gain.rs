@@ -7,8 +7,8 @@
 
 use crate::control::Outcome;
 use crate::route_choice::{
-    balanced_cost, egress_admitted, fresh_egress_ip, quality, sample_country, GroupPolicy, Quality,
-    Sample,
+    balanced_cost, egress_admitted, fresh_egress_ip, quality, same_country_tier, sample_country,
+    GroupPolicy, Quality, Sample,
 };
 use bez_domain::auto_route::balanced_improves;
 use bez_domain::gain::{time_worth_moving, ANSWER_NOISE_MS};
@@ -227,7 +227,7 @@ pub fn explain(
         let code = if policy.sticky { "too-slow" } else { "faster" };
         return Why::new(code, format!("{before} {then}"));
     }
-    if policy.country.is_some() && sample_country(current, now) != sample_country(next, now) {
+    if policy.has_country_preference() && !same_country_tier(current, next, policy, now) {
         return Why::new(
             "country",
             format!("Нашёлся сервер в выбранной стране. {then}"),

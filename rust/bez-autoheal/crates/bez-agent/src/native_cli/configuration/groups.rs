@@ -486,6 +486,9 @@ pub(super) fn legacy_country_patch(
             continue;
         }
         entry["values"]["country"] = serde_json::to_value(prefs.country)?;
+        if group.preferred_countries.is_some() {
+            entry["values"]["preferredCountries"] = Value::Null;
+        }
         entry["values"]["maxLatencyMs"] = json!(prefs.max_latency_ms);
         entry["values"]["minSpeedMbps"] =
             json!((prefs.min_speed_mbps > 0.0).then_some(prefs.min_speed_mbps));

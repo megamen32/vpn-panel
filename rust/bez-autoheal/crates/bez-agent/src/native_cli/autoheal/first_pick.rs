@@ -96,7 +96,7 @@ pub(in crate::native_cli) fn pick(root: &Path, before: &Choices) -> Result<()> {
             break;
         };
         let policy = group_policy(&ctx.policy, group, &ctx.identity.endpoint)?;
-        let open = policy.country.is_none() && policy.egress_guard.is_none();
+        let open = !policy.has_country_preference() && policy.egress_guard.is_none();
         let known = last_good(root, &ctx, group)
             .into_iter()
             .chain(before.get(group).filter(|_| open).cloned())
