@@ -155,6 +155,53 @@ pub struct GroupRound {
     pub endpoints: Vec<String>,
 }
 
+/// Round-local work may be shared only when both the installed candidate
+/// paths and the effective policy agree. The current route, shortlist and
+/// pending candidate also matter for sticky exits and paired speed tests.
+pub struct MeasurementScope<'a> {
+    pub round: GroupRound,
+    pub allowed: &'a [String],
+    pub check_voice: bool,
+}
+
+/// Ordered by first occurrence, so callers can rotate before taking a budget.
+pub struct MeasurementBatch<'a> {
+    pub scope: MeasurementScope<'a>,
+    pub aliases: Vec<String>,
+}
+
+pub fn measurement_batches<'a>(
+    scopes: impl IntoIterator<Item = MeasurementScope<'a>>,
+) -> Vec<MeasurementBatch<'a>> {
+    let mut batches: Vec<MeasurementBatch<'a>> = Vec::new();
+    for scope in scopes {
+        if let Some(batch) = batches
+            .iter_mut()
+            .find(|batch| batch.scope.equivalent(&scope))
+        {
+            batch.aliases.push(scope.round.group);
+        } else {
+            batches.push(MeasurementBatch {
+                scope,
+                aliases: Vec::new(),
+            });
+        }
+    }
+    batches
+}
+
+impl MeasurementScope<'_> {
+    pub fn equivalent(&self, other: &Self) -> bool {
+        self.allowed == other.allowed
+            && self.check_voice == other.check_voice
+            && self.round.policy == other.round.policy
+            && self.round.observed == other.round.observed
+            && self.round.active == other.round.active
+            && self.round.pending_candidate == other.round.pending_candidate
+            && self.round.endpoints == other.round.endpoints
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ExitPath {
     Direct(String),
