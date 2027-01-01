@@ -328,6 +328,29 @@ def run():
             check_routes(root, routes, echo_port, LEGACY, False)
             check_routes(root, routes, echo_port, SERVICE, True)
             echo_round_trip(held, b"same connection after revocation")
+
+            # Case-distinct panel logins must both reach every real inbound.
+            pair = ("00000000-0000-4000-8000-000000000031",
+                    "00000000-0000-4000-8000-000000000032")
+            sql(f"""INSERT INTO accounts(login,display_name,password_hash,role)
+                      VALUES ('Alice','Alice','none','user'), ('alice','alice','none','user');
+                    INSERT INTO vpn_clients(account_id,xray_uuid)
+                      SELECT id, CASE login WHEN 'Alice' THEN '{pair[0]}'::uuid ELSE '{pair[1]}'::uuid END
+                      FROM accounts WHERE login IN ('Alice','alice');
+                    INSERT INTO client_profiles(client_id,endpoint_id)
+                      SELECT vc.id,e.id FROM vpn_clients vc
+                      JOIN accounts a ON a.id=vc.account_id CROSS JOIN endpoints e
+                      WHERE a.login IN ('Alice','alice');""")
+            until(lambda: membership((SERVICE, *pair)))
+            for cfg in configs.values():
+                for inbound in json.loads(cfg.read_text())["inbounds"]:
+                    labels = {u["email"] for u in inbound["settings"]["clients"] if u["id"] in pair}
+                    assert len({label.lower() for label in labels}) == 2, labels
+                    assert all(uuid not in label for uuid in pair for label in labels)
+            check_routes(root, routes, echo_port, pair[0], True)
+            check_routes(root, routes, echo_port, pair[1], True)
+            sql("DELETE FROM accounts WHERE login IN ('Alice','alice')")
+            until(lambda: membership((SERVICE,), pair))
             assert all(child.poll() is None for child in engines)
     print(f"PASS: {len(routes)} real Xray inbounds; automatic create/disable/delete, "
           "established connection uninterrupted, service users and private backups preserved")

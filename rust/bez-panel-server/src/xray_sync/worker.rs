@@ -6,10 +6,10 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
     ffi::{OsStr, OsString},
-    fs::{self, File, Metadata},
+    fs::{self, File, Metadata, OpenOptions},
     io::{self, Write},
     net::SocketAddr,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
     process::{Command, Stdio},
 };
@@ -195,6 +195,28 @@ fn promote(
     sync_dir(dir)
 }
 
+// Panel config promotion takes this same sibling lock over its backup/rename.
+fn config_lock(path: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(sibling(path, ".lock"))
+        .map_err(|_| "cannot open Xray config lock")?;
+    let status = Command::new("flock")
+        .args(["-x", "-w", "10", "0"])
+        .stdin(
+            file.try_clone()
+                .map_err(|_| "cannot use Xray config lock")?,
+        )
+        .status()
+        .map_err(|_| "cannot lock Xray config")?;
+    if !status.success() {
+        return Err("Xray config lock unavailable");
+    }
+    Ok(file)
+}
+
 pub(super) fn run(job: Job) -> Result<bool> {
     let config = &job.config;
     let dir = config
@@ -202,6 +224,7 @@ pub(super) fn run(job: Job) -> Result<bool> {
         .parent()
         .filter(|_| config.path.is_absolute())
         .ok_or("absolute config path required")?;
+    let _lock = config_lock(&config.path)?;
     let meta = fs::symlink_metadata(&config.path).map_err(|_| "cannot stat Xray config")?;
     if !meta.is_file() {
         return Err("Xray config must be a regular file");
@@ -262,5 +285,82 @@ pub(super) fn run(job: Job) -> Result<bool> {
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(file_changed),
         Err(_) => Err("cannot read pending restart"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        os::unix::fs::PermissionsExt,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn panel_save_waits_for_the_workers_file_transaction() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        let ready = root.path().join("ready");
+        let release = root.path().join("release");
+        let xray = root.path().join("xray");
+        let initial =
+            json!({"inbounds":[{"tag":"in","protocol":"vless","settings":{"clients":[]}}]});
+        fs::write(&path, serde_json::to_vec(&initial).unwrap()).unwrap();
+        fs::write(
+            &xray,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n",
+                ready.display(),
+                release.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&xray, fs::Permissions::from_mode(0o700)).unwrap();
+        let job = Job {
+            config: TargetConfig {
+                path: path.clone(),
+                xray,
+                api: None,
+                restart: vec!["/bin/true".into()],
+            },
+            want: [(
+                "in".into(),
+                vec![json!({"id":"one","email":"one","flow":""})],
+            )]
+            .into(),
+            owned: ["one".into()].into(),
+        };
+        let worker = thread::spawn(move || run(job));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !ready.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let started = ready.exists();
+        let lock = sibling(&path, ".lock");
+        let panel_file = root.path().join("panel.json");
+        let saved = json!({"panel_save":true});
+        fs::write(&panel_file, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut panel = Command::new("flock")
+            .args(["-x", "-w", "8"])
+            .arg(lock)
+            .arg("mv")
+            .arg(&panel_file)
+            .arg(&path)
+            .spawn()
+            .unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let blocked = panel.try_wait().unwrap().is_none();
+        fs::write(&release, "").unwrap();
+        let result = worker.join().unwrap();
+        let status = panel.wait().unwrap();
+        assert!(started, "worker did not reach validation");
+        assert!(blocked, "panel promoted while worker was in flight");
+        assert!(result.is_ok(), "{result:?}");
+        assert!(status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
+            saved
+        );
     }
 }

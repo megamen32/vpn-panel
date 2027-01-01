@@ -149,11 +149,11 @@ pub fn decide(check: &Check, choice: Choice, evidence: Evidence, now: u64) -> St
     if !evidence.direct {
         return Step::Hold;
     }
-    // Changing the selected server cannot fix a missing local Smart DNS path.
-    // Once the local probe has settled, let the chooser try the next way
-    // instead of returning a pending success for up to HEAL_GRACE_MS.
+    // A failed Smart DNS path can be caused by the active exit. Give the
+    // automatic selector time to switch if another exit answered. Otherwise
+    // a local path failure should not consume the full healing grace period.
     let local_path_failed = check.mode == "smart-dns" && !evidence.path;
-    let can_heal = !local_path_failed && (automatic && evidence.exit == Exit::Other || answers);
+    let can_heal = automatic && evidence.exit == Exit::Other || !local_path_failed && answers;
     if elapsed < SETTLE_MS || (evidence.engine && can_heal && elapsed < HEAL_GRACE_MS) {
         return Step::Wait;
     }
@@ -345,6 +345,35 @@ mod tests {
             ..GOOD
         };
         assert_eq!(decide(&check(), MANUAL, imported, at(0)), Step::Confirm);
+    }
+
+    #[test]
+    fn smart_dns_waits_for_an_alternative_server_to_heal_the_path() {
+        let check = begin("smart-dns", "local", None, 1_000);
+        let other = Evidence {
+            path: false,
+            exit: Exit::Other,
+            ..GOOD
+        };
+        assert_eq!(decide(&check, AUTOMATIC, other, at(SETTLE_MS)), Step::Wait);
+        assert_eq!(
+            decide(&check, AUTOMATIC, other, at(HEAL_GRACE_MS - 1)),
+            Step::Wait
+        );
+        assert_eq!(
+            decide(&check, AUTOMATIC, other, at(HEAL_GRACE_MS)),
+            Step::Restore(Problem::NoExit)
+        );
+        assert_eq!(
+            decide(&check, MANUAL, other, at(SETTLE_MS)),
+            Step::Restore(Problem::ChosenExit)
+        );
+        for exit in [Exit::Active, Exit::Unknown] {
+            assert_eq!(
+                decide(&check, AUTOMATIC, Evidence { exit, ..other }, at(SETTLE_MS)),
+                Step::Restore(Problem::Path)
+            );
+        }
     }
 
     #[test]
