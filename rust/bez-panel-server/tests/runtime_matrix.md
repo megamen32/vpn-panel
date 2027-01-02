@@ -2,6 +2,8 @@
 
 Run `rust/bez-panel-server/tests/runtime_matrix.sh` from the repository root as an ordinary Linux user with Rust, Python 3, curl, PostgreSQL 18 and `pg_virtualenv`. The runner builds the SQLx binary, uses disposable clusters, and substitutes local scripts and HTTP fixtures for external actions. No Node process, production environment file or running panel is required.
 
+Use the bounded per-user `pg_virtualenv` launcher installed in `~/.local/bin`, or set `BEZ_PG_VIRTUALENV_LAUNCHER` to an absolute executable guarded launcher. The runtime matrix and deployment PostgreSQL test resolve it before clearing their environments, keeping their isolated `HOME` and `PATH`. A missing local guard is an error; only the disposable GitHub-hosted runner may fall back to its system `pg_virtualenv`.
+
 ## HTTP inventory at c58db685
 
 `routes.txt` freezes the 144 public method/path pairs at c58db685. Update it deliberately when the API changes. The runner prints each anonymous status and checks the private listener separately. Counts exclude implicit HEAD and framework fallbacks.
