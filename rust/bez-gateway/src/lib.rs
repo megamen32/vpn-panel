@@ -3,6 +3,7 @@
 //! configuration, `step` decides what the supervisor does next.
 pub mod compose;
 pub mod dns;
+pub mod health;
 // Compile just the shared pure rule, without pulling the desktop planner
 // into the small-device gateway. This crate is built from the repository.
 #[path = "../../bez-autoheal/crates/bez-domain/src/gain.rs"]
