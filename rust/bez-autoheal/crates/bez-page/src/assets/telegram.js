@@ -10,10 +10,9 @@ function telegramPort(address) {
 function telegramLink(port) {
   return "tg://socks?server=127.0.0.1&port=" + port;
 }
-/** What the block says now, or null where there is no use for it. Pure.
-    On Android the proxy asks for a password and the VPN carries Telegram. */
-function telegramView({platform, running, connection, socks}) {
-  if (!platform || String(platform).startsWith("android")) return null;
+/** What the block says now, or null when the HTTP owner does not offer it. */
+function telegramView({available, running, connection, socks}) {
+  if (available !== true) return null;
   const port = telegramPort(socks);
   if (running !== true || !port) return {link: null, port, text:
     "Прокси BezVPN сейчас не работает, сначала включите BezVPN. Если Telegram уже настроен на этот прокси, он сейчас без связи: включите BezVPN или отключите прокси в Telegram."};
@@ -21,8 +20,8 @@ function telegramView({platform, running, connection, socks}) {
     ? "Сейчас через BezVPN идут все программы, Telegram тоже, и прокси ему не нужен. Он пригодится, если вы хотите, чтобы Telegram шёл через BezVPN и в режиме «Выключен»."
     : "Telegram будет ходить через BezVPN, даже в режиме «Выключен», когда остальные программы идут напрямую. Нажмите кнопку, и Telegram спросит, подключить ли прокси."};
 }
-function renderTelegram(data, platform) {
-  const view = telegramView({platform, running: data.running, connection: data.connection, socks: data.proxy?.socks});
+function renderTelegram(data) {
+  const view = telegramView({available: pageSupports("sections", "telegram"), running: data.running, connection: data.connection, socks: data.proxy?.socks});
   for (const id of ["telegram-proxy", "telegram-help"]) document.getElementById(id).hidden = !view;
   if (!view) return;
   document.getElementById("telegram-text").textContent = view.text;

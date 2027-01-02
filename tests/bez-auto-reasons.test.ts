@@ -4,7 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 
 test("native dashboard keeps explicit Auto evidence separate from missing and stale checks", () => {
-  const html = readFileSync("rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", "utf8");
+  const html = readFileSync("rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", "utf8");
   const source = html.slice(html.indexOf("function historyNode("), html.indexOf("function historyPlan("));
   const { historyDecision, checkLabel, historyNum } = runInNewContext(
     source + "\n({historyDecision, checkLabel, historyNum})",

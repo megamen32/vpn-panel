@@ -100,7 +100,8 @@ function tutorialTick() {
 document.getElementById("tutorial-link").addEventListener("click", event => { event.preventDefault(); startTutorial(); });
 document.getElementById("tutorial-next").addEventListener("click", event => goTutorial(event.currentTarget.dataset.next || null));
 document.getElementById("tutorial-close").addEventListener("click", () => goTutorial(null));
-(async () => {
+pageCapabilitiesReady.then(async () => {
+  if (!pageSupports("controls", "tutorial") || !pageSupports("sections", "site-check")) return;
   try { tutorialSeen = (await request("/api/tutorial")).seen; } catch (_) {}
   let kept = null;
   try { kept = sessionStorage.getItem("bez.tutorial"); } catch (_) {}
@@ -110,5 +111,5 @@ document.getElementById("tutorial-close").addEventListener("click", () => goTuto
     tutorialStage = kept;
   }
   setInterval(tutorialTick, 500);
-})();
+});
 /* tutorial:end */

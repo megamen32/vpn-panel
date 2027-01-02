@@ -31,6 +31,7 @@ bez-core = { path = "../bez-core" }
 bez-domain = { path = "../bez-domain" }
 bez-import = { path = "../bez-import" }
 bez-plan = { path = "../bez-plan" }
+bez-page = { path = "../bez-page" }
 bez-probes = { path = "../bez-probes" }
 bez-runtime = { path = "../bez-runtime" }
 bez-telemetry = { path = "../bez-telemetry" }

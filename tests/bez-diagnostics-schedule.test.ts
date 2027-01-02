@@ -4,7 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 
 test("the native diagnostics distinguishes next check, an active check and an unavailable engine", () => {
-  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", import.meta.url), "utf8");
   const start = page.indexOf("function diagnosticsScheduleText");
   const end = page.indexOf("function renderAutoHeal", start);
   assert.ok(start >= 0 && end > start);
@@ -22,7 +22,7 @@ test("the native diagnostics distinguishes next check, an active check and an un
 });
 
 test("diagnostic speed cells round measured and estimated rates without splitting units", () => {
-  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", import.meta.url), "utf8");
   const start = page.indexOf("const diagnosticNumber =");
   const end = page.indexOf("let diagnosticsSort =", start);
   assert.ok(start >= 0 && end > start);
@@ -37,7 +37,7 @@ test("diagnostic speed cells round measured and estimated rates without splittin
 });
 
 test("balanced selection uses the same native action as the tray", () => {
-  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", import.meta.url), "utf8");
   const action = runInNewContext(page.slice(page.indexOf("function desktopActionForRequest"), page.indexOf("async function desktopLegacyResponse")) + "\ndesktopActionForRequest");
   assert.equal(action("/api/endpoint", {endpoint:"auto", strategy:"balanced"})?.action, "endpoint-auto-balanced");
 });

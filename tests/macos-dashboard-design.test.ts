@@ -4,7 +4,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 
 // The page that every client serves.
-const web = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
+const web = readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", import.meta.url), "utf8");
 test("dashboard shows all connection methods, recommended pair, and independent routing profile", () => {
   assert.match(web, /id="mode-recommendation"[\s\S]*Smart \+ Smart DNS/);
   assert.match(web, /Способ подключения[\s\S]*Профиль маршрутизации/);
@@ -96,7 +96,7 @@ test("the main page draws the whole connection, else its present server, and dis
 });
 
 test("four sections with the status above them; old section links still resolve", () => {
-  const html = web.match(/<body>[\s\S]*?<\/body>/)![0];
+  const html = web.match(/<body>[\s\S]*?<\/body>/)![0].replace(/ data-bez-(?:section|control)="[^"]+"/g, "");
   const between = (start: string, end: string) => html.split(start)[1]?.split(end)[0] || "";
   const dashboard = between('<div id="dashboard" data-page>', '<div id="path"');
   const path = between('<div id="path" data-page hidden>', '<div id="accounts"');

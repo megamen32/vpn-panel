@@ -7,6 +7,7 @@ members = [
     "crates/bez-telemetry",
     "crates/bez-runtime",
     "crates/bez-agent",
+    "crates/bez-page",
     "crates/bez-dispatch",
     "crates/bez-platform",
     "crates/bez-plan",

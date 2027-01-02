@@ -174,6 +174,8 @@
 
     /* Shared dashboard surfaces, controls and connection guidance. */
     [hidden] { display: none !important; }
+    [data-bez-section]:not([data-bez-enabled]), [data-bez-control]:not([data-bez-enabled]),
+    a[data-bez-unavailable] { display: none !important; }
     .shell { grid-template-columns: 218px minmax(0, 1fr); }
     aside { padding: 30px 18px; }
     nav { margin-top: 32px; gap: 4px; }
@@ -578,19 +580,19 @@
 <div class="shell">
   <aside>
     <div><a href="/" style="color:inherit;text-decoration:none"><div class="brand">BezVPN</div></a><div class="local">На этом компьютере</div></div>
-    <nav class="primary-nav" aria-label="Разделы BezVPN"><a id="dashboard-link" href="#dashboard" aria-current="page">Сайты</a><a id="path-link" href="#path">Путь</a><a id="accounts-link" href="#accounts">Аккаунты</a><a id="settings-link" href="#settings">Настройки</a><a id="tutorial-link" href="#site-check">Обучение</a></nav>
+    <nav class="primary-nav" aria-label="Разделы BezVPN"><a id="dashboard-link" href="#dashboard" aria-current="page">Сайты</a><a id="path-link" data-bez-section="paths" href="#path">Путь</a><a id="accounts-link" data-bez-section="accounts" href="#accounts">Аккаунты</a><a id="settings-link" data-bez-section="settings" href="#settings">Настройки</a><a id="tutorial-link" data-bez-control="tutorial" href="#site-check">Обучение</a></nav>
   </aside>
   <main>
     <header>
       <div class="page-heading"><h1 id="page-title">Сайты</h1></div>
     </header>
-    <div id="telemetry-question" hidden style="padding:12px;margin:8px 18px;border:1px solid #6b93d9;border-radius:10px" role="region" aria-label="Отправка состояния"><p style="margin:0 0 8px">Можно отправлять состояние BezVPN, чтобы поломки чинили быстрее? Уходят версия, система, режим, код последней ошибки, вид сети (Wi-Fi, мобильная или кабель) и результаты проверки серверов. Адреса сайтов, трафик и ключи не уходят. Передумать можно в настройках.</p><button type="button" class="secondary" id="telemetry-accept">Отправлять</button> <button type="button" class="secondary" id="telemetry-decline">Не отправлять</button></div><div id="connection-problem" hidden style="padding:12px;margin:8px 18px;border:1px solid #d9636b;border-radius:10px" role="alert"></div><div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>
+    <div id="telemetry-question" data-bez-control="telemetry-question" hidden style="padding:12px;margin:8px 18px;border:1px solid #6b93d9;border-radius:10px" role="region" aria-label="Отправка состояния"><p style="margin:0 0 8px">Можно отправлять состояние BezVPN, чтобы поломки чинили быстрее? Уходят версия, система, режим, код последней ошибки, вид сети (Wi-Fi, мобильная или кабель) и результаты проверки серверов. Адреса сайтов, трафик и ключи не уходят. Передумать можно в настройках.</p><button type="button" class="secondary" id="telemetry-accept">Отправлять</button> <button type="button" class="secondary" id="telemetry-decline">Не отправлять</button></div><div id="connection-problem" hidden style="padding:12px;margin:8px 18px;border:1px solid #d9636b;border-radius:10px" role="alert"></div><div id="support-active-banner" hidden style="padding:12px;margin:8px 18px;border:1px solid #bd9435;border-radius:10px" role="status">Удалённая помощь включена <span id="support-banner-time"></span>. <button type="button" class="secondary" id="support-stop">Отключить помощь</button></div>
     <section id="status" class="quick-panel">
       <div class="answer" role="status"><span class="dot" id="status-dot"></span><div><h2 id="status-text">Читаем состояние…</h2><p id="status-detail"></p></div></div>
       <a href="#diagnostics">Диагностика и журнал</a>
       <p id="latest-event" class="hint" hidden></p>
       <ol class="stage-strip" id="transition-steps" aria-label="Стадии смены подключения" hidden></ol>
-      <div class="quick-action"><button class="primary" id="quick-setup" type="button" disabled>Проверить снова</button><p id="quick-hint" class="hint"></p></div>
+      <div class="quick-action"><button class="primary" id="quick-setup" data-bez-control="quick-setup" type="button" disabled>Проверить снова</button><p id="quick-hint" class="hint"></p></div>
       <p class="notice" id="quick-notice" role="status"></p>
       <div class="facts">
         <div class="fact"><span class="label">Что идёт через VPN</span><span class="value" id="fact-profile">—</span></div>
@@ -601,20 +603,20 @@
     <div id="settings-tabs" class="settings-tabs" aria-label="Разделы настроек" role="navigation" hidden><a id="basic-link" href="#settings">Обычные</a><a id="advanced-link" href="#advanced">Расширенные</a></div>
     <div id="dashboard" data-page>
 
-    <div id="tutorial" role="region" aria-label="Обучение" hidden><div aria-live="polite"><span class="mini-label" id="tutorial-count"></span><strong id="tutorial-title"></strong><p id="tutorial-text"></p></div><div class="controls"><button type="button" class="primary" id="tutorial-next">Дальше</button><button type="button" class="secondary" id="tutorial-close">Закрыть обучение</button></div></div>
-    <section id="site-check"><h2>Как открывается сайт?</h2>
+    <div id="tutorial" data-bez-control="tutorial" role="region" aria-label="Обучение" hidden><div aria-live="polite"><span class="mini-label" id="tutorial-count"></span><strong id="tutorial-title"></strong><p id="tutorial-text"></p></div><div class="controls"><button type="button" class="primary" id="tutorial-next">Дальше</button><button type="button" class="secondary" id="tutorial-close">Закрыть обучение</button></div></div>
+    <section id="site-check" data-bez-section="site-check"><h2>Как открывается сайт?</h2>
 <form id="site-form"><label for="site-address">Адрес сайта</label><div class="controls"><input type="text" inputmode="url" id="site-address" placeholder="youtube.com" autocomplete="off" autocapitalize="off" spellcheck="false" required><button class="secondary" type="submit">Проверить</button></div></form>
 <div id="site-answer" role="status" aria-live="polite"><strong id="site-route"></strong><p id="site-result" class="notice"></p></div>
-<div id="site-actions" class="controls" hidden><button type="button" class="primary" data-site-action="proxy">Открывать через VPN</button><button type="button" class="primary" data-site-action="direct">Открывать напрямую</button><button type="button" class="secondary" data-site-action="default">Убрать моё правило</button><button type="button" class="secondary" id="site-why">Почему так?</button></div>
+<div id="site-actions" data-bez-control="site-rule-write" class="controls" hidden><button type="button" class="primary" data-site-action="proxy">Открывать через VPN</button><button type="button" class="primary" data-site-action="direct">Открывать напрямую</button><button type="button" class="secondary" data-site-action="default">Убрать моё правило</button><button type="button" class="secondary" id="site-why">Почему так?</button></div>
 <div id="site-diagnosis" aria-live="polite" hidden></div></section>
-    <section class="panel" id="site-settings"><h2>Правила для сайтов</h2>
+    <section class="panel" id="site-settings" data-bez-section="site-settings"><h2>Правила для сайтов</h2>
 <details id="site-saved"><summary>Мои правила для сайтов</summary><div id="site-list"></div></details>
 <details id="site-portable"><summary>Перенос и восстановление правил</summary>
 <p class="hint">Только правила сайтов и группы. Без ключей подписки, истории и настроек сетевого интерфейса.</p>
 <textarea id="site-portable-json" rows="5" aria-label="Переносимые правила BezVPN" placeholder="JSON правил сайтов и групп"></textarea>
-<div class="controls"><button type="button" class="secondary" id="site-portable-export">Экспорт</button><button type="button" class="secondary" id="site-portable-import">Импорт</button><button type="button" class="secondary" id="site-portable-reset">Вернуть рекомендации</button><button type="button" class="secondary" id="site-portable-sync">Обновить рекомендации</button></div>
+<div class="controls"><button type="button" class="secondary" id="site-portable-export">Экспорт</button><button type="button" class="secondary" id="site-portable-import" data-bez-control="site-rule-write">Импорт</button><button type="button" class="secondary" id="site-portable-reset" data-bez-control="site-rule-write">Вернуть рекомендации</button><button type="button" class="secondary" id="site-portable-sync">Обновить рекомендации</button></div>
 <p id="site-portable-status" class="notice" role="status"></p></details></section>
-    <section id="telegram-proxy" hidden><h2>Telegram через BezVPN</h2>
+    <section id="telegram-proxy" data-bez-section="telegram" hidden><h2>Telegram через BezVPN</h2>
 <p id="telegram-text"></p>
 <a class="primary" id="telegram-link">Подключить Telegram</a>
 <ul><li>Только для Telegram на этом компьютере. На телефоне эта ссылка не сработает.</li>
@@ -623,18 +625,18 @@
 
 
     </div>
-    <div id="path" data-page hidden>
+    <div id="path" data-bez-section="paths" data-page hidden>
     <section id="paths">
   <div class="paths-head"><fieldset class="quality-segment" id="dashboard-groups"><legend class="sr-quality">Группа сайтов</legend></fieldset><button type="button" class="secondary" id="paths-new">+ Группа</button></div>
   <div class="section-bar"><h2 id="paths-title">Читаем пути…</h2><button type="button" class="secondary" id="paths-edit" hidden>Изменить группу</button></div>
   <p class="hint" id="paths-why"></p>
-  <fieldset class="paths-purpose" id="paths-purpose"><legend>Для чего выбирать путь</legend>
+  <fieldset class="paths-purpose" id="paths-purpose" data-bez-control="path-pin"><legend>Для чего выбирать путь</legend>
     <label><input type="radio" name="paths-purpose" value="leastping"><span>Чаты и ответы ИИ</span></label>
     <label><input type="radio" name="paths-purpose" value="balanced"><span>Обычные сайты</span></label>
     <label><input type="radio" name="paths-purpose" value="maxspeed"><span>Большие загрузки</span></label>
   </fieldset>
   <ul class="paths-list" id="paths-list"></ul>
-  <div class="smart-actions"><button type="button" class="secondary" id="paths-more" hidden></button><button type="button" class="secondary" id="paths-auto" hidden>Пусть выбирает BezVPN</button></div>
+  <div class="smart-actions"><button type="button" class="secondary" id="paths-more" hidden></button><button type="button" class="secondary" id="paths-auto" data-bez-control="path-pin" hidden>Пусть выбирает BezVPN</button></div>
   <p class="paths-legend"><span class="paths-wait"></span> ждать ответа <span class="paths-load"></span> качать страницу в 1 МБ. Чем короче полоса, тем лучше.</p>
   <p class="notice" id="paths-notice" role="status"></p>
 </section>
@@ -710,7 +712,7 @@
   </details>
 </section>
     </div>
-    <div id="accounts" data-page hidden>
+    <div id="accounts" data-bez-section="accounts" data-page hidden>
     <section class="panel" id="sources"><h2>Подписки</h2>
 <p class="hint">Сюда можно вставить ссылку для подключения с сайта BezVPN или подписку другого VPN: её серверы встанут рядом с вашими, и BezVPN сам выберет лучший.</p>
 <div id="source-list"></div>
@@ -727,8 +729,8 @@
 <button class="secondary" type="submit">Добавить</button></form><p id="reserve-refusal" class="hint" hidden></p></details>
 <p id="source-notice" class="notice" role="status" aria-live="polite"></p></section>
     </div>
-    <div id="settings" data-page hidden>
-    <section id="vpn-traffic"><h2>Что идёт через VPN</h2>
+    <div id="settings" data-bez-section="settings" data-page hidden>
+    <section id="vpn-traffic" data-bez-section="vpn-traffic"><h2>Что идёт через VPN</h2>
 <fieldset class="traffic" id="traffic-choice">
   <label><input type="radio" name="traffic" value="smart"><span><strong>Умный</strong><small>Через VPN только то, что без него не открывается.</small></span></label>
   <label><input type="radio" name="traffic" value="ru"><span><strong>Всё, кроме России</strong><small>Российские сайты открываются напрямую.</small></span></label>
@@ -740,7 +742,7 @@
 <label class="row"><span>Скорость показывать в</span><select id="speed-unit"><option value="Мбит/с">Мбит/с</option><option value="МБ/с">МБ/с</option></select></label>
 </section>
 
-    <section class="panel" id="following"><h2>Настройки другого человека</h2>
+    <section class="panel" id="following" data-bez-section="following"><h2>Настройки другого человека</h2>
 <p class="hint">Подпишитесь на того, кто уже всё настроил: его правила сайтов будут приходить сами. Ваши собственные правила остаются главнее, отписаться можно в любой момент.</p>
 <form id="following-form"><label for="following-id">ID этого человека</label>
 <div class="controls"><input type="text" id="following-id" required spellcheck="false" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-XXXX"><button class="secondary" type="submit">Подписаться</button></div></form>
@@ -748,14 +750,14 @@
 <details id="following-list"><summary>Какие правила пришли</summary><div id="following-rules"></div></details>
 <div class="controls"><button class="secondary" type="button" id="following-stop">Отписаться</button></div></div>
 <p id="following-notice" class="notice" role="status" aria-live="polite"></p></section>
-    <section class="panel" id="friends" hidden><h2>Поделиться моими настройками</h2>
+    <section class="panel" id="friends" data-bez-section="friends" hidden><h2>Поделиться моими настройками</h2>
 <p class="hint">Дайте свой ID тем, кому хотите помочь. Они подпишутся на вас, и ваши правила сайтов будут приходить к ним сами. Ключи, пароли и адреса домашней сети не отправляются.</p>
 <div class="controls"><span>Ваш ID: <strong id="friends-id"></strong></span><button class="secondary" type="button" id="friends-copy">Скопировать</button></div>
 <label class="friend-rule" for="friends-enabled"><input type="checkbox" id="friends-enabled"><span>Отдавать мои правила тем, кто подписан на мой ID</span></label>
 <div class="controls"><label for="friends-name">Как вас назвать подписчикам</label><input type="text" id="friends-name" maxlength="40" autocomplete="off" placeholder="Можно не заполнять"></div>
 <details id="friends-list"><summary>Что увидят подписчики</summary><p class="hint">Снимите отметку, чтобы оставить правило только у себя.</p><div id="friends-rules"></div></details>
 <p id="friends-notice" class="notice" role="status" aria-live="polite"></p></section>
-    <section class="panel" id="telegram-help" hidden><h2>Прокси в Telegram</h2>
+    <section class="panel" id="telegram-help" data-bez-section="telegram" hidden><h2>Прокси в Telegram</h2>
 <p class="hint">Подключить его одной кнопкой можно <a href="#telegram-proxy">в разделе «Сайты»</a>.</p>
 <h3>Как отключить</h3>
 <p>Telegram Desktop: «Настройки» → «Продвинутые настройки» → «Тип соединения» → «Отключить прокси».</p>
@@ -765,7 +767,7 @@
 
 
 
-    <section id="browser-recovery-section" hidden><h2>Недоступные сайты в Chrome</h2>
+    <section id="browser-recovery-section" data-bez-section="browser-recovery-section" hidden><h2>Недоступные сайты в Chrome</h2>
 <p class="hint">Если сайт не открывается напрямую, расширение BezVPN само пробует открыть его через VPN и обновляет страницу.</p>
 <div class="answer answer-small" role="status"><span class="dot" id="browser-dot"></span><div><h3 id="browser-registration-status">Читаем состояние…</h3><p id="browser-registration-detail"></p></div></div>
 <div class="smart-actions"><button class="primary" id="browser-link" type="button" disabled>Подготовить расширение</button><button class="secondary" type="button" id="browser-steps-toggle" aria-expanded="false" aria-controls="browser-steps" hidden>Как добавить в Chrome</button></div>
@@ -779,7 +781,7 @@
 <div id="browser-heal-controls"><label><input type="checkbox" id="browser-heal-toggle" disabled> Пробовать недоступные сайты через VPN</label><p class="notice" id="browser-recovery-status" role="status"></p></div>
 <div class="smart-actions"><button class="secondary" id="browser-unlink" type="button" hidden>Отключить расширение</button></div>
 <p class="notice" id="browser-recovery-notice" role="status"></p></section>
-    <section id="tailscale-smart">
+    <section id="tailscale-smart" data-bez-section="tailscale-smart">
   <div class="section-bar"><h2>Smart через Tailscale</h2><strong id="tailscale-smart-state">Проверка не выполнена</strong></div>
   <p class="hint">Smart-домены из серверной политики используют Tailnet-шлюз. Остальные сайты используют текущее подключение.</p>
   <p class="hint">Шлюз применяет серверные правила Smart. Локальные настройки удержания IP и защиты групп не управляют выходом шлюза. Индивидуальные правила сайтов к шлюзу не передаются.</p>
@@ -794,9 +796,9 @@
   <p id="tailscale-smart-notice" class="notice" role="status"></p>
 </section>
     </div>
-    <div id="advanced" data-page hidden>
+    <div id="advanced" data-bez-section="settings" data-page hidden>
     <div class="advanced-links" role="navigation" aria-label="Расширенные настройки"><a href="#support-settings">Поддержка</a><a href="#profiles">Подключение</a><a href="#app-updates">Обновления</a><a href="#connection-tools">Соединение</a><a href="#networks">Сетевые подключения</a><a href="#endpoints">Маршруты</a><a href="#diagnostics">История</a><a href="#smart">Правила</a><a href="#hosts">Hosts</a></div>
-    <section id="support-settings"><h2>Телеметрия и удалённая помощь</h2>
+    <section id="support-settings" data-bez-section="support-settings"><h2>Телеметрия и удалённая помощь</h2>
 <p class="hint">Телеметрия передаёт версию BezVPN, систему, режим подключения, код последней ошибки и результаты сетевых проверок. История сайтов, содержимое файлов и ключи доступа не передаются.</p>
 <div class="actions"><button type="button" class="secondary" id="support-telemetry">Телеметрия</button><span id="support-telemetry-state" role="status"></span></div>
 <p class="hint">На один час можно разрешить администратору проверять подключение и менять настройки VPN BezVPN на этом устройстве. Доступ прекращается после отключения помощи или перезапуска BezVPN.</p>
@@ -804,8 +806,8 @@
 <div class="actions" id="support-report-row" hidden><button type="button" class="secondary" id="support-report">Собрать отчёт</button><span class="hint">Сохранит журнал в один файл. Адреса сайтов, ключи и имя пользователя из него убраны, сам он никуда не отправляется.</span></div>
 <p class="hint" id="support-last-action"></p><p class="notice" id="support-notice" role="status"></p></section>
 
-    <section id="wsl-section" hidden><h2>WSL</h2><p class="hint">Наследование HTTP-прокси и DNS Windows. Собственный туннель в Linux не нужен.</p><div class="smart-actions"><button class="secondary" id="wsl-toggle" type="button">Включить для WSL</button><button class="secondary" id="wsl-restore" type="button" hidden>Отменить незавершённую настройку</button></div><p class="notice" id="wsl-status" role="status"></p><p class="notice" id="wsl-notice" role="status"></p><p class="hint">Для команды с явным HTTP и SOCKS: <code>bez wsl run Ubuntu codex</code>. Рабочие дистрибутивы автоматически не перезапускаются.</p></section>
-    <section id="profiles">
+    <section id="wsl-section" data-bez-section="wsl-section" hidden><h2>WSL</h2><p class="hint">Наследование HTTP-прокси и DNS Windows. Собственный туннель в Linux не нужен.</p><div class="smart-actions"><button class="secondary" id="wsl-toggle" type="button">Включить для WSL</button><button class="secondary" id="wsl-restore" type="button" hidden>Отменить незавершённую настройку</button></div><p class="notice" id="wsl-status" role="status"></p><p class="notice" id="wsl-notice" role="status"></p><p class="hint">Для команды с явным HTTP и SOCKS: <code>bez wsl run Ubuntu codex</code>. Рабочие дистрибутивы автоматически не перезапускаются.</p></section>
+    <section id="profiles" data-bez-section="profiles">
       <div class="section-bar">
         <h2>Подключение и маршрутизация</h2>
         <span class="connection-indicator" role="status"><span id="active-proxy">—</span></span>
@@ -870,7 +872,7 @@
         <button class="profile-button mode-button" id="proxy-mode-socks">SOCKS</button>
       </div>
     </section>
-    <section id="app-updates" __BEZ_ANDROID__><h2>Приложение</h2>
+    <section id="app-updates" __BEZ_ANDROID__ data-bez-section="app-updates"><h2>Приложение</h2>
       <div class="update-panel cli-update-card">
         <div class="cli-update-heading">
           <div class="cli-update-title"><strong>BezVPN <span class="version-tag" id="cli-version">—</span></strong></div>
@@ -886,12 +888,12 @@
       <!-- bez-android-update -->
       <div class="smart-actions"><button class="secondary" id="refresh">Обновить статус</button><button class="danger" id="off">Остановить Xray</button></div>
     </section>
-    <section id="connection-tools">
+    <section id="connection-tools" data-bez-section="connection-tools">
       <h2>Проверка соединения</h2>
       <p class="hint" id="connection-compare-hint">Один HTTPS-сайт через Smart DNS и SOCKS. Замер показывает время ответа. Режим подключения сохраняется.</p>
       <div class="smart-actions"><button type="button" class="secondary" id="connection-compare">Сравнить Smart DNS и SOCKS</button></div>
       <div class="notice" id="compare-notice" role="status"></div><div id="compare-output"></div>
-      <details class="update-panel" id="smart-dns-health-settings">
+      <details class="update-panel" id="smart-dns-health-settings" data-bez-control="smart-dns-health-settings">
         <summary><strong>Проверка работоспособности Smart DNS</strong></summary>
         <p class="hint">Режим без отката оставляет Smart DNS включённым даже при ошибках внешней проверки. Локальная настройка DNS проверяется всегда.</p>
         <form id="smart-dns-health-form">
@@ -915,7 +917,7 @@
       </div>
       <p class="notice error" id="pac-warning" hidden>Конфликт: PAC или WPAD может перенаправлять браузер в обход выбранного системного прокси.</p>
     </section>
-    <section id="networks">
+    <section id="networks" data-bez-section="networks">
   <div class="section-bar"><h2>Подключения Mac</h2><button type="button" class="secondary" id="net-refresh">Обновить</button></div>
   <form id="net-editor" hidden>
     <div class="section-bar"><h3 id="net-name"></h3><button type="button" class="secondary" id="net-close">Закрыть</button></div>
@@ -926,7 +928,7 @@
   </form><p class="notice" id="net-notice" role="status"></p>
   <div id="net-list">Загрузка подключений…</div>
 </section>
-    <section id="endpoints">
+    <section id="endpoints" data-bez-section="endpoints">
       <div class="section-bar">
         <h2>Endpoint</h2>
         <span class="endpoint-current" id="endpoint-current" role="status">Загрузка режима…</span>
@@ -961,7 +963,7 @@
       <p class="hint" id="auto-speed-budget" role="status">0 — без лимита.</p>
       <div class="notice" id="notice" role="status"></div>
     </section>
-    <section id="diagnostics">
+    <section id="diagnostics" data-bez-section="diagnostics">
       <div class="section-bar"><h2>Диагностика и журнал</h2><button class="primary" id="diagnostics-run">Проверить все маршруты</button></div>
       <p class="hint">Проверка всех маршрутов измеряет задержку, затем скорость доступных выходов. До 4 МиБ на выход с учётом лимита.</p>
       <details open><summary>Последние переключения</summary><div id="connection-log" style="white-space:pre-line"></div></details>
@@ -1022,7 +1024,7 @@
         </table>
       </div>
     </section>
-    <section id="smart">
+    <section id="smart" data-bez-section="smart">
       <h2>Правила маршрутизации</h2>
       <details class="policy-view" id="server" open>
         <summary>Правила VPN Panel</summary>
@@ -1056,7 +1058,7 @@
       <div class="notice" id="smart-notice" role="status"></div>
       </div>
     </section>
-    <section id="hosts">
+    <section id="hosts" data-bez-section="hosts">
       <div class="section-bar"><h2>Hosts · текущие записи</h2><button class="secondary" id="hosts-reload">Перечитать</button></div>
       <p class="hint">Текущее содержимое /etc/hosts читается без администратора. При ошибке чтения показывается последняя сохранённая копия с отметкой времени.</p>
       <div class="hosts-head"><span class="host-badge" id="hosts-source">Загрузка hosts…</span><span class="host-badge" id="hosts-mode"></span></div>
@@ -1230,6 +1232,36 @@ function bezConfirmable(path,body,response,data) {
 }
 
 
+/* shared-page-capabilities:start */
+let pageCapabilities = null;
+function pageSupports(kind, id) {
+  return Array.isArray(pageCapabilities?.[kind]) && pageCapabilities[kind].includes(id);
+}
+function applyPageCapabilities(contract) {
+  pageCapabilities = contract?.page;
+  for (const [kind, attribute] of [["sections", "data-bez-section"], ["controls", "data-bez-control"]]) {
+    for (const node of document.querySelectorAll(`[${attribute}]`)) {
+      node.toggleAttribute("data-bez-enabled", pageSupports(kind, node.getAttribute(attribute)));
+    }
+  }
+  for (const link of document.querySelectorAll('a[href^="#"]')) {
+    const target = document.getElementById(link.hash.slice(1));
+    link.toggleAttribute("data-bez-unavailable", Boolean(target?.closest(
+      "[data-bez-section]:not([data-bez-enabled]),[data-bez-control]:not([data-bez-enabled])"
+    )));
+  }
+}
+async function loadPageCapabilities() {
+  try {
+    const response = await fetch("/api/v1/contract", {cache: "no-store"});
+    if (!response.ok) throw new Error("contract_unavailable");
+    applyPageCapabilities(await response.json());
+  } catch (_) {
+    applyPageCapabilities(null);
+  }
+}
+/* shared-page-capabilities:end */
+
 /* shared-desktop-capabilities:start */
 let bezDesktopState = null, bezDesktopBusy = false, bezCapabilitiesLoading = null;
 function bezDesktopSupports(kind, value) {
@@ -1260,8 +1292,7 @@ function applyDesktopCapabilities(data, busy) {
   const smartDns = bezDesktopSupports("connections", "smart-dns");
   for (const id of ["mode-recommendation", "connection-compare", "connection-compare-hint"])
     visible(id, smartDns);
-  // Its own helper with timings exists only there.
-  visible("smart-dns-health-settings", smartDns && String(bezDesktopState?.platform || "").startsWith("macos"));
+  visible("smart-dns-health-settings", smartDns);
   const hosts = bezDesktopSupports("actions", "hosts-target");
   visible("hosts", hosts);
   const networks = ready && bezDesktopState.network?.available !== false;
@@ -2245,7 +2276,7 @@ function render(data) {
   const running = data.running;
   renderMainStatus(data.mainStatus, running);
   renderPacFacts(data);
-  renderTelegram(data, bezDesktopState?.platform);
+  renderTelegram(data);
   renderWsl(bezDesktopState); renderBrowserRecovery(bezDesktopState);
   watchTransition(renderTransition(data.transition) || changingConnection);
   document.getElementById("fact-profile").textContent = plainProfiles[data.profile] || profileNames[data.profile] || data.profile;
@@ -2373,6 +2404,7 @@ function renderAutoHeal(data) {
 let healPollBusy = false;
 let healPollTimer = 0;
 async function refreshAutoHeal() {
+  if (!pageSupports("sections", "diagnostics") && !pageSupports("controls", "quick-setup")) return;
   if (healPollBusy) return;
   window.clearTimeout(healPollTimer);
   healPollBusy = true;
@@ -2456,6 +2488,7 @@ function renderCliUpdate(data) {
   status.dataset.tone = data.error ? "error" : busy ? "pending" : !data.updateAvailable && latest ? "ok" : "neutral";
 }
 async function refreshCliUpdate() {
+  if (!pageSupports("sections", "app-updates")) return;
   try { renderCliUpdate(await request("/api/cli-update")); }
   catch (error) {
     if (!cliUpdateState || !["queued", "updating", "checking"].includes(cliUpdateState.state)) {
@@ -2686,6 +2719,7 @@ function renderDiagnostics(data) {
   sectionNotice("diagnostics-notice", [running, lastIncomplete, next, data.queued ? "Ручная проверка в очереди" : "", data.storageError].filter(Boolean).join(". "), Boolean(data.storageError));
 }
 async function refreshDiagnostics() {
+  if (!pageSupports("sections", "diagnostics")) return;
   const history = document.getElementById("diagnostics-history");
   const requested = history.value;
   const network = document.getElementById("diagnostics-network")?.value || "current";
@@ -3166,7 +3200,8 @@ countryForm.addEventListener("submit", async event => {
 
 function showPage(scroll) {
   const pages = Array.from(document.querySelectorAll("[data-page]"));
-  const target = document.getElementById(location.hash.slice(1));
+  const candidate = document.getElementById(location.hash.slice(1));
+  const target = candidate?.closest("[data-bez-section]:not([data-bez-enabled]),[data-bez-control]:not([data-bez-enabled])") ? null : candidate;
   const next = target?.closest("[data-page]")?.id || "dashboard";
   const switched = next !== activePage;
   activePage = next;
@@ -3184,18 +3219,23 @@ function showPage(scroll) {
     else window.scrollTo(0,0);
   }
   if (switched) { dashboardHistory.request++; dashboardHistory.trendKey = ""; }
-  if (switched && next === "settings") { loadTailscaleSmart(); loadFollowing(); loadFriends(); loadDesktopCapabilities().catch(() => {}); }
+  if (switched && next === "settings") {
+    if (pageSupports("sections", "tailscale-smart")) loadTailscaleSmart();
+    if (pageSupports("sections", "following")) loadFollowing();
+    if (pageSupports("sections", "friends")) loadFriends();
+    loadDesktopCapabilities().catch(() => {});
+  }
   if (switched && next === "accounts") loadSources();
   if (switched && next === "path") { loadGroups(); if (current) { renderDashboardQuality(current); renderPaths(current); } }
   if (switched && advanced) {
     if (current) renderRouteHistory(current);
     refreshDiagnostics(); refreshAutoHeal();
     loadDesktopCapabilities().then(() => {
-      if (bezDesktopState.network?.available !== false) refreshNetworks();
-      if (bezDesktopSupports("connections", "smart-dns")) refreshSmartDnsHealth();
-      if (bezDesktopSupports("actions", "hosts-target")) refreshHosts();
+      if (pageSupports("sections", "networks") && bezDesktopState.network?.available !== false) refreshNetworks();
+      if (pageSupports("controls", "smart-dns-health-settings") && bezDesktopSupports("connections", "smart-dns")) refreshSmartDnsHealth();
+      if (pageSupports("sections", "hosts") && bezDesktopSupports("actions", "hosts-target")) refreshHosts();
     }).catch(error => notice(error.message, true));
-    if (!advancedLoaded) { advancedLoaded = true; loadPolicy(); refreshServerPolicy(); }
+    if (!advancedLoaded && pageSupports("sections", "smart")) { advancedLoaded = true; loadPolicy(); refreshServerPolicy(); }
   }
 }
 let advancedLoaded = false;
@@ -3809,12 +3849,17 @@ tailscaleSmartEl("tailscale-smart-apply").onclick=()=>changeTailscaleSmart("appl
 tailscaleSmartEl("tailscale-smart-restore").onclick=()=>changeTailscaleSmart("restore");
 // end tailscale smart controls
 
-window.addEventListener("hashchange", ()=>{invitedHere();showPage(true)});
+window.addEventListener("hashchange", () => pageCapabilitiesReady.then(() => {
+  if (pageSupports("sections", "following")) invitedHere();
+  showPage(true);
+}));
 applyDesktopCapabilities(null);
-invitedHere();
-showPage(Boolean(location.hash));
-refresh();
-refreshCliUpdate();
+const pageCapabilitiesReady = loadPageCapabilities().then(() => {
+  if (pageSupports("sections", "following")) invitedHere();
+  showPage(Boolean(location.hash));
+  refresh();
+  refreshCliUpdate();
+});
 
 /* merged-ui:start */
 const pacLabels = {off: "PAC выключен", bez: "PAC BezVPN", external: "Сторонний PAC", unknown: "PAC неизвестен"};

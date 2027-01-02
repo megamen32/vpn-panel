@@ -73,7 +73,7 @@ function pathRowNode(data, row, facts) {
   pin.setAttribute("aria-pressed", String(pinned));
   pin.setAttribute("aria-label", pin.textContent + " " + friendlyEndpointName(data.endpoint, row.endpoint));
   pin.disabled = !data.running || row.endpoint === "bez-system" || Boolean(facts.allowed && !facts.allowed.includes(row.endpoint));
-  item.append(pin);
+  if (pageSupports("controls", "path-pin")) item.append(pin);
   return item;
 }
 

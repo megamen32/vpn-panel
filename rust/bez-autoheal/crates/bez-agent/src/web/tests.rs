@@ -441,6 +441,12 @@ async fn serves_v1_contract_state_session_and_guarded_action() {
     .await;
     assert!(contract.starts_with("HTTP/1.1 200"));
     assert!(contract.contains("bez.desktop.contract.v1"));
+    let body: serde_json::Value =
+        serde_json::from_str(contract.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        body["page"],
+        page_capabilities(cfg!(target_os = "android"), cfg!(target_os = "macos"))
+    );
 
     let state_response = request(
         address,
@@ -518,4 +524,39 @@ async fn a_check_of_the_exits_does_not_wait_for_a_change() {
     };
     assert_ne!(code("check").await, "operation_busy");
     assert_eq!(code("off").await, "operation_busy");
+}
+
+#[test]
+fn the_page_contract_keeps_desktop_features_and_declares_device_differences() {
+    let mac = page_capabilities(false, true);
+    let android = page_capabilities(true, false);
+    let rendered = bez_page::render("safe-token", false);
+    for (field, attribute) in [
+        ("sections", "data-bez-section=\""),
+        ("controls", "data-bez-control=\""),
+    ] {
+        let advertised = mac[field].as_array().unwrap();
+        let mut markup: Vec<_> = rendered
+            .split(attribute)
+            .skip(1)
+            .map(|tail| tail.split_once('"').unwrap().0)
+            .collect();
+        markup.sort_unstable();
+        markup.dedup();
+        let mut declared: Vec<_> = advertised.iter().map(|id| id.as_str().unwrap()).collect();
+        declared.sort_unstable();
+        assert_eq!(declared, markup);
+    }
+    assert!(mac["sections"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("telegram")));
+    assert!(!android["sections"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("telegram")));
+    assert!(!android["controls"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("smart-dns-health-settings")));
 }
