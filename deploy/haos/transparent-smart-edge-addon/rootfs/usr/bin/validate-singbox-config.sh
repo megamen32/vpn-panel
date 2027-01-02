@@ -76,9 +76,17 @@ if ! jq -e \
              (($selected.outbounds | type) == "array" and ($selected.outbounds | length) > 0)
              and all($selected.outbounds[]; . as $member | (by_tag($member) | length) == 1 and (by_tag($member)[0] | valid_leaf))
            else ($selected | valid_leaf) end);
+     def ordinary_target($wanted):
+       (by_tag($wanted)[0]) as $original
+       | (by_tag("home-speed-" + $wanted)) as $managed
+       | if ($managed | length) == 0 then $wanted
+         elif ($managed | length) == 1 and $original.type == "urltest"
+            and ($managed[0] | .type == "selector" and .outbounds == $original.outbounds
+                 and .default == .outbounds[0] and .interrupt_exist_connections == false)
+         then $managed[0].tag else error("invalid home speed selector") end;
      ([.inbounds[]? | select(.type == "http" and .tag == "transparent-edge-http" and .listen == "127.0.0.1" and .listen_port == $port)] | length) == 1
      and valid_target($tag)
-     and .route.final == $tag
+     and .route.final == ordinary_target($tag)
      and (if $telegram_tag == "" then true else valid_target($telegram_tag) end)
      and (if any(.inbounds[]?; .tag == "telegram-tproxy") then
             ([.outbounds[]? | select(.tag == "telegram-route" and .type == "selector" and .interrupt_exist_connections == false)] | length) == 1
@@ -92,32 +100,36 @@ if ! jq -e \
                 end)
           else true end)
      and (if $lan_us_enabled then
-            valid_target($lan_us_tag)
+            ordinary_target($lan_us_tag) as $ordinary
+            | valid_target($lan_us_tag)
             and ([.inbounds[]? | select(.type == "http" and .tag == "lan-us-http" and .listen == "0.0.0.0" and .listen_port == $lan_us_port and ((.users // []) | length) == 0)] | length) == 1
-            and ([.route.rules[]? | select(.outbound == $lan_us_tag and ((.inbound // []) | index("lan-us-http")))] | length) == 1
+            and ([.route.rules[]? | select(.outbound == $ordinary and ((.inbound // []) | index("lan-us-http")))] | length) == 1
             and ([.inbounds[]? | select(.type == "http" and .tag == "wan-us-http" and .listen == "0.0.0.0" and .listen_port == ($lan_us_port + 10000) and (.users | length) > 0)] | length) == 1
-            and ([.route.rules[]? | select(.outbound == $lan_us_tag and ((.inbound // []) | index("wan-us-http")))] | length) == 1
+            and ([.route.rules[]? | select(.outbound == $ordinary and ((.inbound // []) | index("wan-us-http")))] | length) == 1
           else ([.inbounds[]? | select(.tag == "lan-us-http" or .tag == "wan-us-http")] | length) == 0 end)
      and (if $lan_de_enabled then
-            valid_target($lan_de_tag)
+            ordinary_target($lan_de_tag) as $ordinary
+            | valid_target($lan_de_tag)
             and ([.inbounds[]? | select(.type == "http" and .tag == "lan-de-http" and .listen == "0.0.0.0" and .listen_port == $lan_de_port and ((.users // []) | length) == 0)] | length) == 1
-            and ([.route.rules[]? | select(.outbound == $lan_de_tag and ((.inbound // []) | index("lan-de-http")))] | length) == 1
+            and ([.route.rules[]? | select(.outbound == $ordinary and ((.inbound // []) | index("lan-de-http")))] | length) == 1
             and ([.inbounds[]? | select(.type == "http" and .tag == "wan-de-http" and .listen == "0.0.0.0" and .listen_port == ($lan_de_port + 10000) and (.users | length) > 0)] | length) == 1
-            and ([.route.rules[]? | select(.outbound == $lan_de_tag and ((.inbound // []) | index("wan-de-http")))] | length) == 1
+            and ([.route.rules[]? | select(.outbound == $ordinary and ((.inbound // []) | index("wan-de-http")))] | length) == 1
           else ([.inbounds[]? | select(.tag == "lan-de-http" or .tag == "wan-de-http")] | length) == 0 end)
      and (if $lan_fi_enabled then
-            valid_target($lan_fi_tag)
+            ordinary_target($lan_fi_tag) as $ordinary
+            | valid_target($lan_fi_tag)
             and ([.inbounds[]? | select(.type == "http" and .tag == "lan-fi-http" and .listen == "0.0.0.0" and .listen_port == $lan_fi_port and ((.users // []) | length) == 0)] | length) == 1
-            and ([.route.rules[]? | select(.outbound == $lan_fi_tag and ((.inbound // []) | index("lan-fi-http")))] | length) == 1
+            and ([.route.rules[]? | select(.outbound == $ordinary and ((.inbound // []) | index("lan-fi-http")))] | length) == 1
             and ([.inbounds[]? | select(.type == "http" and .tag == "wan-fi-http" and .listen == "0.0.0.0" and .listen_port == ($lan_fi_port + 10000) and (.users | length) > 0)] | length) == 1
-            and ([.route.rules[]? | select(.outbound == $lan_fi_tag and ((.inbound // []) | index("wan-fi-http")))] | length) == 1
+            and ([.route.rules[]? | select(.outbound == $ordinary and ((.inbound // []) | index("wan-fi-http")))] | length) == 1
           else ([.inbounds[]? | select(.tag == "lan-fi-http" or .tag == "wan-fi-http")] | length) == 0 end)
      and (if $lan_world_enabled then
-            valid_target($lan_world_tag)
+            ordinary_target($lan_world_tag) as $ordinary
+            | valid_target($lan_world_tag)
             and ([.inbounds[]? | select(.type == "http" and .tag == "lan-world-http" and .listen == "0.0.0.0" and .listen_port == $lan_world_port and ((.users // []) | length) == 0)] | length) == 1
-            and ([.route.rules[]? | select(.outbound == $lan_world_tag and ((.inbound // []) | index("lan-world-http")))] | length) == 1
+            and ([.route.rules[]? | select(.outbound == $ordinary and ((.inbound // []) | index("lan-world-http")))] | length) == 1
             and ([.inbounds[]? | select(.type == "http" and .tag == "wan-world-http" and .listen == "0.0.0.0" and .listen_port == ($lan_world_port + 10000) and (.users | length) > 0)] | length) == 1
-            and ([.route.rules[]? | select(.outbound == $lan_world_tag and ((.inbound // []) | index("wan-world-http")))] | length) == 1
+            and ([.route.rules[]? | select(.outbound == $ordinary and ((.inbound // []) | index("wan-world-http")))] | length) == 1
           else ([.inbounds[]? | select(.tag == "lan-world-http" or .tag == "wan-world-http")] | length) == 0 end)
      and (if $lan_ru_enabled then
             ([.outbounds[]? | select(.tag == $lan_ru_tag and .type == "direct")] | length) == 1

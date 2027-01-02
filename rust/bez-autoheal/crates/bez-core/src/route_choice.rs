@@ -390,10 +390,7 @@ pub fn compare_strategy_samples(
             .or(a.latency_ms)
             .unwrap_or(u32::MAX)
             .cmp(&b.service_latency_ms.or(b.latency_ms).unwrap_or(u32::MAX)),
-        Strategy::MaxSpeed => b
-            .speed_mbps
-            .unwrap_or(0.0)
-            .total_cmp(&a.speed_mbps.unwrap_or(0.0)),
+        Strategy::MaxSpeed => bez_domain::gain::compare_speed(a.speed_mbps, b.speed_mbps),
         Strategy::Balanced => balanced_cost(a).total_cmp(&balanced_cost(b)),
     }
 }

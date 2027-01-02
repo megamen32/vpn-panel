@@ -65,6 +65,65 @@ fn regional_speed_switch_requires_two_distinct_successes_and_margin() {
     assert_eq!(second["action"], "select");
     assert_eq!(second["target"], "fi");
 }
+fn home_speed(now: u64, old: Option<f64>, new: Option<f64>, sticky: bool) -> Value {
+    let mut request = regional(Some("de"), true, true, now);
+    request["policy"] = json!({"sticky":sticky,"prefer_speed":true});
+    request["candidates"][0]["latency_ms"] = json!(50);
+    request["candidates"][1]["latency_ms"] = json!(400);
+    request["candidates"][0]["speed_mbps"] = json!(old);
+    request["candidates"][1]["speed_mbps"] = json!(new);
+    request
+}
+
+#[test]
+fn home_speed_favors_faster_download_not_faster_handshake() {
+    for (sticky, gain) in [(false, 13.0), (true, 30.0)] {
+        let first = run(home_speed(1_000, Some(10.0), Some(gain), sticky));
+        assert_eq!(first["reason"], "improvement_awaits_next_round");
+        let replay = run(carry(
+            home_speed(1_000, Some(10.0), Some(gain), sticky),
+            &first,
+        ));
+        assert_eq!(replay["action"], "hold");
+        let next = run(carry(
+            home_speed(2_000, Some(10.0), Some(gain), sticky),
+            &replay,
+        ));
+        assert_eq!(next["target"], "fi");
+
+        let mut no_speed = home_speed(2_000, Some(10.0), None, sticky);
+        no_speed["candidates"][1]["latency_ms"] = json!(1);
+        assert_eq!(run(carry(no_speed, &first))["action"], "hold");
+
+        let mut stale = home_speed(200_001, Some(10.0), Some(gain), sticky);
+        stale["candidates"][1]["checked_at_ms"] = json!(1_000);
+        assert_eq!(run(carry(stale, &first))["action"], "hold");
+    }
+}
+
+#[test]
+fn home_speed_ceiling_can_demote_but_never_promote_a_timed_out_download() {
+    let with_ceiling = |now, old, new, index| {
+        let mut request = home_speed(now, old, new, false);
+        request["candidates"][index]["speed_ceiling_mbps"] = json!(0.7);
+        request
+    };
+    let first = run(with_ceiling(1_000, None, Some(13.0), 0_usize));
+    assert_eq!(first["reason"], "improvement_awaits_next_round");
+    let next = run(carry(with_ceiling(2_000, None, Some(13.0), 0), &first));
+    assert_eq!(next["target"], "fi");
+
+    let capped_only = run(with_ceiling(1_000, None, None, 1));
+    assert_eq!(capped_only["action"], "hold");
+}
+
+#[test]
+fn home_speed_still_heals_a_failed_route_without_a_download_sample() {
+    let mut request = home_speed(1_000, None, None, false);
+    request["candidates"][0]["ok"] = json!(false);
+    assert_eq!(run(request)["target"], "fi");
+}
+
 #[test]
 fn regional_never_selects_unknown_stale_or_future_candidate() {
     for value in [Value::Null, json!(true)] {

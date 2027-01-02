@@ -162,6 +162,8 @@ fn regional(series: &Series, sticky: bool) -> Vec<Move> {
                     ok,
                     checked_at_ms,
                     latency_ms,
+                    speed_mbps: None,
+                    speed_ceiling_mbps: None,
                     country: None,
                     tier: 0,
                 }

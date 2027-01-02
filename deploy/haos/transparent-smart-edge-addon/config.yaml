@@ -25,6 +25,7 @@ options:
   require_singbox_config: false
   telegram_tproxy_enabled: false
   telegram_tproxy_port: 12555
+  home_speed_selection_enabled: false
   lan_world_proxy_enabled: true
   lan_world_proxy_port: 3125
   lan_world_proxy_outbound_tag: "world-auto"
@@ -72,6 +73,7 @@ schema:
   require_singbox_config: "bool"
   telegram_tproxy_enabled: "bool"
   telegram_tproxy_port: "int(1,65535)"
+  home_speed_selection_enabled: "bool"
   lan_world_proxy_enabled: "bool"
   lan_world_proxy_port: "int(1,65535)"
   lan_world_proxy_outbound_tag: "str"

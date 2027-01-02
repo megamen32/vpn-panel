@@ -27,7 +27,7 @@ function fixture(): Config {
     ], route:{rules:[],final:'world-auto'},
   };
 }
-function render(source = fixture(), ai = true, clashApi = '127.0.0.1:9095'): Config {
+function render(source = fixture(), ai = true, clashApi = '127.0.0.1:9095', homeSpeed = false): Config {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'openai-us-lan-'));
   try {
     writeFileSync(path.join(temp,'input.json'),JSON.stringify(source));
@@ -35,7 +35,7 @@ function render(source = fixture(), ai = true, clashApi = '127.0.0.1:9095'): Con
     execFileSync('bash',[generator,path.join(temp,'input.json'),path.join(temp,'output.json'),
       'false','12555','us-regional','true','3127','us-regional','true','3128','de-regional',
       'true','3126','fi-regional','true','3130','direct','true','3125','world-auto',
-      path.join(temp,'users.json'),String(ai)],{stdio:'pipe',timeout:10000,env:{...process.env,CLASH_API_ADDRESS:clashApi}});
+      path.join(temp,'users.json'),String(ai)],{stdio:'pipe',timeout:10000,env:{...process.env,CLASH_API_ADDRESS:clashApi,HOME_SPEED_SELECTION_ENABLED:String(homeSpeed)}});
     return JSON.parse(readFileSync(path.join(temp,'output.json'),'utf8'));
   } finally {rmSync(temp,{recursive:true,force:true});}
 }
@@ -48,6 +48,104 @@ function route(config:Config,inbound:string,host:string):string {
   }
   return config.route.final;
 }
+
+test('home speed steering changes only eligible ordinary catch-alls',()=>{
+  const base = fixture();
+  base.route.rules = [{inbound:['transparent-edge-http'],domain_suffix:['direct.invalid'],outbound:'direct'}];
+  for (const leaf of base.outbounds.filter((o:Config)=>o.type==='vless')) {
+    leaf.uuid = '00000000-0000-4000-8000-000000000001';
+    leaf.tls = {enabled:true,utls:{enabled:true}};
+    leaf.transport = {type:'ws'};
+  }
+  const before = render(base);
+  const after = render(base,true,'127.0.0.1:9095',true);
+  assert.equal(route(before,'lan-world-http','ordinary.invalid'),'world-auto');
+  for (const [inbound,tag] of [
+    ['transparent-edge-http','home-speed-world-auto'],
+    ['lan-world-http','home-speed-world-auto'],
+    ['wan-world-http','home-speed-world-auto'],
+    ['lan-us-http','home-speed-us-regional'],
+    ['wan-us-http','home-speed-us-regional'],
+    ['lan-de-http','de-regional'],
+    ['lan-fi-http','fi-regional'],
+    ['lan-ru-http','direct'],
+  ]) assert.equal(route(after,inbound,'ordinary.invalid'),tag);
+  assert.equal(route(after,'transparent-edge-http','direct.invalid'),'direct');
+  assert.equal(route(after,'transparent-edge-http','chatgpt.com'),route(before,'transparent-edge-http','chatgpt.com'));
+  assert.deepEqual(after.inbounds,before.inbounds);
+  const selector = after.outbounds.find((o:Config)=>o.tag==='home-speed-us-regional');
+  assert.deepEqual(selector.outbounds,['us-one','us-two']);
+  assert.equal(selector.type,'selector');
+  assert.equal(selector.interrupt_exist_connections,false);
+  assert.equal(after.outbounds.find((o:Config)=>o.tag==='us-regional').type,'urltest');
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'home-speed-validator-'));
+  try {
+    const file = path.join(temp,'runtime.json');
+    writeFileSync(file,JSON.stringify(after));
+    execFileSync('bash',[path.join(addon,'rootfs/usr/bin/validate-singbox-config.sh'),file,
+      '23128','world-auto','us-regional','true','3127','us-regional','true','3128','de-regional',
+      'true','3126','fi-regional','true','3130','direct','true','3125','world-auto','true'],
+      {env:{...process.env,SING_BOX_BIN:'/bin/true'},timeout:10000});
+  } finally {rmSync(temp,{recursive:true,force:true});}
+});
+
+test('home speed worker probes exact leaves and confirms the shared planner effect',()=>{
+  const base = fixture();
+  base.outbounds.find((o:Config)=>o.tag==='world-auto').outbounds=['de-one'];
+  const config = render(base,true,'127.0.0.1:9095',true);
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'home-speed-'));
+  try {
+    const configPath = path.join(temp,'runtime.json');
+    writeFileSync(configPath,JSON.stringify(config));
+    const ports = ['us-one','us-two'].map(leaf=>{
+      const rule = config.route.rules.find((r:Config)=>r.outbound===leaf&&r.inbound?.[0]?.startsWith('openai-us-probe-'));
+      return config.inbounds.find((i:Config)=>i.tag===rule.inbound[0]).listen_port;
+    });
+    const output = execFileSync('bash',['-ec',String.raw`
+      fixture_curl() {
+        local route="${'${*: -1}'}"
+        case "$route" in
+          */proxies)
+            jq -cn --arg now "$(cat "$state_dir/active")" '{proxies:{"home-speed-us-regional":{type:"Selector",all:["us-one","us-two"],now:$now}}}'
+            ;;
+          */proxies/home-speed-us-regional)
+            if [[ " $* " == *' -X PUT '* ]]; then
+              [[ " $* " == *'{"name":"us-two"}'* ]] || return 1
+              printf 'us-two' >"$state_dir/active"
+            else
+              jq -cn --arg now "$(cat "$state_dir/active")" '{now:$now}'
+            fi
+            ;;
+          */generate_204)
+            if [[ " $* " == *"127.0.0.1:$OLD_PORT "* ]]; then printf '204 0.050'
+            elif [[ " $* " == *"127.0.0.1:$NEW_PORT "* ]]; then printf '204 0.400'
+            else return 1; fi
+            ;;
+          *'bytes=1048576')
+            if [[ " $* " == *"127.0.0.1:$OLD_PORT "* ]]; then printf '200 0.050 14.001 92106'; return 28
+            elif [[ " $* " == *"127.0.0.1:$NEW_PORT "* ]]; then printf '200 0.400 0.900 1048576'
+            else return 1; fi
+            ;;
+          *) return 1 ;;
+        esac
+      }
+      date() { printf '%s\n' "$fixture_clock"; }
+      source "$1"
+      printf 'us-one' >"$state_dir/active"
+      fixture_clock=1
+      round speed
+      [[ "$(cat "$state_dir/active")" == us-one ]]
+      fixture_clock=2
+      round speed
+      [[ "$(cat "$state_dir/active")" == us-two ]]
+    `,'test',path.join(addon,'rootfs/usr/bin/home-speed-health.sh')],{
+      env:{...process.env,CURL_BIN:'fixture_curl',BEZ_PLAN_BIN:plannerBinary(),BEZ_PLAN_ADAPTER:path.resolve('deploy/shared/bez-plan-adapter.sh'),
+        HOME_SPEED_RUNTIME:configPath,HOME_SPEED_STATE_DIR:temp,OLD_PORT:String(ports[0]),NEW_PORT:String(ports[1])},
+      encoding:'utf8',timeout:15000
+    });
+    assert.match(output,/home-speed-us-regional changed .*readback confirmed/);
+  } finally {rmSync(temp,{recursive:true,force:true});}
+});
 
 test('OpenAI LAN DNS enters the managed AI proxy edge',()=>{
   const rules=compileDnsRoutingRules(DEFAULT_SMART_DNS_POLICY.rules,'internalDns');

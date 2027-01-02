@@ -157,5 +157,9 @@ jq \
 jq --slurpfile policy "$openai_policy" --arg us_tag "$lan_us_outbound" \
   --arg fi_tag "$lan_fi_outbound" --arg de_tag "$lan_de_outbound" --arg world_tag "$lan_world_outbound" \
   --arg clash_api "$clash_api_address" -f "$openai_renderer" "$staged" >"$candidate"
+if [[ "${HOME_SPEED_SELECTION_ENABLED:-false}" == true ]]; then
+    jq -f "$script_dir/../lib/home-speed-routing.jq" "$candidate" >"$staged"
+    mv -f "$staged" "$candidate"
+fi
 chmod 0600 "$candidate"
 mv -f "$candidate" "$destination"

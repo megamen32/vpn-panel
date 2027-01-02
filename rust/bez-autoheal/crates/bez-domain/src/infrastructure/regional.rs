@@ -6,7 +6,8 @@
 
 use super::*;
 use crate::gain::{
-    seen_better, time_worth_moving, wanted_gain, Better, ANSWER_NOISE_MS, ROUNDS_IN_A_ROW,
+    compare_speed, seen_better, speed_worth_moving, time_worth_moving, wanted_gain, Better,
+    ANSWER_NOISE_MS, ROUNDS_IN_A_ROW,
 };
 
 const DEFAULT_LATENCY_MS: u32 = 10_000;
@@ -34,6 +35,12 @@ pub struct RegionalCandidate {
     pub ok: Option<bool>,
     pub checked_at_ms: Option<u64>,
     pub latency_ms: Option<u32>,
+    /// A complete download through this exact leaf, from this observation only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mbps: Option<f64>,
+    /// A valid but unfinished download only bounds the active path from above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_ceiling_mbps: Option<f64>,
     #[serde(default)]
     pub country: Option<String>,
     /// A higher tier is a reserve: it serves only while no lower one can.
@@ -46,6 +53,8 @@ pub struct RegionalCandidate {
 pub struct RegionalPolicy {
     /// The group keeps its address: it moves only to a several times better exit.
     pub sticky: bool,
+    /// Use the shared MaxSpeed rule. Missing speed cannot move a healthy exit.
+    pub prefer_speed: bool,
     /// The person's own gain in percent, before the one that `sticky` implies.
     pub switch_gain_percent: Option<u16>,
     pub min_success_streak: u16,
@@ -69,6 +78,7 @@ impl Default for RegionalPolicy {
     fn default() -> Self {
         Self {
             sticky: true,
+            prefer_speed: false,
             switch_gain_percent: None,
             min_success_streak: 1,
             failure_streak_to_switch: 1,
@@ -134,12 +144,14 @@ pub struct RegionalPlan {
 }
 
 /// A fresh answer of one exit in this round.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Answer<'a> {
     id: &'a str,
     ok: bool,
     at_ms: u64,
     latency_ms: u32,
+    speed_mbps: Option<f64>,
+    speed_ceiling_mbps: Option<f64>,
     tier: u8,
 }
 
@@ -269,6 +281,8 @@ fn observe<'a>(
             .latency_ms
             .unwrap_or(DEFAULT_LATENCY_MS)
             .min(MAX_LATENCY_MS),
+        speed_mbps: candidate.speed_mbps,
+        speed_ceiling_mbps: candidate.speed_ceiling_mbps,
         tier: candidate.tier,
     });
     (next, answer)
@@ -292,6 +306,7 @@ fn decide(
     state: &RegionalState,
     answers: &[Answer],
     ids: &BTreeSet<&str>,
+    previous_round: Option<u64>,
 ) -> Verdict {
     let policy = &request.policy;
     let hold = |reason| Verdict {
@@ -309,7 +324,18 @@ fn decide(
         .iter()
         .filter(|answer| answer.ok && allowed(answer.id))
         .filter(|answer| state.lanes[answer.id].ok_streak >= policy.min_success_streak)
-        .min_by_key(|answer| (answer.tier, answer.latency_ms, answer.id));
+        .min_by(|a, b| {
+            a.tier
+                .cmp(&b.tier)
+                .then_with(|| {
+                    if policy.prefer_speed {
+                        compare_speed(a.speed_mbps, b.speed_mbps)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| (a.latency_ms, a.id).cmp(&(b.latency_ms, b.id)))
+        });
     let current = request.current.as_deref();
     let blocked = policy.guard.as_ref().map(|guard| guard.blocked.as_str());
     let refused = current.filter(|current| Some(*current) != blocked && !allowed(current));
@@ -353,14 +379,32 @@ fn decide(
     if active.tier > best.tier {
         return select(best.id, best.at_ms, "reserve_no_longer_needed");
     }
-    let worth = time_worth_moving(
-        f64::from(active.latency_ms),
-        f64::from(best.latency_ms),
-        ANSWER_NOISE_MS,
-        wanted_gain(policy.switch_gain_percent, policy.sticky),
-    );
+    let gain = wanted_gain(policy.switch_gain_percent, policy.sticky);
+    let worth = if policy.prefer_speed {
+        speed_worth_moving(
+            active.speed_mbps.or(active.speed_ceiling_mbps),
+            best.speed_mbps,
+            gain,
+        )
+    } else {
+        time_worth_moving(
+            f64::from(active.latency_ms),
+            f64::from(best.latency_ms),
+            ANSWER_NOISE_MS,
+            gain,
+        )
+    };
     if current == best.id || active.tier < best.tier || !worth {
         return hold("healthy_active_kept");
+    }
+    if policy.prefer_speed
+        && (!newer(active.at_ms, previous_round) || !newer(best.at_ms, previous_round))
+    {
+        return Verdict {
+            target: None,
+            reason: "improvement_awaits_fresh_pair",
+            better: state.better.clone(),
+        };
     }
     let better = seen_better(state.better.as_ref(), best.id, best.at_ms);
     if better.rounds >= policy.improvement_success_streak {
@@ -410,6 +454,7 @@ pub(super) fn regional(request: &RegionalRequest) -> Result<RegionalPlan, PlanEr
         *lane = next;
         answers.extend(answer);
     }
+    let previous_round = state.last_round_ms;
     let round = answers.iter().map(|answer| answer.at_ms).max();
     if let Some(at) = round.filter(|at| newer(*at, state.last_round_ms)) {
         state.last_round_ms = Some(at);
@@ -423,7 +468,7 @@ pub(super) fn regional(request: &RegionalRequest) -> Result<RegionalPlan, PlanEr
         target,
         reason,
         better,
-    } = decide(request, &state, &answers, &ids);
+    } = decide(request, &state, &answers, &ids, previous_round);
     state.better = better;
     // The same evidence never orders the same move twice.
     let repeated = target.as_ref().is_some_and(|(target, at)| {

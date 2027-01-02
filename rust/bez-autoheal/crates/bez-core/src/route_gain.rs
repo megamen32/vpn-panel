@@ -11,7 +11,7 @@ use crate::route_choice::{
     Sample,
 };
 use bez_domain::auto_route::balanced_improves;
-use bez_domain::gain::{time_worth_moving, ANSWER_NOISE_MS};
+use bez_domain::gain::{measured_speed, speed_worth_moving, time_worth_moving, ANSWER_NOISE_MS};
 use bez_domain::macos_reducer::Strategy;
 use bez_domain::reserve::is_reserve;
 use serde::Serialize;
@@ -60,9 +60,7 @@ fn times(sample: &Sample, strategy: Strategy) -> Option<(f64, f64)> {
 }
 
 fn speed(sample: &Sample) -> Option<f64> {
-    sample
-        .speed_mbps
-        .filter(|speed| speed.is_finite() && *speed > 0.0)
+    measured_speed(sample.speed_mbps)
 }
 
 /// Whether `after` is so much better than `before` that the group should move.
@@ -77,12 +75,7 @@ pub fn worth_moving(before: &Sample, after: &Sample, policy: &GroupPolicy) -> bo
     }
     let gain = wanted_gain(policy);
     match policy.strategy {
-        Strategy::MaxSpeed => {
-            let factor = gain.map_or(1.20, |percent| 1.0 + f64::from(percent) / 100.0);
-            speed(before)
-                .zip(speed(after))
-                .is_some_and(|(old, new)| new >= old * factor && new - old >= 1.0)
-        }
+        Strategy::MaxSpeed => speed_worth_moving(before.speed_mbps, after.speed_mbps, gain),
         strategy => match times(before, strategy).zip(times(after, strategy)) {
             Some(((old, _), (new, _))) if strategy == Strategy::Balanced && gain.is_none() => {
                 balanced_improves(old, new)

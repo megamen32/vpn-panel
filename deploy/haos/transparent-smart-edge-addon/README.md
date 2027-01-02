@@ -7,6 +7,31 @@ credentials. Do not run `render-operator.py` on the build context or copy app da
 into it. The public Store repository owns the metadata and compatibility snapshot;
 advance it only after the image is checked and its registry digest is recorded.
 
+### Opt-in throughput selection
+
+`home_speed_selection_enabled` (default `false`) lets the gateway apply the
+desktop MaxSpeed gain rule to ordinary world and regional proxy traffic.
+A regional input never borrows a different region's candidates. Direct,
+OpenAI/Codex and Telegram routing retain their original rules and groups.
+Groups with only one exit or without an exact private probe route retain their
+original behavior.
+
+The gateway tests the actual leaf from its loopback probe inlet, not the
+public panel's estimate and not only its handshake time. A pair of serial
+1 MiB downloads per leaf is reserved at most once per six hours (up to
+64 MiB per pair); lightweight health checks can replace a failed leaf
+between pairs. A healthy leaf moves only after two distinct rounds
+show the shared improvement margin. A download that exhausts its time
+budget after receiving part of the expected response can bound the active
+leaf's rate, but cannot qualify a replacement.
+
+Enable only on a staged gateway first. Compare the same complete file via a
+LAN device with the client disabled, each router input, and that device's
+client baseline. Record the active leaf, and repeat once power is stable
+if the gateway reports undervoltage. Selection cannot make a region faster
+than its fastest usable exit. For rollback, turn the option off and restart
+according to the normal add-on rollout procedure.
+
 ### Configure before updating
 
 In Home Assistant, back up the add-on (including its data and options), then
