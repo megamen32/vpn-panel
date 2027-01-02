@@ -26,8 +26,13 @@ row back. No public/admin API or account export is added. Setting it to SQL
 }
 ```
 
-The greeting uses the name as written. Up to 14 hints rotate once per Moscow
-calendar day, with the same selection for every request that day. Name and
+The greeting is rendered by the existing calendar/weekday greeting corpus in
+`config/greetings.json`, not a separate set of personal texts. When a name is
+provided, it overrides the ordinary account name and selects the existing
+templates that contain `{name}`. Gift selection is stable for the account and
+Moscow day within the ordinary time-of-day/calendar category. Up to 14 optional
+hints rotate once per Moscow calendar day, with the same selection for every
+request that day. Name and
 signature are limited to 80 Unicode characters; each hint to 160. Blank,
 overlong or control-character text is ignored. The theme is active through
 the supplied `YYYY-MM-DD` in Moscow time (inclusive) and stops on the first
@@ -45,7 +50,7 @@ Base64 of one small UTF-8 JSON object, e.g.:
 
 ```json
 {
-  "greeting": "С Новым годом, Гость!",
+  "greeting": "Гость, пусть январь начнётся с хорошей вести.",
   "hint": "Откройте страницу устройства, чтобы проверить связь.",
   "signature": "Тестовая подпись",
   "festive_until_ms": 1799442000000

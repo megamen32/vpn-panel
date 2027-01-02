@@ -1,6 +1,7 @@
 use crate::device::{ask, download, lan, local, read, say, write, Failure, Home, Settings, Stored};
 use crate::kvm;
 use bez_gateway::compose::{compose, country, dns_answer, sample, Composed, Options};
+use bez_gateway::health::{self, ORDINARY};
 use bez_gateway::pick::{groups, healths, pick};
 use bez_gateway::step::{fetched, step, Action, Model, Seen, Timing};
 use serde_json::Value;
@@ -12,8 +13,6 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_secs(5);
-const ORDINARY: &str = "ya.ru";
-const CHECK: &str = "www.gstatic.com";
 const LOG: &str = "xray.log";
 const LOG_LIMIT: u64 = 1 << 20;
 
@@ -394,7 +393,8 @@ pub fn run(home: &Home) -> Result<(), Failure> {
                 let accepted = || {
                     if let Some((host, proxy)) = expected {
                         let response = (0..3).find_map(|_| ask(address, &host));
-                        if !response.is_some_and(|resolved| (resolved == expected_answer) == proxy) {
+                        if !response.is_some_and(|resolved| (resolved == expected_answer) == proxy)
+                        {
                             return Err("DNS did not confirm the requested site rule".into());
                         }
                     }
@@ -465,33 +465,18 @@ pub fn status(home: &Home) -> Result<(), Failure> {
 pub fn health(home: &Home) -> Result<String, Failure> {
     let lan = lan().ok_or("Нет домашней сети: проверьте сеть устройства.")?;
     let config: Value = read(&home.file("config.json"))?;
-    let site = sample(&config).ok_or("Список сайтов пуст.")?;
-    let answer = dns_answer(&config).ok_or("Не задан DNS-ответ для списка сайтов.")?;
-    // One lost packet is not a verdict.
-    let ask = |host: &str| (0..3).find_map(|_| ask(lan, host));
-    if ask(&site) != Some(answer) {
-        return Err(format!("Не работает: {lan} не отвечает на запросы DNS."));
-    }
-    if ask(ORDINARY).is_none() {
-        return Err("DNS работает, но обычные сайты не находятся: проверьте интернет.".into());
-    }
-    let count = config["dns"]["hosts"].as_object().map_or(0, |h| h.len());
-    let servers = config["burstObservatory"]["subjectSelector"]
-        .as_array()
-        .map_or(0, Vec::len);
-    // Google's check page is tiny; when it is not listed, any listed site will do.
-    let listed = ask(CHECK) == Some(answer);
-    let host = if listed { CHECK } else { &site };
-    let output = Command::new("curl")
-        .args(["-q", "-sS", "-o", "/dev/null", "--noproxy", "*", "-m", "20"])
-        .args(["--resolve", &format!("{host}:443:{lan}")])
-        .arg(format!("https://{host}/generate_204"))
-        .output()
-        .map_err(say("curl"))?;
-    if !output.status.success() {
-        return Err("DNS работает, но ни один сервер VPN не ответил.".into());
-    }
-    Ok(format!(
-        "Работает. Сайтов в списке: {count}, серверов: {servers}.\nАдрес шлюза DNS: {lan}."
-    ))
+    health::check(
+        &config,
+        lan,
+        |host| (0..3).find_map(|_| ask(lan, host)),
+        |host| {
+            Command::new("curl")
+                .args(["-q", "-sS", "-o", "/dev/null", "--noproxy", "*", "-m", "20"])
+                .args(["--resolve", &format!("{host}:443:{lan}")])
+                .arg(format!("https://{host}/generate_204"))
+                .output()
+                .map(|output| output.status.success())
+                .map_err(say("curl"))
+        },
+    )
 }

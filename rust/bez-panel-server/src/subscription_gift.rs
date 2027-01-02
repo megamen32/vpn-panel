@@ -1,6 +1,7 @@
 //! One presentation for the existing Happ announcement and the board.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::NaiveDate;
+use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
@@ -16,10 +17,22 @@ struct Gift {
     festive_through: Option<String>,
 }
 
+pub struct GiftView {
+    name: Option<String>,
+    hint: Option<String>,
+    signature: Option<String>,
+    festive_until_ms: Option<i64>,
+}
+
+impl GiftView {
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
 #[derive(Serialize)]
 struct Presentation<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    greeting: Option<String>,
+    greeting: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,59 +68,79 @@ fn end_of_festivity(date: &str) -> Option<i64> {
     )
 }
 
-fn present(gift: &Gift, now_ms: i64) -> Option<Presentation<'_>> {
+fn moscow_day(now_ms: i64) -> i64 {
+    now_ms.saturating_add(MOSCOW_OFFSET_MS).div_euclid(DAY_MS)
+}
+
+/// Reuse the ordinary renderer's selection, consistently across subscription formats.
+pub fn draws(account_id: i64, now_ms: i64) -> [f64; 4] {
+    let seed = (account_id as u64).rotate_left(32) ^ moscow_day(now_ms) as u64;
+    StdRng::seed_from_u64(seed).gen()
+}
+
+pub fn prepare(account_data: Option<&str>, now_ms: i64) -> Option<GiftView> {
+    let gift: Gift = serde_json::from_str(account_data?).ok()?;
     let festive_until_ms = gift
         .festive_through
         .as_deref()
         .and_then(end_of_festivity)
         .filter(|&until| now_ms < until);
     let name = gift.name.as_deref().and_then(|value| line(value, 80));
-    let greeting = match (festive_until_ms.is_some(), name) {
-        (true, Some(name)) => Some(format!("С Новым годом, {name}!")),
-        (true, None) => Some("С Новым годом!".to_owned()),
-        (false, Some(name)) => Some(format!("Привет, {name}!")),
-        (false, None) => None,
-    };
     let hints: Vec<_> = gift
         .hints
         .iter()
         .take(14)
         .filter_map(|value| line(value, 160))
         .collect();
-    let moscow_day = now_ms.saturating_add(MOSCOW_OFFSET_MS).div_euclid(DAY_MS);
-    let hint =
-        (!hints.is_empty()).then(|| hints[moscow_day.rem_euclid(hints.len() as i64) as usize]);
+    let hint = (!hints.is_empty())
+        .then(|| hints[moscow_day(now_ms).rem_euclid(hints.len() as i64) as usize]);
     let signature = gift.signature.as_deref().and_then(|value| line(value, 80));
 
-    (greeting.is_some() || hint.is_some() || signature.is_some()).then_some(Presentation {
-        greeting,
-        hint,
-        signature,
-        festive_until_ms,
-    })
+    (name.is_some() || hint.is_some() || signature.is_some() || festive_until_ms.is_some())
+        .then_some(GiftView {
+            name: name.map(str::to_owned),
+            hint: hint.map(str::to_owned),
+            signature: signature.map(str::to_owned),
+            festive_until_ms,
+        })
 }
 
 fn encoded(bytes: impl AsRef<[u8]>) -> String {
     format!("base64:{}", STANDARD.encode(bytes))
 }
 
-/// Use the existing bytes unchanged unless there is effective gift copy.
+fn standard_headers(legacy_announce: &str) -> Headers<'_> {
+    Headers {
+        title: "BezVPN".into(),
+        announce: legacy_announce.into(),
+        board: None,
+    }
+}
+
+/// Use the existing bytes unchanged unless there is effective gift presentation.
 pub fn headers<'a>(
-    account_data: Option<&str>,
-    now_ms: i64,
+    gift: Option<&GiftView>,
     legacy_announce: &'a str,
     for_board: bool,
 ) -> Headers<'a> {
-    let gift = account_data.and_then(|data| serde_json::from_str::<Gift>(data).ok());
-    let Some(view) = gift.as_ref().and_then(|gift| present(gift, now_ms)) else {
-        return Headers {
-            title: "BezVPN".into(),
-            announce: legacy_announce.into(),
-            board: None,
-        };
+    let Some(gift) = gift else {
+        return standard_headers(legacy_announce);
+    };
+    let Some(greeting) = legacy_announce
+        .strip_prefix("base64:")
+        .and_then(|value| STANDARD.decode(value).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    else {
+        return standard_headers(legacy_announce);
+    };
+    let view = Presentation {
+        greeting: &greeting,
+        hint: gift.hint.as_deref(),
+        signature: gift.signature.as_deref(),
+        festive_until_ms: gift.festive_until_ms,
     };
     let signature = view.signature.map(|value| format!("— {value}"));
-    let announce = [view.greeting.as_deref(), view.hint, signature.as_deref()]
+    let announce = [Some(view.greeting), view.hint, signature.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
