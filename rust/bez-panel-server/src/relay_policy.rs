@@ -41,10 +41,9 @@ fn literal_pin(value: &V) -> Result<std::net::IpAddr, String> {
 }
 
 pub fn validate_pin_map(pins: &V) -> Result<&serde_json::Map<String, V>, String> {
-    let pins = pins
-        .as_object()
-        .filter(|map| !map.is_empty())
-        .ok_or("stage relay_exit_pins as a nonempty object in protected server_configs before deploying")?;
+    let pins = pins.as_object().filter(|map| !map.is_empty()).ok_or(
+        "stage relay_exit_pins as a nonempty object in protected server_configs before deploying",
+    )?;
     for (tag, address) in pins {
         if tag.is_empty() || tag == "block" {
             return Err("invalid relay exit tag".into());
@@ -164,7 +163,9 @@ pub fn pin_exits(config: V, pins: &V) -> Result<V, String> {
         }
         let outbound = &mut candidate["outbounds"][index];
         preserve_tls_identity(outbound, original)?;
-        *outbound.pointer_mut(pointer).ok_or("relay transport is missing its address")? = json!(pin);
+        *outbound
+            .pointer_mut(pointer)
+            .ok_or("relay transport is missing its address")? = json!(pin);
     }
     Ok(candidate)
 }
@@ -232,7 +233,10 @@ mod tests {
             (V::Null, "exit.example.test"),
             (json!({}), "exit.example.test"),
             (json!({"serverName":""}), "exit.example.test"),
-            (json!({"serverName":"certificate.example.test"}), "certificate.example.test"),
+            (
+                json!({"serverName":"certificate.example.test"}),
+                "certificate.example.test",
+            ),
         ] {
             let mut candidate = exit.clone();
             candidate["streamSettings"]["tlsSettings"] = settings;
@@ -240,8 +244,14 @@ mod tests {
             let result = pin_exits(config, &json!({"exit":"192.0.2.2"})).unwrap();
             let outbound = &result["outbounds"][1];
             assert_eq!(outbound["settings"]["vnext"][0]["address"], "192.0.2.2");
-            assert_eq!(outbound["streamSettings"]["tlsSettings"]["serverName"], expected);
-            assert_eq!(outbound["streamSettings"]["wsSettings"]["host"], "edge.example.test");
+            assert_eq!(
+                outbound["streamSettings"]["tlsSettings"]["serverName"],
+                expected
+            );
+            assert_eq!(
+                outbound["streamSettings"]["wsSettings"]["host"],
+                "edge.example.test"
+            );
         }
     }
 
@@ -254,12 +264,24 @@ mod tests {
         }});
         let approved = json!({"exit":"192.0.2.2"});
         let staged = stage_relay_pins(&raw, "regional-relays", &approved).unwrap();
-        assert!(raw["server_configs"]["regional-relays"].get("relay_exit_pins").is_none());
-        assert_eq!(staged["server_configs"]["regional-relays"]["relay_exit_pins"], approved);
-        assert_eq!(staged["server_configs"]["regional-relays"]["another_setting"], "keep");
+        assert!(raw["server_configs"]["regional-relays"]
+            .get("relay_exit_pins")
+            .is_none());
+        assert_eq!(
+            staged["server_configs"]["regional-relays"]["relay_exit_pins"],
+            approved
+        );
+        assert_eq!(
+            staged["server_configs"]["regional-relays"]["another_setting"],
+            "keep"
+        );
         assert_eq!(staged["server_configs"]["de"], raw["server_configs"]["de"]);
         assert_eq!(staged["server_configs"]["ru"], raw["server_configs"]["ru"]);
-        for invalid in [json!({}), json!({"exit":"exit.example.test"}), json!({"exit":"127.0.0.1"})] {
+        for invalid in [
+            json!({}),
+            json!({"exit":"exit.example.test"}),
+            json!({"exit":"127.0.0.1"}),
+        ] {
             assert!(stage_relay_pins(&raw, "regional-relays", &invalid).is_err());
         }
         assert!(stage_relay_pins(&raw, "de", &approved).is_err());

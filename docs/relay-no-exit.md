@@ -35,7 +35,11 @@ domains; the private-IP deny runs before the lane allow rule.
    images/container arguments, geo assets, and the HAOS/server-44 client
    configs and selector state. Check the baseline probes and home traffic.
 2. On the true exit, create a separate lane credential and restrict it to
-   the reviewed destination IPs and ports. For regional traffic the true
+   the reviewed destination IPs and ports. The current controller's
+   SSH-greeting probe also connects to TCP port 22 on each reviewed
+   target IP. Permit that port only on those targets if the existing
+   probe is required, or validate an approved replacement probe before
+   switching its candidate. For regional traffic the true
    exit must enforce its deny of private/loopback/link-local/metadata and
    overlay destinations **after DNS resolution**, including aliases; use
    the exit's egress controls. The relay uses `AsIs` and blocks private
@@ -57,9 +61,23 @@ domains; the private-IP deny runs before the lane allow rule.
    Switch consumers one by one, including server-44 if used, and drain old
    sessions. **Only then** retire the freedom-backed listener. If returning
    to its original port, render and validate again before switching clients.
-5. For public relays, put `relay_exit_pins` under the relevant relay
-   `server_configs` entry in protected secure config. It is an exact map
-   from generated outbound tags to approved literal exit transport IPs.
+5. For public relays, prepare a new protected secure config containing
+   `relay_exit_pins` under each required relay `server_configs` role.
+   Existing files without pins remain valid legacy input, not deployment
+   instructions for the relay-only writer. Create a reviewed owner-only
+   JSON map of generated outbound tags to approved literal exit transport
+   IPs. Use the staged migration command; it validates the exact role
+   and generated outbounds before writing a new owner-only file, refuses
+   to overwrite an existing output, and never writes the original config
+   or contacts PostgreSQL:
+
+   ```sh
+   VPN_PANEL_SECURE_CONFIG=SOURCE_SECURE_FILE bp-relays stage:relay-exit-pins REVIEWED_MAP STAGED_SECURE_FILE regional-relays
+   ```
+
+   Repeat for each deployed relay role, using the previous staged copy as
+   source and another new private file as output. Never invent a pin from
+   DNS or fall back to freedom when approval is absent.
    Reviewed tailnet peers are allowed as transport sockets only, not as
    arbitrary client destinations. Keep ports, SNI, Host headers and
    country paths. The strict writer refuses unverified local SOCKS/SSH/
@@ -74,8 +92,15 @@ domains; the private-IP deny runs before the lane allow rule.
    pins are a hard stop, not an instruction to restart or fall back to the
    old writer. Stage the reviewed secure config with the binary and keep the
    previous deployment path in place until both the check and the canary pass.
-6. Generate with `bp-relays write:xray-relay-config` in staging. Validate
-   the final primary and standby projections with the deployed Xray and
+6. Generate the explicit regional role into a private staging directory
+   (never the default canonical live path), selecting the staged secure file
+   again for the writer:
+
+   ```sh
+   VPN_PANEL_SECURE_CONFIG=STAGED_SECURE_FILE bp-relays write:xray-relay-config PRIVATE_STAGE_DIR/regional-relays.json regional-relays
+   ```
+
+   Validate the final primary and standby projections with the deployed Xray and
    geo assets; read back both revisions independently. Keep network egress
    restricted to approved exit sockets and the fixed local camouflage.
    Check Smart/Full source IP, private denial and exit-down failure. Check
