@@ -38,18 +38,6 @@ pub(super) fn apply(payload: &serde_json::Value) -> WebResponse {
     }
 }
 
-/// The page with the tutorial in it.
-pub(super) fn into_page(page: &str) -> String {
-    page.replace(
-        "/* __BEZ_TUTORIAL_CSS__ */",
-        include_str!("assets/tutorial.css"),
-    )
-    .replace(
-        "/* __BEZ_TUTORIAL_JS__ */",
-        include_str!("assets/tutorial.js"),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,14 +50,6 @@ mod tests {
         remember(&folder).unwrap();
         assert!(seen(&folder));
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn the_page_carries_the_tutorial() {
-        let page = into_page(include_str!("assets/advanced.html"));
-        assert!(!page.contains("__BEZ_TUTORIAL"));
-        assert!(page.contains("function tutorialView("));
-        assert!(page.contains("#tutorial {"));
     }
 
     #[test]

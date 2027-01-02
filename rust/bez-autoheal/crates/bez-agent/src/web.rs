@@ -19,7 +19,6 @@ mod following;
 mod legacy;
 mod native;
 mod operations;
-mod paths;
 mod policy;
 mod quick;
 mod report;
@@ -28,7 +27,6 @@ mod shared_policy;
 mod sources;
 mod support;
 mod tailscale;
-mod telegram;
 mod tray_status;
 mod tutorial;
 
@@ -60,80 +58,55 @@ fn v1_contract() -> serde_json::Value {
     contract["sourceCommit"] =
         serde_json::json!(option_env!("BEZ_SOURCE_COMMIT").unwrap_or("unknown"));
     contract["runtimeEngine"] = serde_json::json!("rust");
+    contract["page"] = page_capabilities(cfg!(target_os = "android"), cfg!(target_os = "macos"));
     contract
 }
 
-/// The application icon as an address that needs no second request.
-fn icon_address() -> String {
-    include_str!("../../../assets/icon/app-small.svg")
-        .chars()
-        .fold(
-            String::from("data:image/svg+xml,"),
-            |mut address, letter| {
-                if letter.is_ascii_alphanumeric() || "-_.~/:=,;() ".contains(letter) {
-                    address.push(letter);
-                } else {
-                    let mut bytes = [0; 4];
-                    for byte in letter.encode_utf8(&mut bytes).bytes() {
-                        let _ = write!(address, "%{byte:02X}");
-                    }
-                }
-                address
-            },
-        )
+/// Which parts of the shared page this HTTP owner implements. Availability
+/// that changes at runtime is still reported by `/api/v1/state`.
+fn page_capabilities(android: bool, macos: bool) -> serde_json::Value {
+    let sections = [
+        "site-check",
+        "site-settings",
+        "paths",
+        "accounts",
+        "settings",
+        "vpn-traffic",
+        "following",
+        "friends",
+        "browser-recovery-section",
+        "tailscale-smart",
+        "support-settings",
+        "wsl-section",
+        "profiles",
+        "app-updates",
+        "connection-tools",
+        "networks",
+        "endpoints",
+        "diagnostics",
+        "smart",
+        "hosts",
+    ];
+    let controls = [
+        "quick-setup",
+        "site-rule-write",
+        "path-pin",
+        "tutorial",
+        "telemetry-question",
+    ];
+    serde_json::json!({
+        "sections": sections.into_iter().chain((!android).then_some("telegram")).collect::<Vec<_>>(),
+        "controls": controls.into_iter().chain(macos.then_some("smart-dns-health-settings")).collect::<Vec<_>>(),
+    })
 }
 
-/// The single BezVPN web page. `/advanced` is kept as an alias so old bookmarks
-/// and tray builds that still link there open the same page.
+/// `/advanced` is kept as an alias for old bookmarks and tray builds.
 fn interactive_page(csrf_token: &str) -> WebResponse {
-    let token = serde_json::to_string(csrf_token)
-        .expect("string serializes")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026");
     WebResponse::new(
         StatusCode::Ok,
         ContentType::Html,
-        for_this_device(
-            &paths::into_page(&telegram::into_page(&tutorial::into_page(include_str!(
-                "web/assets/advanced.html"
-            )))),
-            cfg!(target_os = "android"),
-        )
-        .replace("\"__BEZ_CSRF__\"", &token)
-        .replace("__BEZ_ICON__", &icon_address()),
+        bez_page::render(csrf_token, cfg!(target_os = "android")),
     )
-}
-
-/// The page is one for all; only a phone does not like to be called a computer.
-fn for_this_device(page: &str, phone: bool) -> String {
-    let page = page.replace("__BEZ_ANDROID__", if phone { "data-android" } else { "" });
-    if !phone {
-        return page;
-    }
-    page.replace(
-        "<!-- bez-android-update -->",
-        r#"<p class="hint">Скачайте подписанный APK новой версии, затем выберите файл. Android проверит подпись и предложит обновить BezVPN, не удаляя приложение и настройки.</p>
-        <div class="smart-actions"><a class="secondary" href="https://github.com/megamen32/vpn-panel/releases">Выпуски BezVPN</a>
-        <a class="primary" href="/install-android-update">Установить обновление из APK</a></div>"#,
-    )
-        .replace("этом компьютере", "этом телефоне")
-        .replace("же компьютере", "же телефоне")
-        .replace("этот компьютер", "этот телефон")
-}
-
-#[test]
-fn a_phone_is_called_a_phone() {
-    let page = include_str!("web/assets/advanced.html");
-    let desktop = for_this_device(page, false);
-    assert!(!desktop.contains("href=\"/install-android-update\""));
-    assert!(!desktop.contains("id=\"app-updates\" data-android"));
-    assert!(desktop.contains("id=\"cli-update-now\""));
-    let phone = for_this_device(page, true);
-    assert!(phone.contains("На этом телефоне"));
-    assert!(phone.contains("id=\"app-updates\" data-android"));
-    assert!(phone.contains("href=\"/install-android-update\""));
-    assert!(!phone.contains("компьютер"));
 }
 
 pub(crate) use operations::recent_history;

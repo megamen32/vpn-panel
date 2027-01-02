@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
-const asset = (name: string) => readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/" + name, import.meta.url), "utf8");
+const asset = (name: string) => readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/" + name, import.meta.url), "utf8");
 const script = asset("tutorial.js"), page = asset("advanced.html");
 const { tutorialView, tutorialOpensItself } = runInNewContext(script.slice(0, script.indexOf("let tutorialStage")) + "\n({tutorialView,tutorialOpensItself})", {});
 const site = (route: string, override: string | null = null) => ({ host: "example.org", route, override });

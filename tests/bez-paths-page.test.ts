@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const asset = (name: string) => readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/" + name, import.meta.url), "utf8");
+const asset = (name: string) => readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/" + name, import.meta.url), "utf8");
 const script = asset("paths.js"), page = asset("advanced.html");
 const cut = (source: string, from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to));
 const {pathRows, pathVisible, pathRating, pathGroup} = new Function("groupsView",

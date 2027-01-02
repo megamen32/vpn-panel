@@ -5,10 +5,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
-const asset = (name: string) => readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/" + name, import.meta.url), "utf8");
+const asset = (name: string) => readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/" + name, import.meta.url), "utf8");
 const script = asset("telegram.js"), page = asset("advanced.html");
 const { telegramView, telegramPort } = runInNewContext(script + "\n({telegramView,telegramPort})", {});
-const now = { platform: "macos", running: true, connection: "local", socks: "127.0.0.1:31234" };
+const now = { available: true, running: true, connection: "local", socks: "127.0.0.1:31234" };
 
 test("the link carries the client's own port and nothing else", () => {
   for (const connection of ["local", "smart-dns", "global", "vpn"])
@@ -31,9 +31,9 @@ test("a stopped proxy is not offered and the person learns why Telegram is silen
     assert.match(view.text, /без связи/);
   }
 });
-test("nothing is shown on Android or before the platform is known", () => {
-  assert.equal(telegramView({ ...now, platform: "android" }), null);
-  assert.equal(telegramView({ ...now, platform: undefined }), null);
+test("nothing is shown when the capability is absent or not yet known", () => {
+  assert.equal(telegramView({ ...now, available: false }), null);
+  assert.equal(telegramView({ ...now, available: undefined }), null);
 });
 test("the page has every part that the code fills", () => {
   for (const [, id] of script.matchAll(/getElementById\("([^"]+)"\)/g)) assert.ok(page.includes(`id="${id}"`), id);

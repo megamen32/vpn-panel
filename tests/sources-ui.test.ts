@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
-const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
+const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", import.meta.url), "utf8");
 class Node {
   children: Node[] = []; dataset: Record<string, string> = {}; hidden = false; value = ""; className = "";
   constructor(readonly tag: string, private own = "") {}

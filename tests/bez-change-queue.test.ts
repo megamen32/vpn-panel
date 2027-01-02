@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createContext, runInContext } from "node:vm";
 import { readFileSync } from "node:fs";
 
-const PAGE = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
+const PAGE = readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", import.meta.url), "utf8");
 
 /** The code of the page from `start` to the end of the function `last`. */
 const slice = (start: string, last = start) => {

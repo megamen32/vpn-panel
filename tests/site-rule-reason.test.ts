@@ -4,7 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 
 test("site inspection explains the matching rule without relying on list positions", () => {
-  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", import.meta.url), "utf8");
   const source = page.slice(page.indexOf("function siteReason("), page.indexOf("function showSite("));
   const explain = runInNewContext(source + "\nsiteReason");
   const rule = { number: 75, tag: "bez-ru-direct", selector: "domain:ru" };
@@ -16,7 +16,7 @@ test("site inspection explains the matching rule without relying on list positio
 });
 
 test("a site is offered only the choices that change how it opens now", () => {
-  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", import.meta.url), "utf8");
   const source = page.slice(page.indexOf("const siteLabels="), page.indexOf("function showSiteAnswer("));
   const { siteChoices, siteAnswer } = runInNewContext(source + "\n({siteChoices, siteAnswer})");
   const choices = (result: unknown) => [...siteChoices(result)];

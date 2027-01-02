@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 // Hovering anywhere over a history chart must show the nearest real sample:
 // native <title> tips on 2 px dots never appeared in the client's web view.
 function historySource(): string {
-  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-agent/src/web/assets/advanced.html", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../rust/bez-autoheal/crates/bez-page/src/assets/advanced.html", import.meta.url), "utf8");
   const start = page.indexOf("const historyView = {");
   const end = page.indexOf('document.getElementById("history-group").addEventListener', start);
   assert.ok(start >= 0 && end > start);
