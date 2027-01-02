@@ -114,6 +114,21 @@ fn choose<'a>(all: &[&'a Value], before: &[String], o: &Options) -> Vec<&'a Valu
     chosen
 }
 
+/// A declared country group is not allowed to use an unrelated exit just
+/// because selection, capacity or transport filtering left it empty.
+fn explicit_country(country: &str) -> bool {
+    country.len() == 2 && country.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+fn route_group(mut rule: Value, group: &str, members: &BTreeMap<&str, Vec<&str>>) -> Value {
+    if members.get(group).is_some_and(|own| !own.is_empty()) {
+        rule["balancerTag"] = json!(group);
+    } else {
+        rule["outboundTag"] = json!("deny");
+    }
+    rule
+}
+
 pub fn compose(
     servers: &Value,
     policy: &Value,
@@ -156,12 +171,17 @@ pub fn compose(
                 .collect();
             (
                 group.as_str(),
-                if own.is_empty() { tags.clone() } else { own },
+                if own.is_empty() && !countries.iter().any(|c| explicit_country(c)) {
+                    tags.clone()
+                } else {
+                    own
+                },
             )
         })
         .collect();
     let balancers: Vec<Value> = members
         .iter()
+        .filter(|(_, own)| !own.is_empty())
         .map(|(group, own)| {
             json!({"tag":group,"selector":own,"fallbackTag":own[0],"strategy":{"type":"leastPing"}})
         })
@@ -218,7 +238,11 @@ pub fn compose(
         }
     }
     rules.extend(run.into_iter().map(|(group, names)| match group {
-        Some(group) => json!({"inboundTag":["edge","local"],"domain":names,"balancerTag":group}),
+        Some(group) => route_group(
+            json!({"inboundTag":["edge","local"],"domain":names}),
+            group,
+            &members,
+        ),
         // A device may remember the old answer after a site leaves the list.
         None => json!({"inboundTag":["edge","local"],"domain":names,"outboundTag":"direct"}),
     }));
@@ -226,7 +250,9 @@ pub fn compose(
         networks(policy)
             .into_iter()
             .filter(|(_, group)| members.contains_key(group.as_str()))
-            .map(|(ip, group)| json!({"inboundTag":["local"],"ip":ip,"balancerTag":group})),
+            .map(|(ip, group)| {
+                route_group(json!({"inboundTag":["local"],"ip":ip}), &group, &members)
+            }),
     );
     if let Some(source) = &o.telegram_source {
         let telegram_group = ordered(&sites)
@@ -240,7 +266,11 @@ pub fn compose(
             })
             .unwrap_or(&default_group);
         rules.extend([
-            json!({"inboundTag":["telegram"],"sourceIP":[source],"balancerTag":telegram_group}),
+            route_group(
+                json!({"inboundTag":["telegram"],"sourceIP":[source]}),
+                telegram_group,
+                &members,
+            ),
             json!({"inboundTag":["telegram"],"outboundTag":"deny"}),
         ]);
     }
