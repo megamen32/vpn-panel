@@ -54,7 +54,7 @@ pub(super) fn desired(
             return Err("inbound tag and endpoint mapping required");
         }
         let users = snapshot.clients.iter().filter(|client| !rule.endpoints.is_disjoint(&client.endpoints))
-            .map(|client| json!({"id":client.id,"email":format!("{}#{}", client.login, client.key),"flow":flow_value(&rule.flow)}))
+            .map(|client| json!({"id":client.id,"email":crate::xray_user_email(&client.login, client.key),"flow":flow_value(&rule.flow)}))
             .collect();
         Ok((tag.clone(), users))
     }).collect()

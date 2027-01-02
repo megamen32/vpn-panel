@@ -20,6 +20,7 @@ pub(super) async fn initialize(store: &Store) -> io::Result<()> {
     for ddl in [
         include_str!("startup.sql"),
         include_str!("endpoint_scope_audit.sql"),
+        include_str!("traffic.sql"),
     ] {
         sqlx::raw_sql(ddl)
             .execute(&mut *tx)

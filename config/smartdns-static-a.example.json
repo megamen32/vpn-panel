@@ -1,0 +1,9 @@
+{
+  "staticA": {
+    "example.com": ["192.0.2.17"],
+    "vpn2.example.com": ["192.0.2.15"],
+    "vusa.example.com": ["192.0.2.10"],
+    "relay.example.com": ["192.0.2.20"]
+  },
+  "staticAExclude": ["vpn2.example.com", "vusa.example.com", "relay.example.com"]
+}
