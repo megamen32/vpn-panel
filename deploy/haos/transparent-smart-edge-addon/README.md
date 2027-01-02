@@ -131,6 +131,44 @@ and must not be used as a binary-only image refresh. Its local-source rollback
 does not establish an image downgrade for the current Store app. `--staging`
 is for a not-yet-cut-over installation, not the existing Store app.
 
+## Follow the desktop rules on the home network
+
+Enable site-rule sharing on the author’s desktop and confirm the panel has a
+publication before changing the gateways. The desktop publishes on its normal
+policy sync; `bez policy-sync` is also available for diagnosis. A published
+revision alone does **not** mean the gateway follows it.
+
+Set `smartdns_sync_url` on the HAOS app and on every serving standby replica to
+the existing authenticated internal SmartDNS URL with `?author=<share-id>`
+appended. Supply the same URL as `HAOS_SMART_EDGE_SYNC_URL` when staging a fresh
+HAOS target with the deploy script. Keep the ID in operator configuration; do
+not put a bearer token in the URL or alter the router’s DNS pool. The gateway
+polls the same endpoint and receives subsequent edits without a redeploy. A
+policy-only apply keeps the target’s sync URL. Removing the query from **both**
+targets restores the common policy. Use backups and the normal scoped
+HAOS/standby rollout; do not copy live app data between targets.
+
+After polling, compare the authenticated effective revision and runtime
+fingerprint on HAOS and every standby, then query the router from a home
+client. Verify synthetic DNS answers and HTTPS for the affected sites, and the
+normal Google `generate_204` path. Before declaring stand-down, confirm that
+the client no longer reports missing sites and repeat the site check with Bez
+and browser/system proxies off, preserving browser local-network protections.
+
+A synthetic answer is not proof of a country guard. For Claude, verify the live
+TLS path uses the guarded HAOS selector, a recent verified allowed country,
+failure closed when no allowed lane is present, and that Claude actually opens
+in the browser (an HTTP 403 challenge is not acceptance). Do not disable the
+desktop guard based on DNS coverage alone.
+
+Telegram DC addresses are not DNS rules. Keep the existing OpenWrt
+`telegram_v4` marking and HAOS TPROXY lane. To hand this group over later,
+compare the client's effective Telegram IP/CIDR rules against the official
+router set and reviewed extras, require full coverage from a trusted home
+gateway and verify live Telegram Desktop with both proxies disabled before
+allowing address-based handoff. A domain-only or partial match must keep
+the local fallback; do not widen the router ranges to make the check pass.
+
 ## SmartDNS cache improvements
 
 The HAOS SmartDNS cache holds up to 50,000 entries and 64 MiB of stored DNS

@@ -110,7 +110,15 @@ pub(super) fn overlay(base: &[RoutingRule], author: &SitePolicy) -> Vec<RoutingR
         }
         (!rule.conditions.is_empty()).then_some(rule)
     });
-    kept.chain(wanted.iter().cloned()).collect()
+    let merged = kept.chain(wanted.iter().cloned()).collect::<Vec<_>>();
+    // The panel's Smart desktop profile sends Cline through bez-de as a
+    // built-in suffix, not as an author edit. Keep the same home default,
+    // without replacing an explicit LAN suffix or exact-name override.
+    let cline = (!merged
+        .iter()
+        .any(|r| at_home(r) && r.match_kind == RoutingMatch::Suffix && covers(r, "cline.bot")))
+    .then(|| rule("cline.bot", RoutingMatch::Suffix, RoutingTarget::Vpn2));
+    merged.into_iter().chain(cline).collect()
 }
 
 #[cfg(test)]
@@ -146,8 +154,16 @@ mod tests {
     }
 
     #[test]
-    fn nothing_asked_changes_nothing() {
-        assert_eq!(laid(json!({}), vec![]), base());
+    fn desktop_builtin_is_also_carried_by_a_following_gateway() {
+        use {RoutingMatch::*, RoutingTarget::*};
+        let rules = laid(json!({"api.cline.bot":"direct"}), vec![]);
+        assert_eq!(home(&rules, "cline.bot"), [(Suffix, Vpn2)]);
+        assert_eq!(home(&rules, "api.cline.bot"), [(Exact, Direct)]);
+        let rules = laid(
+            json!({}),
+            vec![group("cline", json!(["cline.bot"]), "us", Value::Null)],
+        );
+        assert_eq!(home(&rules, "cline.bot"), [(Suffix, Vusa)]);
     }
 
     #[test]
