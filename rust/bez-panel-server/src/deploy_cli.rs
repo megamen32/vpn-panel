@@ -76,9 +76,14 @@ pub(crate) async fn run(target: &str) -> Result<()> {
                 } else {
                     target
                 };
-                let generated = xray_generate::load(&db, &cfg, id)
-                    .await
-                    .map_err(|_| io::Error::other("Xray generation failed"))?;
+                // server88 is a LAN projection, never a relay config.
+                let generated = if target == "server88" {
+                    xray_generate::load_unpinned(&db, &cfg, id).await
+                } else {
+                    xray_generate::load(&db, &cfg, id).await
+                };
+                let generated =
+                    generated.map_err(|_| io::Error::other("Xray generation failed"))?;
                 if target == "server88" {
                     let base = read(&path("TELEGRAM_BASE_CONFIG", BASE)).await?;
                     let projection = match read(&path(

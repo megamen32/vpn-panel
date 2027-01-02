@@ -239,6 +239,10 @@ pub(super) async fn secure() -> Result<V, String> {
 }
 
 pub(super) async fn load(db: &sqlx::PgPool, cfg: &V, id: &str) -> Result<V, String> {
+    finalize(cfg, id, load_unpinned(db, cfg, id).await?)
+}
+// Not for delivery: the LAN lane takes only the US outbounds out of the regional config.
+pub(super) async fn load_unpinned(db: &sqlx::PgPool, cfg: &V, id: &str) -> Result<V, String> {
     let mut rows = json!({});
     if id == "us" {
         let users:Vec<V>=sqlx::query_scalar("SELECT json_build_object('id',vc.xray_uuid::text,'email',a.login)
@@ -256,8 +260,7 @@ pub(super) async fn load(db: &sqlx::PgPool, cfg: &V, id: &str) -> Result<V, Stri
             rows[endpoint] = V::Array(engine_control::clients_for_endpoint(db, endpoint).await?);
         }
     }
-    let doc = generate(cfg, id, &rows).map_err(|e| format!("Error: {e}"))?;
-    finalize(cfg, id, doc)
+    generate(cfg, id, &rows).map_err(|e| format!("Error: {e}"))
 }
 // Every consumer of a relay config (download and deploy) gets the reviewed pins.
 fn finalize(cfg: &V, id: &str, doc: V) -> Result<V, String> {
