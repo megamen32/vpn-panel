@@ -60,6 +60,7 @@ LAN_WORLD_PROXY_ENABLED="$(option lan_world_proxy_enabled true)"
 LAN_WORLD_PROXY_PORT="$(option lan_world_proxy_port 3125)"
 LAN_WORLD_PROXY_OUTBOUND_TAG="$(option lan_world_proxy_outbound_tag world-auto)"
 AI_ROUTE_ENABLED="$(option ai_route_enabled true)"
+export HOME_SPEED_SELECTION_ENABLED="$(option home_speed_selection_enabled false)"
 AI_DOMAINS_CSV="$(option ai_domains_csv openai.com,chatgpt.com,oaistatic.com,oaiusercontent.com,oaistatsig.com,sora.com,anthropic.com,claude.ai,claude.com,claudeusercontent.com)"
 TELEGRAM_TCP_OUTBOUND_TAG="$(option telegram_tcp_outbound_tag "")"
 
@@ -191,6 +192,9 @@ cleanup() {
     if [[ -n "${route_health_pid:-}" ]]; then
         pids+=("$route_health_pid")
     fi
+    if [[ -n "${home_speed_pid:-}" ]]; then
+        pids+=("$home_speed_pid")
+    fi
     kill "${pids[@]}" 2>/dev/null || true
     wait "${pids[@]}" 2>/dev/null || true
 }
@@ -214,6 +218,13 @@ if [[ "$singbox_enabled" == 1 && ( "$AI_ROUTE_ENABLED" == true || "$TELEGRAM_TPR
         done
     ) &
     route_health_pid="$!"
+fi
+
+home_speed_pid=""
+if [[ "$singbox_enabled" == 1 && "$HOME_SPEED_SELECTION_ENABLED" == true ]] &&
+    jq -e 'any(.outbounds[]; .type == "selector" and (.tag | startswith("home-speed-")))' "$SINGBOX_RUNTIME_PATH" >/dev/null; then
+    /usr/bin/home-speed-health.sh &
+    home_speed_pid="$!"
 fi
 
 ready=0

@@ -1,7 +1,7 @@
 //! How much better another exit must be before traffic moves to it.
 //!
-//! The one rule for every place that chooses an exit by time: the client on a
-//! computer and the planners on the home gateway call these same functions.
+//! The desktop client and gateway planners share the latency and download
+//! improvement rules here. Neither measures routes or switches them.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,28 @@ pub fn time_worth_moving(before: f64, after: f64, noise: f64, gain: Option<u16>)
         Some(percent) => before >= after * (1.0 + f64::from(percent) / 100.0) && saved >= noise,
         None => saved >= (before * ORDINARY_GAIN).max(noise),
     }
+}
+
+/// A speed reading is evidence only when it is positive and finite.
+pub fn measured_speed(speed: Option<f64>) -> Option<f64> {
+    speed.filter(|value| value.is_finite() && *value > 0.0)
+}
+
+/// Fastest measured download first; unmeasured paths sort last.
+pub fn compare_speed(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    measured_speed(b)
+        .unwrap_or(0.0)
+        .total_cmp(&measured_speed(a).unwrap_or(0.0))
+}
+
+/// The MaxSpeed gain rule shared by desktop and gateway.
+pub fn speed_worth_moving(before: Option<f64>, after: Option<f64>, gain: Option<u16>) -> bool {
+    let factor = gain.map_or(1.0 + ORDINARY_GAIN, |percent| {
+        1.0 + f64::from(percent) / 100.0
+    });
+    measured_speed(before)
+        .zip(measured_speed(after))
+        .is_some_and(|(old, new)| new >= old * factor && new - old >= 1.0)
 }
 
 /// An exit that was worth moving to for `rounds` rounds in a row, the last
