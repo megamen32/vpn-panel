@@ -9,6 +9,7 @@
     "migrate": "\"${BEZ_DATA_BIN:-/usr/local/lib/vpn-panel/bp-data}\" migrate",
     "import:xray": "\"${BEZ_DATA_BIN:-/usr/local/lib/vpn-panel/bp-data}\" import:xray",
     "test": "tsx --test --test-concurrency=4 tests/*.test.ts",
+    "test:serial": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "write:xray-relay-config": "\"${BEZ_RELAYS_BIN:-/usr/local/lib/vpn-panel/bp-relays}\" write:xray-relay-config",
     "validate:compact-geo": "bash scripts/deploy-compact-xray-geo.sh --dry-run",
     "check:subscription": "\"${BEZ_POLICY_BIN:-/usr/local/lib/vpn-panel/bp-policy}\" check:subscription",
