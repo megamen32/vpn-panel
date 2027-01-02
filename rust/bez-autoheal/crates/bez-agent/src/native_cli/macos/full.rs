@@ -199,9 +199,11 @@ pub(crate) fn vpn_on(root: &Path, requested: &str) -> Result<()> {
         return Err("macOS VPN requires Xray (auto|xray)".into());
     }
     ensure_daemon(root)?;
-    let migration = Path::new(SUPPORT).join(LEGACY_MIGRATION).try_exists()?;
     let native_active = native_interface(root)?.is_some();
-    if native_active && !migration {
+    if legacy_vpn_state_present() || legacy_vpn_loaded()? {
+        privileged("vpn-off", None, 45)?;
+    }
+    if native_active {
         return Ok(());
     }
     if !native_runner()?.is_file() {
@@ -211,39 +213,17 @@ pub(crate) fn vpn_on(root: &Path, requested: &str) -> Result<()> {
     dns_off(root)?;
     let previous_job = read_file(&xray_job()?, MAX_FILE, false)?;
     let previous_native = xray_job_is_native()?;
-    let previous_legacy = migration || legacy_vpn_loaded()?;
-    if previous_legacy {
-        privileged("vpn-pause", None, 45)?;
-    }
     let action = (|| -> Result<()> {
-        // A retry can find Xray already up but not yet verified.
-        if !native_active {
-            write_xray_job(root, true)?;
-            restart_daemon(root)?;
-        }
-        native_vpn_probe(root)?;
-        if previous_legacy {
-            privileged("vpn-off", None, 45)?;
-        }
-        Ok(())
+        write_xray_job(root, true)?;
+        restart_daemon(root)?;
+        native_vpn_probe(root)
     })();
     if let Err(error) = action {
         let rollback = (|| -> Result<()> {
-            if migration && previous_native {
-                // A partially activated Xray job is not the previous VPN.
-                write_xray_job(root, false)?;
-            } else {
-                atomic_write(&xray_job()?, &previous_job)?;
-            }
+            atomic_write(&xray_job()?, &previous_job)?;
             restart_daemon(root)?;
-            if previous_native && !migration {
+            if previous_native {
                 native_vpn_probe(root)?;
-            }
-            if previous_legacy {
-                privileged("vpn-on", None, 45)?;
-                if !legacy_vpn_loaded()? {
-                    return Err("previous VPN did not return".into());
-                }
             }
             Ok(())
         })();

@@ -37,7 +37,6 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SUPPORT: &str = "/Library/Application Support/BezVPN";
-const ENGINE: &str = "/Library/Application Support/BezVPN/sing-box";
 const BINARY: &str = "/Library/Application Support/BezVPN/runtime/bezvpn-dns";
 const HOSTS: &str = "/private/etc/hosts";
 const PROBE: &str = "bez-smart-dns.invalid";
@@ -282,9 +281,9 @@ pub fn execute(arguments: &[String]) -> Result<i32> {
             other => other.map(|_| ()),
         },
         "health-config" => context.set_health_settings(input),
-        "vpn-pause" => context.pause_legacy_vpn(),
-        "vpn-on" => context.restore_legacy_vpn(),
-        "vpn-off" => context.fallback_off(),
+        // Keep the command names for a client running across a system update.
+        "vpn-pause" | "vpn-off" => context.fallback_off(),
+        "vpn-on" => Err("macOS VPN requires Xray; the legacy service cannot be started".into()),
 
         "hosts-vpn2" | "hosts-vusa" | "hosts-fin" | "hosts-off" | "hosts-confirm-vpn2"
         | "hosts-confirm-vusa" | "hosts-confirm-fin" => context.apply_hosts(action),
