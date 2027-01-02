@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile the userspace VPS lane socket (%I)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Operator drop-in sets the non-root SSH identity, checkout and private config.
+WorkingDirectory=/
+ExecStart=/usr/bin/env python3 deploy/vps-lane/tail_reconcile.py %I
+TimeoutStartSec=75

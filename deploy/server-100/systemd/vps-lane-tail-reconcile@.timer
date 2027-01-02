@@ -1,0 +1,10 @@
+[Unit]
+Description=Recover the userspace VPS lane after Tailscale or host restart (%I)
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=45s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
