@@ -2,6 +2,8 @@
 # Run after building bez-panel-server with subscription-pg-sqlx.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
+source rust/bez-panel-server/tests/pg_virtualenv_launcher.sh
+pg_launcher="$(resolve_pg_virtualenv_launcher)"
 export BEZ_PANEL_BIN="$(realpath "${1:-rust/bez-panel-server/target/debug/bez-panel-server}")"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
@@ -31,7 +33,7 @@ write('policy',{'rules':[dict(id='a',text='qa.example.org',match='exact',through
 write('data/service-catalog-active-projection.json',dict(schemaVersion=1,sourceCatalogRevision='fixture',activePublicDnsEdgeId='edge',domains=[dict(serviceId='qa',match='suffix',domain='qa.example.org',lan=dict(kind='proxy',targetId='us',balancerTag='us-auto'))]))
 write('deploy/server-88/xray/config.json',dict(inbounds=[dict(port=p) for p in (3127,3128,1080,1081)]+[dict(tag="in-lan-smart-http"),dict(tag="in-lan-smart-tls")],outbounds=[dict(tag='de-grpc')],observatory=dict(subjectSelector=[]),routing=dict(balancers=[dict(tag='proxy')],rules=[dict(inboundTag=['in-http-us']),dict(inboundTag=['in-lan-smart-http','in-lan-smart-tls'],balancerTag='proxy')])))
 PY
-env -i HOME="$root" PATH="/usr/bin:/bin" TMPDIR="$root" BEZ_PANEL_BIN="$BEZ_PANEL_BIN" pg_virtualenv -t bash -eu <<'SH'
+env -i HOME="$root" PATH="/usr/bin:/bin" TMPDIR="$root" BEZ_PANEL_BIN="$BEZ_PANEL_BIN" "$pg_launcher" -t bash -eu <<'SH'
 psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
 create table accounts(id int,login text,role text,enabled boolean,expires_at timestamptz);
 create table vpn_clients(id int,account_id int,enabled boolean,xray_uuid uuid);
