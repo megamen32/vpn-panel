@@ -111,6 +111,17 @@ def install(host):
     def run(cmd,data=None):
         if profile.get('needsSudo', False): cmd='sudo -n sh -c '+shlex.quote(cmd)
         return sp.check_output(['ssh',*ssh,cmd],input=data).decode().strip()
+    extra=''
+    if profile.get('userspaceTailnet', False):
+        # This is only the initial bind. Enable the separate tail rebind timer
+        # for this profile so a later overlay generation needs no full install.
+        app=shlex.quote(profile["tailnetContainer"])
+        root=run("docker inspect "+app+" -f '{{.GraphDriver.Data.MergedDir}}'")
+        if not Path(root).is_absolute() or "," in root:
+            raise ValueError("Tailscale app has no usable overlay mount")
+        run("docker exec "+app+" test -S /run/tailscale/tailscaled.sock")
+        bind=shlex.quote(f'type=bind,src={root}/run/tailscale,dst=/tailscale,readonly')
+        extra=f'-e HAOS_TAIL=1 -e VPN_LANE_TAIL_CONFIG=/lane/tail-config.json --mount {bind}'
     image=run("docker inspect vpn-public-regional-relays -f '{{.Image}}'")
     netimage=run("docker inspect "+helper+" -f '{{.Image}}'")
     cfg,targets=config(host)
@@ -129,10 +140,6 @@ def install(host):
         run(f'umask 077; mkdir -p {folder} && tar xzf - -C {folder}',blob.getvalue())
     volume=f'-v {mount}:/lane:ro'
     run(f'docker run --rm {volume} {image} xray run -test -c /lane/config.json')
-    extra=''
-    if profile.get('userspaceTailnet', False):
-        root=run("docker inspect "+shlex.quote(profile.get("tailnetContainer","tailscale"))+" -f '{{.GraphDriver.Data.MergedDir}}'")
-        extra=f'-e HAOS_TAIL=1 -e VPN_LANE_TAIL_CONFIG=/lane/tail-config.json -v {root}/run/tailscale:/tailscale:ro'
     for name,args in [
       ('xray',f'--cap-add NET_ADMIN {image} xray run -c /lane/config.json'),
       ('controller',f'{extra} --entrypoint /lane/controller {image}'),
