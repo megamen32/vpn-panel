@@ -23,6 +23,7 @@ mod first_pick;
 pub(super) mod home_gateway;
 pub(super) use first_pick::choices;
 pub(super) use first_pick::pick as first_pick;
+pub(super) use first_pick::restore as restore_first_pick;
 #[cfg(target_os = "android")]
 pub(super) use first_pick::Choices;
 pub(super) mod live;

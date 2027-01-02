@@ -283,6 +283,16 @@ pub(crate) fn exit_countries(
 }
 pub(crate) use autoheal::failover::{tick as failover_tick, State as FailoverState};
 
+/// A spontaneous engine restart must recover without waiting for a full round.
+/// False means another runtime operation owns the lock; no selection was made.
+pub(crate) fn restore_after_engine_restart(root: &Path) -> Result<bool> {
+    let Some(_lock) = RuntimeLock::try_acquire(root)? else {
+        return Ok(false);
+    };
+    autoheal::restore_first_pick(root)?;
+    Ok(true)
+}
+
 pub fn autoheal_step(round: &Value) -> Result<Value> {
     autoheal::step(round, false, &|| true)
 }
