@@ -113,7 +113,9 @@ def main(binary):
                 # candidate relay must be what stops off-list/private requests.
                 {"action": "allow", "ip": [site_ip, stray_ip, private_ip]}]}}]})
         exit_out = vless_out("exit.example.test", 19443, exit_id)
-        exit_out["streamSettings"] = {"security": "tls", "tlsSettings": {"serverName": "exit.example.test"}}
+        # The original dial hostname is also the implicit TLS verification name.
+        # Pinning must preserve it even when serverName was not supplied.
+        exit_out["streamSettings"] = {"security": "tls", "tlsSettings": {}}
         bundle = write(root / "inputs.json", {"exit": exit_out, "pins": {"exit": exit_ip},
             "inbound": vless_in(relay_ip, 23449, relay_id), "targets": [site_ip, private_ip]})
         relay_config = root / "relay.json"

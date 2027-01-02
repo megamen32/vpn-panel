@@ -165,6 +165,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pinned_tls_keeps_the_original_server_identity() {
+        let exit = json!({"tag":"exit","protocol":"vless","settings":{"vnext":[
+            {"address":"exit.example.test","port":443}]},"streamSettings":{
+            "security":"tls","wsSettings":{"host":"edge.example.test"}}});
+        for (settings, expected) in [
+            (V::Null, "exit.example.test"),
+            (json!({}), "exit.example.test"),
+            (json!({"serverName":""}), "exit.example.test"),
+            (json!({"serverName":"certificate.example.test"}), "certificate.example.test"),
+        ] {
+            let mut candidate = exit.clone();
+            candidate["streamSettings"]["tlsSettings"] = settings;
+            let config = json!({"outbounds":relay_outbounds(vec![candidate]).unwrap()});
+            let result = pin_exits(config, &json!({"exit":"192.0.2.2"})).unwrap();
+            let outbound = &result["outbounds"][1];
+            assert_eq!(outbound["settings"]["vnext"][0]["address"], "192.0.2.2");
+            assert_eq!(outbound["streamSettings"]["tlsSettings"]["serverName"], expected);
+            assert_eq!(outbound["streamSettings"]["wsSettings"]["host"], "edge.example.test");
+        }
+    }
+
+    #[test]
+    fn staging_relay_pins_preserves_other_roles_and_rejects_invalid_maps() {
+        let raw = json!({"nodes":[],"server_configs":{
+            "ru":{"relay_uuid":"fixture"},
+            "de":{"some_setting":"unchanged"},
+            "regional-relays":{"another_setting":"keep"}
+        }});
+        let approved = json!({"exit":"192.0.2.2"});
+        let staged = stage_relay_pins(&raw, "regional-relays", &approved).unwrap();
+        assert!(raw["server_configs"]["regional-relays"].get("relay_exit_pins").is_none());
+        assert_eq!(staged["server_configs"]["regional-relays"]["relay_exit_pins"], approved);
+        assert_eq!(staged["server_configs"]["regional-relays"]["another_setting"], "keep");
+        assert_eq!(staged["server_configs"]["de"], raw["server_configs"]["de"]);
+        assert_eq!(staged["server_configs"]["ru"], raw["server_configs"]["ru"]);
+        for invalid in [json!({}), json!({"exit":"exit.example.test"}), json!({"exit":"127.0.0.1"})] {
+            assert!(stage_relay_pins(&raw, "regional-relays", &invalid).is_err());
+        }
+        assert!(stage_relay_pins(&raw, "de", &approved).is_err());
+    }
+
+    #[test]
     fn relay_role_denies_default_and_refuses_unreviewed_outbounds() {
         let vless = json!({"tag":"exit","protocol":"vless","settings":{"vnext":[{"address":"exit.example.test","port":443}]}});
         let cfg = json!({"outbounds":relay_outbounds(vec![vless]).unwrap()});
