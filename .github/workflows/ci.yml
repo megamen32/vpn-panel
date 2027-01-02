@@ -6,10 +6,6 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, closed]
-    paths-ignore:
-      - 'AGENTS.md'
-      - 'README.md'
-      - 'docs/**/*.md'
   workflow_dispatch:
 
 permissions:
@@ -30,12 +26,29 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name != 'pull_request' && '1' || '0' }}
+
+      # Keep the named CI check and workflow concurrency even for docs-only PRs.
+      - name: Classify pull request paths
+        id: paths
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --quiet --no-renames "$BASE...$HEAD" -- . \
+            ':(exclude)AGENTS.md' ':(exclude)README.md' ':(exclude,glob)docs/**/*.md'; then
+            echo "docs-only=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Node.js
+        if: steps.paths.outputs.docs-only != 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
           cache: npm
 
       - name: Run the public CI checks
+        if: steps.paths.outputs.docs-only != 'true'
         run: bash scripts/check-public-ci.sh
