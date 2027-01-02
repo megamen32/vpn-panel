@@ -671,7 +671,10 @@ mod tests {
         );
         let mut old = Some(old);
         wait_web_port(address, || old.take().is_some()).unwrap();
-        assert!(old.is_none(), "must not start while the old listener is open");
+        assert!(
+            old.is_none(),
+            "must not start while the old listener is open"
+        );
     }
 
     #[test]
