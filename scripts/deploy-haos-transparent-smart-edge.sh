@@ -107,7 +107,8 @@ validate_inputs() {
     [[ "$server44_config" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "invalid server-44 config path"
     [[ "$haos_helper_image" =~ ^[A-Za-z0-9._/:@-]+$ ]] || die "invalid helper image"
     valid_ipv4 "$smart_dns_public_edge_ip" || die "invalid public SmartDNS edge IPv4 address"
-    [[ "$smart_dns_sync_url" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || die "invalid SmartDNS sync URL"
+    local sync_pattern='^https?://[A-Za-z0-9._:/-]+(\?author=([A-Za-z0-9]{12}|[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}))?$'
+    [[ "$smart_dns_sync_url" =~ $sync_pattern ]] || die "invalid SmartDNS sync URL"
     non_local_ipv4 "$smart_dns_public_edge_ip" || die "public SmartDNS edge IPv4 address must not be local"
     if [[ ${1:-} != policy ]]; then
         [[ -x "$transport_renderer" ]] || die "HAOS transport renderer is not executable"

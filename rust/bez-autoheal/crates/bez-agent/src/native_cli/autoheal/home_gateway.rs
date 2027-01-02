@@ -69,6 +69,16 @@ fn addresses(output: &str) -> Answers {
     }
     found
 }
+fn dns_question(host: &str) -> String {
+    // OpenWrt does not forward dotless queries. Test a name *inside* the
+    // protected single-label suffix, not the public suffix apex.
+    if host == "ua" {
+        "dns-policy-check.ua".into()
+    } else {
+        host.into()
+    }
+}
+
 fn ask_router(door: &RouterDoor, hosts: &BTreeSet<String>) -> Answers {
     let server = format!("@{}", door.router);
     let hosts = hosts.iter().collect::<Vec<_>>();
@@ -86,9 +96,18 @@ fn ask_router(door: &RouterDoor, hosts: &BTreeSet<String>) -> Answers {
             "+time=1",
             "+noedns",
         ];
-        args.extend(part.iter().flat_map(|host| [host.as_str(), "A"]));
+        let questions = part
+            .iter()
+            .map(|host| dns_question(host))
+            .collect::<Vec<_>>();
+        args.extend(questions.iter().flat_map(|host| [host.as_str(), "A"]));
         if let Ok(result) = run(Path::new("/usr/bin/env"), &args, None, 20) {
-            found.extend(addresses(&result.stdout));
+            let answers = addresses(&result.stdout);
+            found.extend(part.iter().zip(&questions).filter_map(|(host, question)| {
+                answers
+                    .get(question)
+                    .map(|ips| ((*host).clone(), ips.clone()))
+            }));
         }
     }
     found
@@ -426,6 +445,13 @@ mod tests {
         assert!(!worth_saving(&saved, &look(31_000, "own")));
         assert!(worth_saving(&saved, &look(31_000, "router")));
         assert!(worth_saving(&saved, &look(1_000 + SEEN_AGAIN_MS, "own")));
+    }
+
+    #[test]
+    fn protected_public_suffix_is_checked_below_the_dotless_apex() {
+        assert_eq!(dns_question("ua"), "dns-policy-check.ua");
+        assert_eq!(dns_question("example.ua"), "example.ua");
+        assert_eq!(dns_question("printer"), "printer");
     }
 
     // Protects: an alias to a real address is not taken for a carried site.
