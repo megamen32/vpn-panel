@@ -212,3 +212,30 @@ fn a_slow_server_without_a_better_one_says_so() {
     let told = diagnose(&facts);
     assert!(told.problems[0].detail.contains("по замерам нет"));
 }
+
+#[test]
+fn route_timing_keeps_only_measured_values() {
+    let mut facts = healthy();
+    facts.timing = Timing {
+        protocol: Some("VLESS".into()),
+        to_server_ms: Some(48),
+        whole_ms: Some(468),
+        speed_mbps: Some(11.3),
+    };
+    let diagram =
+        |facts: &Facts| serde_json::to_value(diagnose(facts)).unwrap()["routeTiming"].clone();
+    assert_eq!(
+        diagram(&facts),
+        serde_json::json!({"server":"Финляндия · VLESS","toServerMs":48,
+            "afterServerMs":420,"wholeMs":468,"speedMbps":11.3})
+    );
+    facts.timing.whole_ms = Some(30);
+    assert!(diagram(&facts).get("afterServerMs").is_none());
+    facts.timing = Timing::default();
+    assert_eq!(diagram(&facts), serde_json::json!({"server":"Финляндия"}));
+    facts.way = Way::Direct;
+    facts.timing.whole_ms = Some(24);
+    assert_eq!(diagram(&facts), serde_json::json!({"wholeMs":24}));
+    facts.running = false;
+    assert!(diagram(&facts).is_null());
+}

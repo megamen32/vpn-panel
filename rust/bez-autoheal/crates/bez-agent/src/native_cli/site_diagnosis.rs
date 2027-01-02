@@ -4,7 +4,7 @@ use super::*;
 use bez_core::diagnostics::{
     checks::{checks, Checks},
     lane::check_lane,
-    site::{as_text, diagnose, Author, Facts, HomeRouter, Opened, Server, Way},
+    site::{as_text, diagnose, Author, Facts, HomeRouter, Opened, Server, Timing, Way},
 };
 use bez_core::policy::home_gateway;
 use bez_platform::policy::site_rules::{site_group_tag, SiteHost, SitePolicy};
@@ -93,7 +93,7 @@ fn known(
 }
 
 /// Opens the site as a program would, through the common entrance of the engine.
-fn open(host: &str, proxy: SocketAddr) -> Option<Opened> {
+fn open(host: &str, proxy: SocketAddr) -> Option<(Opened, Timing)> {
     let reply = run(
         Path::new("/usr/bin/curl"),
         &[
@@ -110,27 +110,122 @@ fn open(host: &str, proxy: SocketAddr) -> Option<Opened> {
             "--output",
             "/dev/null",
             "--write-out",
-            "%{http_code} %{time_starttransfer}",
+            "%{http_code} %{time_starttransfer} %{time_total} %{speed_download}",
             &format!("https://{host}/"),
         ],
         None,
         12,
     )
     .ok()?;
-    Some(opened(reply.status, &reply.stdout))
+    Some(site_reply(reply.status, &reply.stdout))
 }
-fn opened(exit: i32, written: &str) -> Opened {
+fn positive(word: &str) -> Option<f64> {
+    let value = word.parse::<f64>().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+fn millis(word: &str) -> Option<u64> {
+    positive(word).map(|seconds| (seconds * 1000.0).round() as u64)
+}
+
+fn site_reply(exit: i32, written: &str) -> (Opened, Timing) {
     let mut words = written.split_whitespace();
-    let code = words.next().and_then(|word| word.parse().ok());
-    let seconds = words.next().and_then(|word| word.parse::<f64>().ok());
-    Opened {
-        code: code.filter(|code| *code != 0),
+    let code = words
+        .next()
+        .and_then(|word| word.parse().ok())
+        .filter(|code| *code != 0);
+    let opened = Opened {
+        code,
         exit,
-        first_byte_ms: seconds
-            .filter(|value| *value > 0.0)
-            .map(|value| (value * 1000.0).round() as u64),
-    }
+        first_byte_ms: words.next().and_then(millis),
+    };
+    let timing = if exit == 0 && code.is_some() {
+        Timing {
+            whole_ms: words.next().and_then(millis),
+            speed_mbps: words
+                .next()
+                .and_then(positive)
+                .map(|bytes| bytes / 125_000.0),
+            ..Timing::default()
+        }
+    } else {
+        Timing::default()
+    };
+    (opened, timing)
 }
+
+/// A TCP connect to the configured entry, not to the loopback SOCKS port.
+/// Don't substitute TCP for UDP or for an entry reached through another hop.
+fn tcp_entry(outbound: &Value) -> Option<String> {
+    let stream = &outbound["streamSettings"];
+    let network = stream["network"].as_str().unwrap_or("tcp");
+    if !matches!(outbound["protocol"].as_str()?, "vless" | "vmess" | "trojan")
+        || !matches!(
+            network,
+            "tcp" | "raw" | "ws" | "httpupgrade" | "grpc" | "xhttp" | "splithttp"
+        )
+        || !outbound["proxySettings"].is_null()
+        || !stream["sockopt"]["dialerProxy"].is_null()
+        || stream["tlsSettings"]["alpn"]
+            .as_array()
+            .is_some_and(|alpn| {
+                alpn.iter()
+                    .any(|name| name.as_str().is_some_and(|name| name.starts_with("h3")))
+            })
+    {
+        return None;
+    }
+    let settings = &outbound["settings"];
+    let peer = match (settings["vnext"].as_array(), settings["servers"].as_array()) {
+        (Some(peers), None) | (None, Some(peers)) if peers.len() == 1 => &peers[0],
+        (None, None) => settings,
+        _ => return None,
+    };
+    let address = peer["address"].as_str()?;
+    let port = u16::try_from(peer["port"].as_u64()?)
+        .ok()
+        .filter(|port| *port > 0)?;
+    let host = match address.parse::<IpAddr>() {
+        Ok(IpAddr::V6(ip)) => format!("[{ip}]"),
+        Ok(ip) => ip.to_string(),
+        Err(_) => SiteHost::parse(address)
+            .ok()
+            .filter(|host| {
+                host.as_str()
+                    .eq_ignore_ascii_case(address.trim_end_matches('.'))
+            })?
+            .as_str()
+            .to_owned(),
+    };
+    Some(format!("telnet://{host}:{port}"))
+}
+
+fn connect_ms(entry: &str) -> Option<u64> {
+    let reply = run(
+        Path::new("/usr/bin/curl"),
+        &[
+            "-q",
+            "--noproxy",
+            "*",
+            "--silent",
+            "--connect-timeout",
+            "2",
+            "--max-time",
+            "2",
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{time_connect}",
+            entry,
+        ],
+        None,
+        3,
+    )
+    .ok()?;
+    // The peer need not speak Telnet. Only a completed TCP connect has a time.
+    millis(reply.stdout.trim())
+}
+
 /// A server too slow to finish the test within its time has a speed all the
 /// same: what did arrive, divided by the time it took.
 fn speed_of(measured: &Value) -> Option<f64> {
@@ -187,13 +282,16 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
     };
     let running = desktop.socks_listening;
     // The engine itself says where the site goes now.
-    let selected = if !running || way(&decision) != Way::Vpn {
-        None
-    } else if by_groups {
-        autoheal::selected_route(root, target).ok().flatten()
-    } else {
-        Some(desktop.selected_endpoint.clone())
+    let selection = || {
+        if !running || way(&decision) != Way::Vpn {
+            None
+        } else if by_groups {
+            autoheal::selected_route(root, target).ok().flatten()
+        } else {
+            Some(desktop.selected_endpoint.clone())
+        }
     };
+    let selected = selection();
     let closed = selected.as_deref() == Some(CLOSED);
     let active = selected.filter(|id| id != CLOSED);
     // The server in use is told by name even if the group no longer lists it.
@@ -254,11 +352,35 @@ fn facts(root: &Path, address: &str) -> Result<Facts> {
             .map(|exit| exit.country)
     };
     let through_vpn = facts.active.is_some();
+    let outbound = facts.active.as_deref().and_then(|id| {
+        config["outbounds"]
+            .as_array()?
+            .iter()
+            .find(|row| row["tag"] == id)
+    });
+    let entry = outbound.and_then(tcp_entry);
     std::thread::scope(|scope| {
         let site = scope.spawn(|| open(host.as_str(), common));
         let inside = scope.spawn(|| through_vpn.then(|| country(common, host.as_str()))?);
         let outside = scope.spawn(|| country(own?, "1.1.1.1"));
-        facts.opened = site.join().ok().flatten();
+        let first = scope.spawn(|| connect_ms(entry.as_deref()?));
+        let (opened, timing) = site.join().ok().flatten().unzip();
+        let to_server_ms = first.join().ok().flatten();
+        facts.opened = opened;
+        // Don't combine a connect probe with a request made during a known
+        // change of server. The first hop is still an independent probe.
+        let timing = if through_vpn && by_groups && selection() != facts.active {
+            Timing::default()
+        } else {
+            timing.unwrap_or_default()
+        };
+        facts.timing = Timing {
+            protocol: outbound
+                .and_then(|row| row["protocol"].as_str())
+                .map(str::to_uppercase),
+            to_server_ms,
+            ..timing
+        };
         facts.seen_by_site = inside.join().ok().flatten();
         facts.seen_outside = outside.join().ok().flatten();
     });
@@ -406,15 +528,44 @@ mod tests {
     }
 
     #[test]
+    fn only_a_completed_request_supplies_whole_way_numbers() {
+        let reply = "200 0.235 0.468 1412500";
+        let (_, completed) = site_reply(0, reply);
+        assert_eq!(completed.whole_ms, Some(468));
+        assert_eq!(completed.speed_mbps, Some(11.3));
+        assert_eq!(site_reply(28, reply).1, Timing::default());
+        assert_eq!(site_reply(0, "204 0.023 0.024 0").1.speed_mbps, None);
+    }
+
+    #[test]
+    fn the_connect_probe_uses_an_unambiguous_tcp_entry_only() {
+        let outbound = |network| {
+            json!({"protocol":"vless", "streamSettings":{"network":network},
+            "settings":{"vnext":[{"address":"example.com","port":443}]}})
+        };
+        assert_eq!(
+            tcp_entry(&outbound("xhttp")).as_deref(),
+            Some("telnet://example.com:443")
+        );
+        assert_eq!(tcp_entry(&outbound("kcp")), None);
+        let mut chained = outbound("tcp");
+        chained["streamSettings"]["sockopt"]["dialerProxy"] = json!("another-hop");
+        assert_eq!(tcp_entry(&chained), None);
+        let mut quic = outbound("xhttp");
+        quic["streamSettings"]["tlsSettings"]["alpn"] = json!(["h3"]);
+        assert_eq!(tcp_entry(&quic), None);
+    }
+
+    #[test]
     fn a_reply_that_never_came_has_no_code() {
         assert_eq!(
-            opened(28, "000 0.000000"),
+            site_reply(28, "000 0.000000").0,
             Opened {
                 code: None,
                 exit: 28,
                 first_byte_ms: None
             }
         );
-        assert_eq!(opened(0, "200 0.4804").first_byte_ms, Some(480));
+        assert_eq!(site_reply(0, "200 0.4804").0.first_byte_ms, Some(480));
     }
 }

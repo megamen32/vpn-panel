@@ -55,6 +55,15 @@ pub struct Opened {
     pub first_byte_ms: Option<u64>,
 }
 
+/// Fresh measurements, separate from the historical server comparisons.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Timing {
+    pub protocol: Option<String>,
+    pub to_server_ms: Option<u64>,
+    pub whole_ms: Option<u64>,
+    pub speed_mbps: Option<f64>,
+}
+
 /// What is known about a router above that has a VPN of its own.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HomeRouter {
@@ -83,6 +92,7 @@ pub struct Facts {
     /// The group accepts only some countries and no server is admitted now.
     pub closed: bool,
     pub opened: Option<Opened>,
+    pub timing: Timing,
     /// The country the site itself sees, and the one a neutral address sees
     /// through the same server.
     pub seen_by_site: Option<String>,
@@ -129,6 +139,22 @@ pub struct Rival {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteTiming {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_server_ms: Option<u64>,
+    /// An estimate: the whole request less a separate TCP connect probe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_server_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whole_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed_mbps: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Diagnosis {
     pub host: String,
     /// The way in one sentence.
@@ -137,6 +163,8 @@ pub struct Diagnosis {
     pub problems: Vec<Problem>,
     pub path: Vec<Line>,
     pub servers: Vec<Rival>,
+    #[serde(rename = "routeTiming", skip_serializing_if = "Option::is_none")]
+    pub route_timing: Option<RouteTiming>,
 }
 
 fn country(code: &str) -> String {
@@ -432,6 +460,44 @@ fn opened(facts: &Facts) -> Option<String> {
     })
 }
 
+fn route_timing(facts: &Facts) -> Option<RouteTiming> {
+    if !facts.running || facts.closed {
+        return None;
+    }
+    let timing = &facts.timing;
+    let (server, to_server_ms) = match facts.way {
+        Way::Direct => (None, None),
+        Way::Vpn if facts.active.is_some() => {
+            let name = facts.active().map(|server| {
+                server
+                    .country
+                    .as_deref()
+                    .map_or_else(|| server.name.clone(), country)
+            });
+            let label = match (name, &timing.protocol) {
+                (Some(name), Some(protocol)) => format!("{name} · {protocol}"),
+                (Some(name), None) => name,
+                (None, Some(protocol)) => protocol.clone(),
+                (None, None) if facts.router.leads => "Домашний роутер".into(),
+                (None, None) => "VPN-сервер".into(),
+            };
+            (Some(label), timing.to_server_ms)
+        }
+        _ => return None,
+    };
+    Some(RouteTiming {
+        server,
+        to_server_ms,
+        after_server_ms: timing
+            .whole_ms
+            .zip(to_server_ms)
+            .and_then(|(whole, first)| whole.checked_sub(first))
+            .filter(|value| *value > 0),
+        whole_ms: timing.whole_ms,
+        speed_mbps: timing.speed_mbps,
+    })
+}
+
 pub fn diagnose(facts: &Facts) -> Diagnosis {
     let problems = [
         off,
@@ -495,6 +561,7 @@ pub fn diagnose(facts: &Facts) -> Diagnosis {
         problems,
         path,
         servers,
+        route_timing: route_timing(facts),
     }
 }
 
