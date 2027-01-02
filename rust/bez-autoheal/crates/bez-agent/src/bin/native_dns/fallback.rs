@@ -4,6 +4,7 @@ use super::{
     Result,
 };
 use bez_platform::adapters::macos_xray::TUNNEL_SERVICE as VPN;
+use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
 
