@@ -310,6 +310,21 @@ async fn deploy(State(store): State<Store>, Query(q): Query<HashMap<String, Stri
         Ok(v) => v,
         Err(e) => return error(e, true),
     };
+    let doc = if matches!(
+        id,
+        "ru" | "ru-smart" | "ru-full" | "ru-combined" | "regional-relays"
+    ) {
+        let config = merged(
+            &cfg["server_configs"],
+            if id == "ru" { "ru-smart" } else { id },
+        );
+        match bez_panel_server::relay_policy::pin_exits(doc, &config["relay_exit_pins"]) {
+            Ok(doc) => doc,
+            Err(e) => return error(e, true),
+        }
+    } else {
+        doc
+    };
     let data = serde_json::to_string_pretty(&doc).unwrap();
     if let Err(e) = engine_control::update_xray_config(&target, &data).await {
         return error(
@@ -349,10 +364,14 @@ fn an_exit_without_a_name_is_an_error() {
         "macosIpByHost":{"vpn2.example.com":"192.0.2.15"}
     }));
     let doc = relay(names.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()).unwrap();
-    assert_eq!(
-        doc["outbounds"][0]["settings"]["vnext"][0]["address"],
-        "192.0.2.15"
-    );
+    assert_eq!(doc["outbounds"][0]["protocol"], "blackhole");
+    let exit = doc["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|outbound| outbound["tag"] == "to-de-httpupgrade")
+        .unwrap();
+    assert_eq!(exit["settings"]["vnext"][0]["address"], "192.0.2.15");
 }
 
 #[test]
@@ -399,6 +418,12 @@ fn parity() {
     assert_eq!(fixtures.as_array().unwrap().len(), 9);
     for f in fixtures.as_array().unwrap() {
         let actual = generate(&f["secure"], f["id"].as_str().unwrap(), &f["clients"]).unwrap();
+        if f["id"] != "de" && f["id"] != "us" {
+            let outbounds = actual["outbounds"].as_array().unwrap();
+            assert_eq!(outbounds[0]["protocol"], "blackhole");
+            assert!(outbounds.iter().all(|o| o["protocol"] != "freedom"));
+            assert_eq!(actual["routing"]["rules"][0]["outboundTag"], "block");
+        }
         assert_eq!(actual, f["config"]);
         assert_eq!(actual.to_string(), f["config"].to_string());
     }

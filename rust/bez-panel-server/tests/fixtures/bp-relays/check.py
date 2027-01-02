@@ -20,8 +20,9 @@ def check(root, pg):
         return sp.check_output([pg/'psql', '-XAtq', '-h', root, '-U', 'fixture', '-d', 'postgres',
                                 '-v', 'ON_ERROR_STOP=1', '-c', statement], env=env, text=True).strip()
 
-    def run(*args, fails=False):
-        result = sp.run([sys.argv[1], *args], capture_output=True, env=env, text=True)
+    def run(*args, fails=False, secure_file=secure):
+        result = sp.run([sys.argv[1], *args], capture_output=True,
+                        env=dict(env, VPN_PANEL_SECURE_CONFIG=str(secure_file)), text=True)
         assert (result.returncode != 0) == fails, result.stderr
         if not fails:
             return json.loads(result.stdout)
@@ -72,7 +73,35 @@ def check(root, pg):
     out.write_text('previous')
     run(write, out, 'invalid', fails=True)
     assert out.read_text() == 'previous'
-    report = run(write, out, 'regional-relays')
+    preflight = 'check:xray-relay-config'
+    run(preflight, fails=True)
+    run(write, out, 'regional-relays', fails=True)
+    assert secure.read_bytes() == after and out.read_text() == 'previous'
+    staged = json.loads(after)
+    staged['server_configs']['regional-relays'].update(
+        de_connect_address='192.0.2.15', us_cdn2_address='exit.example.test')
+    source, reviewed, candidate = (root / n for n in ('source.json', 'reviewed.json', 'candidate.json'))
+    source.write_text(json.dumps(staged))
+    source.chmod(0o600)
+    source_bytes = source.read_bytes()
+    reviewed.write_text(json.dumps({'wrong': '192.0.2.15'}))
+    reviewed.chmod(0o600)
+    stage = 'stage:relay-exit-pins'
+    run(stage, reviewed, candidate, 'regional-relays', secure_file=source, fails=True)
+    assert not candidate.exists() and source.read_bytes() == source_bytes
+    reviewed.write_text(json.dumps({
+        **dict.fromkeys(('to-de-httpupgrade', 'to-de-ws',
+                         'to-de-reality-firefox'), '192.0.2.15'),
+        'to-us-cdn2': '192.0.2.16'}))
+    assert run(stage, reviewed, candidate, 'regional-relays', secure_file=source) == dict(
+        serverId='regional-relays', approvedTransports=4)
+    assert source.read_bytes() == source_bytes and candidate.stat().st_mode & 0o777 == 0o600
+    candidate_before = candidate.read_bytes()
+    run(stage, reviewed, candidate, 'regional-relays', secure_file=source, fails=True)
+    assert candidate.read_bytes() == candidate_before and secure.read_bytes() == after
+    assert run(preflight, secure_file=candidate) == dict(serverId='regional-relays', approvedTransports=4)
+    assert out.read_text() == 'previous'
+    report = run(write, out, 'regional-relays', secure_file=candidate)
     assert all(i['clients'] == 1 for i in report['inbounds'])
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in (secure, backup, out))
     sp.run(['xray', 'run', '-test', '-config', out], env=env, check=True)
