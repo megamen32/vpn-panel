@@ -187,10 +187,24 @@ pub fn compose(
         })
         .collect();
 
-    let default_group = groups.iter().next().unwrap().to_owned();
+    // A site with no policy group may use an available default. Never move a
+    // site already bound to a group (including an empty country group) there.
+    let default_group = members
+        .iter()
+        .find(|(_, own)| !own.is_empty())
+        .map(|(group, _)| *group)
+        .unwrap_or(groups.iter().next().unwrap().as_str())
+        .to_owned();
     for (host, proxy) in &o.site_rules {
         if let Some(name) = Name::parse(&format!("full:{host}")) {
-            sites.insert(name, proxy.then(|| default_group.clone()));
+            let group = ordered(&sites)
+                .into_iter()
+                .find_map(|(selector, group)| {
+                    selector.covers(&name.host).then_some(group).flatten()
+                })
+                .unwrap_or(&default_group)
+                .to_owned();
+            sites.insert(name, proxy.then_some(group));
         }
     }
     let through: Vec<String> = sites

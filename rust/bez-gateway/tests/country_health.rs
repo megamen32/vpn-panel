@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 
 const LAN: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 9);
-const CHECK: &str = "www.gstatic.com";
 
 fn config(other: bool, check_bound: bool, telegram_bound: bool, user_sites: bool) -> Value {
     let vless = json!({"tag":"de-direct","protocol":"vless","settings":{"vnext":[{"address":"192.0.2.1","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001","encryption":"none"}]}]}});
@@ -151,4 +150,42 @@ fn generic_telegram_listener_uses_working_group_but_explicit_binding_remains_den
             .unwrap();
         assert_eq!(target(telegram), expected);
     }
+}
+
+#[test]
+fn routed_https_failure_still_fails_the_health_check() {
+    let c = config(true, false, false, false);
+    let mut https = Vec::new();
+    let result = health::check(
+        &c,
+        LAN,
+        |host| fake_dns(&c, host),
+        |host| {
+            https.push(host.to_owned());
+            Ok(false)
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(https, ["z.ok.test"]);
+}
+
+#[test]
+fn missing_route_is_not_reported_as_an_intentionally_blocked_policy() {
+    let mut c = config(false, false, false, false);
+    let rule = c["routing"]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["domain"].is_array())
+        .unwrap();
+    // A malformed/absent balancer is not proof of an intentional block.
+    rule.as_object_mut().unwrap().remove("outboundTag");
+    rule["balancerTag"] = json!("missing");
+    let result = health::check(
+        &c,
+        LAN,
+        |host| fake_dns(&c, host),
+        |_| panic!("no available edge route should be contacted"),
+    );
+    assert!(result.is_err());
 }
