@@ -256,7 +256,22 @@ pub(super) async fn load(db: &sqlx::PgPool, cfg: &V, id: &str) -> Result<V, Stri
             rows[endpoint] = V::Array(engine_control::clients_for_endpoint(db, endpoint).await?);
         }
     }
-    generate(cfg, id, &rows).map_err(|e| format!("Error: {e}"))
+    let doc = generate(cfg, id, &rows).map_err(|e| format!("Error: {e}"))?;
+    finalize(cfg, id, doc)
+}
+// Every consumer of a relay config (download and deploy) gets the reviewed pins.
+fn finalize(cfg: &V, id: &str, doc: V) -> Result<V, String> {
+    if !matches!(
+        id,
+        "ru" | "ru-smart" | "ru-full" | "ru-combined" | "regional-relays"
+    ) {
+        return Ok(doc);
+    }
+    let server = merged(
+        &cfg["server_configs"],
+        if id == "ru" { "ru-smart" } else { id },
+    );
+    bez_panel_server::relay_policy::pin_exits(doc, &server["relay_exit_pins"])
 }
 fn error(message: String, deploy: bool) -> Response {
     let body = if deploy {
@@ -309,21 +324,6 @@ async fn deploy(State(store): State<Store>, Query(q): Query<HashMap<String, Stri
     let doc = match load(&store.db, &cfg, id).await {
         Ok(v) => v,
         Err(e) => return error(e, true),
-    };
-    let doc = if matches!(
-        id,
-        "ru" | "ru-smart" | "ru-full" | "ru-combined" | "regional-relays"
-    ) {
-        let config = merged(
-            &cfg["server_configs"],
-            if id == "ru" { "ru-smart" } else { id },
-        );
-        match bez_panel_server::relay_policy::pin_exits(doc, &config["relay_exit_pins"]) {
-            Ok(doc) => doc,
-            Err(e) => return error(e, true),
-        }
-    } else {
-        doc
     };
     let data = serde_json::to_string_pretty(&doc).unwrap();
     if let Err(e) = engine_control::update_xray_config(&target, &data).await {

@@ -170,6 +170,14 @@ pub fn pin_exits(config: V, pins: &V) -> Result<V, String> {
     Ok(candidate)
 }
 
+// A separate XHTTP download block dials its own address, which no pin covers.
+fn has_download_settings(stream: &V) -> bool {
+    ["xhttpSettings", "splithttpSettings"].iter().any(|key| {
+        let settings = &stream[*key];
+        !settings["downloadSettings"].is_null() || !settings["extra"]["downloadSettings"].is_null()
+    })
+}
+
 // The HAOS lane is TCP transport recovery for a finite set of VPS endpoints,
 // not a general browsing proxy. Keep the existing inbound identity and port.
 pub fn lane(legacy: &V, exit: &V, targets: &V, pins: &V) -> Result<V, String> {
@@ -187,6 +195,7 @@ pub fn lane(legacy: &V, exit: &V, targets: &V, pins: &V) -> Result<V, String> {
         )
         || !exit["streamSettings"]["sockopt"]["dialerProxy"].is_null()
         || !exit["proxySettings"].is_null()
+        || has_download_settings(&exit["streamSettings"])
     {
         return Err(
             "lane requires VLESS ingress and an independent authenticated VLESS exit".into(),
@@ -308,5 +317,27 @@ mod tests {
             "192.0.2.2"
         );
         assert!(pin_exits(pinned, &json!({"exit":"192.0.2.3"})).is_err());
+    }
+
+    #[test]
+    fn lane_refuses_a_second_download_address() {
+        for (key, nested) in [
+            ("xhttpSettings", false),
+            ("xhttpSettings", true),
+            ("splithttpSettings", false),
+            ("splithttpSettings", true),
+        ] {
+            let download = json!({"downloadSettings":{"address":"192.0.2.9","port":443}});
+            let mut stream = json!({"security":"tls"});
+            stream[key] = if nested {
+                json!({"extra":download})
+            } else {
+                download
+            };
+            assert!(has_download_settings(&stream));
+        }
+        assert!(!has_download_settings(
+            &json!({"security":"tls","xhttpSettings":{"path":"/x"}})
+        ));
     }
 }
