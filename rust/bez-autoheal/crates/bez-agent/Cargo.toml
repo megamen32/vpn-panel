@@ -21,6 +21,9 @@ path = "src/bin/bez-native-xray.rs"
 name = "bezvpn-dns"
 path = "src/bin/bez-native-dns.rs"
 
+[target.'cfg(unix)'.dependencies]
+socket2 = "0.5"
+
 [dependencies]
 url.workspace = true
 libc = "0.2"

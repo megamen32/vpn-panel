@@ -854,6 +854,8 @@ extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 #[cfg(any(target_os = "macos", all(test, unix)))]
+pub(crate) use macos_runtime::ProcessInTransition;
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub(crate) fn desktop_service_process(output: &str) -> Result<Option<Value>> {
     macos_runtime::desktop_service_process(output)
 }
