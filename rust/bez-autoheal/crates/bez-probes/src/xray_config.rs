@@ -23,6 +23,38 @@ pub fn read_probe_map(path: &Path) -> Result<BTreeMap<CandidateId, SocketAddr>, 
     probe_map(&config)
 }
 
+// Xray v26.6.1 applies the first matching rule. A network-only TCP rule
+// without an inbound restriction certainly matches a TCP canary, independent
+// of its destination. Do not treat other scoped rules (e.g. private IPs)
+// as a proven catch-all.
+fn shadows_tcp_canary(rule: &Value, candidate: &str) -> bool {
+    let Some(keys) = rule.as_object() else {
+        return false;
+    };
+    if keys.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "ruleTag" | "type" | "network" | "outboundTag" | "balancerTag"
+        )
+    }) || rule["type"] != "field"
+        || rule["outboundTag"].as_str() == Some(candidate)
+    {
+        return false;
+    }
+    let network = &rule["network"];
+    network.as_str().is_some_and(|value| {
+        value
+            .split(',')
+            .any(|name| name.eq_ignore_ascii_case("tcp"))
+    }) || network.as_array().is_some_and(|values| {
+        values.iter().any(|value| {
+            value
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("tcp"))
+        })
+    })
+}
+
 pub fn probe_map(config: &Value) -> Result<BTreeMap<CandidateId, SocketAddr>, ProbeError> {
     let inbounds = config["inbounds"].as_array().ok_or_else(invalid)?;
     let outbounds = config["outbounds"].as_array().ok_or_else(invalid)?;
@@ -64,7 +96,8 @@ pub fn probe_map(config: &Value) -> Result<BTreeMap<CandidateId, SocketAddr>, Pr
         }
         let matching_rules = rules
             .iter()
-            .filter(|rule| {
+            .enumerate()
+            .filter(|(_, rule)| {
                 rule["inboundTag"]
                     .as_array()
                     .is_some_and(|tags| tags.iter().any(|value| value.as_str() == Some(tag)))
@@ -73,7 +106,13 @@ pub fn probe_map(config: &Value) -> Result<BTreeMap<CandidateId, SocketAddr>, Pr
         if matching_rules.len() != 1 {
             return Err(invalid());
         }
-        let rule = matching_rules[0];
+        let (rule_index, rule) = matching_rules[0];
+        if rules[..rule_index]
+            .iter()
+            .any(|earlier| shadows_tcp_canary(earlier, candidate))
+        {
+            return Err(invalid());
+        }
         let keys = rule.as_object().ok_or_else(invalid)?;
         if rule["outboundTag"].as_str() != Some(candidate)
             || rule["type"].as_str() != Some("field")
@@ -160,6 +199,40 @@ mod tests {
         assert_eq!(map.len(), 2);
         assert_eq!(map["de-grpc"], "127.0.0.1:49161".parse().unwrap());
         assert_eq!(map["us-hysteria2"], "127.0.0.1:49162".parse().unwrap());
+    }
+
+    #[test]
+    fn earlier_unscoped_tcp_route_cannot_shadow_the_canary() {
+        let baseline = probe_map(&config()).unwrap();
+        for network in [json!("tcp"), json!("tcp,udp"), json!(["udp", "TCP"])] {
+            let rule = json!({"type":"field","network":network,"outboundTag":"us-hysteria2"});
+            let mut shadowed = config();
+            shadowed["routing"]["rules"]
+                .as_array_mut()
+                .unwrap()
+                .insert(0, rule.clone());
+            assert!(
+                probe_map(&shadowed).is_err(),
+                "earlier TCP route changes the actual first match"
+            );
+            let mut later = config();
+            later["routing"]["rules"].as_array_mut().unwrap().push(rule);
+            assert_eq!(probe_map(&later).unwrap(), baseline);
+        }
+        // These rules cannot match the ordinary TCP canary, or are not a
+        // proven catch-all: preserve the generated private-network rule.
+        for rule in [
+            json!({"type":"field","network":"udp","outboundTag":"us-hysteria2"}),
+            json!({"type":"field","network":"tcp","inboundTag":["socks-in"],"outboundTag":"us-hysteria2"}),
+            json!({"type":"field","ip":["10.0.0.0/8"],"outboundTag":"direct"}),
+        ] {
+            let mut ordinary = config();
+            ordinary["routing"]["rules"]
+                .as_array_mut()
+                .unwrap()
+                .insert(0, rule);
+            assert_eq!(probe_map(&ordinary).unwrap(), baseline);
+        }
     }
 
     #[test]
