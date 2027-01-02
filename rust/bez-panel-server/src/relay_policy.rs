@@ -22,14 +22,86 @@ pub fn relay_outbounds(exits: Vec<V>) -> Result<Vec<V>, String> {
     )
 }
 
+fn literal_pin(value: &V) -> Result<std::net::IpAddr, String> {
+    use std::net::IpAddr;
+    let pin: IpAddr = value
+        .as_str()
+        .and_then(|ip| ip.parse().ok())
+        .ok_or("missing literal relay exit pin")?;
+    if pin.is_loopback()
+        || pin.is_unspecified()
+        || pin.is_multicast()
+        || matches!(pin, IpAddr::V4(v4) if v4.is_private() || v4.is_link_local()
+            || v4.is_broadcast() || v4.octets()[0] == 0)
+        || matches!(pin, IpAddr::V6(v6) if v6.segments()[0] & 0xe000 != 0x2000)
+    {
+        return Err("relay exit pin cannot be local, unspecified, or multicast".into());
+    }
+    Ok(pin)
+}
+
+pub fn validate_pin_map(pins: &V) -> Result<&serde_json::Map<String, V>, String> {
+    let pins = pins
+        .as_object()
+        .filter(|map| !map.is_empty())
+        .ok_or("stage relay_exit_pins as a nonempty object in protected server_configs before deploying")?;
+    for (tag, address) in pins {
+        if tag.is_empty() || tag == "block" {
+            return Err("invalid relay exit tag".into());
+        }
+        literal_pin(address)?;
+    }
+    Ok(pins)
+}
+
+// Prepare a new protected secure config; the actual writer must still validate
+// the map against the exact generated outbounds before persisting this copy.
+pub fn stage_relay_pins(raw: &V, role: &str, pins: &V) -> Result<V, String> {
+    let role = match role {
+        "ru" => "ru-smart",
+        "ru-smart" | "ru-full" | "ru-combined" | "regional-relays" => role,
+        _ => return Err("unknown relay server".into()),
+    };
+    validate_pin_map(pins)?;
+    let mut candidate = raw.clone();
+    let servers = candidate
+        .get_mut("server_configs")
+        .and_then(V::as_object_mut)
+        .ok_or("invalid server configs")?;
+    let server = servers
+        .entry(role.to_owned())
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("invalid relay server config")?;
+    server.insert("relay_exit_pins".into(), pins.clone());
+    Ok(candidate)
+}
+
+fn preserve_tls_identity(outbound: &mut V, original: &str) -> Result<(), String> {
+    if outbound["streamSettings"]["security"] != "tls" {
+        return Ok(());
+    }
+    let settings = &mut outbound["streamSettings"]["tlsSettings"];
+    if settings.is_null() {
+        *settings = json!({});
+    }
+    let settings = settings.as_object_mut().ok_or("invalid TLS settings")?;
+    match settings.get("serverName") {
+        Some(V::String(name)) if !name.is_empty() => (),
+        None | Some(V::Null) | Some(V::String(_)) => {
+            settings.insert("serverName".into(), json!(original));
+        }
+        _ => return Err("invalid TLS server name".into()),
+    }
+    Ok(())
+}
+
 // Pin every transport socket by outbound tag, without changing SNI/Host.
 // Only existing runner-generated shapes are supported; unverified local
 // helpers are deliberately not accepted as egress.
 pub fn pin_exits(config: V, pins: &V) -> Result<V, String> {
     use std::net::IpAddr;
-    let pins = pins
-        .as_object()
-        .ok_or("stage relay_exit_pins as an object in protected server_configs before deploying")?;
+    let pins = validate_pin_map(pins)?;
     if config["inbounds"]
         .as_array()
         .into_iter()
@@ -63,20 +135,7 @@ pub fn pin_exits(config: V, pins: &V) -> Result<V, String> {
     let mut candidate = config.clone();
     for (index, outbound) in outbounds.iter().enumerate().skip(1) {
         let tag = outbound["tag"].as_str().ok_or("missing outbound tag")?;
-        let pin: IpAddr = pins
-            .get(tag)
-            .and_then(V::as_str)
-            .and_then(|ip| ip.parse().ok())
-            .ok_or("missing literal relay exit pin")?;
-        if pin.is_loopback()
-            || pin.is_unspecified()
-            || pin.is_multicast()
-            || matches!(pin, IpAddr::V4(v4) if v4.is_private() || v4.is_link_local()
-                || v4.is_broadcast() || v4.octets()[0] == 0)
-            || matches!(pin, IpAddr::V6(v6) if v6.segments()[0] & 0xe000 != 0x2000)
-        {
-            return Err("relay exit pin cannot be local, unspecified, or multicast".into());
-        }
+        let pin = literal_pin(pins.get(tag).ok_or("missing literal relay exit pin")?)?;
         let pointer = match outbound["protocol"].as_str() {
             Some("vless") if outbound["settings"]["vnext"].as_array().map(Vec::len) == Some(1) => {
                 "/settings/vnext/0/address"
@@ -95,17 +154,17 @@ pub fn pin_exits(config: V, pins: &V) -> Result<V, String> {
                 return Err("relay transport must dial a reviewed exit, not a local helper".into())
             }
         };
-        let address = candidate["outbounds"][index]
-            .pointer_mut(pointer)
+        let original = outbound
+            .pointer(pointer)
+            .and_then(V::as_str)
+            .filter(|address| !address.is_empty())
             .ok_or("relay transport is missing its address")?;
-        if address
-            .as_str()
-            .and_then(|s| s.parse::<IpAddr>().ok())
-            .is_some_and(|ip| ip != pin)
-        {
+        if original.parse::<IpAddr>().is_ok_and(|ip| ip != pin) {
             return Err("relay exit pin conflicts with the configured literal address".into());
         }
-        *address = json!(pin);
+        let outbound = &mut candidate["outbounds"][index];
+        preserve_tls_identity(outbound, original)?;
+        *outbound.pointer_mut(pointer).ok_or("relay transport is missing its address")? = json!(pin);
     }
     Ok(candidate)
 }
