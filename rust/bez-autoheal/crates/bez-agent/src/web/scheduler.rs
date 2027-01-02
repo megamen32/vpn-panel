@@ -393,12 +393,68 @@ async fn discovery_loop() {
     }
 }
 
+/// Decide whether the fast restore is still pending, independent of long
+/// diagnostics. A stopped engine keeps the pending generation for readiness.
+fn restart_restore_pending(
+    pending: Option<Instant>,
+    restarted: bool,
+    automatic: bool,
+    now: Instant,
+) -> Option<Instant> {
+    if !automatic {
+        None
+    } else if restarted {
+        Some(now)
+    } else {
+        pending
+    }
+}
+
 async fn failover_loop() {
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut state = crate::native_cli::FailoverState::default();
+    let mut seen_engine: Option<String> = None;
+    let mut restore_pending: Option<Instant> = None;
     loop {
         ticker.tick().await;
+        if !stop_latched() && settings()["enabled"] == true {
+            if let Ok(root) = crate::native_cli::state_dir() {
+                let (engine, restarted) = observe_generation(
+                    seen_engine.as_deref(),
+                    crate::native_cli::engine_generation(&root),
+                );
+                seen_engine = engine;
+                let desktop =
+                    bez_platform::adapters::macos_live::DesktopSnapshot::read(&root).ok();
+                // No readback while the engine comes up is not a manual pin.
+                let automatic = desktop.as_ref().is_none_or(|value| {
+                    value.selected_endpoint.is_empty()
+                        || restart_recoverable(&value.selected_endpoint)
+                });
+                restore_pending = restart_restore_pending(
+                    restore_pending,
+                    restarted,
+                    automatic,
+                    Instant::now(),
+                );
+                if let Some(since) = restore_pending.filter(|_| {
+                    desktop.as_ref().is_some_and(|value| {
+                        value.socks_listening && restart_recoverable(&value.selected_endpoint)
+                    })
+                }) {
+                    let result = tokio::task::spawn_blocking(move || {
+                        crate::native_cli::restore_after_engine_restart(&root)
+                    })
+                    .await;
+                    if matches!(result, Ok(Ok(true))) || since.elapsed() >= Duration::from_secs(30) {
+                        restore_pending = None;
+                    } else {
+                        continue; // try again on the next tick before ordinary failover
+                    }
+                }
+            }
+        }
         state = tokio::task::spawn_blocking(move || crate::native_cli::failover_tick(state))
             .await
             .unwrap_or_default();
@@ -708,6 +764,18 @@ mod round_tests {
         assert_eq!(gap, (a.clone(), false));
         assert_eq!(observe_generation(gap.0.as_deref(), b.clone()), (b, true));
         assert_eq!(observe_generation(None, None), (None, false));
+    }
+    #[test]
+    fn restart_restore_waits_for_the_same_generation_and_never_keeps_a_manual_pin() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(5);
+        let first = restart_restore_pending(None, true, true, now);
+        assert_eq!(first, Some(now));
+        assert_eq!(restart_restore_pending(first, false, true, later), first);
+        assert_eq!(restart_restore_pending(first, true, true, later), Some(later));
+        assert_eq!(restart_restore_pending(first, false, false, later), None);
+        assert_eq!(restart_restore_pending(None, true, false, later), None);
+        assert_eq!(restart_restore_pending(None, false, true, later), None);
     }
 }
 

@@ -2,7 +2,7 @@
 //! round of checks takes about a minute. Prefer the server that worked here
 //! last time, or a DE/FI exit on a cold Smart DNS start, within the startup
 //! budget. The ordinary rounds handle groups not owned by fast failover.
-use super::engine::{apply, context, observe};
+use super::engine::{apply, context, observe, Context};
 use super::failover::owns;
 use super::live::last_good;
 use super::probing::{refresh_service_admission, witness};
@@ -48,7 +48,11 @@ fn first(
     let found = Arc::new(AtomicBool::new(false));
     let mut preferred_left = 0;
     for (server, pause) in order {
-        let preferred = prefer_region && preferred_initial_route(&server);
+        let preferred = if prefer_region {
+            preferred_initial_route(&server)
+        } else {
+            pause.is_zero()
+        };
         preferred_left += usize::from(preferred);
         let (sender, answers, found) = (sender.clone(), answers.clone(), found.clone());
         std::thread::spawn(move || {
@@ -107,22 +111,116 @@ pub(in crate::native_cli) fn choices(root: &Path) -> Result<Choices> {
         })
         .collect())
 }
+/// Run independent remembered-route checks together: one slow group must not
+/// hold the readiness of any other group, especially a guarded service.
+fn ready<T: Send + 'static>(
+    candidates: Vec<T>,
+    check: impl Fn(&T) -> bool + Send + Sync + 'static,
+) -> mpsc::Receiver<T> {
+    let (sender, receiver) = mpsc::channel();
+    let check = Arc::new(check);
+    for candidate in candidates {
+        let (sender, check) = (sender.clone(), check.clone());
+        std::thread::spawn(move || {
+            if check(&candidate) {
+                let _ = sender.send(candidate);
+            }
+        });
+    }
+    receiver
+}
+
+/// A spontaneous restart restores only independently rechecked receipts.
+/// The normal rounds discover new candidates, including guarded services.
+pub(in crate::native_cli) fn restore(root: &Path) -> Result<()> {
+    const RESTORE_BUDGET: Duration = Duration::from_secs(45);
+    let started = Instant::now();
+    let ctx = Arc::new(context(root, false)?);
+    let executor = Arc::new(SocksProbeExecutor::new(ctx.nodes.clone())?);
+    let candidates: Vec<_> = ctx
+        .groups
+        .keys()
+        .filter(|group| !ctx.picked.contains_key(*group))
+        .filter_map(|group| {
+            Some((
+                group.clone(),
+                last_good(root, &ctx, group)?,
+                group_policy(&ctx.policy, group, &ctx.identity.endpoint).ok()?,
+            ))
+        })
+        .collect();
+    let (asked, home) = (ctx.clone(), root.to_owned());
+    let ready = ready(candidates, move |(_, server, policy)| {
+        check_candidate(&home, &asked, &executor, policy, server)
+    });
+    while let Some(left) = RESTORE_BUDGET.checked_sub(started.elapsed()) {
+        if left < TELLING {
+            break;
+        }
+        let Ok((group, server, _)) = ready.recv_timeout(left - TELLING) else {
+            break;
+        };
+        apply_if_current(root, &ctx, false, &group, &server)?;
+    }
+    Ok(())
+}
+
+fn check_candidate(
+    root: &Path,
+    ctx: &Context,
+    executor: &SocksProbeExecutor,
+    policy: &GroupPolicy,
+    server: &str,
+) -> bool {
+    refresh_service_admission(root, ctx, policy, server).unwrap_or(false)
+        && witness(executor, server, policy)
+}
+
+fn apply_if_current(
+    root: &Path,
+    ctx: &Context,
+    manual: bool,
+    group: &str,
+    server: &str,
+) -> Result<bool> {
+    // A changed engine, network, policy or pin cannot inherit a previous probe.
+    if context(root, manual)?.identity != ctx.identity
+        || !observe(root, group).is_ok_and(|value| value.override_tag.is_none())
+    {
+        return Ok(false);
+    }
+    apply(root, ctx, group, Some(server))?;
+    Ok(true)
+}
+
 pub(in crate::native_cli) fn pick(root: &Path, before: &Choices) -> Result<()> {
     let started = Instant::now();
     let ctx = Arc::new(context(root, true)?);
     let executor = Arc::new(SocksProbeExecutor::new(ctx.nodes.clone())?);
     let mut winners = Vec::new();
-    for (group, members) in &ctx.groups {
+    let mut groups: Vec<_> = ctx
+        .groups
+        .iter()
+        .filter_map(|(group, members)| {
+            group_policy(&ctx.policy, group, &ctx.identity.endpoint)
+                .ok()
+                .map(|policy| (group, members, policy))
+        })
+        .collect();
+    // Guarded services must not wait behind slow unguarded candidates.
+    groups.sort_by_key(|(_, _, policy)| policy.egress_guard.is_none());
+    for (group, members, policy) in groups {
         if patience(started.elapsed()).is_none() {
             break;
         }
-        if ctx.picked.contains_key(group) || observe(root, group)?.override_tag.is_some() {
+        if ctx.picked.contains_key(group)
+            || !observe(root, group).is_ok_and(|value| value.override_tag.is_none())
+        {
             continue;
         }
         let Some(patience) = patience(started.elapsed()) else {
             break;
         };
-        let policy = group_policy(&ctx.policy, group, &ctx.identity.endpoint)?;
         let open = policy.country.is_none() && policy.egress_guard.is_none();
         let previous = last_good(root, &ctx, group)
             .into_iter()
@@ -130,20 +228,24 @@ pub(in crate::native_cli) fn pick(root: &Path, before: &Choices) -> Result<()> {
             .collect::<Vec<_>>();
         let prefer_region =
             owns(&ctx, group, &policy) && !previous.iter().any(|tag| members.contains(tag));
-        let known = previous
-            .into_iter()
-            .chain(open.then(|| winners.clone()).into_iter().flatten())
-            .collect::<Vec<_>>();
+        let known = if previous.iter().any(|tag| members.contains(tag)) {
+            previous
+        } else {
+            previous
+                .into_iter()
+                .chain(open.then(|| winners.clone()).into_iter().flatten())
+                .collect::<Vec<_>>()
+        };
         let (executor, asked, home) = (executor.clone(), ctx.clone(), root.to_owned());
         // The exit may have changed since the last full round, and a guarded
         // service must not hear from an address that is not admitted.
         let ask = move |server: &str| {
-            refresh_service_admission(&home, &asked, &policy, server).unwrap_or(false)
-                && witness(&executor, server, &policy)
+            check_candidate(&home, &asked, &executor, &policy, server)
         };
         if let Some(server) = first(order(members, &known, open), patience, prefer_region, ask) {
-            apply(root, &ctx, group, Some(&server))?;
-            winners.push(server);
+            if apply_if_current(root, &ctx, true, group, &server)? {
+                winners.push(server);
+            }
         }
     }
     Ok(())
@@ -229,8 +331,14 @@ mod tests {
             }
             true
         };
-        assert_eq!(first(order(&members, &known, true), PATIENCE, false, answer).as_deref(), Some("old"));
-        assert_eq!(first(order(&members, &known, true), PATIENCE, false, |s| s == "new").as_deref(), Some("new"));
+        assert_eq!(
+            first(order(&members, &known, true), PATIENCE, false, answer).as_deref(),
+            Some("old")
+        );
+        assert_eq!(
+            first(order(&members, &known, true), PATIENCE, false, |s| s == "new").as_deref(),
+            Some("new")
+        );
     }
 
     #[test]
@@ -246,8 +354,34 @@ mod tests {
             let known = if valid_receipt { &remembered[..] } else { &[][..] };
             let candidates = order(&members, known, false);
             // Fake independent admission/witness result: no user traffic.
-            assert_eq!(first(candidates, PATIENCE, false, move |_| verified_exit).as_deref(), expected);
+            assert_eq!(
+                first(candidates, PATIENCE, false, move |_| verified_exit).as_deref(),
+                expected
+            );
         }
     }
-
+    #[test]
+    fn one_unready_group_does_not_delay_ready_guarded_or_ordinary_groups() {
+        let (release, wait) = mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let ready = ready(
+            vec!["silent", "guarded", "ordinary", "unknown-exit"],
+            move |group| {
+                if *group == "silent" {
+                    let _ = wait.lock().unwrap().recv();
+                    false
+                } else {
+                    *group != "unknown-exit"
+                }
+            },
+        );
+        let mut first = vec![
+            ready.recv_timeout(Duration::from_secs(1)).unwrap(),
+            ready.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ];
+        first.sort_unstable();
+        assert_eq!(first, ["guarded", "ordinary"]);
+        release.send(()).unwrap();
+        assert!(ready.recv_timeout(Duration::from_secs(1)).is_err());
+    }
 }
