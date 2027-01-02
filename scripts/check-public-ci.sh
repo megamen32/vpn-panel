@@ -12,5 +12,5 @@ rustup toolchain install 1.82.0 --profile minimal
 cargo build --locked --manifest-path rust/bez-autoheal/Cargo.toml -p bez-plan
 export BEZ_PLAN_TEST_BIN="$CARGO_TARGET_DIR/debug/bez-plan"
 npm ci
-npm test
+npm run test:serial
 npm run build

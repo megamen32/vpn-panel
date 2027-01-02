@@ -56,9 +56,13 @@ test("heavy same-repo PR jobs are skipped while fork and off-mode routes retain 
   assert.equal(native.jobs["sign-in"].needs, "native");
   assert.equal(workflow("ci.yml").jobs.node.name, "Node 22 tests and build");
   const script = readFileSync(new URL("../scripts/check-public-ci.sh", import.meta.url), "utf8");
-  for (const required of ["npm ci", "npm test", "npm run build", "rustup toolchain install 1.82.0", "cargo build --locked --manifest-path rust/bez-autoheal/Cargo.toml -p bez-plan", "ripgrep", "BEZ_PWSH", "BEZ_PLAN_TEST_BIN"]) {
+  for (const required of ["npm ci", "npm run test:serial", "npm run build", "rustup toolchain install 1.82.0", "cargo build --locked --manifest-path rust/bez-autoheal/Cargo.toml -p bez-plan", "ripgrep", "BEZ_PWSH", "BEZ_PLAN_TEST_BIN"]) {
     assert.ok(script.includes(required), required);
   }
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.match(script, /^npm run test:serial$/m);
+  assert.equal(scripts["test:serial"], "tsx --test --test-concurrency=1 tests/*.test.ts");
+  assert.equal(scripts["test:serial"], scripts.test.replace("--test-concurrency=4", "--test-concurrency=1"));
 });
 
 test("public safety and expiry still check every PR, and the integration checks its actual main-based delta", () => {
