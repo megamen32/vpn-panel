@@ -219,4 +219,35 @@ mod tests {
         assert_eq!(patience(ALTOGETHER - TELLING), None);
         assert_eq!(patience(ALTOGETHER * 2), None);
     }
+    #[test]
+    fn restart_prefers_a_working_remembered_route_to_an_earlier_new_answer() {
+        let members = ["old", "new", SYSTEM].map(str::to_owned);
+        let known = ["old".to_owned()];
+        let answer = |server: &str| {
+            if server == "old" {
+                std::thread::sleep(HEAD_START + Duration::from_millis(100));
+            }
+            true
+        };
+        assert_eq!(first(order(&members, &known, true), PATIENCE, false, answer).as_deref(), Some("old"));
+        assert_eq!(first(order(&members, &known, true), PATIENCE, false, |s| s == "new").as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn restart_of_a_guarded_group_only_restores_a_freshly_verified_known_route() {
+        let members = ["known", "unknown", SYSTEM].map(str::to_owned);
+        let remembered = ["known".to_owned()];
+        for (valid_receipt, verified_exit, expected) in [
+            (true, true, Some("known")),
+            (true, false, None),
+            (false, true, None),
+            (false, false, None),
+        ] {
+            let known = if valid_receipt { &remembered[..] } else { &[][..] };
+            let candidates = order(&members, known, false);
+            // Fake independent admission/witness result: no user traffic.
+            assert_eq!(first(candidates, PATIENCE, false, move |_| verified_exit).as_deref(), expected);
+        }
+    }
+
 }
