@@ -425,19 +425,14 @@ async fn failover_loop() {
                     crate::native_cli::engine_generation(&root),
                 );
                 seen_engine = engine;
-                let desktop =
-                    bez_platform::adapters::macos_live::DesktopSnapshot::read(&root).ok();
+                let desktop = bez_platform::adapters::macos_live::DesktopSnapshot::read(&root).ok();
                 // No readback while the engine comes up is not a manual pin.
                 let automatic = desktop.as_ref().is_none_or(|value| {
                     value.selected_endpoint.is_empty()
                         || restart_recoverable(&value.selected_endpoint)
                 });
-                restore_pending = restart_restore_pending(
-                    restore_pending,
-                    restarted,
-                    automatic,
-                    Instant::now(),
-                );
+                restore_pending =
+                    restart_restore_pending(restore_pending, restarted, automatic, Instant::now());
                 if let Some(since) = restore_pending.filter(|_| {
                     desktop.as_ref().is_some_and(|value| {
                         value.socks_listening && restart_recoverable(&value.selected_endpoint)
@@ -447,7 +442,8 @@ async fn failover_loop() {
                         crate::native_cli::restore_after_engine_restart(&root)
                     })
                     .await;
-                    if matches!(result, Ok(Ok(true))) || since.elapsed() >= Duration::from_secs(30) {
+                    if matches!(result, Ok(Ok(true))) || since.elapsed() >= Duration::from_secs(30)
+                    {
                         restore_pending = None;
                     } else {
                         continue; // try again on the next tick before ordinary failover
@@ -772,7 +768,10 @@ mod round_tests {
         let first = restart_restore_pending(None, true, true, now);
         assert_eq!(first, Some(now));
         assert_eq!(restart_restore_pending(first, false, true, later), first);
-        assert_eq!(restart_restore_pending(first, true, true, later), Some(later));
+        assert_eq!(
+            restart_restore_pending(first, true, true, later),
+            Some(later)
+        );
         assert_eq!(restart_restore_pending(first, false, false, later), None);
         assert_eq!(restart_restore_pending(None, true, false, later), None);
         assert_eq!(restart_restore_pending(None, false, true, later), None);

@@ -239,9 +239,7 @@ pub(in crate::native_cli) fn pick(root: &Path, before: &Choices) -> Result<()> {
         let (executor, asked, home) = (executor.clone(), ctx.clone(), root.to_owned());
         // The exit may have changed since the last full round, and a guarded
         // service must not hear from an address that is not admitted.
-        let ask = move |server: &str| {
-            check_candidate(&home, &asked, &executor, &policy, server)
-        };
+        let ask = move |server: &str| check_candidate(&home, &asked, &executor, &policy, server);
         if let Some(server) = first(order(members, &known, open), patience, prefer_region, ask) {
             if apply_if_current(root, &ctx, true, group, &server)? {
                 winners.push(server);
@@ -336,7 +334,9 @@ mod tests {
             Some("old")
         );
         assert_eq!(
-            first(order(&members, &known, true), PATIENCE, false, |s| s == "new").as_deref(),
+            first(order(&members, &known, true), PATIENCE, false, |s| s
+                == "new")
+            .as_deref(),
             Some("new")
         );
     }
@@ -351,7 +351,11 @@ mod tests {
             (false, true, None),
             (false, false, None),
         ] {
-            let known = if valid_receipt { &remembered[..] } else { &[][..] };
+            let known = if valid_receipt {
+                &remembered[..]
+            } else {
+                &[][..]
+            };
             let candidates = order(&members, known, false);
             // Fake independent admission/witness result: no user traffic.
             assert_eq!(
