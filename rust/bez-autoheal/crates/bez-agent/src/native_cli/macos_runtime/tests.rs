@@ -294,22 +294,6 @@ fn mac_runtime_stale_pid_reuse_does_not_wait_for_an_unrelated_generation() {
     ));
 }
 #[test]
-fn mac_runtime_native_lock_contention_is_a_nonblocking_deferral() {
-    let root = std::env::temp_dir().join(format!(
-        "bez-mac-lock-{}-{}",
-        std::process::id(),
-        secure_token().unwrap()
-    ));
-    fs::create_dir(&root).unwrap();
-    let first = RuntimeLock::acquire(&root).unwrap();
-    let start = Instant::now();
-    assert!(RuntimeLock::try_acquire(&root).unwrap().is_none());
-    assert!(start.elapsed() < Duration::from_secs(1));
-    drop(first);
-    drop(RuntimeLock::try_acquire(&root).unwrap().unwrap());
-    fs::remove_dir_all(root).unwrap();
-}
-#[test]
 fn mac_runtime_failed_start_restores_the_exact_previous_owned_job() {
     let (root, store, _, new) = paths();
     let mut before = job("run");

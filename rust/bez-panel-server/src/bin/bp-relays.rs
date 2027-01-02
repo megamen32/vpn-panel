@@ -247,11 +247,14 @@ mod ops {
         Ok(p.into())
     }
     fn validate(cfg: &V) -> Res<()> {
-        if !cfg["server_configs"]
+        let servers = cfg["server_configs"]
             .as_object()
-            .is_some_and(|m| m.values().all(V::is_object))
-        {
-            return Err("invalid server configs".into());
+            .filter(|map| map.values().all(V::is_object))
+            .ok_or("invalid server configs")?;
+        for server in servers.values() {
+            if let Some(pins) = server.get("relay_exit_pins") {
+                bez_panel_server::relay_policy::validate_pin_map(pins)?;
+            }
         }
         for n in cfg["nodes"].as_array().ok_or("missing nodes")? {
             field(n, "id")?;
@@ -419,13 +422,7 @@ mod ops {
         report["backupPath"] = json!(backup.to_string_lossy());
         Ok(report)
     }
-    async fn write(cfg: &V, path: &Path, out: &Path, id: &str) -> Res<V> {
-        if out == path
-            || out.is_symlink()
-            || out.exists() && fs::canonicalize(path)? == fs::canonicalize(out)?
-        {
-            return Err("invalid output path".into());
-        }
+    async fn relay_defaults(cfg: &V) -> Res<V> {
         let mut cfg = cfg.clone();
         cfg["defaults"] = overlay(
             json!({"fingerprint":"firefox","flow":"xtls-rprx-vision","sni":"ya.ru","domain_strategy":"IPIfNonMatch"}),
@@ -439,14 +436,55 @@ mod ops {
                 cfg["defaults"][key] = value;
             }
         }
+        Ok(cfg)
+    }
+
+    fn pinned(cfg: &V, id: &str, plan: V) -> Res<V> {
+        let pin_id = if id == "ru" { "ru-smart" } else { id };
+        let merged = merged(&cfg["server_configs"], pin_id);
+        Ok(bez_panel_server::relay_policy::pin_exits(
+            plan,
+            &merged["relay_exit_pins"],
+        )?)
+    }
+
+    async fn preflight(cfg: &V, id: &str) -> Res<V> {
+        let cfg = relay_defaults(cfg).await?;
+        let plan = pinned(&cfg, id, render(&cfg, id, &json!({}))?)?;
+        Ok(
+            json!({"serverId":id,"approvedTransports":plan["outbounds"].as_array().unwrap().len()-1}),
+        )
+    }
+
+    async fn stage_relay_pins(cfg: &V, reviewed: &Path, output: &Path, id: &str) -> Res<V> {
+        let meta = fs::symlink_metadata(reviewed)?;
+        if !meta.is_file() || meta.mode() & 0o077 != 0 {
+            return Err("reviewed exit pins must be an owner-only regular file".into());
+        }
+        let pins = serde_json::from_slice(&fs::read(reviewed)?)?;
+        let candidate = bez_panel_server::relay_policy::stage_relay_pins(cfg, id, &pins)?;
+        validate(&candidate)?;
+        let report = preflight(&candidate, id).await?;
+        stage(output, &encode(&candidate)?, None)?.persist_noclobber(output)?;
+        Ok(report)
+    }
+
+    async fn write(cfg: &V, path: &Path, out: &Path, id: &str) -> Res<V> {
+        if out == path
+            || out.is_symlink()
+            || out.exists() && fs::canonicalize(path)? == fs::canonicalize(out)?
+        {
+            return Err("invalid output path".into());
+        }
+        let cfg = relay_defaults(cfg).await?;
         let mut rows = json!({});
-        let plan = render(&cfg, id, &rows)?;
+        let plan = pinned(&cfg, id, render(&cfg, id, &rows)?)?;
         let mut db = connect().await?;
         for ib in plan["inbounds"].as_array().unwrap() {
             let tag = field(ib, "tag")?;
             rows[tag]=V::Array(sqlx::query_scalar("select json_build_object('id',vc.xray_uuid::text,'email',a.login) from client_profiles cp join vpn_clients vc on vc.id=cp.client_id join accounts a on a.id=vc.account_id where cp.endpoint_id=$1 and vc.enabled and a.enabled order by a.login").bind(tag).fetch_all(&mut db).await?);
         }
-        let config = render(&cfg, id, &rows)?;
+        let config = pinned(&cfg, id, render(&cfg, id, &rows)?)?;
         let bytes = encode(&config)?;
         fs::create_dir_all(out.parent().ok_or("invalid output")?)?;
         let tmp = stage(out, &bytes, None)?;
@@ -470,6 +508,26 @@ mod ops {
     #[tokio::main(flavor = "current_thread")]
     pub async fn run() -> Res<()> {
         let args: Vec<_> = env::args().skip(1).collect();
+        if let [cmd, input, output] = args.as_slice() {
+            if cmd == "render:vps-lane" {
+                let input = Path::new(input);
+                let output = Path::new(output);
+                let meta = fs::symlink_metadata(input)?;
+                if !meta.is_file() || meta.mode() & 0o077 != 0 {
+                    return Err("lane inputs must be an owner-only regular file".into());
+                }
+                let bundle: V = serde_json::from_slice(&fs::read(input)?)?;
+                let candidate = bez_panel_server::relay_policy::lane(
+                    &bundle["inbound"],
+                    &bundle["exit"],
+                    &bundle["targets"],
+                    &bundle["pins"],
+                )?;
+                stage(output, &encode(&candidate)?, None)?.persist_noclobber(output)?;
+                println!("Staged lane config; no services changed");
+                return Ok(());
+            }
+        }
         let path = env::var_os("VPN_PANEL_SECURE_CONFIG")
             .unwrap_or_else(|| "/etc/vpn-panel/secure.json".into());
         let path = Path::new(&path);
@@ -481,9 +539,11 @@ mod ops {
         let cfg: V = serde_json::from_slice(&bytes)?;
         validate(&cfg)?;
         let report=match args.as_slice(){
+ [cmd,reviewed,output,id] if cmd=="stage:relay-exit-pins"=>stage_relay_pins(&cfg,Path::new(reviewed),Path::new(output),id).await?,
+ [cmd,rest @ ..] if cmd=="check:xray-relay-config"&&rest.len()<=1=>preflight(&cfg,rest.first().map(String::as_str).unwrap_or("regional-relays")).await?,
  [cmd,rest @ ..] if cmd=="write:xray-relay-config"&&rest.len()<=2=>write(&cfg,path,Path::new(rest.first().map(String::as_str).unwrap_or("/etc/vpn-panel/xray-relay/config.json")),rest.get(1).map(String::as_str).unwrap_or("ru-combined")).await?,
  [cmd,rest @ ..] if cmd=="migrate:regional-relays"&&(rest.is_empty()||rest==["--dry-run"])=>migrate(path,&cfg,&bytes,&meta,!rest.is_empty()).await?,
- _=>return Err("usage: bp-relays write:xray-relay-config [output [serverId]] | migrate:regional-relays [--dry-run]".into())};
+ _=>return Err("usage: bp-relays write:xray-relay-config [output [serverId]] | check:xray-relay-config [serverId] | stage:relay-exit-pins REVIEWED_MAP NEW_SECURE_FILE serverId | migrate:regional-relays [--dry-run] | render:vps-lane INPUT NEW_OUTPUT".into())};
         println!("{}", serde_json::to_string_pretty(&report)?);
         Ok(())
     }

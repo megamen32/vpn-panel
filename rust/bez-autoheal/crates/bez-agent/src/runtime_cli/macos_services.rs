@@ -54,6 +54,7 @@ enum Effect {
 trait Control {
     fn observe(&mut self, label: &'static str) -> Result<Snapshot>;
     fn check_stop(&mut self) -> Result<()>;
+    fn wait_web_port(&mut self) -> Result<()>;
     fn effect(
         &mut self,
         label: &'static str,
@@ -98,6 +99,9 @@ fn step(
     effect: Effect,
     forward: bool,
 ) -> Result<()> {
+    if matches!(effect, Effect::Start) && old_names::name_now(backup.label) == WEB_LABEL {
+        control.wait_web_port()?;
+    }
     same_owner(&control.observe(backup.label)?, &backup.owned)?;
     if forward {
         control.check_stop()?;
@@ -296,6 +300,48 @@ fn owned_arguments(label: &str, args: &[String], store: &Path) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         && matches!(platform, "macos-arm64" | "macos-x64")
 }
+// bootout removes the job before its old process necessarily releases the
+// socket. Match Tokio's Unix bind options, including the listen step, so
+// TIME_WAIT is not mistaken for a live owner and no connection is sent.
+fn wait_web_port(
+    address: std::net::SocketAddr,
+    mut retry: impl FnMut() -> bool,
+) -> std::io::Result<()> {
+    loop {
+        let result = (|| {
+            let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+            socket.set_reuse_address(true)?;
+            socket.bind(&address.into())?;
+            socket.listen(1)
+        })();
+        match result {
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && retry() => {}
+            other => return other,
+        }
+    }
+}
+
+fn retry_while_starting<T>(
+    mut observe: impl FnMut() -> Result<T>,
+    mut retry: impl FnMut() -> bool,
+) -> Result<T> {
+    loop {
+        match observe() {
+            Err(error) if error.is::<native_cli::ProcessInTransition>() && retry() => {}
+            other => return other,
+        }
+    }
+}
+
+fn retry_before(deadline: Instant) -> bool {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return false;
+    }
+    std::thread::sleep(remaining.min(Duration::from_millis(50)));
+    true
+}
+
 struct NativeControl {
     owner: u32,
     store: PathBuf,
@@ -307,12 +353,7 @@ impl NativeControl {
             store: runtime_root()?,
         })
     }
-}
-impl Control for NativeControl {
-    fn check_stop(&mut self) -> Result<()> {
-        stop_latch()
-    }
-    fn observe(&mut self, label: &'static str) -> Result<Snapshot> {
+    fn observe_once(&self, label: &'static str) -> Result<Snapshot> {
         let file = read_plist(&plist(label)?, self.owner)?;
         let target = format!("gui/{}/{label}", self.owner);
         let out = run_launch(&["print", &target], 4)?;
@@ -376,6 +417,21 @@ impl Control for NativeControl {
             disabled: native_cli::desktop_service_disabled(&flags.stdout, label)?,
             process,
         })
+    }
+}
+impl Control for NativeControl {
+    fn check_stop(&mut self) -> Result<()> {
+        stop_latch()
+    }
+    fn observe(&mut self, label: &'static str) -> Result<Snapshot> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        retry_while_starting(|| self.observe_once(label), || retry_before(deadline))
+    }
+    fn wait_web_port(&mut self) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let address = (std::net::Ipv4Addr::LOCALHOST, crate::web::DEFAULT_WEB_PORT).into();
+        wait_web_port(address, || retry_before(deadline))
+            .map_err(|error| format!("desktop API port {address} is not available: {error}").into())
     }
     fn effect(
         &mut self,
@@ -453,6 +509,7 @@ mod tests {
         events: Vec<(&'static str, String)>,
         effects: usize,
         observations: usize,
+        web_port_checks: usize,
         generation: u64,
         fail_at: Option<usize>,
         ambiguous_at: Option<usize>,
@@ -480,6 +537,7 @@ mod tests {
                 events: Vec::new(),
                 effects: 0,
                 observations: 0,
+                web_port_checks: 0,
                 generation: 1,
                 fail_at: None,
                 ambiguous_at: None,
@@ -550,6 +608,10 @@ mod tests {
                 process: job.process.clone(),
             })
         }
+        fn wait_web_port(&mut self) -> Result<()> {
+            self.web_port_checks += 1;
+            Ok(())
+        }
         fn effect(
             &mut self,
             label: &'static str,
@@ -597,6 +659,41 @@ mod tests {
             }
             self.observe(label)
         }
+    }
+
+    #[test]
+    fn web_handoff_waits_for_the_previous_listener_to_release_the_port() {
+        let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = old.local_addr().unwrap();
+        assert_eq!(
+            wait_web_port(address, || false).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        let mut old = Some(old);
+        wait_web_port(address, || old.take().is_some()).unwrap();
+        assert!(
+            old.is_none(),
+            "must not start while the old listener is open"
+        );
+    }
+
+    #[test]
+    fn gui_observation_retries_transitional_pid_but_not_ambiguous_readback() {
+        let starting = "state = spawn scheduled\npid = 42\n";
+        let mut prints = [starting, "state = not running\n"].into_iter();
+        assert!(retry_while_starting(
+            || native_cli::desktop_service_process(prints.next().unwrap()),
+            || true
+        )
+        .unwrap()
+        .is_none());
+        assert!(prints.next().is_none());
+
+        assert!(retry_while_starting(
+            || native_cli::desktop_service_process("state = running\npid = 0\n"),
+            || panic!("malformed readback is not a transition")
+        )
+        .is_err());
     }
 
     #[test]
@@ -692,6 +789,9 @@ mod tests {
         assert_eq!(fs::read(fixture.path(old[0])).unwrap(), b"old web");
         assert_eq!(fs::read(fixture.path(old[1])).unwrap(), b"old tray");
         assert!(fixture.jobs[old[0]].loaded && !fixture.jobs[old[1]].loaded);
+        // Both directions gate web bootstrap on port availability; neither
+        // tray bootstrap waits on the desktop API.
+        assert_eq!(fixture.web_port_checks, 2);
         // The new page lets the port go before the old one starts.
         let events = fixture
             .events

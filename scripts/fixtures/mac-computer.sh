@@ -23,7 +23,12 @@ set -o errtrace
 trap 'fail "line $LINENO: $BASH_COMMAND"' ERR
 soon() { local end=$((SECONDS + $1)); shift; until "$@" >/dev/null 2>&1; do ((SECONDS < end)) || return 1; sleep 0.3; done; }
 page() { curl -q --silent --show-error --fail --noproxy '*' --max-time 5 "http://127.0.0.1:28110$1"; }
-through_proxy() { [[ $(curl -q --silent --max-time 10 --proxy http://127.0.0.1:10809 --output /dev/null --write-out '%{http_code}' https://www.gstatic.com/generate_204) == 204 ]]; }
+through_proxy() {
+  local result
+  result=$(curl -q --silent --show-error --max-time 10 --noproxy '' --proxy http://127.0.0.1:10809 \
+    --output /dev/null --write-out '%{http_connect} %{http_code}' "https://$host/fixture/proxy-204") &&
+    [[ $result == '200 204' ]]
+}
 # Only the proxies in use: a Mac that never had one names none, not even as off.
 system_proxy() {
   scutil --proxy | awk '$1 ~ /(Enable|Proxy|Port|URLString)$/ { value[$1] = $3 }

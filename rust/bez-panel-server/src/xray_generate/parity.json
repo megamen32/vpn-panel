@@ -976,19 +976,14 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         }
       ],
       "outbounds": [
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        },
         {
           "tag": "to-de-httpupgrade",
           "protocol": "vless",
@@ -1080,14 +1075,6 @@
               "shortId": ""
             }
           }
-        },
-        {
-          "tag": "direct-ru",
-          "protocol": "freedom"
-        },
-        {
-          "tag": "block",
-          "protocol": "blackhole"
         }
       ],
       "routing": {
@@ -1108,6 +1095,13 @@
         "rules": [
           {
             "type": "field",
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "type": "field",
             "inboundTag": [
               "ru-smart-relay"
             ],
@@ -1117,36 +1111,6 @@
               "full:speed.cloudflare.com"
             ],
             "balancerTag": "de-auto"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "ru-smart-relay"
-            ],
-            "ip": [
-              "geoip:private"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "ru-smart-relay"
-            ],
-            "domain": [
-              "geosite:ru-inside"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "ru-smart-relay"
-            ],
-            "ip": [
-              "geoip:ru"
-            ],
-            "outboundTag": "direct-ru"
           },
           {
             "type": "field",
@@ -1235,19 +1199,14 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         }
       ],
       "outbounds": [
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        },
         {
           "tag": "to-de-httpupgrade",
           "protocol": "vless",
@@ -1339,14 +1298,6 @@
               "shortId": ""
             }
           }
-        },
-        {
-          "tag": "direct-ru",
-          "protocol": "freedom"
-        },
-        {
-          "tag": "block",
-          "protocol": "blackhole"
         }
       ],
       "routing": {
@@ -1367,6 +1318,13 @@
         "rules": [
           {
             "type": "field",
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "type": "field",
             "inboundTag": [
               "ru-smart-relay"
             ],
@@ -1376,36 +1334,6 @@
               "full:speed.cloudflare.com"
             ],
             "balancerTag": "de-auto"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "ru-smart-relay"
-            ],
-            "ip": [
-              "geoip:private"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "ru-smart-relay"
-            ],
-            "domain": [
-              "geosite:ru-inside"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "ru-smart-relay"
-            ],
-            "ip": [
-              "geoip:ru"
-            ],
-            "outboundTag": "direct-ru"
           },
           {
             "type": "field",
@@ -1494,19 +1422,14 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         }
       ],
       "outbounds": [
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        },
         {
           "tag": "to-de-httpupgrade",
           "protocol": "vless",
@@ -1598,14 +1521,6 @@
               "shortId": ""
             }
           }
-        },
-        {
-          "tag": "direct-ru",
-          "protocol": "freedom"
-        },
-        {
-          "tag": "block",
-          "protocol": "blackhole"
         }
       ],
       "routing": {
@@ -1624,6 +1539,13 @@
           }
         ],
         "rules": [
+          {
+            "type": "field",
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "block"
+          },
           {
             "type": "field",
             "inboundTag": [
@@ -1717,15 +1639,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -1755,19 +1668,14 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         }
       ],
       "outbounds": [
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        },
         {
           "tag": "to-de-httpupgrade",
           "protocol": "vless",
@@ -1859,14 +1767,6 @@
               "shortId": ""
             }
           }
-        },
-        {
-          "tag": "direct-ru",
-          "protocol": "freedom"
-        },
-        {
-          "tag": "block",
-          "protocol": "blackhole"
         }
       ],
       "routing": {
@@ -1887,6 +1787,13 @@
         "rules": [
           {
             "type": "field",
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "type": "field",
             "inboundTag": [
               "ru-full-relay"
             ],
@@ -1904,36 +1811,6 @@
               "full:speed.cloudflare.com"
             ],
             "balancerTag": "de-auto"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "ru-smart-relay"
-            ],
-            "ip": [
-              "geoip:private"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "ru-smart-relay"
-            ],
-            "domain": [
-              "geosite:ru-inside"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "ru-smart-relay"
-            ],
-            "ip": [
-              "geoip:ru"
-            ],
-            "outboundTag": "direct-ru"
           },
           {
             "type": "field",
@@ -2040,15 +1917,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -2078,15 +1946,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -2116,15 +1975,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -2154,19 +2004,14 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         }
       ],
       "outbounds": [
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        },
         {
           "tag": "to-de-httpupgrade",
           "protocol": "vless",
@@ -2291,14 +2136,6 @@
               "host": "us-cdn2.example.net"
             }
           }
-        },
-        {
-          "tag": "direct-ru",
-          "protocol": "freedom"
-        },
-        {
-          "tag": "block",
-          "protocol": "blackhole"
         }
       ],
       "routing": {
@@ -2330,6 +2167,13 @@
         "rules": [
           {
             "type": "field",
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "type": "field",
             "inboundTag": [
               "full-de-relay"
             ],
@@ -2347,36 +2191,6 @@
               "full:speed.cloudflare.com"
             ],
             "balancerTag": "de-auto"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-de-relay"
-            ],
-            "ip": [
-              "geoip:private"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-de-relay"
-            ],
-            "domain": [
-              "geosite:ru-inside"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-de-relay"
-            ],
-            "ip": [
-              "geoip:ru"
-            ],
-            "outboundTag": "direct-ru"
           },
           {
             "type": "field",
@@ -2405,36 +2219,6 @@
               "full:speed.cloudflare.com"
             ],
             "balancerTag": "us-auto"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-us-relay"
-            ],
-            "ip": [
-              "geoip:private"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-us-relay"
-            ],
-            "domain": [
-              "geosite:ru-inside"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-us-relay"
-            ],
-            "ip": [
-              "geoip:ru"
-            ],
-            "outboundTag": "direct-ru"
           },
           {
             "type": "field",
@@ -2563,15 +2347,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -2601,15 +2376,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -2639,15 +2405,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -2677,15 +2434,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -2715,19 +2463,14 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         }
       ],
       "outbounds": [
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        },
         {
           "tag": "to-de-httpupgrade",
           "protocol": "vless",
@@ -2907,14 +2650,6 @@
           }
         },
         {
-          "tag": "direct-ru",
-          "protocol": "freedom"
-        },
-        {
-          "tag": "block",
-          "protocol": "blackhole"
-        },
-        {
           "tag": "to-us-geo-auto",
           "protocol": "socks",
           "settings": {
@@ -3082,6 +2817,13 @@
         "rules": [
           {
             "type": "field",
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "type": "field",
             "inboundTag": [
               "full-de-relay"
             ],
@@ -3107,36 +2849,6 @@
               "full:speed.cloudflare.com"
             ],
             "outboundTag": "to-de-geo-auto"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-de-relay"
-            ],
-            "ip": [
-              "geoip:private"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-de-relay"
-            ],
-            "domain": [
-              "geosite:ru-inside"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-de-relay"
-            ],
-            "ip": [
-              "geoip:ru"
-            ],
-            "outboundTag": "direct-ru"
           },
           {
             "type": "field",
@@ -3189,36 +2901,6 @@
               "full:speed.cloudflare.com"
             ],
             "outboundTag": "to-us-geo-auto"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-us-relay"
-            ],
-            "ip": [
-              "geoip:private"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-us-relay"
-            ],
-            "domain": [
-              "geosite:ru-inside"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-us-relay"
-            ],
-            "ip": [
-              "geoip:ru"
-            ],
-            "outboundTag": "direct-ru"
           },
           {
             "type": "field",
@@ -3382,15 +3064,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -3420,15 +3093,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -3458,15 +3122,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -3496,15 +3151,6 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         },
         {
@@ -3534,19 +3180,14 @@
               "privateKey": "",
               "shortIds": []
             }
-          },
-          "sniffing": {
-            "enabled": true,
-            "destOverride": [
-              "http",
-              "tls",
-              "quic"
-            ],
-            "routeOnly": false
           }
         }
       ],
       "outbounds": [
+        {
+          "tag": "block",
+          "protocol": "blackhole"
+        },
         {
           "tag": "to-de-httpupgrade",
           "protocol": "vless",
@@ -3808,14 +3449,6 @@
           }
         },
         {
-          "tag": "direct-ru",
-          "protocol": "freedom"
-        },
-        {
-          "tag": "block",
-          "protocol": "blackhole"
-        },
-        {
           "tag": "to-us-proxy5-auto",
           "protocol": "socks",
           "settings": {
@@ -3970,6 +3603,13 @@
         "rules": [
           {
             "type": "field",
+            "ip": [
+              "geoip:private"
+            ],
+            "outboundTag": "block"
+          },
+          {
+            "type": "field",
             "inboundTag": [
               "full-de-relay"
             ],
@@ -3987,36 +3627,6 @@
               "full:speed.cloudflare.com"
             ],
             "outboundTag": "smart-de-httpupgrade-via-aivpn"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-de-relay"
-            ],
-            "ip": [
-              "geoip:private"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-de-relay"
-            ],
-            "domain": [
-              "geosite:ru-inside"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-de-relay"
-            ],
-            "ip": [
-              "geoip:ru"
-            ],
-            "outboundTag": "direct-ru"
           },
           {
             "type": "field",
@@ -4054,36 +3664,6 @@
               "full:speed.cloudflare.com"
             ],
             "outboundTag": "to-us-proxy5-auto"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-us-relay"
-            ],
-            "ip": [
-              "geoip:private"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-us-relay"
-            ],
-            "domain": [
-              "geosite:ru-inside"
-            ],
-            "outboundTag": "direct-ru"
-          },
-          {
-            "type": "field",
-            "inboundTag": [
-              "smart-us-relay"
-            ],
-            "ip": [
-              "geoip:ru"
-            ],
-            "outboundTag": "direct-ru"
           },
           {
             "type": "field",

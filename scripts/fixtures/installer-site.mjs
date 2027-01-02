@@ -42,6 +42,12 @@ export async function startInstallerFixture(config) {
     }
     const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
     const correctHost = [hostname, `${hostname}:443`].includes(request.headers.host);
+    // The package and update tests send a real HTTPS CONNECT through Xray
+    // to this fixture rather than depending on public DNS and Google.
+    if (loopback && correctHost && request.method === 'GET' && request.url === '/fixture/proxy-204') {
+      response.writeHead(204, {'cache-control': 'no-store', connection: 'close'}).end();
+      return;
+    }
     // The code of the invitation is the key here, and it is good for one device.
     const provision = request.url === `/join/${config.code}`;
     const authenticated = provision || request.headers.authorization === `Bearer ${config.token}`;

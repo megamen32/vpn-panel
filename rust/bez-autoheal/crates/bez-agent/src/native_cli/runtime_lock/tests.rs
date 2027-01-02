@@ -76,6 +76,14 @@ fn child(root: &Path, case: &str, inherited: Option<i32>) {
 fn runtime_lock_child_fixture() {
     let root = PathBuf::from(std::env::var_os("BEZ_TEST_RUNTIME_LOCK_ROOT").unwrap());
     let case = std::env::var("BEZ_TEST_RUNTIME_LOCK_CASE").unwrap();
+    if case == "contention" {
+        let first = RuntimeLock::try_acquire(&root).unwrap().unwrap();
+        assert!(RuntimeLock::try_acquire(&root).unwrap().is_none());
+        drop(first);
+        assert!(RuntimeLock::try_acquire(&root).unwrap().is_some());
+        println!("runtime-lock-fixture-complete:{case}");
+        return;
+    }
     // Environment mutation is confined to this exact single-test child.
     match case.as_str() {
         "invalid" => std::env::set_var("BEZ_RUNTIME_LOCK_FD", i32::MAX.to_string()),
@@ -159,5 +167,14 @@ fn runtime_lock_refuses_invalid_malformed_and_recycled_descriptors() {
         child(&root, case, None);
     }
     drop(owner);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mac_runtime_native_lock_contention_is_a_nonblocking_deferral() {
+    let root = fixture();
+    // A concurrent fork can briefly retain even a close-on-exec descriptor.
+    // Open both descriptions in a child that never spawns another process.
+    child(&root, "contention", None);
     fs::remove_dir_all(root).unwrap();
 }

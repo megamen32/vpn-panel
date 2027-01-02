@@ -204,17 +204,30 @@ fn rollback(control: &mut impl Control, snapshot: &mut Snapshot) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+pub(crate) struct ProcessInTransition;
+
+impl std::fmt::Display for ProcessInTransition {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("loaded native process is not in a stable running state")
+    }
+}
+
+impl std::error::Error for ProcessInTransition {}
+
 pub(super) fn desktop_service_process(output: &str) -> Result<Option<Value>> {
     let Some(process) = parse_process(output)? else {
         return Ok(None);
     };
-    let identity = process_identity(process.pid)?.ok_or("native GUI process disappeared")?;
-    let executable = process_executable(process.pid)?;
-    if process_identity(process.pid)?.as_ref() != Some(&identity) {
+    let identity = process_identity(process.pid)?.ok_or(ProcessInTransition)?;
+    let executable = process_executable(process.pid);
+    // proc_pidpath can lose a race with exit after the first ps succeeds.
+    let after = process_identity(process.pid)?.ok_or(ProcessInTransition)?;
+    if after != identity {
         return Err("native GUI process identity changed during observation".into());
     }
     Ok(Some(
-        json!({"pid":process.pid,"identity":identity,"executable":executable,
+        json!({"pid":process.pid,"identity":identity,"executable":executable?,
         "program":process.program,"arguments":process.arguments}),
     ))
 }
@@ -278,7 +291,7 @@ fn parse_process(output: &str) -> Result<Option<Process>> {
         return Ok(None);
     }
     if state.as_deref() != Some("running") {
-        return Err("loaded native process is not in a stable running state".into());
+        return Err(ProcessInTransition.into());
     }
     Ok(Some(Process {
         program: program.ok_or("loaded native program is missing")?,

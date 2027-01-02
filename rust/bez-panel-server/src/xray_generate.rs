@@ -239,6 +239,10 @@ pub(super) async fn secure() -> Result<V, String> {
 }
 
 pub(super) async fn load(db: &sqlx::PgPool, cfg: &V, id: &str) -> Result<V, String> {
+    finalize(cfg, id, load_unpinned(db, cfg, id).await?)
+}
+// Not for delivery: the LAN lane takes only the US outbounds out of the regional config.
+pub(super) async fn load_unpinned(db: &sqlx::PgPool, cfg: &V, id: &str) -> Result<V, String> {
     let mut rows = json!({});
     if id == "us" {
         let users:Vec<V>=sqlx::query_scalar("SELECT json_build_object('id',vc.xray_uuid::text,'email',a.login)
@@ -257,6 +261,20 @@ pub(super) async fn load(db: &sqlx::PgPool, cfg: &V, id: &str) -> Result<V, Stri
         }
     }
     generate(cfg, id, &rows).map_err(|e| format!("Error: {e}"))
+}
+// Every consumer of a relay config (download and deploy) gets the reviewed pins.
+fn finalize(cfg: &V, id: &str, doc: V) -> Result<V, String> {
+    if !matches!(
+        id,
+        "ru" | "ru-smart" | "ru-full" | "ru-combined" | "regional-relays"
+    ) {
+        return Ok(doc);
+    }
+    let server = merged(
+        &cfg["server_configs"],
+        if id == "ru" { "ru-smart" } else { id },
+    );
+    bez_panel_server::relay_policy::pin_exits(doc, &server["relay_exit_pins"])
 }
 fn error(message: String, deploy: bool) -> Response {
     let body = if deploy {
@@ -349,10 +367,14 @@ fn an_exit_without_a_name_is_an_error() {
         "macosIpByHost":{"vpn2.example.com":"192.0.2.15"}
     }));
     let doc = relay(names.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()).unwrap();
-    assert_eq!(
-        doc["outbounds"][0]["settings"]["vnext"][0]["address"],
-        "192.0.2.15"
-    );
+    assert_eq!(doc["outbounds"][0]["protocol"], "blackhole");
+    let exit = doc["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|outbound| outbound["tag"] == "to-de-httpupgrade")
+        .unwrap();
+    assert_eq!(exit["settings"]["vnext"][0]["address"], "192.0.2.15");
 }
 
 #[test]
@@ -399,6 +421,12 @@ fn parity() {
     assert_eq!(fixtures.as_array().unwrap().len(), 9);
     for f in fixtures.as_array().unwrap() {
         let actual = generate(&f["secure"], f["id"].as_str().unwrap(), &f["clients"]).unwrap();
+        if f["id"] != "de" && f["id"] != "us" {
+            let outbounds = actual["outbounds"].as_array().unwrap();
+            assert_eq!(outbounds[0]["protocol"], "blackhole");
+            assert!(outbounds.iter().all(|o| o["protocol"] != "freedom"));
+            assert_eq!(actual["routing"]["rules"][0]["outboundTag"], "block");
+        }
         assert_eq!(actual, f["config"]);
         assert_eq!(actual.to_string(), f["config"].to_string());
     }

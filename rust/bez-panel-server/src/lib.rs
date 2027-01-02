@@ -207,6 +207,7 @@ pub fn router(asset_root: PathBuf, public_base_url: &str) -> Result<Router, Inva
     Ok(geo_router(asset_root).merge(old_pages(public_base_url)?))
 }
 
+pub mod relay_policy;
 pub mod traffic_stats;
 #[cfg(all(unix, feature = "subscription-pg-sqlx"))]
 pub mod xray_sync;
