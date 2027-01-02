@@ -401,17 +401,27 @@ async fn text(
         }
         .into_response()
     };
+    let gift = subscription_gift::prepare(gift.as_deref(), now);
+    let announce_name = gift
+        .as_ref()
+        .and_then(subscription_gift::GiftView::name)
+        .map_or(
+            holiday_greetings::AnnounceName::Account(&name),
+            holiday_greetings::AnnounceName::Gift,
+        );
+    let draws = gift
+        .as_ref()
+        .map_or_else(rand::random, |_| subscription_gift::draws(id, now));
     let message = holiday_greetings::announce(
         &c.greetings,
         &login,
-        &name,
+        announce_name,
         now,
         day as usize,
         hour,
-        rand::random(),
+        draws,
     );
-    let presentation =
-        subscription_gift::headers(gift.as_deref(), now, &message, format == Some("plain"));
+    let presentation = subscription_gift::headers(gift.as_ref(), &message, format == Some("plain"));
     let mut response = (
         [
             ("profile-title", presentation.title.as_ref()),

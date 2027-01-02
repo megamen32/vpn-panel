@@ -36,10 +36,15 @@ fn holiday_kind(date: NaiveDate) -> Option<&'static str> {
     })
 }
 
+pub(super) enum AnnounceName<'a> {
+    Account(&'a str),
+    Gift(&'a str),
+}
+
 pub(super) fn announce(
     g: &Greetings,
     login: &str,
-    name: &str,
+    name: AnnounceName<'_>,
     unix_ms: i64,
     day: usize,
     hour: i32,
@@ -64,10 +69,20 @@ pub(super) fn announce(
         .filter(|pool| !pool.is_empty())
         .or_else(|| g.pools.get(ordinary_kind()))
         .or_else(|| g.pools.get("general"))
-        .and_then(|v| v.get((line * v.len() as f64) as usize))
+        .and_then(|v| {
+            if matches!(&name, AnnounceName::Gift(_)) {
+                let named: Vec<_> = v.iter().filter(|text| text.contains("{name}")).collect();
+                named.get((line * named.len() as f64) as usize).copied()
+            } else {
+                v.get((line * v.len() as f64) as usize)
+            }
+        })
         .map(String::as_str)
         .unwrap_or("{name}");
-    let name = g.names.get(login).map(String::as_str).unwrap_or(name);
+    let name = match name {
+        AnnounceName::Account(name) => g.names.get(login).map(String::as_str).unwrap_or(name),
+        AnnounceName::Gift(name) => name,
+    };
     let weekday = [
         "воскресенье",
         "понедельник",
@@ -228,7 +243,7 @@ mod tests {
             let header = announce(
                 &greetings,
                 "oleg",
-                "Ignored",
+                AnnounceName::Account("Ignored"),
                 instant(utc),
                 weekday,
                 hour,
@@ -251,5 +266,39 @@ mod tests {
                 .replace("{weekday}", weekday);
             assert_eq!(String::from_utf8(text).unwrap(), expected, "{utc}: {kind}");
         }
+    }
+
+    #[test]
+    fn gift_name_uses_the_named_members_of_the_existing_pool() {
+        let greetings = Greetings {
+            names: [("fixture".to_owned(), "Override".to_owned())]
+                .into_iter()
+                .collect(),
+            pools: [(
+                "monday".to_owned(),
+                vec!["Ordinary".to_owned(), "{name}: {weekday}".to_owned()],
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let decode = |name| {
+            let header = announce(
+                &greetings,
+                "fixture",
+                name,
+                instant("2027-01-11T10:00:00Z"),
+                1,
+                13,
+                [0.9, 0.5, 0.2, 0.0],
+            );
+            String::from_utf8(
+                STANDARD
+                    .decode(header.strip_prefix("base64:").unwrap())
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(decode(AnnounceName::Account("Account")), "Ordinary");
+        assert_eq!(decode(AnnounceName::Gift("Gift")), "Gift: понедельник");
     }
 }
